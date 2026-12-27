@@ -9,6 +9,7 @@ from typing import Any, Protocol
 from claude_agent_sdk import create_sdk_mcp_server, tool
 
 from moshpit import appraisal_writer
+from moshpit.appraisal_report import FORM
 from moshpit.flow.team_findings import EXAMPLE
 from moshpit.gates.routing import KINDS_TEXT
 from moshpit.privacy import agent_error
@@ -146,7 +147,7 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None)
             return _text(f"{type(e).__name__}: {agent_error(e)}", is_error=True)
 
     if role_id == appraisal_writer.ROLE:  # alone, also for a lead: see appraisal_writer
-        @tool(appraisal_writer.REPORT_TOOL, "Review writer only: write the review. It is your whole job.",
+        @tool(appraisal_writer.REPORT_TOOL, f"Review writer only: write the review. It is your whole job. report = {FORM}",
               {"type": "object", "properties": {"report": {"type": "object"}}, "required": ["report"]})
         async def review_write(args):
             return await guarded(tools.review_write, args.get("report"))

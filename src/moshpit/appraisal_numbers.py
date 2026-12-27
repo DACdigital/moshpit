@@ -18,7 +18,7 @@ import sqlite3
 from statistics import median
 from urllib.parse import quote
 
-from moshpit import compare, run_time, time_api
+from moshpit import appraisal_writer, compare, run_time, time_api
 
 SIZES = ("1", "2-3", "4+")
 MIN_PER_SIDE = 3
@@ -62,7 +62,8 @@ def _period(c: sqlite3.Connection, pid: str, pieces: list[time_api.Piece], since
         if _within(r["created_at"], since, until)]
     agents = {}
     roles: dict[str, list[str]] = {}
-    for a in c.execute("SELECT id, role_id FROM agent WHERE project_id = ? ORDER BY id", (pid,)).fetchall():
+    for a in c.execute("SELECT id, role_id FROM agent WHERE project_id = ? AND role_id != ? ORDER BY id",
+                       (pid, appraisal_writer.ROLE)).fetchall():  # the writer is never reviewed
         aid = a["id"]
         mine = {t for t, row in tasks.items() if row["agent_id"] == aid}
         ran = {p.run for p in pieces if p.agent == aid and p.ended > since and p.started < until}
