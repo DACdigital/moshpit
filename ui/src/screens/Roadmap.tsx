@@ -5,6 +5,7 @@ import { useAsync } from '../hooks'
 import { Icon } from '../lib/avatar'
 import { useProject } from '../Shell'
 import '../roadmap.css'
+import { RoadmapViews } from './OrderView'
 import StructuredDraft from './RoadmapDraft'
 import { Empty, ErrorBox, Guard, PageHead } from '../ui'
 
@@ -54,6 +55,7 @@ export default function Roadmap() {
   return (
     <>
       <PageHead title="Roadmap" sub="Phases and priority. No dates." />
+      <RoadmapViews pid={pid} on="timeline" />
       {done && <div className="note" role="status">{done}{warn.map((w, i) => <div key={i}>Note: {w}</div>)}</div>}
       <Guard loading={q.loading} error={q.error} what="the roadmap">
         {phases.length === 0
