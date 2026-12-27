@@ -6,6 +6,7 @@ import pytest
 import yaml
 
 from moshpit import audit, db
+from tests.conftest import run_git
 from tests.forge_helpers import write_token
 from tests.test_ui_next_actor import app_url, browser  # noqa: F401  (fixtures)
 from tests.ui_demo import DEMO_ID
@@ -53,6 +54,8 @@ def test_the_reason_shows_on_the_project_page_and_goes_away_after_the_next_push(
 def test_an_autonomous_project_shows_what_the_push_still_needs(browser, app_url, tmp_path, width):  # noqa: F811
     base_url, _ = app_url
     conn = db.connect(tmp_path / "m.db")
+    repo = conn.execute("SELECT repo_path FROM project WHERE id = ?", (DEMO_ID,)).fetchone()["repo_path"]
+    run_git(repo, "remote", "add", "origin", "git@forge.invalid:o/r.git")  # the work has somewhere to go
     page = browser.new_page(viewport={"width": width, "height": 900})
     try:
         page.goto(f"{base_url}/#/p/{DEMO_ID}")
