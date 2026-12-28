@@ -520,7 +520,7 @@ CREATE TABLE IF NOT EXISTS scenario_set (
   PRIMARY KEY (project_id, item_id)
 );
 
--- A wanted change of scenarios of an earlier item (schema 46, flow/scenario_change.py).
+-- A wanted change of scenarios of an earlier item (schema 47, flow/scenario_change.py).
 CREATE TABLE IF NOT EXISTS scenario_change (
   project_id TEXT NOT NULL REFERENCES project(id),
   id TEXT NOT NULL,
