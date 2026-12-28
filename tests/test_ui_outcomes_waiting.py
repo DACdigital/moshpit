@@ -96,3 +96,35 @@ def test_a_scenario_that_did_not_pass_says_why(browser, base_url, status):
     finally:
         close_page(page)
         ctx.close()
+
+
+NO_FILES = {"screenshot": [], "video": [], "trace": []}
+
+
+@pytest.mark.parametrize(("evidence", "by_viewport", "said"), [
+    pytest.param({**NO_FILES, "screenshot": ["/a.png"]}, {}, 1, id="screenshot"),
+    pytest.param({**NO_FILES, "video": ["/a.webm"]}, {}, 1, id="video"),
+    pytest.param(NO_FILES, {"phone": {**NO_FILES, "screenshot": ["/p.png"]},
+                            "desktop": {**NO_FILES, "screenshot": ["/d.png"]}}, 1, id="by-viewport"),
+    pytest.param({**NO_FILES, "trace": ["/t.zip"]}, {}, 0, id="trace-only"),
+    pytest.param(NO_FILES, {}, 0, id="nothing"),
+])
+def test_a_picture_from_the_tests_is_named_as_theirs(browser, base_url, evidence, by_viewport, said):
+    scenario = {"id": "S1", "title": "Add", "given": "a", "when": "b", "then": "c", "covers": [], "status": "pass",
+                "run": "r", "ran_at": None, "message": None, "task_id": None,
+                "evidence": evidence, "by_viewport": by_viewport}
+    view = {"warning": None, "item_id": "R-1", "status": "approved", "path": None, "uncovered": [], "no_criteria": False,
+            "note": None, "approval_id": None, "test_task_id": "T-1", "test_task_status": "done",
+            "scenarios": [scenario], "totals": {"pass": 1, "fail": 0, "not_run": 0}}
+    ctx = browser.new_context(viewport=PHONE, is_mobile=True, has_touch=True)
+    page = ctx.new_page()
+    try:
+        page.route("**/acceptance/items/R-1", lambda route: route.fulfill(json=view))
+        page.goto(f"{base_url}/#/p/{DEMO_ID}/outcomes/R-1")
+        card = page.locator("main.content article.scenario")
+        card.wait_for(timeout=WAIT_S * 1000)
+        assert card.get_by_text("From the project's tests").count() == said
+        assert page.evaluate("document.documentElement.scrollWidth") <= PHONE["width"]
+    finally:
+        close_page(page)
+        ctx.close()
