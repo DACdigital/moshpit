@@ -1,0 +1,177 @@
+"""The pick screen for Claude Code sessions: list, pick, import, and how far the import is. The real app with fake
+agents, a session store in a temporary folder, all content invented. Phone 390 px and desktop 1280 px.
+
+Skipped when playwright, a browser or ui/dist is missing (CI builds the UI and installs chromium)."""
+
+import asyncio
+import re
+import threading
+from pathlib import Path
+
+import pytest
+
+from tests.flow_env import make_api
+from tests.test_session_import_run import write_session
+from tests.test_ui_mobile import browser  # noqa: F401  (the browser fixture)
+from tests.ui_routes import close_page
+from tests.ui_server import serve
+
+DIST = Path(__file__).resolve().parents[1] / "ui" / "dist"
+VIEWPORTS = [({"width": 390, "height": 844}, True), ({"width": 1280, "height": 900}, False)]
+IDS = ["390px", "1280px"]
+ROUTE = "**/v1/projects/demo/discovery/sessions"
+
+
+def sid(n: int) -> str:
+    return f"{n:08d}-1111-4111-8111-111111111111"
+
+
+def add_session(app, n: int, title: str) -> None:
+    write_session(app.store, app.repo, sid(n), extra=[{"type": "custom-title", "customTitle": title}])
+
+
+class App:
+    """The served app. `release` lets the fake note writer report `note` (None: it ends without a report)."""
+
+    def __init__(self, store: Path, repo: Path):
+        self.store, self.repo, self.url = store, repo, ""
+        self.release, self.note = threading.Event(), "## Done\n- a thing"
+
+
+@pytest.fixture
+def app(tmp_path, repo, monkeypatch):
+    if not (Path(__file__).resolve().parents[1] / "ui" / "dist" / "index.html").exists():
+        pytest.skip("ui/dist is not built (cd ui && npm run build)")
+    a = App(tmp_path / "cfg", repo)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(a.store))
+    client, f = make_api(tmp_path, repo, monkeypatch)
+
+    async def writer(sdk_client, text, tools):
+        while not a.release.is_set():
+            await asyncio.sleep(0.02)
+        if a.note is not None:
+            await tools.done(a.note, [])
+
+    f.script.on["note-writer"] = writer
+    f.ok(client.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}), 201)
+    with serve(client.app) as base:
+        a.url = base
+        try:
+            yield a
+        finally:
+            a.release.set()
+
+
+@pytest.fixture
+def screen(browser, app):  # noqa: F811
+    """Open the Discovery screen; the test presses the button that opens the pick dialog."""
+    opened = []
+
+    def go(viewport, mobile):
+        ctx = browser.new_context(viewport=viewport, is_mobile=mobile, has_touch=mobile)
+        page = ctx.new_page()
+        opened.append((ctx, page))
+        page.goto(f"{app.url}/#/p/demo/discovery")
+        return page
+
+    yield go
+    for ctx, page in opened:
+        close_page(page)
+        ctx.close()
+
+
+def pick_dialog(page):
+    page.get_by_role("button", name="Import sessions").click()
+    return page.get_by_role("dialog", name="Import Claude Code sessions")
+
+
+def box(dialog, title):
+    return dialog.get_by_role("checkbox", name=re.compile(re.escape(title)))
+
+
+def row(dialog, title):
+    return dialog.locator("label.sess").filter(has_text=title)
+
+
+@pytest.mark.parametrize("viewport,mobile", VIEWPORTS, ids=IDS)
+def test_picked_sessions_are_imported_and_show_how_far_they_are(app, screen, viewport, mobile):
+    add_session(app, 1, "Cart rounding")
+    add_session(app, 2, "Checkout page")
+    add_session(app, 3, "Left out")
+    page = screen(viewport, mobile)
+    dialog = pick_dialog(page)
+    button = dialog.get_by_role("button", name=re.compile("^Import"))
+    box(dialog, "Cart rounding").wait_for()
+    assert button.is_disabled()
+    assert "work" in row(dialog, "Cart rounding").inner_text()  # the branch
+    box(dialog, "Cart rounding").check()
+    box(dialog, "Checkout page").check()
+    assert button.inner_text() == "Import 2 sessions"
+    button.click()
+    dialog.get_by_text("writing the note").wait_for()
+    dialog.get_by_text("waiting", exact=True).wait_for()
+    assert box(dialog, "Left out").is_disabled() and button.is_disabled()
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+
+    # the import goes on when the window is closed, and shows where it is when it is opened again
+    dialog.get_by_role("button", name="Close").click()
+    dialog = pick_dialog(page)
+    dialog.get_by_text("writing the note").wait_for()
+    app.release.set()
+    row(dialog, "Cart rounding").get_by_text("note saved").wait_for()
+    row(dialog, "Checkout page").get_by_text("note saved").wait_for()
+    assert box(dialog, "Left out").is_enabled() and not box(dialog, "Cart rounding").is_checked()
+    dialog.get_by_role("button", name="Close").click()
+    page.locator(".srcs .src").filter(has_text="Checkout page").wait_for()
+
+
+def test_a_note_that_fails_says_why(app, screen):
+    add_session(app, 1, "Cart rounding")
+    app.note = None
+    app.release.set()
+    dialog = pick_dialog(screen(*VIEWPORTS[0]))
+    box(dialog, "Cart rounding").check()
+    dialog.get_by_role("button", name="Import 1 session").click()
+    row(dialog, "Cart rounding").get_by_text("failed: the analyst did not finish the note").wait_for()
+
+
+def test_a_refused_import_says_why_and_keeps_the_pick(app, screen):
+    add_session(app, 1, "Cart rounding")
+    dialog = pick_dialog(screen(*VIEWPORTS[0]))
+    box(dialog, "Cart rounding").check()
+    next(app.store.rglob(f"{sid(1)}.jsonl")).unlink()
+    dialog.get_by_role("button", name="Import 1 session").click()
+    dialog.get_by_role("alert").get_by_text("not in the list").wait_for()
+    assert box(dialog, "Cart rounding").is_checked()
+
+
+def test_at_most_twenty_can_be_picked(app, screen):
+    for n in range(1, 22):
+        add_session(app, n, f"Session number {n:02d}")
+    dialog = pick_dialog(screen(*VIEWPORTS[1]))
+    boxes = dialog.get_by_role("checkbox")
+    boxes.nth(20).wait_for()
+    for n in range(20):
+        boxes.nth(n).check()
+    assert boxes.nth(20).is_disabled() and boxes.nth(0).is_enabled()
+    dialog.get_by_text("20 of at most 20 picked").wait_for()
+    boxes.nth(0).uncheck()
+    assert boxes.nth(20).is_enabled()
+
+
+@pytest.mark.parametrize("viewport,mobile", VIEWPORTS, ids=IDS)
+def test_no_sessions_is_said(app, screen, viewport, mobile):
+    dialog = pick_dialog(screen(viewport, mobile))
+    dialog.get_by_text("No Claude Code sessions of this project").wait_for()
+    assert dialog.get_by_role("checkbox").count() == 0
+
+
+def test_a_list_that_does_not_load_can_be_tried_again(app, screen):
+    add_session(app, 1, "Cart rounding")
+    page = screen(*VIEWPORTS[1])
+    page.route(ROUTE, lambda r: r.fulfill(status=500, body='{"detail": "the store is not readable"}'))
+    dialog = pick_dialog(page)
+    dialog.get_by_role("alert").get_by_text("the store is not readable").wait_for()
+    page.unroute(ROUTE)
+    dialog.get_by_role("button", name="Try again").click()
+    box(dialog, "Cart rounding").wait_for()
