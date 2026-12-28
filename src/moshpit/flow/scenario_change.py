@@ -4,12 +4,17 @@ or in an autonomous project by the lead when a person's own words ask for it. No
 import json
 import re
 import sqlite3
+import subprocess
+from pathlib import Path
 from typing import NoReturn
 
 from moshpit import audit, db, gitsafe
 from moshpit.flow import acceptance, forge_flow, po
+from moshpit.flow.earlier import overlay
+from moshpit.flow.gitio import identity_args
 from moshpit.gates import tasks
 from moshpit.gates.errors import GateError
+from moshpit.safe_read import write_bytes_under
 
 PENDING = "SCENARIO_CHANGE_PENDING"  # a code task waits for the new tests of its change
 OPEN = "status IN ('proposed','approved')"
@@ -168,13 +173,20 @@ def review_question(conn: sqlite3.Connection, pid: str, tid: str) -> str:
             "sure, that is blocking (verdict changes). So is a change to any other test of that folder.\n")
 
 
-def test_folders(conn: sqlite3.Connection, pid: str, tid: str, own: str | None) -> str | tuple[str, ...] | None:
-    """`own` (see acceptance.own_tests), plus the folders of the changes this test task writes."""
+def test_folders(conn: sqlite3.Connection, project: dict, tid: str, own: str | None) -> str | tuple[str, ...] | None:
+    """`own` (see acceptance.own_tests), plus the folders of the changes this test task wrote."""
     if own is None:
         return None
-    items = conn.execute(f"SELECT item_id FROM scenario_change WHERE project_id = ? AND test_task = ? AND {OPEN}"
-                         " ORDER BY rowid", (pid, tid)).fetchall()
-    return (*filter(None, [own]), *(f"tests/acceptance/{r['item_id']}/" for r in items))
+    pid = project["id"]
+    out = [own] if own else []
+    for r in conn.execute("SELECT item_id FROM scenario_change WHERE project_id = ? AND test_task = ? AND status ="
+                          " 'merged' ORDER BY rowid", (pid, tid)).fetchall():
+        folder = f"tests/acceptance/{r['item_id']}/"
+        # only as it went to main with the code: the test task cannot take a change there on its own
+        if gitsafe.run(project["repo_path"], "diff", "--quiet", project["main_branch"],
+                       tasks.get(conn, pid, tid)["branch"], "--", folder).returncode == 0:
+            out.append(folder)
+    return tuple(out)
 
 
 def decider(*, by_person: bool, autonomous: bool, source_problem: str | None, removes_last: bool) -> str | None:
@@ -271,6 +283,77 @@ def new_tests(conn: sqlite3.Connection, project: dict, tid: str) -> list[tuple[s
             raise GateError(409, PENDING, f"task {tid} waits for the new tests of {r['item_id']} ({r['id']})")
         out.append((r["item_id"], commit))
     return out
+
+
+def pins(conn: sqlite3.Connection, project: dict, tid: str) -> list[dict]:
+    """[{id, item, commit}]: what a merge of this task carries, pinned by its gate. Raises PENDING as new_tests does."""
+    commits = dict(new_tests(conn, project, tid))
+    rows = conn.execute(f"SELECT id, item_id FROM scenario_change WHERE project_id = ? AND code_task = ? AND {OPEN}"
+                        " ORDER BY rowid", (project["id"], tid)).fetchall()
+    return [{"id": r["id"], "item": r["item_id"], "commit": commits[r["item_id"]]} for r in rows]
+
+
+def _applied(scenarios: list[dict], changes: list[dict]) -> list[dict]:
+    """The scenarios of the item with the changes made."""
+    new = {c["id"]: c["new"] for c in changes}
+    return [s | (new.get(s["id"]) or {}) for s in scenarios if s["id"] not in new or new[s["id"]]]
+
+
+def judged(conn: sqlite3.Connection, pid: str, specs: list[dict], pinned: list[dict]) -> None:
+    """Tell the runs of the earlier items (flow/earlier.py) which of them have a wanted change, in place."""
+    for spec in specs:
+        for p in pinned:
+            if p["item"] == spec["item"]:
+                changes = json.loads(conn.execute("SELECT scenarios FROM scenario_change WHERE project_id = ? AND id = ?",
+                                                  (pid, p["id"])).fetchone()["scenarios"])
+                spec |= {"named": [c["id"] for c in changes], "new": p["commit"],
+                         "new_scenarios": _applied(spec["scenarios"], changes)}
+
+
+def unpinned(conn: sqlite3.Connection, project: dict, tid: str, pinned: list[dict] | None) -> str | None:
+    """Why the changes of the task are no longer the ones its merge gate was checked with, else None."""
+    try:
+        now = pins(conn, project, tid)
+    except GateError:
+        now = None
+    return None if now == (pinned or []) else f"the wanted scenario change of {tid} changed since this merge was checked"
+
+
+def carry(conn: sqlite3.Connection, project: dict, tid: str, pinned: list[dict] | None) -> None:
+    """Right after the merge of the code task: its main gets the new tests and scenarios. Call it under REPO_LOCK."""
+    pid, repo = project["id"], Path(project["repo_path"])
+
+    def git(*args: str) -> subprocess.CompletedProcess:
+        return gitsafe.run(repo, *args, cwd=repo)
+
+    def must(*args: str) -> None:
+        r = git(*args)
+        if r.returncode != 0:
+            raise GateError(409, "GIT_FAILED", f"{tid} is merged, but the new tests are not on {project['main_branch']}: "
+                            f"{r.stderr.strip()[:300]}")
+
+    made = []
+    for p in pinned or []:
+        s = acceptance.get_set(conn, pid, p["item"])
+        row = conn.execute("SELECT scenarios FROM scenario_change WHERE project_id = ? AND id = ?", (pid, p["id"])).fetchone()
+        assert s and row  # the pin was compared just before
+        scenarios = _applied(s["scenarios"], json.loads(row["scenarios"]))
+        overlay(git, [(p["item"], p["commit"])])
+        title = conn.execute("SELECT title FROM roadmap_item WHERE project_id = ? AND id = ?", (pid, p["item"])).fetchone()
+        write_bytes_under(repo, (".moshpit", "scenarios"), f"{p['item']}.md", acceptance.render(
+            p["item"], title["title"] if title else p["item"], scenarios, s["uncovered"], s["note"]).encode())
+        must("add", "-f", "--", f".moshpit/scenarios/{p['item']}.md")
+        made.append((p, scenarios))
+    if not made:
+        return
+    items = ", ".join(p["item"] for p, _ in made)  # one commit: all of them or none, so a retry finds the same pins
+    must(*identity_args(repo), "commit", "-q", "-m", f"Change the scenarios of {items} for {tid}")
+    for p, scenarios in made:
+        conn.execute("UPDATE scenario_set SET scenarios = ?, status = ?, updated_at = ? WHERE project_id = ? AND item_id = ?",
+                     (json.dumps(scenarios), "approved" if scenarios else "skipped", db.now(), pid, p["item"]))
+        conn.execute("UPDATE scenario_change SET status = 'merged' WHERE project_id = ? AND id = ?", (pid, p["id"]))
+        audit.record(conn, pid, "changed scenarios", "scenarios", p["item"], {"change": p["id"], "task": tid},
+                     actor_type="moshpit", actor_id="moshpit")
 
 
 def writes_new_tests(conn: sqlite3.Connection, pid: str, tid: str) -> bool:

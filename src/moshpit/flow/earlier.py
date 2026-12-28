@@ -9,11 +9,33 @@ from collections.abc import Callable
 from pathlib import Path
 
 from moshpit.flow import acceptance
+from moshpit.gates.errors import GateError
 
 LIMIT_S = 1800  # for all earlier items of one check together, the runs on main included
 MAX_KEPT = 256
 _on_main: dict[tuple, dict] = {}  # {(repo, main, item, command, viewports): {scenario id: outcome on main}}
 _kept_guard = threading.Lock()
+
+
+def _without(a: dict, named: list[str]) -> dict:
+    """The run `a` without the scenarios `named`. A command that failed with one of them failing has passed for the
+    others when they all pass."""
+    rest = [s for s in a["scenarios"] if s["id"] not in named]
+    excused = any(s["id"] in named and s["outcome"] != "pass" for s in a["scenarios"])
+    return a | {"scenarios": rest, "ok": all(s["outcome"] == "pass" for s in rest) and (a["ok"] or excused)}
+
+
+def overlay(git: Callable, new: list[tuple[str, str]]) -> None:
+    """Put the new acceptance tests of a changed scenario in place of the old ones, in a scratch checkout."""
+    for item, commit in new:
+        folder = f"tests/acceptance/{item}"
+        r = git("rm", "-r", "-q", "--ignore-unmatch", "--", folder)
+        if r.returncode == 0:
+            r = git("ls-tree", "--name-only", commit, "--", folder)
+            if r.returncode == 0 and r.stdout.strip():  # a commit git cannot read never counts as "no tests"
+                r = git("checkout", "-q", commit, "--", folder)
+        if r.returncode != 0:
+            raise GateError(409, "GIT_FAILED", f"the new tests of {item} could not be put in place: {r.stderr.strip()[:300]}")
 
 
 def run(project: dict, specs: list[dict], tree: Path, data_dir: Path | str, git: Callable, *, alone: str, main: str,
@@ -25,7 +47,7 @@ def run(project: dict, specs: list[dict], tree: Path, data_dir: Path | str, git:
     out: dict = {"broke": [], "red": [], "not_run": [], "on_main": [], "seconds": {}, "log_tail": ""}
     deadline = time.monotonic() + limit
 
-    def at(commit: str, spec: dict, *, bare: bool = False) -> dict:
+    def at(commit: str, spec: dict, *, bare: bool = False, new: tuple = ()) -> dict:
         """The run of one item on `commit` in a tree without anything an earlier command changed or left. Ignored files
         outside tests/ stay, as installed packages are such files, unless `bare`. When the time is used up, the runner
         stops it at once (no exit code)."""
@@ -34,6 +56,7 @@ def run(project: dict, specs: list[dict], tree: Path, data_dir: Path | str, git:
             r = git(*args, cwd=tree)
             if r.returncode != 0:
                 raise _Tree
+        overlay(lambda *a: git(*a, cwd=tree), list(new))
         return acceptance.run(project, spec, tree, data_dir, task_id=task_id, commit=commit,
                               timeout=max(0, int(min(timeout, deadline - time.monotonic()))))
 
@@ -48,6 +71,8 @@ def run(project: dict, specs: list[dict], tree: Path, data_dir: Path | str, git:
         for spec in specs:
             item, began = spec["item"], time.monotonic()
             a = at(alone, spec)
+            if named := spec.get("named"):  # a wanted change: their old tests are outdated, the others still judge
+                a = _without(a, named)
             if a["exit_code"] is None:  # the time limit or no sandbox: nothing is known about the branch
                 out["not_run"].append({"item": item, "scenarios": [
                     {"id": s["id"], "title": s.get("title", ""), "outcome": "not-run",
@@ -62,6 +87,18 @@ def run(project: dict, specs: list[dict], tree: Path, data_dir: Path | str, git:
                         before = scored(m)
                 failing.append((spec, a, before, m))
                 out["log_tail"] += a["log_tail"]
+            if spec.get("new") and spec["new_scenarios"]:  # the new tests: every scenario there is now must pass
+                b = at(alone, spec | {"scenarios": spec["new_scenarios"]}, new=((item, spec["new"]),))
+                if not b["ok"]:
+                    titles = {s["id"]: s.get("title", "") for s in spec["new_scenarios"]}
+                    bad = [s | {"title": titles[s["id"]], "message": f"new test of the wanted change: {s['message']}"}
+                           for s in b["scenarios"] if s["outcome"] != "pass"]
+                    ran = [s for s in bad if s["outcome"] == "fail"]
+                    if ran or not bad:
+                        out["broke"].append({"item": item, "scenarios": ran})
+                    if len(ran) < len(bad):
+                        out["not_run"].append({"item": item, "scenarios": [s for s in bad if s not in ran]})
+                    out["log_tail"] += b["log_tail"]
             out["seconds"][item] = round(time.monotonic() - began, 1) or 0.1
         # After all of the above: a bare run takes the installed files away. Red only when also red without what the
         # branch's run left in ignored files, so a pass in either run is a pass of main.

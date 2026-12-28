@@ -11,6 +11,7 @@ from pathlib import Path
 from moshpit import audit, commands, db, gitsafe, sandbox
 from moshpit.flow import acceptance, mobilecheck, scenario_change, waiver
 from moshpit.flow import earlier as earlier_runs
+from moshpit.flow.earlier import overlay
 from moshpit.flow.discovery import publish
 from moshpit.gates.errors import GateError
 from moshpit.safe_read import ReadError, rmtree_under, write_bytes_under
@@ -111,19 +112,6 @@ def run_checks(conn, bus, project: dict, task: dict, data_dir: Path, *, timeout:
         with _repo_lock(repo):
             gitsafe.run(repo, "worktree", "remove", "--force", str(scratch))
         _remove_scratch(repo, scratch)
-
-
-def overlay(git, new: list[tuple[str, str]]) -> None:
-    """Put the new acceptance tests of a changed scenario in place of the old ones, in a scratch checkout."""
-    for item, commit in new:
-        folder = f"tests/acceptance/{item}"
-        r = git("rm", "-r", "-q", "--ignore-unmatch", "--", folder)
-        if r.returncode == 0:
-            r = git("ls-tree", "--name-only", commit, "--", folder)
-            if r.returncode == 0 and r.stdout.strip():  # a commit git cannot read never counts as "no tests"
-                r = git("checkout", "-q", commit, "--", folder)
-        if r.returncode != 0:
-            raise GateError(409, "GIT_FAILED", f"the new tests of {item} could not be put in place: {r.stderr.strip()[:300]}")
 
 
 def _remove_scratch(repo: Path | str, path: Path) -> None:

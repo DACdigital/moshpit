@@ -8,7 +8,7 @@ from typing import NoReturn
 import yaml
 
 from moshpit import audit, db, push_scan, sync
-from moshpit.flow import acceptance, checks, forge_flow, hygiene, merge_guard, po, reviewed, team_findings
+from moshpit.flow import acceptance, checks, forge_flow, hygiene, merge_guard, po, reviewed, scenario_change, team_findings
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import REPO_LOCK, branch_sha, git, git_bytes, head
 from moshpit.gates import approvals, tasks
@@ -310,7 +310,8 @@ def approved_to_merge(conn, project: dict, task: dict, approval: dict, *, actor_
     require_review(conn, project["id"], tid, auto_review=auto_review)
     sha = _approved_commit(repo, main, task, approval, project["worktree_dir"])
     _require_checks(conn, project, task, sha)
-    changed = acceptance.tests_changed(conn, project, task, approval["payload"].get("tests_with"))
+    changed = acceptance.tests_changed(conn, project, task, approval["payload"].get("tests_with")) or \
+        scenario_change.unpinned(conn, project, tid, approval["payload"].get("scenario_changes"))
     if changed:
         raise GateError(409, "TESTS_CHANGED", f"task {tid}: {changed}. Nothing was merged; ask for the merge again "
                         "after their review")
@@ -343,6 +344,7 @@ def _merge_task(conn, bus, project: dict, task: dict, *, actor_type: str, actor_
         merge_commit = merge_checked(repo, main, sha, seen, "--no-ff", "-m", msg)
     except MergeStopped as e:
         _stuck(conn, bus, pid, tid, e.files, e.cause)
+    scenario_change.carry(conn, project, tid, approval["payload"].get("scenario_changes"))
     return finish_merged(conn, project, task, merge_commit, keep=keep, actor_type=actor_type, actor_id=actor_id)
 
 

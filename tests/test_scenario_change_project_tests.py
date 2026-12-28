@@ -122,8 +122,7 @@ def test_the_project_tests_run_with_the_new_tests(f):
     f.wait_task("T-2", "review")
     f.until(lambda: f.get("/tasks/T-2/checks").json()["reviews"], "review of T-2")
     r = f.post("/tasks/T-1/merge-request")
-    # the project tests passed on the merged tree; the old tests of R-0 still run by themselves, and refuse
-    assert r.status_code == 409 and "R-0" in r.text and "tests fail when the branch is merged" not in r.text, r.text
+    assert r.status_code == 201, r.text  # project tests and the check of R-0 both ran the new test
 
 
 def test_the_test_task_of_a_change_does_not_run_the_project_tests(f):

@@ -100,12 +100,10 @@ def test_a_yes_after_the_test_task_closed_withdraws_the_change(f):
     assert change_row(f)["status"] == "withdrawn"
 
 
-@pytest.mark.parametrize("ordered", [True, False])
-def test_the_test_task_may_change_the_folder_of_an_ordered_change_only(f, ordered):
-    if ordered:
-        order(f, by="person")
+def test_an_approved_change_alone_does_not_open_the_folder_to_the_merge_of_the_test_task(f):
+    order(f, by="person")
     with f.c.app.state.flow.conn() as c:
-        folders = scenario_change.test_folders(c, "demo", "T-2", "tests/acceptance/R-1/")
-        other = scenario_change.test_folders(c, "demo", "T-91", "tests/acceptance/R-9/")
-    assert folders == (("tests/acceptance/R-1/", f"{FOLDER}/") if ordered else ("tests/acceptance/R-1/",))
-    assert other == ("tests/acceptance/R-9/",)
+        project = dict(c.execute("SELECT * FROM project WHERE id = 'demo'").fetchone())
+        folders = scenario_change.test_folders(c, project, "T-2", "tests/acceptance/R-1/")
+        builder = scenario_change.test_folders(c, project, "T-1", None)
+    assert folders == ("tests/acceptance/R-1/",) and builder is None  # only what went to main with the code

@@ -3207,7 +3207,7 @@ class FlowService:
         found = hygiene.scan(p["repo_path"], main_sha, head_sha, hygiene.attribution_rule_on(p),
                              merged=tuple(c.path.decode(errors="replace") for c in seen.changes),
                              guard_acceptance=acceptance.settings(p)["on"] and acceptance.is_builder(t),
-                             own_tests=scenario_change.test_folders(c, pid, tid, acceptance.own_tests(p, t)))
+                             own_tests=scenario_change.test_folders(c, p, tid, acceptance.own_tests(p, t)))
         own = merge_guard.moshpit_paths(seen.changes, p["worktree_dir"])
         if own:  # the builder can fix it now; the merge itself checks again
             found["blockers"].insert(0, merge_guard.moshpit_paths_message(own))
@@ -3237,7 +3237,9 @@ class FlowService:
                 return {"outcome": "pending", "approval": open_gate}
             others = acceptance.earlier_items(c, p, t, main_sha, acc_spec)
             run = checks.merge_commands(c, p, t, acc_spec, others)
-            new_tests = scenario_change.new_tests(c, p, tid)
+            pinned = scenario_change.pins(c, p, tid)
+            scenario_change.judged(c, pid, run.get("earlier") or [], pinned)
+            new_tests = [(x["item"], x["commit"]) for x in pinned]
             merged = checks.merged_with_main(p, t, **run, new_tests=new_tests, timeout=self.check_timeout, data_dir=self.get_mgr().data_dir,
                                              main_sha=main_sha, head_sha=head_sha,  # the pinned commits
                                              earlier_limit=self.earlier_limit_s,
@@ -3301,6 +3303,8 @@ class FlowService:
                 payload["warnings"] = merged["warnings"]
                 audit.record(c, pid, "merge check warning", "task", tid, {"warnings": merged["warnings"]},
                              actor_type="moshpit", actor_id="moshpit")
+            if pinned:
+                payload["scenario_changes"] = pinned
             if merged.get("waived"):  # never merged without saying so
                 payload["waived"] = merged["waived"]
             if merged.get("mobile_checked"):

@@ -121,7 +121,7 @@ def test_a_removed_scenario_leaves_main(f):
 
 
 def test_an_item_with_no_scenario_left_is_not_checked_any_more(f):
-    writes(f, {"add.txt": "no tests of R-0 left\n"}, remove=[f"{FOLDER}/test_add.py"])
+    writes(f, {"tests/acceptance/R-1/notes.txt": "R-0 has no tests left\n"}, remove=[f"{FOLDER}/test_add.py"])
     change(f, {"id": "S1", "removed": True})
     merge(f)
     assert held(f) == ("skipped", [])
@@ -163,3 +163,44 @@ def test_after_the_merge_the_test_task_may_not_change_that_folder_again(f):
     commit_in(tree, {f"{FOLDER}/test_add.py": NEW_TESTS.replace("2)", "add.add(-1, -1))")}, "weaker")
     r = request(f, "T-2")
     assert r.status_code == 409 and "acceptance file of another item changed" in r.text, r.text
+
+
+TWICE = """import unittest
+import add
+class T(unittest.TestCase):
+    def test_s1_doubles_below_zero(self):
+        self.assertEqual(add.add(-2, -2), -4)
+"""  # the built code gives 4
+
+
+def another_item(f):
+    """R-2 is built too, and the built code breaks it."""
+    (f.repo / "tests" / "acceptance" / "R-2").mkdir(parents=True)
+    commit_in(f.repo, {"tests/acceptance/R-2/test_twice.py": TWICE}, "R-2 is built")
+    with f.c.app.state.flow.conn() as c:
+        c.execute("INSERT INTO scenario_set (project_id, item_id, status, scenarios, test_task_id, updated_at) VALUES"
+                  " ('demo', 'R-2', 'approved', ?, 'T-93', 'now')",
+                  (json.dumps([{"id": "S1", "title": "Twice", "covers": [], "given": "-2 and -2", "when": "added",
+                                "then": "-4"}]),))
+        for tid, role in (("T-92", "backend-dev"), ("T-93", "test-agent")):
+            c.execute("INSERT INTO task (project_id, id, uid, item_id, phase_id, title, role_id, status, branch,"
+                      " created_by, created_at) VALUES ('demo', ?, ?, 'R-2', 'build', 'Old', ?, 'done', ?, 'po', 'now')",
+                      (tid, tid, role, f"task/{tid}"))
+        c.commit()
+
+
+def test_one_task_changes_scenarios_of_several_earlier_items(f):
+    another_item(f)
+    writes(f, {f"{FOLDER}/test_add.py": NEW_TESTS,
+               "tests/acceptance/R-2/test_twice.py": TWICE.replace("-4)", "4)")})
+    order(f, by="person")
+    order(f, by="person", item="R-2")
+    f.until(lambda: f.sql("SELECT 1 FROM run WHERE task_id = 'T-2' AND status = 'running'") == []
+            and len(f.get("/tasks/T-2/checks").json()["reviews"]) > 1, "the review of the new tests")
+    f.wait_task("T-2", "review")
+    gate = merge(f)
+    assert [c["item"] for c in gate["payload"]["scenario_changes"]] == ["R-0", "R-2"]
+    assert on_main(f, f"{FOLDER}/test_add.py") == NEW_TESTS.strip()
+    assert "add(-2, -2), 4)" in on_main(f, "tests/acceptance/R-2/test_twice.py")
+    assert f.git("log", "--format=%s", "-1", "main") == "Change the scenarios of R-0, R-2 for T-1"
+    merge(f, "T-2")
