@@ -382,10 +382,10 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
         at_work = mgr.active_task_ids(pid) if mgr is not None else set()
         for s in stuck_or_stalled:  # before the ready tasks: nothing else takes this one on
             if s["status"] == "stuck" and s["id"] not in at_work and retry.restartable(conn, pid, s["id"]):
-                others = len(stuck_or_stalled) - 1
+                more_stuck = len(stuck_or_stalled) - 1
                 a, w = act("stuck", f"{s['id']} {s['title']} is stuck",
                            f"No question is open for it and nothing is working on it ({s['hint']})."
-                           + (f" {others} more task(s) are stalled." if others else ""), "runs", "Look", others + 1)
+                           + (f" {more_stuck} more task(s) are stalled." if more_stuck else ""), "runs", "Look", more_stuck + 1)
                 a["restart_task"] = s["id"]
                 return a, w
         ready_rows = [dict(r) for r in conn.execute("SELECT id, item_id, worktree_path FROM task WHERE project_id = ?"
