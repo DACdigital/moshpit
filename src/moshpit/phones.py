@@ -10,6 +10,8 @@ import hashlib
 import secrets
 import sqlite3
 import unicodedata
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 
 from moshpit import audit, db
@@ -96,6 +98,21 @@ def _phones(rows: list[sqlite3.Row]) -> list[Phone]:
     return [Phone(r["id"], r["name"], r["key_hash"], r["signed_in_at"], r["last_used_at"]) for r in rows]
 
 
+@contextmanager
+def _if_free(conn: sqlite3.Connection) -> Iterator[None]:
+    """For a write that a later request can do as well: while another writer is busy, leave it out, do not wait."""
+    wait = conn.execute("PRAGMA busy_timeout").fetchone()[0]
+    conn.execute("PRAGMA busy_timeout = 0")
+    try:
+        yield
+    except sqlite3.OperationalError as e:
+        conn.rollback()
+        if e.sqlite_errorcode & 0xFF != sqlite3.SQLITE_BUSY:  # the low byte: the rest tells the kind of busy
+            raise
+    finally:
+        conn.execute(f"PRAGMA busy_timeout = {wait}")
+
+
 def _expire(conn: sqlite3.Connection, at: int) -> None:
     for r in conn.execute("DELETE FROM phone WHERE last_used_at <= ? OR signed_in_at <= ? RETURNING id, name",
                           (at - UNUSED_LIFE, at - WHOLE_LIFE)).fetchall():
@@ -110,7 +127,8 @@ def check(conn: sqlite3.Connection, cookie: str, at: int) -> Phone | None:
     if not found:
         return None
     if found[0].ends_at <= at:
-        _expire(conn, at)
+        with _if_free(conn):
+            _expire(conn, at)
         return None
     return found[0]
 
@@ -118,8 +136,9 @@ def check(conn: sqlite3.Connection, cookie: str, at: int) -> Phone | None:
 def used(conn: sqlite3.Connection, phone: Phone, at: int) -> None:
     """Remember that the phone sent a request."""
     if at - phone.last_used_at >= USE_STEP:
-        conn.execute("UPDATE phone SET last_used_at = ? WHERE id = ?", (at, phone.id))
-        conn.commit()
+        with _if_free(conn):
+            conn.execute("UPDATE phone SET last_used_at = ? WHERE id = ?", (at, phone.id))
+            conn.commit()
 
 
 def listed(conn: sqlite3.Connection, at: int) -> list[Phone]:
