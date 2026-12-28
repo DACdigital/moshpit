@@ -108,7 +108,6 @@ export interface Next {
   not_pushed?: { id: string; title: string; text: string }[]  // the last push of the task branch did not happen
   pr_note?: string | null  // supervised, and autonomous mode would open pull requests
   unchecked?: Unchecked[]  // merges without an acceptance check
-  command_waits?: boolean  // a command or setting from the repository waits for the operator
   github_main?: { ahead: number | null; looked?: boolean } | null  // null: the project is not on GitHub
 }
 export interface OverviewProject {

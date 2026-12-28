@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useState, type ReactNode } from 'react'
-import { api, ApiError, type Commands, type SettingValue } from '../api'
+import { api, type Commands, type SettingValue } from '../api'
 import { useAsync } from '../hooks'
 import { Icon } from '../lib/avatar'
 import { ErrorBox, useAction } from '../ui'
@@ -44,8 +44,8 @@ const ARCHITECT = 'named by the architect'  // the server's reason on a test com
 export const UNASKED = 'Builders then run exactly this command without asking you, and files in the task folder can change what it does.'
 
 /** A button to the commands, on a card whose text sends the operator there. */
-export function ToCommands({ detail, listed }: { detail?: string; listed: boolean | null }) {
-  if (listed === null || !detail?.includes(TO_REVIEW)) return null  // null: no command is shown to this address
+export function ToCommands({ detail, listed }: { detail?: string; listed: boolean }) {
+  if (!detail?.includes(TO_REVIEW)) return null
   const go = () => {
     const at = (label: string) => document.querySelector<HTMLElement>(`[aria-label="${label}"]`)
     const card = at(TO_REVIEW) ?? at(ACCEPTED)  // an accepted command that cannot run has nothing to review yet
@@ -133,12 +133,10 @@ function Fold({ fold, children }: { fold: boolean; children: ReactNode }) {
 }
 
 /** Commands and policy settings from the repository that wait for the operator, texts that cannot be one, and the accepted
- *  commands. `children` follow them; with `fold` they are behind one closed line together with the accepted commands.
- *  A page opened by another address than a loopback one gets none of them: it only says that one `waits`. */
-export function CommandsCard({ pid, tick, waits, onListed, fold, children }: { pid: string; tick: number; waits: boolean; onListed: (listed: boolean | null) => void; fold: boolean; children: ReactNode }) {
+ *  commands. `children` follow them; with `fold` they are behind one closed line together with the accepted commands. */
+export function CommandsCard({ pid, tick, onListed, fold, children }: { pid: string; tick: number; onListed: (listed: boolean) => void; fold: boolean; children: ReactNode }) {
   const q = useAsync(() => api.commands(pid), [pid], tick)
-  const elsewhere = q.error instanceof ApiError && q.error.code === 'FOREIGN_HOST'
-  const listed = elsewhere ? null : !!q.data
+  const listed = !!q.data
   useEffect(() => onListed(listed), [listed, onListed])  // until then the button to these cards has nowhere to go
   const act = useAction()
   const [saved, setSaved] = useState<Proposal | null>(null)  // what this operator last adopted
@@ -156,12 +154,6 @@ export function CommandsCard({ pid, tick, waits, onListed, fold, children }: { p
   }
   // one shape in every state: what follows the commands is not started again when they arrive
   const page = (review: ReactNode, accepted: ReactNode) => <>{review}<Fold fold={fold}>{accepted}{children}</Fold></>
-  if (elsewhere) return page(waits && <>
-    <h2 className="sec">{TO_REVIEW}</h2>
-    <section className="card" aria-label={TO_REVIEW}>
-      A command or setting from the repository waits for you. It must be accepted on the computer moshpit runs on: open moshpit there, at localhost.
-    </section>
-  </>, null)
   if (q.error && !d) return page(<ErrorBox error={q.error} what="Could not load the commands to review." />, null)
   if (!d) return page(null, null)
   const adopt = async (p: Proposal) => {
