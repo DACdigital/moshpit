@@ -1,4 +1,4 @@
-"""What the reviewer is told of the builder's browser: "no browser: <reason>" or "browser not used"."""
+"""What the reviewer is told of the builder's browser when no browser answered it."""
 
 import json
 
@@ -23,15 +23,17 @@ def used(*results, name=TOOL):
 
 
 @pytest.mark.parametrize("events, mark", [
-    ([], "browser not used"),
-    (used(("the call was refused", False)), "browser not used"),
-    (used(NONE, name="Bash"), "browser not used"),
+    ([], "browser not used or not offered"),
+    (used(("the call was refused", False)), "browser not used or not offered"),
+    (used(NONE, name="Bash"), "browser not used or not offered"),
+    (used(NONE)[:1], "no result of the browser in the log"),
+    (used(NONE, NONE)[:3], "no browser: the app did not start"),
     (used(NONE), "no browser: the app did not start"),
     (used("no browser: first. Go on without it.", NONE), "no browser: the app did not start"),
     (used(NONE, "at http://127.0.0.1:1/"), None),
     (used("filled", "no browser: this run has used its 200 browser actions. Go on without it."), None),
     (used("not done: nothing matches"), None),
-], ids=["no-call", "only-refused", "another-tool", "none-to-be-had", "the-last-reason", "got-one-later",
+], ids=["no-call", "only-refused", "another-tool", "no-result", "one-result-missing", "none-to-be-had", "the-last-reason", "got-one-later",
         "had-one-before", "a-browser-that-answered"])
 def test_the_mark_of_a_builders_log(events, mark):
     assert evidence.browser_mark(events) == mark
@@ -77,7 +79,7 @@ def review_prompt(f, *, switch, ui, result=None):
 
 
 @pytest.mark.parametrize("result, line", [
-    (None, "The builder's browser: browser not used.\n"),
+    (None, "The builder's browser: browser not used or not offered.\n"),
     (NONE, "The builder's browser: no browser: the app did not start.\n"),
 ], ids=["not-used", "none-to-be-had"])
 def test_the_reviewer_is_told(build_api, result, line):
