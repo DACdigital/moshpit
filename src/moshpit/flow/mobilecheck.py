@@ -339,7 +339,7 @@ def address(project: dict, port: int) -> str | None:
     if "{port}" not in url:
         return None
     try:
-        base, _ = _urls({"url": url}, port)
+        base, _ = loopback_urls({"url": url}, port)
     except ValueError:
         return None
     return base if urlparse(base).scheme in ("http", "https") else None
