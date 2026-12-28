@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from moshpit.flow import scenario_change
+from moshpit.gates.errors import GateError
 from tests.flow_env import commit_in
 from tests.scenario_change_env import f, order  # noqa: F401 - the fixture
 from tests.test_acceptance_earlier import two_items  # noqa: F401 - the fixture it needs
@@ -202,3 +203,9 @@ def test_tests_of_the_same_name_in_two_classes_are_both_listed(f):
     change(f)
     [shown] = f.ok(request(f), 201)["approval"]["payload"]["scenario_changes"]
     assert shown["others"] == [f"{FOLDER}/test_zero.py: T.test_s2_opposites (changed)"]
+
+
+def test_a_git_step_that_fails_stops_the_building_of_the_merge_commit(f):
+    with pytest.raises(GateError) as e:  # never a commit of what happens to be there
+        scenario_change.build(str(f.repo), "0" * 40, ["main"], [], {}, "x")
+    assert e.value.code == "GIT_FAILED"
