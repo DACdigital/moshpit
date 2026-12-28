@@ -4,6 +4,7 @@ from fastapi import APIRouter, FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from moshpit import folder_dialog, pathguard
+from moshpit.phone_gate import on_computer, signed_in
 
 router = APIRouter(prefix="/v1/fs")
 
@@ -47,7 +48,10 @@ def _forbidden(code: str, message: str) -> JSONResponse:
 
 
 def refuse_unless_operator_ui(request: Request) -> JSONResponse | None:
-    """The one guard of routes meant for the operator: the 403 to answer with, or None to go on."""
+    """The one guard of routes meant for the operator: the 403 to answer with, or None to go on. A signed-in phone is
+    the operator: the phone gate has checked its cookie, and for a write its key and Origin."""
+    if signed_in(request):
+        return None
     if _foreign_host(request):
         return _forbidden("FOREIGN_HOST", "moshpit answers on its loopback address only")
     if not _from_own_ui(request):
@@ -55,14 +59,21 @@ def refuse_unless_operator_ui(request: Request) -> JSONResponse | None:
     return None
 
 
+def refuse_unless_computer(request: Request) -> JSONResponse | None:
+    """The guard of routes for the operator at the computer: a signed-in phone is refused too."""
+    if not on_computer(request.scope):
+        return _forbidden("COMPUTER_ONLY", "this works only on the computer that runs moshpit")
+    return refuse_unless_operator_ui(request)
+
+
 @router.post("/choose-folder")
 def choose_folder(request: Request):
     """Open the OS folder dialog on the server's desktop. The chosen path gets the same check as a typed one.
 
-    Returns `{cancelled, path}`. Errors: FOREIGN_HOST, FOREIGN_ORIGIN, FS_ROOTS_INVALID, NO_DESKTOP, FOLDER_DIALOG_BUSY (409),
+    Returns `{cancelled, path}`. Errors: COMPUTER_ONLY, FOREIGN_HOST, FOREIGN_ORIGIN, FS_ROOTS_INVALID, NO_DESKTOP, FOLDER_DIALOG_BUSY (409),
     FOLDER_DIALOG_TIMEOUT (504), FOLDER_DIALOG_BAD_OUTPUT (502), PATH_*.
     """
-    refused = refuse_unless_operator_ui(request)
+    refused = refuse_unless_computer(request)
     if refused:
         return refused
     try:

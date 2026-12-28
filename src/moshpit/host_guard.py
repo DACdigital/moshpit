@@ -1,9 +1,9 @@
 """The one Host and Origin check in front of every route: HTTP, websocket, the event stream, the built UI and /mcp.
 
 moshpit is opened by `localhost` or an IP address, never by a name, so a page that reaches it under its own domain
-name is refused. A phone on the home network uses the computer's IP address and needs no setup. There is no login:
-whoever can reach the port and sends none of these browser headers is answered. Routes that open a window or store a
-command also keep their stricter guard (`fs_routes.refuse_unless_operator_ui`), and /mcp its token.
+name is refused. On the computer's own address there is no login: whoever can reach the port and sends none of these
+browser headers is answered. On any other address the phone gate (phone_gate.py) asks for a sign-in. Routes that open
+a window or store a command also keep their stricter guard (`fs_routes.refuse_unless_operator_ui`), and /mcp its token.
 """
 
 import ipaddress
