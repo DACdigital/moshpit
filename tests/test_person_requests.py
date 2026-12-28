@@ -13,7 +13,7 @@ from moshpit.marks import PERSON_MARK
 from moshpit.workers.mcp import build_tools
 from tests.test_control_mcp import mc  # noqa: F401  (mc is a fixture)
 from tests.test_notes_api import PHONE, UI, flow, listed, write  # noqa: F401  (flow is a fixture)
-from tests.test_notes_plan import plan, prompts
+from tests.test_notes_plan import note, plan, prompts, state
 
 WISH = "Add a web page that shows the sum"
 Q = "Is a web page in scope?"
@@ -105,6 +105,13 @@ def test_a_call_that_is_not_from_a_page_plans_but_is_no_request_of_the_person(fl
     ask(flow, headers={})
     assert WISH in prompts(flow)[0] and "Source: note" not in prompts(flow)[0]
     assert listed(flow) == [] and WISH not in digest_of(flow)
+
+
+def test_ticked_notes_with_typed_text_from_outside_the_page_start_and_save_nothing(flow):  # noqa: F811
+    nid = note(flow, "ticked")
+    r = plan(flow, {}, note=WISH, note_ids=[nid])
+    assert r.status_code == 403 and r.json()["error"]["code"] == "FOREIGN_ORIGIN"
+    assert state(flow) == {"ticked": False} and not prompts(flow)
 
 
 @pytest.mark.parametrize("wrong", [{"origin": "http://evil.example"}, {"sec-fetch-site": "cross-site"}],
