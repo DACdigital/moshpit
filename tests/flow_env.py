@@ -167,6 +167,11 @@ class Flow:
     def git(self, *args):
         return run_git(self.repo, *args)
 
+    def design_saved(self):
+        """The designer's first screen is saved and its commit has ended: the audit row comes after `git commit`
+        returns. The commit shows in `git log` earlier, while git still holds the index lock."""
+        self.until(lambda: self.sql("SELECT 1 FROM audit_event WHERE action = 'wrote mockup'"), "v1 saved")
+
     # flow steps, each leaves the project at the start of the next phase ---------------------------
 
     def sign_discovery(self):
