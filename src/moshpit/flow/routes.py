@@ -716,6 +716,15 @@ def scenario_change(pid: str, tid: str, body: ScenarioChange, request: Request, 
     return _flow(request).order_scenario_change(c, pid, tid, body.item, body.scenarios, body.reason, body.source, body.quote)
 
 
+@router.post("/scenario-changes/{change_id}/withdraw")
+def withdraw_scenario_change(pid: str, change_id: str, request: Request, c: sqlite3.Connection = Conn):
+    """A person takes back an ordered change that is not merged. Only from moshpit's own UI."""
+    if refused := refuse_unless_operator_ui(request):
+        return refused
+    _proj(request, c, pid)
+    return _flow(request).withdraw_scenario_change(c, pid, change_id)
+
+
 @router.post("/acceptance/items/{item}/retry", status_code=202, dependencies=PERSON)
 async def acceptance_retry(pid: str, item: str, request: Request, c: sqlite3.Connection = Conn):
     """A person starts the po-agent again on an item whose scenarios are not being written. Only from moshpit's own

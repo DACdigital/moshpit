@@ -3699,14 +3699,29 @@ class FlowService:
             self._later(self._tests_for_change, pid, row["test_task"])
         return row
 
+    def withdraw_scenario_change(self, c, pid: str, change_id: str) -> dict:
+        """A change that is not to be made after all. The test task undoes the tests it wrote for it."""
+        db.begin_write(c)
+        test_task = scenario_change.withdraw(c, self.bus, pid, change_id)
+        c.commit()
+        if test_task:
+            self._later(self._tests_for_change, pid, test_task)
+        return {"id": change_id, "status": "withdrawn"}
+
+    async def _withdraw_changes(self, pid: str, tid: str) -> None:
+        """A cancelled code task takes its open scenario changes with it."""
+        with self.conn() as c:
+            for change_id in scenario_change.open_of(c, pid, tid):
+                self.withdraw_scenario_change(c, pid, change_id)
+
     async def _tests_for_change(self, pid: str, tid: str) -> None:
         """The test task goes back to the test-agent with the change in its task. Not reviewed or not finished yet: it
         is left where it is. Not counted as a send-back for wrong tests."""
         with self.conn() as c:
             self._refuse_in_hold(c, pid, tid)
         with self._working(pid, tid):
-            await self._send_back_step(pid, tid, "A scenario of an earlier item is to change: see \"Wanted change\" in "
-                                       "your task. Write its new tests.")
+            await self._send_back_step(pid, tid, "A wanted change of an earlier scenario was ordered or withdrawn: see "
+                                       "your task, and write or undo its tests.")
 
     def waive_scenarios(self, c, pid: str, tid: str, item: str, scenarios: list[str], note: str, reason: str) -> dict:
         """A person's waiver for one merge of the task, see waiver.grant."""
@@ -4753,6 +4768,8 @@ class FlowService:
             pid = ev.get("project_id")
             if pid and ev.get("kind") == "task" and ev.get("status") in ("done", "cancelled"):
                 await self._drop_kept_tips(pid, ev["task_id"])
+                if ev.get("status") == "cancelled":
+                    self._later(self._withdraw_changes, pid, ev["task_id"])
             if pid and ev.get("kind") == "task" and ev.get("status") not in (None, *plan_scope.RUNNING):
                 self._later(self.deliver_planner_notes, pid)  # a build that ended frees the notes that wait for it
             if not pid or not self.advisor_auto:

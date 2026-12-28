@@ -534,6 +534,7 @@ CREATE TABLE IF NOT EXISTS scenario_change (
   said TEXT,  -- the person's whole words there
   decider TEXT,
   test_task TEXT,  -- the task that writes its new tests
+  handed INTEGER,  -- the last audit row when the test task got it: only a later review counts
   failed_before INTEGER NOT NULL DEFAULT 0,  -- failed test runs of the code task when it was ordered
   status TEXT NOT NULL CHECK (status IN ('proposed','approved','rejected','withdrawn','merged')),
   approval_id TEXT,

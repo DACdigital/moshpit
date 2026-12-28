@@ -327,6 +327,13 @@ def withdraw_gates_with_tests(conn, project_id: str, test_task: str, *, note: st
         " AND json_extract(payload, '$.tests_with.task') = ? ORDER BY rowid", (project_id, test_task)).fetchall(), note)
 
 
+def withdraw_change_gate(conn, project_id: str, approval_id: str, *, note: str) -> list[dict]:
+    """Close the open card of an ordered scenario change, as `withdraw_merge_gates` does."""
+    return _withdraw(conn, project_id, conn.execute(
+        "SELECT id FROM approval WHERE project_id = ? AND id = ? AND status = 'open'", (project_id, approval_id)).fetchall(),
+        note)
+
+
 def _withdraw(conn, project_id: str, rows: list, note: str) -> list[dict]:
     for r in rows:
         _update(conn, project_id, r["id"], status="withdrawn", decided_by="moshpit", decision_note=note,

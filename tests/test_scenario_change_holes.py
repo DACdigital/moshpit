@@ -9,6 +9,7 @@ from tests.scenario_change_env import UI, code_of, order
 from tests.scenario_change_env import f  # noqa: F401 - the fixture
 from tests.test_acceptance_earlier import two_items  # noqa: F401 - the fixture it needs
 from tests.test_scenario_change_card import gate_of_a_change
+from tests.test_scenario_change_merge import FOLDER, NEW_TESTS, writes
 
 
 def pending(f):
@@ -54,6 +55,7 @@ def withdraw(f):
 
 @pytest.mark.parametrize("end", [cancel, withdraw], ids=["the code task is cancelled", "a person withdraws it"])
 def test_a_change_that_ends_without_a_merge_is_undone_by_the_test_task(f, end):
+    writes(f, {f"{FOLDER}/test_add.py": NEW_TESTS})
     order(f, by="person")
     f.until(lambda: len(f.get("/tasks/T-2/checks").json()["reviews"]) > 1, "the review of the changed tests")
     f.wait_task("T-2", "review")

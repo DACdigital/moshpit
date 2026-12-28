@@ -11,7 +11,7 @@ from moshpit import audit, db, gitsafe
 from moshpit.flow import acceptance, forge_flow, po
 from moshpit.flow.earlier import overlay
 from moshpit.flow.gitio import identity_args
-from moshpit.gates import tasks
+from moshpit.gates import approvals, tasks
 from moshpit.gates.errors import GateError
 from moshpit.safe_read import write_bytes_under
 
@@ -161,6 +161,8 @@ def hand_to_tests(conn: sqlite3.Connection, pid: str, change_id: str) -> None:
     owns = json.loads(tasks.get(conn, pid, r["test_task"])["owns"] or "[]")
     conn.execute("UPDATE task SET description = COALESCE(description, '') || ?, owns = ? WHERE project_id = ? AND id = ?",
                  ("\n\n" + "\n".join(lines), json.dumps(list(dict.fromkeys([*owns, folder]))), pid, r["test_task"]))
+    conn.execute("UPDATE scenario_change SET handed = (SELECT COALESCE(MAX(id), 0) FROM audit_event) WHERE project_id = ?"
+                 " AND id = ?", (pid, change_id))
 
 
 def review_question(conn: sqlite3.Connection, pid: str, tid: str) -> str:
@@ -220,9 +222,9 @@ def order(conn: sqlite3.Connection, project: dict, tid: str, item: str, scenario
         raise GateError(409, "NO_OPEN_TEST_TASK", f"no open test task can write the new tests for {tid}: the tests of "
                         f"its own item are merged, or it has none. To merge {tid} all the same, a person can waive "
                         f"the failing scenarios of {item}.")
-    if conn.execute(f"SELECT 1 FROM scenario_change WHERE project_id = ? AND code_task = ? AND item_id = ? AND {OPEN}",
-                    (pid, tid, item)).fetchone():
-        raise GateError(409, "CHANGE_OPEN", f"{tid} has an open change for {item} already")
+    if open_ := conn.execute(f"SELECT code_task FROM scenario_change WHERE project_id = ? AND item_id = ? AND {OPEN}",
+                             (pid, item)).fetchone():  # two tasks changing one folder would wait for each other
+        raise GateError(409, "CHANGE_OPEN", f"{open_['code_task']} has an open change for {item} already")
     problem, question, said = check_source(conn, pid, source, quote)
     removes_last = {x["id"] for x in held[item]} <= {c["id"] for c in changes if c["new"] is None}
     who = decider(by_person=actor_type == "human", autonomous=project["autonomy"] == "autonomous",
@@ -275,9 +277,13 @@ def new_tests(conn: sqlite3.Connection, project: dict, tid: str) -> list[tuple[s
     """[(item, commit)]: the reviewed new tests of the open changes of this code task. Raises PENDING while one of them
     has none yet: the old tests must not judge the new behaviour."""
     out = []
-    for r in conn.execute(f"SELECT id, item_id, status, test_task FROM scenario_change WHERE project_id = ? AND"
+    for r in conn.execute(f"SELECT id, item_id, status, test_task, handed FROM scenario_change WHERE project_id = ? AND"
                           f" code_task = ? AND {OPEN} ORDER BY rowid", (project["id"], tid)).fetchall():
         commit = r["status"] == "approved" and r["test_task"] and acceptance.reviewed_commit(conn, project, r["test_task"])
+        if commit and not conn.execute("SELECT 1 FROM audit_event WHERE project_id = ? AND object_type = 'task' AND"
+                                       " object_id = ? AND action = 'started review' AND id > ?",
+                                       (project["id"], r["test_task"], r["handed"] or 0)).fetchone():
+            commit = None  # reviewed before the reviewer was asked about the change
         if not commit:
             raise GateError(409, PENDING, f"task {tid} waits for the new tests of {r['item_id']} ({r['id']})")
         out.append((r["item_id"], commit))
@@ -355,18 +361,52 @@ def carry(conn: sqlite3.Connection, project: dict, tid: str, pinned: list[dict] 
                      actor_type="moshpit", actor_id="moshpit")
 
 
+def withdraw(conn: sqlite3.Connection, bus: object, pid: str, change_id: str) -> str | None:
+    """End a change that is not merged, inside the caller's transaction. Returns the test task that had it and is to
+    undo its tests, else None."""
+    r = conn.execute("SELECT item_id, status, test_task, approval_id FROM scenario_change WHERE project_id = ? AND id = ?",
+                     (pid, change_id)).fetchone()
+    if not r or r["status"] not in ("proposed", "approved"):
+        raise GateError(409, "NOT_OPEN", f"{change_id[:40]} is not an open change")
+    conn.execute("UPDATE scenario_change SET status = 'withdrawn' WHERE project_id = ? AND id = ?", (pid, change_id))
+    audit.record(conn, pid, "withdrawn scenario change", "scenarios", r["item_id"], {"change": change_id})
+    if r["status"] == "proposed":
+        for a in approvals.withdraw_change_gate(conn, pid, r["approval_id"], note=f"{change_id} is withdrawn"):
+            db.after_commit(lambda a=a: approvals.publish(bus, "decided", a))
+        return None
+    folder = f"tests/acceptance/{r['item_id']}/"
+    conn.execute("UPDATE task SET description = COALESCE(description, '') || ? WHERE project_id = ? AND id = ?",
+                 (f"\n\n{change_id} is withdrawn: undo your changes in {folder}, so that it is as it is on main.",
+                  pid, r["test_task"]))
+    return r["test_task"]
+
+
+def open_of(conn: sqlite3.Connection, pid: str, code_task: str) -> list[str]:
+    return [r["id"] for r in conn.execute(f"SELECT id FROM scenario_change WHERE project_id = ? AND code_task = ? AND {OPEN}",
+                                          (pid, code_task)).fetchall()]
+
+
 def writes_new_tests(conn: sqlite3.Connection, pid: str, tid: str) -> bool:
     """The task writes the new tests of an open change: they need the code, so the project tests are not run on it."""
     return conn.execute(f"SELECT 1 FROM scenario_change WHERE project_id = ? AND test_task = ? AND {OPEN}",
                         (pid, tid)).fetchone() is not None
 
 
+# a line that reports a failure: pytest's short summary, or a frame of a Python traceback
+FAILURE = re.compile(r'^(?:(?:FAILED|ERROR)\s[^\n]*?|\s*File "[^"\n]*?)tests/acceptance/([A-Za-z0-9-]+)/', re.M)
+
+
 def hint(conn: sqlite3.Connection, pid: str, task: dict, log: str) -> str:
     """What to say when the project tests fail in the tests of an earlier item ("" otherwise)."""
-    for item in dict.fromkeys(re.findall(r"tests/acceptance/([A-Za-z0-9-]+)/", log)):
+    for item in dict.fromkeys(FAILURE.findall(log)):
         s = acceptance.get_set(conn, pid, item)
-        if item != task.get("item_id") and s and s["status"] == "approved":
-            return (f"A test in tests/acceptance/{item}/ fails. It belongs to an earlier item: do not change it. If the "
-                    "change of behaviour is wanted, the lead orders it with moshpit_scenario_change (task "
-                    f"{task['id']}, item {item}).")
+        if item == task.get("item_id") or not s or s["status"] != "approved":
+            continue
+        if open_ := conn.execute(f"SELECT id, test_task FROM scenario_change WHERE project_id = ? AND item_id = ? AND {OPEN}",
+                                 (pid, item)).fetchone():
+            return (f"A test in tests/acceptance/{item}/ fails, and a change of its scenarios is open ({open_['id']}). If "
+                    f"the new test is wrong, its writer is test task {open_['test_task']}.")
+        return (f"A test in tests/acceptance/{item}/ fails. It belongs to an earlier item: do not change it. If the "
+                "change of behaviour is wanted, the lead orders it with moshpit_scenario_change (task "
+                f"{task['id']}, item {item}).")
     return ""

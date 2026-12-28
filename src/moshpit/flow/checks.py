@@ -185,8 +185,8 @@ def merged_with_main(project: dict, task: dict, *, test: list[str] | None, timeo
     "acceptance_fail" when the task's own item fails too. `waived` (see waiver.waived): scenarios of earlier items a
     person let go for this commit; they refuse nothing and come back in `waived`.
     with `mobile_spec` (see mobilecheck.plan) the mobile check runs after the tests; findings give reason
-    `new_tests` (see scenario_change.new_tests): the project tests run with these in place of main's.
-    "mobile_fail" and `findings`. Warnings (not configured, no browser) come back in `warnings` and do not fail."""
+    "mobile_fail" and `findings`. Warnings (not configured, no browser) come back in `warnings` and do not fail.
+    `new_tests` (see scenario_change.new_tests): the project tests run with these in place of main's."""
     repo = project["repo_path"]
     # Commit ids, not names: a tag named like a branch would win. The caller passes the ids its gate pins.
     main = main_sha or branch_sha(repo, project["main_branch"])
