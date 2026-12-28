@@ -4,6 +4,7 @@ The app tells what it saw by the address it sends the page to."""
 import os
 import shutil
 import struct
+import threading
 from pathlib import Path
 
 import pytest
@@ -166,6 +167,40 @@ def test_a_changed_file_with_a_name_that_is_not_utf8_does_not_cost_the_pictures(
     head = commit(builder, {os.fsdecode(b"caf\xe9.txt"): "x\n", "requirements.txt": "httpx\n"})
     taken = take(repo, base, head)
     assert [s.size for s in taken.shots] == ["phone", "desktop"] and taken.old_packages is True and taken.reason is None
+
+
+class Session:
+    def __init__(self, stop):
+        self.stop, self.opened = stop, []
+
+    def open(self, page):
+        self.opened.append(page)
+        self.stop.set()
+        return page
+
+    def picture(self, size):
+        return b"png"
+
+    def close(self):
+        return True
+
+
+def test_a_stop_during_setup_starts_no_app(project):
+    repo, base, builder = project
+    head = commit(builder, {"x.txt": "x\n"})
+    stop, started = threading.Event(), []
+    threading.Timer(1, stop.set).start()
+    taken = take(repo, base, head, setup=["python3", "-c", "import threading; threading.Event().wait(60)"], stop=stop,
+                 start=lambda *a, **kw: started.append(1))
+    assert started == [] and taken.shots == [] and taken.reason == pictures.STOPPED
+
+
+def test_a_stop_between_two_pages_opens_no_second_one(project):
+    repo, base, _ = project
+    stop = threading.Event()
+    session = Session(stop)
+    taken = take(repo, base, base, pages=("/a", "/b"), setup=None, stop=stop, start=lambda *a, **kw: session)
+    assert session.opened == ["/a"] and taken.reason == pictures.STOPPED
 
 
 @pytest.mark.parametrize("name", ["main", "task/T-1", "HEAD", "", "--force", "abc123"])

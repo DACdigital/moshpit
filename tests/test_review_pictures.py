@@ -6,7 +6,8 @@ import threading
 
 import pytest
 
-from moshpit.flow import evidence, picture_store
+from moshpit import stops
+from moshpit.flow import evidence, picture_store, start_queue
 from moshpit.flow.pictures import Shot, Taken
 from tests import command_store
 from tests.fakes import init_msg, result_msg, text_msg
@@ -163,6 +164,151 @@ def test_a_refusal_does_not_keep_the_same_commit_from_being_pictured_later(build
         back_in_review(f, tid)
         f.c.portal.call(flow.picture_task, "demo", tid)
         assert len(camera.asked) == 1 and len(kept(f, tid)["shots"]) == 2
+
+
+def again(f, tid):
+    """A new review start's picture step of the same task."""
+    back_in_review(f, tid)
+    f.c.portal.call(f.c.app.state.flow.picture_task, "demo", tid)
+
+
+def test_pictures_of_the_same_inputs_are_not_taken_twice(build_api):
+    client, f = build_api()
+    with client:
+        camera = Camera()
+        set_up(f, camera)
+        tid, _ = build(f)
+        again(f, tid)
+        assert len(camera.asked) == 1
+
+
+@pytest.mark.parametrize("changed", ["setup", "start", "pages", "failed"])
+def test_the_same_commit_is_pictured_again_when_an_input_changed_or_no_picture_came(build_api, changed):
+    client, f = build_api()
+    with client:
+        camera = Camera(reason="the setup command failed" if changed == "failed" else None)
+        set_up(f, camera)
+        tid, _ = build(f)
+        with f.c.app.state.flow.conn() as c:
+            if changed == "setup":
+                command_store.set_command(c, "setup", "true again")
+            elif changed == "start":
+                command_store.set_command(c, "mobile_start", "serve2 {port}")
+            elif changed == "pages":
+                c.execute("UPDATE run_event SET payload = json_set(payload, '$.evidence.pages', json('[\"/new\"]'))"
+                          " WHERE json_extract(payload, '$.event') = 'done'")
+            c.commit()
+        again(f, tid)
+        assert len(camera.asked) == 2
+
+
+def test_a_secret_in_the_reason_is_not_kept_or_told(build_api):
+    client, f = build_api()
+    token = "sk-ant-api03-" + "A" * 40
+    with client:
+        set_up(f, Camera(reason=f"/reset/{token}: the page did not load"))
+        tid, prompt = build(f)
+        assert token not in prompt and token not in kept(f, tid)["reason"] and "did not load" in prompt
+
+
+def test_a_camera_that_does_not_end_does_not_keep_the_review_from_starting(build_api):
+    client, f = build_api()
+    with client:
+        end, stops_seen = threading.Event(), []
+
+        def endless(repo, **kw):
+            stops_seen.append(kw["stop"])
+            assert end.wait(60)
+            return Taken(kw["commit"])
+
+        set_up(f, endless)
+        f.c.app.state.flow.picture_limit = 0.5
+        try:
+            _, prompt = build(f)
+            assert "moshpit has no pictures of this commit." in prompt
+            assert stops_seen[0].wait(10)  # the camera is told to end
+        finally:
+            end.set()
+
+
+def test_a_queued_review_that_waits_for_pictures_holds_up_no_other_start(build_api):
+    client, f = build_api()
+    with client:
+        camera = Camera()
+        set_up(f, camera)
+        tid, _ = build(f)
+        flow = f.c.app.state.flow
+        f.until(lambda: f.sql("SELECT 1 FROM review"), "the first review")
+        go, inside = threading.Event(), threading.Event()
+
+        def slow(repo, **kw):
+            inside.set()
+            assert go.wait(30)
+            return camera(repo, **kw)
+
+        flow.take_pictures = slow
+        picture_store.save(f.c.app.state.runs.data_dir, "demo", tid, Taken("0" * 40), "2026-01-01")  # of another commit
+        back_in_review(f, tid)
+        with flow.conn() as c:
+            c.execute("DELETE FROM review")
+            start_queue.enqueue(c, "demo", tid, "review", "reviewer", {})
+            c.commit()
+        try:
+            f.c.portal.call(flow.drain_start_queue)  # returns while the camera is still busy
+            assert inside.wait(20) and f.sql("SELECT 1 FROM start_queue WHERE task_id = ?", tid)
+        finally:
+            go.set()
+        f.until(lambda: not f.sql("SELECT 1 FROM start_queue WHERE task_id = ?", tid), "the queued review started")
+        assert len(camera.asked) == 2
+
+
+@pytest.mark.parametrize("stop", ["all", "task"])
+def test_a_stop_during_the_pictures_reaches_the_camera(build_api, stop):
+    client, f = build_api()
+    with client:
+        camera = Camera()
+        set_up(f, camera)
+        tid, _ = build(f)
+        flow = f.c.app.state.flow
+        f.until(lambda: f.sql("SELECT 1 FROM review"), "the first review")
+        seen = []
+
+        def waits(repo, **kw):
+            with flow.conn() as c:
+                if stop == "all":
+                    stops.stop(c, "demo", stops.PROJECT)
+                else:
+                    stops.stop_work(c, "demo", tid)
+                c.commit()
+            seen.append(kw["stop"].wait(20))
+            return Taken(kw["commit"], reason="stopped")
+
+        flow.take_pictures = waits
+        picture_store.save(f.c.app.state.runs.data_dir, "demo", tid, Taken("0" * 40), "2026-01-01")
+        again(f, tid)
+        assert seen == [True]
+
+
+def test_a_persons_own_start_of_a_stopped_task_takes_pictures(build_api):
+    client, f = build_api()
+    with client:
+        camera = Camera()
+        set_up(f, camera)
+        tid, _ = build(f)
+        flow = f.c.app.state.flow
+        f.until(lambda: f.sql("SELECT 1 FROM review"), "the first review")
+        picture_store.save(f.c.app.state.runs.data_dir, "demo", tid, Taken("0" * 40), "2026-01-01")
+        back_in_review(f, tid)
+        with flow.conn() as c:
+            stops.stop_work(c, "demo", tid)
+            c.commit()
+
+        async def by_person():
+            with stops.by_person():
+                await flow.picture_task("demo", tid)
+
+        f.c.portal.call(by_person)
+        assert len(camera.asked) == 2
 
 
 def test_nothing_is_run_after_a_persons_stop(build_api):
