@@ -369,6 +369,9 @@ a.chip { text-decoration: none; }
 .src .t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .snap { white-space: pre-wrap; word-break: break-word; max-height: 60vh; overflow: auto; font: 13px/1.5 var(--mono, monospace); margin: 0; }
 
+/* on a phone the title of a source takes its own line, under the rest */
+@media (max-width: 480px) { .src { flex-wrap: wrap; } .src .t { order: 1; flex-basis: 100%; white-space: normal; overflow-wrap: anywhere; } }
+
 /* Claude Code sessions to import */
 .sessions { display: flex; flex-direction: column; gap: 6px; max-height: 50vh; overflow-y: auto; }  /* the buttons stay in view */
 .sess { flex: none; align-items: flex-start; padding: 8px; border: 1px solid var(--seam); border-radius: 6px; }

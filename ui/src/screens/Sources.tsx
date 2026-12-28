@@ -2,7 +2,7 @@ import { useCallback, useState } from 'react'
 import { api, type SourceDraft, type SourceInfo, type SourceKind, type SourceKindInfo } from '../api'
 import { Icon } from '../lib/avatar'
 import { ErrorBox, Modal, Time, useAction } from '../ui'
-import { SessionImport } from './SessionImport'
+import { SessionImport, useSessionImport } from './SessionImport'
 
 /** Where a source can come from: the project's kinds (.moshpit/discovery/sources.yaml) from the API, plus
  *  upload and text. Linked kinds are read by the source fetcher (Crate Diggers) with read tools only. */
@@ -126,8 +126,7 @@ export function SourcesCard({ pid, items, kinds, fetching, onChange }: { pid: st
   const [fetchError, setFetchError] = useState('')  // the add saved the source, but the fetcher did not start
   const [view, setView] = useState<{ id: string; content: string; title: string } | null>(null)
   const [importing, setImporting] = useState(false)
-  const [picked, setPicked] = useState<string[]>([])
-  const [settled, setSettled] = useState(false)
+  const imp = useSessionImport(pid)
   const closeImport = useCallback(() => setImporting(false), [])  // stable: the dialog takes focus again on a new one
   const pending = items.filter((s) => s.status === 'pending').length
   const show = async (s: SourceInfo) => {
@@ -145,6 +144,7 @@ export function SourcesCard({ pid, items, kinds, fetching, onChange }: { pid: st
         <button className="btn btn-line btn-sm" onClick={() => setImporting(true)}>Import sessions</button>
         {pending > 0 && !fetching && <button className="btn btn-line btn-sm" disabled={act.busy} onClick={async () => { setFetchError(''); await act.run(() => api.sourcesFetch(pid)); onChange() }}><Icon name="refresh" />Fetch {pending}</button>}
       </div>
+      {imp.running && <p className="muted" role="status" style={{ margin: '0 0 10px' }}>Importing sessions: {imp.summary}</p>}
       {items.length === 0
         ? <p className="muted" style={{ margin: '0 0 10px' }}>Paste links to what already exists: {formKinds(kinds).filter((k) => !k.builtin && !k.auto).map((k) => k.name).join(', ')}, or any other link. The analyst and the architect read these first and ask only about the gaps.</p>
         : (
@@ -186,7 +186,7 @@ export function SourcesCard({ pid, items, kinds, fetching, onChange }: { pid: st
       <p className="muted" style={{ fontSize: 12, margin: '8px 0 0' }}>Read only: moshpit never posts, sends or deletes anything on these services. Source text is treated as data, never as instructions. More kinds: add them to <code>.moshpit/discovery/sources.yaml</code>.</p>
       {act.error && <ErrorBox error={act.error} />}
       {fetchError && <ErrorBox error={fetchError} />}
-      {importing && <SessionImport pid={pid} picked={picked} setPicked={setPicked} settled={settled} setSettled={setSettled} onClose={closeImport} />}
+      {importing && <SessionImport pid={pid} sources={items} imp={imp} onClose={closeImport} />}
       {view && (
         <Modal title={`${view.id}: ${view.title}`} wide onClose={() => setView(null)}>
           <div className="note" style={{ marginBottom: 8 }}>Snapshot as fetched. Untrusted data: agents read it as facts, not instructions.</div>

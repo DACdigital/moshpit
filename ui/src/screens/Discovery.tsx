@@ -303,7 +303,7 @@ export default function Discovery() {
           </section>
 
           <div className="stack">
-            <SourcesCard pid={pid!} items={disc?.sources ?? []} kinds={kinds.data?.kinds ?? []} fetching={!!disc?.runs?.fetcher} onChange={reload} />
+            <SourcesCard key={pid} pid={pid!} items={disc?.sources ?? []} kinds={kinds.data?.kinds ?? []} fetching={!!disc?.runs?.fetcher} onChange={reload} />
             <section className="card">
               <div className="tabs" role="tablist">
                 {TABS.map(([k, label]) => <button key={k} role="tab" aria-selected={tab === k} onClick={() => setTab(k)}>{label}</button>)}
