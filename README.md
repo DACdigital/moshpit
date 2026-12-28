@@ -31,7 +31,7 @@ uv run moshpit init /path/to/repo    # write .moshpit/, commit it to the repo's 
 
 `moshpit serve --port <n>` serves on another port (default 8765). `moshpit init --name <n>` names the project when `init` writes `.moshpit/` (default: the repo folder's name); it does nothing when `.moshpit/` already exists.
 
-Open http://127.0.0.1:8765 in a browser. Open it by IP address or `localhost`; a computer name is refused.
+Open http://127.0.0.1:8765 in a browser. Open it by IP address or `localhost`; a computer name is refused. To use it on your phone, see [Open moshpit on a phone](#open-moshpit-on-a-phone).
 
 `moshpit init` changes your repo. The repo must already be a git repository, it needs at least one commit on a branch (moshpit records the branch you are on as the main branch, `main_branch` in `.moshpit/project.yaml`; if the repo has a `main` branch, you must be on it, and a detached HEAD is refused), the branch name may use only letters, digits, `.`, `_`, `-` and `/`, and it must be under your home folder (to use other folders, list them all in `fs: {roots: [/abs/path, ...]}` in `~/.moshpit/config.yaml`; this list replaces the home folder, so add home to it if you still want it). It writes a `.moshpit/` folder (project settings, roles, agents, rules, gates and discovery questions) and, if neither the folder nor the last commit has one, a `.gitignore`. Then it **commits** what it wrote, on that branch, with the message "Add moshpit project definition". If the commit fails, the files stay in the folder, unstaged. A `.gitignore` of your own is not committed. If `.moshpit/` is already committed on the main branch (`main_branch` in its `project.yaml`), it is kept as it is and only registered, also from another branch; a `.moshpit/` that the main branch does not hold is refused. A `.moshpit/` that is in the folder but not in the last commit, or in the last commit but not in the folder, is refused. Use a branch or a throwaway repo if you want to try it first.
 
@@ -70,6 +70,26 @@ sudo apparmor_parser -R /etc/apparmor.d/moshpit-bwrap
 sudo rm /etc/apparmor.d/moshpit-bwrap
 if [ -L /etc/apparmor.d/disable/bwrap-userns-restrict ]; then sudo rm /etc/apparmor.d/disable/bwrap-userns-restrict && sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict; fi
 ```
+
+### Open moshpit on a phone
+
+Your phone can do everything that the page on the computer does: approve, answer, chat, stop. It signs in once.
+
+1. Start moshpit with `uv run moshpit serve --phone`. It then listens on 127.0.0.1 and on one more address: the one this computer has on your home network. To choose the address, name it: `--phone 192.168.1.20`. It must be a home network address (10.x.x.x, 172.16.x.x to 172.31.x.x or 192.168.x.x).
+2. On the computer, choose **Phones** and press **New code**. Or run `uv run moshpit phone` in a terminal.
+3. Connect the phone to the same Wi-Fi, point its camera at the code, open the link and tap **Sign in this phone**. A code works once, for 5 minutes.
+
+A phone stays signed in after a restart of moshpit. The sign-in ends after 30 days without use, and after 90 days in any case. To end it earlier, press **End** on the Phones page, or **Sign out this phone** in the phone's menu. When the computer gets another address, sign the phone in again. If the phone cannot open the link, the firewall of the computer may block the port; the Phones page names it.
+
+**What is not protected.** Use this only on a network you trust.
+
+- The connection is plain HTTP, not encrypted. Someone who can read the traffic of your Wi-Fi can take over a signed-in phone, and then do all that you can, until you end that phone.
+- Whoever holds your unlocked phone on your network can do the same. End a lost phone on the computer.
+- On 127.0.0.1 there is no sign-in: every program and every user of this computer can use moshpit there.
+
+Three things work only on the computer: making a code and ending other phones, the "Choose folder" window (on a phone, type the path), and the control MCP.
+
+If you used a port forward or a proxy to open moshpit on a phone, remove it. moshpit now refuses an address of the network that comes in that way. An SSH forward that you open as `127.0.0.1` or `localhost` still works; there, the SSH login protects moshpit.
 
 ### Sign-in
 

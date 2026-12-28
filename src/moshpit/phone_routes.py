@@ -47,8 +47,8 @@ def _view(phone: phones.Phone) -> dict[str, Any]:
             "last_used_at": phone.last_used_at, "ends_at": phone.ends_at}
 
 
-def _list(conn: sqlite3.Connection) -> dict[str, Any]:
-    return {"address": phones.address(conn), "items": [_view(p) for p in phones.listed(conn, int(time.time()))]}
+def _list(request: Request, conn: sqlite3.Connection) -> dict[str, Any]:
+    return {"address": request.app.state.phone_origin, "items": [_view(p) for p in phones.listed(conn, int(time.time()))]}
 
 
 @router.post(SIGN_IN.removeprefix("/v1"), status_code=201)
@@ -88,7 +88,7 @@ def sign_out(request: Request, conn: sqlite3.Connection = Conn) -> Response:
 def list_phones(request: Request, conn: sqlite3.Connection = Conn) -> Any:
     """Where phones connect (null: the server was not started for phones) and the signed-in phones.
     Errors of this and the next three: COMPUTER_ONLY, FOREIGN_HOST, FOREIGN_ORIGIN."""
-    return refuse_unless_computer(request) or _list(conn)
+    return refuse_unless_computer(request) or _list(request, conn)
 
 
 @router.post("/phones/code", status_code=201)
@@ -96,7 +96,7 @@ def new_code(request: Request, conn: sqlite3.Connection = Conn) -> Any:
     """A new code: its link, the QR code of the link as an image address, and when it ends. Errors: PHONES_OFF."""
     if refused := refuse_unless_computer(request):
         return refused
-    origin = phones.address(conn)
+    origin = request.app.state.phone_origin
     if origin is None:
         return _refused(409, "PHONES_OFF", "phones cannot connect: start moshpit with `moshpit serve --phone`")
     at = int(time.time())
@@ -110,7 +110,7 @@ def end_all(request: Request, conn: sqlite3.Connection = Conn) -> Any:
     if refused := refuse_unless_computer(request):
         return refused
     phones.end_all(conn)
-    return _list(conn)
+    return _list(request, conn)
 
 
 @router.post("/phones/{phone_id}/end")
@@ -119,8 +119,9 @@ def end(phone_id: str, request: Request, conn: sqlite3.Connection = Conn) -> Any
     if refused := refuse_unless_computer(request):
         return refused
     phones.end(conn, phone_id, "computer")
-    return _list(conn)
+    return _list(request, conn)
 
 
 def install(app: FastAPI) -> None:
+    app.state.phone_origin = None  # where this server answers phones; `serve --phone` sets it (phone_serve.py)
     app.include_router(router)

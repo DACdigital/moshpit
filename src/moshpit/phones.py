@@ -145,12 +145,11 @@ def end_all(conn: sqlite3.Connection) -> int:
     return _end(conn, "", (), "computer")
 
 
-def save_address(conn: sqlite3.Connection, origin: str | None) -> None:
-    """Where the running server answers phones (`http://<address>:<port>`), or None when it does not. In the
-    database, so that a command in a terminal can make a link too."""
+def save_address(conn: sqlite3.Connection, origin: str) -> None:
+    """Where a server last answered phones (`http://<address>:<port>`). In the database, so that a
+    command in a terminal finds the server; it can be old, so that command asks the server."""
     conn.execute("DELETE FROM phone_address")
-    if origin is not None:
-        conn.execute("INSERT INTO phone_address (id, origin) VALUES (1, ?)", (origin,))
+    conn.execute("INSERT INTO phone_address (id, origin) VALUES (1, ?)", (origin,))
     conn.commit()
 
 
