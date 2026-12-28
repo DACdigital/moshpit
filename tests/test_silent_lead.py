@@ -174,7 +174,7 @@ def test_after_the_give_up_the_home_card_says_what_is_wrong(env, monkeypatch):  
     tid = env.task()
     env.conn.execute("UPDATE task SET status = 'done' WHERE project_id = 'demo' AND id = ?", (tid,))
     env.conn.commit()
-    assert next_action.compute(env.conn, "demo", env.mgr)["action"]["title"].startswith("All quiet")
+    assert next_action.compute(env.conn, "demo", env.mgr)["action"]["title"] == "Built: 1 of 1 task is done"
     gave_up(env)
     action = next_action.compute(env.conn, "demo", env.mgr)["action"]
     assert (action["title"], action["detail"]) == ("The lead stopped. Start the lead.", SILENT_GAVE_UP)

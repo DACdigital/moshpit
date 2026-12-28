@@ -28,9 +28,10 @@ from moshpit.digest import READ_LIMIT, approval_text, cut_words, lead_prompt, si
 from moshpit.marks import from_person, unmark
 from moshpit.events import EventBus, append_run_event
 from moshpit.flow import evidence as task_evidence
-from moshpit.flow import hygiene, lead_chat, retry, start_queue, team_findings
+from moshpit.flow import hygiene, lead_chat, retry, stall, start_queue, team_findings
 from moshpit.flow.builder_prompt import builder_prompt, kept_note
 from moshpit.gates import tasks as gate_tasks
+from moshpit.gates import approvals
 from moshpit.gates import questions as questions_mod
 from moshpit.gates.engine import Decision as GateDecision
 from moshpit.gates.engine import Policy, decide_mode, load_policy, match_action
@@ -809,6 +810,8 @@ class RunManager:
                 held = _plan.task_hold(c, project_id, task)
                 if held:
                     raise RunError(409, "TASK_HELD", f"task {task['id']} waits for {', '.join(held)}")
+                if task["item_id"] in stall.noted_items(c, project_id):
+                    raise RunError(409, "NOTE_WAITS", f"task {task['id']}: a note for its item waits for the planner")
             self._check_free(project_id, agent_id)
             if any(k[0] == project_id and v.task_id == task_id for k, v in self.live.items()) or \
                     any(e.project_id == project_id and e.task_id == task_id for e in self.queue) or \
@@ -1297,8 +1300,8 @@ class RunManager:
             raise
 
     def _reopen_task(self, pid: str, task: dict | None, role: str) -> str | None:
-        """A person resumes the run of a task their stop set aside: the task goes back to what it was. Returns its
-        id when it moved."""
+        """A person resumes the run of a task their stop set aside, or of one whose parking question was answered while
+        the run was stopped: the task goes back to what it was. Returns its id when it moved."""
         if not task:
             return None
         with self._db() as c:
@@ -1307,7 +1310,8 @@ class RunManager:
                             (pid, task["id"])).fetchone()
             via = retry.stuck_via(c, pid, task["id"])  # a resumed reviewer: the review its stop broke off goes on
             if not row or row["status"] != "stuck" or (via != stops.VIA and not (
-                    role == "reviewer" and retry.review_step_stuck(c, pid, task["id"]))):
+                    role == "reviewer" and retry.review_step_stuck(c, pid, task["id"]))
+                    and not approvals.answered_but_parked(c, pid, task["id"])):
                 return None
             for to in ("building", "review") if row["status_before_stuck"] == "review" else ("building",):
                 out = gate_tasks.apply_transition(c, pid, task["id"], to, actor_type="human", actor_id="human",

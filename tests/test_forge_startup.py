@@ -11,7 +11,7 @@ import pytest
 import yaml
 
 from moshpit import db
-from moshpit.privacy import minimal_env, project_env
+from moshpit.privacy import minimal_env
 from tests.forge_helpers import write_token
 
 FAKE = "FAKE-token-value"
@@ -21,10 +21,10 @@ APP = "from moshpit.api import create_app\nimport sys\ncreate_app(sys.argv[1])\n
 PROBE = r'''
 import subprocess, sys
 from moshpit.api import create_app
-from moshpit.privacy import project_env
+from moshpit.privacy import minimal_env
 create_app(sys.argv[1])
 code = "import os; print(open('/proc/%d/environ' % os.getppid(), 'rb').read().replace(bytes(1), b'\\n').decode())"
-r = subprocess.run([sys.executable, "-c", code], env=project_env(), capture_output=True, text=True)
+r = subprocess.run([sys.executable, "-c", code], env=minimal_env(), capture_output=True, text=True)
 print(r.stdout)
 '''
 
@@ -172,4 +172,3 @@ def test_the_old_reexec_is_gone():
     assert not hasattr(startup, "scrub_forge_env") and not hasattr(startup, "MARKER")
     assert not hasattr(startup, "require_clean_env")
     assert os.environ.get("MOSHPIT_ENV_SCRUBBED") is None
-    assert project_env({"MOSHPIT_ENV_SCRUBBED": "1"}) == {}

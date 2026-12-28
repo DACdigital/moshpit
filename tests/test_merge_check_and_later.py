@@ -19,7 +19,7 @@ from tests.conftest import run_git
 from tests.flow_env import GOOD_ADD
 from tests.test_exception_decisions_extra import set_policy
 from tests.test_flow import build_flow, build_one, manual  # noqa: F401  (fixtures)
-from tests.waiting import until, until_async
+from tests.waiting import WAIT_S, until, until_async
 
 
 # Merge check collisions ---------------------------------------------------------------------
@@ -66,7 +66,7 @@ def test_two_concurrent_merge_requests_run_one_check_and_one_gets_409(manual, mo
     assert started.wait(10)
     _request(flow, "demo", tid, out)  # second request while the first check runs
     release.set()
-    first.join(10)
+    first.join(WAIT_S)  # the usual wait (tests/waiting.py)
     kinds = sorted(k for k, _ in out)
     assert kinds == ["err", "ok"] and len(calls) == 1
     err = next(v for k, v in out if k == "err")
@@ -267,7 +267,7 @@ def test_later_inside_a_write_waits_for_the_commit_without_a_lock_wait(later_env
 
     async def main():
         await _in_worker(worker)
-        await asyncio.wait_for(asyncio.gather(*list(flow.background)), 5)
+        await asyncio.wait_for(asyncio.gather(*list(flow.background)), WAIT_S)  # the usual wait (tests/waiting.py)
 
     asyncio.run(main())
     assert started == [False]  # one start, and it saw the write closed: it started after the commit
@@ -325,29 +325,28 @@ def test_a_failing_callback_does_not_break_the_commit(later_env):
     assert db.connect(path).execute("SELECT COUNT(*) FROM scratch").fetchone()[0] == 1
 
 
-def test_a_notice_to_the_planner_waits_for_the_commit(later_env):
+def test_a_rejected_specs_note_is_committed_before_it_is_sent(later_env):
     flow, c, _ = later_env
     got = []
     c.execute("INSERT INTO project (id, uid, name, repo_path, created_at, main_branch) VALUES ('p', 'u', 'P', '/r', 't', 'main')")
     c.commit()  # a rejected spec reads whether the project is autonomous
 
-    async def to_planner(pid, text):
-        got.append((pid, "after" if not c.in_transaction else "during"))
+    async def deliver(pid):
+        kept = c.execute("SELECT COUNT(*) FROM held_step WHERE step = 'planner_note'").fetchone()[0]
+        got.append((pid, kept, "during" if c.in_transaction else "after"))
 
-    flow._to_planner = to_planner
+    flow.deliver_planner_notes = deliver
     a = {"project_id": "p", "payload": {"item_id": "R-1"}, "task_id": None, "decision_note": "fix it", "id": "AP-1"}
 
     async def main():
         def worker():
-            c.execute("INSERT INTO scratch VALUES (1)")
             flow.spec_rejected(c, a)
-            assert got == [] and not flow.background
-            c.commit()
+            assert not c.in_transaction  # no caller of a decision commits after it
         await _in_worker(worker)
         await asyncio.gather(*list(flow.background))
 
     asyncio.run(main())
-    assert got == [("p", "after")]
+    assert got == [("p", 1, "after")]
 
 
 def test_a_message_to_a_run_waits_for_the_commit(later_env):
