@@ -33,10 +33,14 @@ type Fail = { text: string; token: number; lost: boolean; repo?: string; pid?: s
 
 /** The project of a press, on the server's terms: the one whose stored folder is the folder that was typed, else the
  * one whose id the name makes. The server stores the real path, so a typed link never equals it — the id match is
- * what finds it, and the line names the folder it was found on. */
-const findProject = async (signal: AbortSignal, repo: string, pid: string) => {
+ * what finds it, and the line names the folder it was found on. `idFirst` when the server answered that the id already
+ * exists: the project of that message is the one with that id, and a project that only sits on the typed folder is
+ * not the one it named. */
+const findProject = async (signal: AbortSignal, repo: string, pid: string, idFirst = false) => {
   const items = (await api.projects(signal)).items
-  return items.find((x) => sameFolder(x.repo_path, repo)) || items.find((x) => x.id === pid)
+  const byFolder = items.find((x) => sameFolder(x.repo_path, repo))
+  const byId = items.find((x) => x.id === pid)
+  return idFirst ? byId || byFolder : byFolder || byId
 }
 
 export default function Wizard() {
@@ -118,7 +122,8 @@ export default function Wizard() {
         if (e.code === 'PROJECT_EXISTS') {  // the link comes when the lookup answers; the message does not wait for it
           const lac = new AbortController()
           const give = window.setTimeout(() => lac.abort(), LOOK_WAIT_MS)
-          findProject(lac.signal, body.repo_path, slug(body.name))
+          // the server named the id: the project of that message is the one with it, not a stranger on the typed folder
+          findProject(lac.signal, body.repo_path, slug(body.name), true)
             .then((found) => { if (found) setFail((f) => (f && f.token === token ? { ...f, to: `/p/${found.id}`, name: found.name, folder: found.repo_path } : f)) })
             .catch(() => { /* the lookup did not come either: the message stays, without a link */ })
             .finally(() => window.clearTimeout(give))
