@@ -451,7 +451,9 @@ def test_the_reason_box_names_what_was_dragged(site, page, what, onto, moved):
     def part(name):
         if name.startswith("M") and name[1].isdigit():
             return card(page, name).get_by_text("Only a sketch")
-        return page.get_by_text(name, exact=True)
+        if name in ("Polish", "Proof"):
+            return page.get_by_role("heading", name=name, exact=True)
+        return page.get_by_text(name)  # an item's row: its id, then its title
 
     part(what).drag_to(part(onto))
     page.get_by_label(f"Why move {moved}? This is recorded as a decision.").wait_for()
