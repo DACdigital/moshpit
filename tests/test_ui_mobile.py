@@ -11,6 +11,7 @@ import pytest
 
 from tests.ui_demo import DEMO_ID, seed_demo
 from tests.ui_server import serve
+from tests.waiting import WAIT_S
 
 DIST = Path(__file__).resolve().parents[1] / "ui" / "dist"
 PHONE = {"width": 390, "height": 844}
@@ -208,7 +209,7 @@ def test_long_project_path_does_not_widen_the_phone_page(browser, long_path_url)
         page.get_by_role("button", name="Menu").click()
         page.wait_for_function("getComputedStyle(document.getElementById('side')).visibility === 'visible'")
         page.wait_for_function("getComputedStyle(document.getElementById('side')).transform === 'none'",
-                               timeout=5000)  # the slide-in is done
+                               timeout=WAIT_S * 1000)  # the slide-in is done; the usual wait (tests/waiting.py)
         links = page.locator("#side nav a")
         boxes = [links.nth(i).bounding_box() for i in range(links.count())]
         assert len(boxes) >= 10

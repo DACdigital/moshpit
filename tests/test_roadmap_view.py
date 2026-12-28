@@ -2,6 +2,8 @@
 
 import pytest
 
+from tests.waiting import WAIT_S
+
 PLAN = {"milestones": [
     {"id": "M0", "name": "Proof", "items": [
         {"id": "R-1", "title": "Measure it", "human_done": True, "spec": "1. A runbook exists.",
@@ -388,7 +390,7 @@ def test_a_set_after_between_the_read_and_the_write_is_not_lost(planned, monkeyp
 
     monkeypatch.setattr(roadmap_view, "_yaml_text", read_then_hold)
     assert order(planned, kind="milestone", id="M2", position=1, reason="x").status_code == 200
-    side[0].join(10)
+    side[0].join(WAIT_S)  # the usual wait (tests/waiting.py)
     doc = _yaml_doc(planned)
     r3 = next(i for m in doc["milestones"] for i in m["items"] if i["id"] == "R-3")
     assert r3.get("after") == ["R-1"]

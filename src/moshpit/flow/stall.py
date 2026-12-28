@@ -9,7 +9,7 @@ all read `find`, so they cannot disagree.
 import json
 import sqlite3
 
-from moshpit.flow import plan, reviewed
+from moshpit.flow import plan, plan_scope, reviewed
 
 
 RESTARTED = "restarted stalled task"  # the audit action of the one restart a stalled task gets
@@ -76,6 +76,23 @@ def find(c: sqlite3.Connection, pid: str, cov: set[str], *, review: bool = True)
 
 
 PLANNER_NOTE = "planner_note"  # held_step rows: [project, text] or [project, text, the run that carries it]
+
+
+ITEM_NOTE = "planner_item_note"  # [project, text, item] waits for the item's build; [.., "taken"]: a planner has it
+
+
+def noted_items(c: sqlite3.Connection, pid: str, *, waiting: bool = False) -> set[str]:
+    """Items with a note that waits for their build to end. Without `waiting`, also the ones whose note a planner has
+    and has not finished with: no further task of the item starts until then."""
+    rows = [json.loads(r["args"]) for r in c.execute(
+        "SELECT args FROM held_step WHERE project_id = ? AND step = ?", (pid, ITEM_NOTE))]
+    return {a[2] for a in rows if not (waiting and len(a) > 3)}
+
+
+def running_items(c: sqlite3.Connection, pid: str) -> set[str]:
+    """Items with work being built or reviewed: no plan changes them now."""
+    return {r[0] for r in c.execute("SELECT DISTINCT item_id FROM task WHERE project_id = ? AND status IN (?,?)",
+                                    (pid, *plan_scope.RUNNING))}
 
 
 def working(mgr, pid: str) -> set[str]:

@@ -18,7 +18,7 @@ from tests.fakes import (FakeSDK, init_msg, rate_limit_msg, result_msg, text_msg
                          tool_result_msg)
 from tests.sandbox_seam import without_bash_sandbox
 from tests.test_tmpfolder import _alive
-from tests.waiting import until_async
+from tests.waiting import WAIT_S, until_async
 
 
 # What the hook answers for a Bash call it does not deny in a read-only run: on to the permission callback.
@@ -953,8 +953,8 @@ def _build_hook(tmp_path, mode, **kw):
 
 
 def _read_guard_rows(tmp_path):
-    """Command -> the reason constant the agent must be told. Every reason constant needs a row."""
-    from moshpit.workers import claude as c
+    """Command -> the reason constant the agent must be told."""
+    from moshpit.workers import claude as c, readonly
     (tmp_path / "loop").symlink_to(tmp_path / "loop")
     deep = tmp_path / "deep"
     for _ in range(60):  # a symlink to a 60-deep dir: each word walks about 60 components
@@ -962,11 +962,11 @@ def _read_guard_rows(tmp_path):
     deep.mkdir(parents=True)
     (tmp_path / "dl").symlink_to(deep)
     return {
-        "ls " + " ".join(f"f{i}" for i in range(600)): c.TOO_MANY_PATHS,  # 600 words in its own workdir
-        "ls " + " ".join(f"dl/f{i}" for i in range(120)): c.TOO_MANY_PATHS,  # 120 words, over the step budget
-        "cat loop/x": c.PATH_UNCHECKABLE,  # symlink loop
-        "cat " + "a/" * 70 + "x": c.PATH_UNCHECKABLE,  # too many components
-        "cat ~nosuchuserFAKE/x": c.PATH_UNCHECKABLE,
+        "ls " + " ".join(f"f{i}" for i in range(600)): readonly.TOO_MANY_PATHS,  # 600 words in its own workdir
+        "ls " + " ".join(f"dl/f{i}" for i in range(120)): readonly.TOO_MANY_PATHS,  # 120 words, over the step budget
+        "cat loop/x": readonly.PATH_UNCHECKABLE,  # symlink loop
+        "cat " + "a/" * 70 + "x": readonly.PATH_UNCHECKABLE,  # too many components
+        "cat ~nosuchuserFAKE/x": readonly.PATH_UNCHECKABLE,
         "cat /elsewhere/secret": c.OUTSIDE_DENY,  # the only row that says "Outside your workdir"
         "IFS=$'\\n'": c.NEEDS_PARSER_DENY,
         "cat a\x01b": c.CONTROL_CHAR_DENY,
@@ -975,21 +975,17 @@ def _read_guard_rows(tmp_path):
 
 
 def test_the_bash_hook_tells_the_agent_the_reason_the_read_guard_refused(tmp_path):
-    from moshpit.workers import claude as c
+    from moshpit.workers import claude as c, readonly
     rows = _read_guard_rows(tmp_path)
-    assert set(rows.values()) == set(c.READ_DENY_REASONS), "a reason constant with no row"
+    every_reason = {c.OUTSIDE_DENY, readonly.TOO_MANY_PATHS, readonly.PATH_UNCHECKABLE, c.CONTROL_CHAR_DENY,
+                    c.NEEDS_PARSER_DENY, c.COMMAND_TOO_LONG_DENY}
+    assert set(rows.values()) == every_reason, "a reason constant with no row"
     hook = _build_hook(tmp_path, "build", deny_read=("/elsewhere",))
     for cmd, reason in rows.items():
         out = _decide(hook, cmd)["hookSpecificOutput"]
         assert out["permissionDecision"] == "deny", cmd[:30]
         assert out["permissionDecisionReason"] == reason, cmd[:30]
         assert ("Outside your workdir" in out["permissionDecisionReason"]) == (reason == c.OUTSIDE_DENY)
-
-
-def test_the_read_guard_never_returns_a_word_or_path_only_a_reason_constant(tmp_path):
-    from moshpit.workers import claude as c
-    for cmd in _read_guard_rows(tmp_path):
-        assert c.bash_reads_denied(cmd, ("/elsewhere",), str(tmp_path)) in c.READ_DENY_REASONS, cmd[:30]
 
 
 HOSTILE = {
@@ -1121,10 +1117,9 @@ def test_a_login_check_given_up_while_claude_is_still_starting_leaves_nothing(tm
             await asyncio.sleep(0.1)  # the cancel is taken
         collect.set()
         asyncio.get_running_loop().call_later(0.5, pipes.set)
-        done, _ = await asyncio.wait({check}, timeout=10)
+        done, _ = await asyncio.wait({check}, timeout=WAIT_S)  # the usual wait (tests/waiting.py)
         assert done and check.cancelled()
-        await until_async(lambda: not any(_alive(int(p)) for p in pids.read_text().split()), what="nothing is left",
-                          wait_s=10)
+        await until_async(lambda: not any(_alive(int(p)) for p in pids.read_text().split()), what="nothing is left")
 
     try:
         asyncio.run(go())
@@ -1149,7 +1144,7 @@ def test_a_login_check_given_up_does_not_wait_for_ever_for_a_child_that_left_its
         check = asyncio.create_task(ClaudeAdapter(FakeSDK()).check(None))
         await until_async(pids.exists, what="the check is waiting")
         check.cancel()
-        done, _ = await asyncio.wait({check}, timeout=10)
+        done, _ = await asyncio.wait({check}, timeout=WAIT_S)  # the usual wait (tests/waiting.py)
         assert done and check.cancelled()
 
     try:

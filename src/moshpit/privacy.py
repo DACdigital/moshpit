@@ -366,9 +366,6 @@ def forge_free_env(base: Mapping[str, str] | None = None) -> dict[str, str]:
 
 
 BASE_ENV = ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "TERM")
-# What a child that runs a project's test, setup, acceptance, start or install command also needs: the Python venv
-# of the shell it was started from and the cache and config homes of the tools. None of them holds a secret.
-PROJECT_ENV = ("VIRTUAL_ENV", "UV_CACHE_DIR", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME")
 _SECRET_NAME = re.compile(r"^(SSH_AUTH_SOCK$|GIT_|GH_|GITHUB_|GITLAB_|AWS_|GOOGLE_|AZURE_|MOSHPIT_FORGE_)|(_TOKEN|_KEY)$",
                           re.ASCII)
 
@@ -383,11 +380,6 @@ def minimal_env(base: Mapping[str, str] | None = None, extra: tuple[str, ...] = 
             raise ValueError(f"{name} cannot be passed to a child process")
     src = os.environ if base is None else base
     return {k: src[k] for k in (*BASE_ENV, *extra) if k in src}
-
-
-def project_env(base: Mapping[str, str] | None = None, extra: tuple[str, ...] = ()) -> dict[str, str]:
-    """The env of a project command: BASE_ENV, PROJECT_ENV and the site's own `extra` names."""
-    return minimal_env(base, (*PROJECT_ENV, *extra))
 
 
 # The `-c` options of every git call of moshpit on a repo, before the subcommand: the repo's (and the user's) config

@@ -198,10 +198,6 @@ def review_body(review: dict, rest: list[dict] | None = None, root: str | Path |
     return f"{body}\n\n{marker(uid)}" if uid else body
 
 
-def inline_comments(review: dict, root: str | Path | None = None, diff: dict[str, set[int]] | None = None) -> list[dict]:
-    return split_findings(review, root, diff)[0]
-
-
 def _patch_lines(patch: str | None):
     """(new line, old line or None) of each line of a unified diff that exists on the new side: an added line has no
     old line, an unchanged (context) line has both."""
