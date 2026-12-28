@@ -65,7 +65,11 @@ def test_a_secret_at_the_cut_is_hidden_before_the_cut(tmp_path):
     jwt = "eyJFAKE.eyJFAKE.FAKEsig"  # cut in the middle it no longer looks like one
     given, said = logged(tmp_path, {"action": "click", "target": "t" * 190 + " " + jwt}, "x" * 490 + " " + jwt)
     assert "eyJ" not in json.dumps(given) and "eyJ" not in said
-    assert len(given["target"]) <= 200 and len(said) <= 500
+
+
+def test_a_long_target_and_a_long_result_are_cut(tmp_path):
+    given, said = logged(tmp_path, {"action": "click", "target": "ab " * 300}, "ab " * 300)
+    assert len(given["target"]) == 200 and len(said) == 500
 
 
 def test_a_short_key_with_dashes_is_hidden(tmp_path):
