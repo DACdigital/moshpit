@@ -63,7 +63,8 @@ def take_report(c: sqlite3.Connection, pid: str, run_id: str, report: Any) -> No
             raise ValueError("no review is waiting for this run")
         stored = json.loads(row["evidence"])
         crew = row["subject"] == "crew"
-        handed = appraisal_report.Handed("", {e["id"]: e for e in stored["entries"]}, frozenset(stored["agents"]), crew)
+        handed = appraisal_report.Handed("", {e["id"]: e for e in stored["entries"]}, frozenset(stored["agents"]), crew,
+                                         stored.get("lead"))
         checked = appraisal_report.check_report(report, handed)
         figures = json.loads(row["numbers"])["now"]["agents"]
         for section in ("problems", "great"):

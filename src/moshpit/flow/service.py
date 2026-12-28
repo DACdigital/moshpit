@@ -22,7 +22,7 @@ import anyio
 from moshpit import audit, commands, db, prompt_edit, role_edit, stops
 from moshpit.events import append_run_event
 from moshpit.flow.dispatcher import Dispatcher
-from moshpit.flow import acceptance, advisor, attach, autopilot, buildstart, chat_delivery, checks, codemap, deps, design, discovery, discovery_next, forge_flow, github_main, hygiene, lead_chat, merge, merge_guard, mobilecheck, order, plan, plan_scope, po, replan, retry, reviewed, sources, stall, start_queue, takeover, testline
+from moshpit.flow import acceptance, advisor, attach, autopilot, buildstart, chat_apply, chat_delivery, checks, codemap, deps, design, discovery, discovery_next, forge_flow, github_main, hygiene, lead_chat, merge, merge_guard, mobilecheck, order, plan, plan_scope, po, replan, retry, reviewed, sources, stall, start_queue, takeover, testline
 from moshpit.flow import evidence as task_evidence
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import FileKept, branch_sha, clean_error, git, restore_file, snapshot
@@ -416,7 +416,8 @@ class FlowService:
                 return rid
         return None
 
-    async def _start(self, pid: str, role: str, prompt: str, ref: str | None = None) -> dict:
+    async def _start(self, pid: str, role: str, prompt: str, ref: str | None = None,
+                     on_run_id: Callable[[str], None] | None = None) -> dict:
         with self.conn() as c:
             agent = self.pick_agent(c, pid, role)
             repo = self.project(c, pid)["repo_path"]
@@ -425,7 +426,7 @@ class FlowService:
             prompt += "\n\n" + block
         try:
             return await self.get_mgr().start_phase_run(pid, agent, prompt, actor_id=self.actor,
-                                                        refs=[ref] if ref else None)
+                                                        refs=[ref] if ref else None, on_run_id=on_run_id)
         except RunError as e:
             raise GateError(e.status, e.code, e.message)
 
@@ -861,7 +862,8 @@ class FlowService:
     # tools of the Discovery agents ---
 
     async def doc_update(self, pid: str, agent_id: str, doc: str, section: str, text: str | None,
-                         complete: bool | None, test_command: str | None = None) -> str:
+                         complete: bool | None, test_command: str | None = None,
+                         start_command: str | None = None) -> str:
         with self.conn() as c:
             db.begin_write(c)  # no signature lands between this check and the write
             if self.discovery_signed(c, pid):
@@ -870,12 +872,14 @@ class FlowService:
             p = self.project(c, pid)
             out = discovery.update_section(c, self.bus, p, section, text, complete, actor_type="agent", actor_id=agent_id, doc=doc)
             said = ""
-            if test_command and test_command.strip():
-                try:
-                    said = " " + testline.name_it(c, pid, agent_id, test_command)
-                except commands.CommandError as e:
-                    said = f" The test command was refused: {e.message}."
-                publish(self.bus, pid, "commands", name="test")
+            for offer, name, line in ((testline.name_it, "test", test_command),
+                                      (testline.name_start, "mobile_start", start_command)):
+                if line and line.strip():
+                    try:
+                        said += " " + offer(c, pid, agent_id, line)
+                    except commands.CommandError as e:
+                        said += f" The {testline.NAMES[name]} was refused: {e.message}."
+                    publish(self.bus, pid, "commands", name=name)
         return f"ok. {out['required_complete']} of {out['required_total']} required {doc} sections complete.{said}"
 
     async def estimate_write(self, pid: str, agent_id: str, raw: dict) -> str:
@@ -1786,10 +1790,13 @@ class FlowService:
     def replan_state(self, c, pid: str) -> dict | None:
         """The replan that runs now (proposal, planner agent, items it changes), read from the database."""
         try:
-            queued = {e.run_id for e in self.get_mgr().queue if e.project_id == pid}
+            coming = self.get_mgr().coming(pid)
         except AttributeError:  # no run manager (a bare service)
-            queued = set()
-        return replan.running(c, pid, queued)
+            coming = {}
+        return replan.running(c, pid, coming)
+
+    def coming_runs(self, pid: str) -> dict[str, str | None]:
+        return self.get_mgr().coming(pid)
 
     def plan_writer(self, c, pid: str) -> dict | None:
         """Who writes the plan now: {"agent_id", "proposal"} of the planner that is replanning for a proposal, or of
@@ -1810,12 +1817,16 @@ class FlowService:
             raise GateError(409, "REPLAN_RUNNING", f"{what}: {', '.join(sorted(items & set(st['items']))) if items else 'the plan'}"
                             f" is being replanned for {st['proposal']}; wait until the replan is done")
 
-    async def plan_write(self, pid: str, agent_id: str, plan_doc: dict) -> str:
+    async def plan_write(self, pid: str, agent_id: str, plan_doc: dict, run_id: str | None = None) -> str:
         with self.conn() as c:
             st = self.replan_state(c, pid)
             if st and st["agent_id"] != agent_id:  # only the planner of the replan writes the plan
                 self.refuse_during_replan(c, pid, "plan_write")
-            res = plan.write_plan(c, self.bus, self.project(c, pid), plan_doc, agent_id=agent_id)
+            card = chat_apply.card_of_run(c, pid, run_id)
+            if card:
+                chat_apply.refuse_beyond(c, pid, card[1], plan_doc)
+            res = plan.write_plan(c, self.bus, self.project(c, pid), plan_doc, agent_id=agent_id,
+                                  scope=chat_apply.scope(card[1]) if card else None)
         return (f"ok. Created {len(res['tasks'])} task(s): " + ", ".join(t["task_id"] for t in res["tasks"]) +
                 ". Each has a spec gate; the human approves the specs."
                 + (f" Cancelled the replaced task(s): {', '.join(res['cancelled'])}." if res["cancelled"] else ""))
@@ -2632,6 +2643,7 @@ class FlowService:
         """The run manager calls this after every run end: drain the start queue; when that was the last live run, one
         stalled pass. (An agent or role added calls kick_start_queue: only the queue.)"""
         self._later(self._after_run_end)
+        self._later(self._apply_all_cards)  # a plan writer ended: an accepted card may go on
         self._later(self.go_on)
 
     def pick_up_left_work(self) -> None:
@@ -2681,6 +2693,7 @@ class FlowService:
 
     async def start_queue_at_boot(self) -> None:
         self._later(self._after_boot)
+        self._later(self._apply_all_cards)
         self._later(self._look_at_every_main)
         self._later(self.go_on)
         self._later(self.retry_posts)
@@ -4806,17 +4819,32 @@ class FlowService:
         """The PO or the lead accepted or rejected a proposal: write it down; an accepted one goes to the lead to
         apply."""
         p, pl = self.project(c, a["project_id"]), a["payload"]
-        ok = a["status"] == "approved"
+        ok, card = a["status"] == "approved", "card" in pl
         did, failed = self._gate_decision(
             c, p, a, f"{pl.get('kind', 'change').capitalize()}: {pl.get('title') or a['title']}",
             pl.get("changes", "") if ok else ("Rejected: " + (a["decision_note"] or "no reason given")),
             kind="proposal accepted" if ok else "proposal rejected",
-            by="human" if a["decider_kind"] == "human" else "lead (autonomous)", asked_by="advisor",
+            by="human" if a["decider_kind"] == "human" else "lead (autonomous)", asked_by="lead" if card else "advisor",
             context=pl.get("why", ""), note=a["decision_note"] or "")
         publish(self.bus, p["id"], "inbox", event="decided", approval_id=a["id"], decision=did)
-        if ok:
+        if card and not ok:
+            self._later(self._tell_lead_proposal, p["id"], a["id"],
+                        f"The person turned down your card {a['id']}: {pl.get('title')}. "
+                        f"Reason: {a['decision_note'] or 'none given'}. Nothing was changed.")
+        elif card:  # an accepted card is moshpit's to apply, not the lead's
+            self._later(self.apply_cards, p["id"])
+        elif ok:
             self._later(self._tell_lead_proposal, p["id"], a["id"], self.apply_message(a))
         return {**({"decision": did} if did else failed), "lead": ok}
+
+    async def apply_cards(self, pid: str) -> None:
+        await chat_apply.apply(self, pid)
+
+    async def _apply_all_cards(self) -> None:
+        with self.conn() as c:
+            pids = chat_apply.projects(c)
+        for pid in pids:
+            self._later(self.apply_cards, pid)
 
     async def _tell_lead_proposal(self, pid: str, approval_id: str, text: str) -> None:
         """Give the lead an accepted proposal. A stop's refusal goes through, so the step is kept and run later."""
@@ -4854,6 +4882,8 @@ class FlowService:
         a = approvals.get(c, pid, aid)
         if a["gate"] != "proposal" or a["status"] != "approved":
             raise GateError(409, "PROPOSAL_NOT_APPROVED", f"{aid} is not an approved proposal")
+        if "card" in a["payload"]:
+            raise GateError(409, "CARD", f"{aid} is a card of the chat: moshpit applies it, you change nothing for it")
         if advisor.applied(c, pid, aid):
             raise GateError(409, "PROPOSAL_APPLIED", f"{aid} is already applied")
         return a
@@ -4988,13 +5018,17 @@ class FlowService:
             f" {', '.join(later)} is being built: the planner gets your note for it again when that build ends." if later
             else "")
 
-    async def task_cancel(self, pid: str, agent_id: str, tid: str, reason: str) -> str:
+    async def task_cancel(self, pid: str, agent_id: str, tid: str, reason: str, run_id: str | None = None) -> str:
         with self.conn() as c:
+            mine = chat_apply.card_of_run(c, pid, run_id)
             st = self.replan_state(c, pid)
-            aid = st["proposal"] if st else replan.starting(c, pid, agent_id)  # the planner may be quicker than the run row
+            # the planner may be quicker than the run row
+            aid = mine[0] if mine else st["proposal"] if st else replan.starting(c, pid, agent_id)
             if not aid:
                 raise GateError(409, "NO_REPLAN", "tasks are cancelled only during a replan for an accepted proposal")
             t = tasks.get(c, pid, tid)
+            if approvals.get(c, pid, aid)["payload"].get("card") and (not mine or t["item_id"] not in chat_apply.cuts(mine[1])):
+                raise GateError(409, "OUT_OF_SCOPE", f"{tid} is a task of an item outside what was accepted")
             if t["status"] in ("building", "review"):
                 raise GateError(409, "TASK_ACTIVE", f"{tid} is {t['status']}; ask the lead to stop it first")
             out = tasks.apply_transition(c, pid, tid, "cancelled", actor_type="agent", actor_id=agent_id,

@@ -38,7 +38,12 @@ const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 
 const TO_REVIEW = 'Commands to review'  // the server's messages name the section by these words
 const ACCEPTED = 'Accepted commands'
-const ARCHITECT = 'named by the architect'  // the server's reason on a test command that no file holds yet
+const ARCHITECT = 'named by the architect'  // the server's reason on a command that no file holds yet
+// what the architect can name: the words for it, and what accepting it puts into project.yaml
+const NAMED: Record<string, { what: string; adds: string }> = {
+  test: { what: 'test command', adds: 'this line' },
+  mobile_start: { what: 'start command', adds: 'a mobile_check with this line and the address of the app' },
+}
 // Said before every yes that lets builders run a command on their own, on every card that offers one. Such a yes is
 // recorded by commands.adopt(..., unasked=True) with the accept, or by commands.allow_unasked after it.
 export const UNASKED = 'Builders then run exactly this command without asking you, and files in the task folder can change what it does.'
@@ -146,7 +151,7 @@ export function CommandsCard({ pid, tick, waits, onListed, fold, children }: { p
   useEffect(() => onListed(listed), [listed, onListed])  // until then the button to these cards has nowhere to go
   const act = useAction()
   const [saved, setSaved] = useState<Proposal | null>(null)  // what this operator last adopted
-  const [typed, setTyped] = useState<string | null>(null)  // what the person wrote in place of the architect's command
+  const [typed, setTyped] = useState<Record<string, string>>({})  // what the person wrote in place of the architect's commands
   const d = q.data
   // The proposal on screen under each name. A reload never replaces it: only the operator's click does, so Adopt
   // always sends what they read.
@@ -170,10 +175,10 @@ export function CommandsCard({ pid, tick, waits, onListed, fold, children }: { p
   if (!d) return page(null, null)
   const adopt = async (p: Proposal) => {
     setSaved(null)
-    const line = p.reason === ARCHITECT && typed !== null ? typed : undefined
+    const line = p.reason === ARCHITECT ? typed[p.name] : undefined
     if (await act.run(() => api.adoptCommand(pid, p.name, p.sha256, !!p.may_unask, line)) !== undefined) {
       setSaved(p)
-      setTyped(null)
+      setTyped(({ [p.name]: _, ...rest }) => rest)
     }
     q.reload()
   }
@@ -207,10 +212,10 @@ export function CommandsCard({ pid, tick, waits, onListed, fold, children }: { p
                   <div className="cmd-meta">In force until you decide: <Setting name={p.name} value={latest.current} /></div>
                 </>}
             {p.reason === ARCHITECT && <>
-              <label className="cmd-meta">Or type the test command yourself
-                <input type="text" value={typed ?? p.text} onChange={(e) => setTyped(e.target.value)} />
+              <label className="cmd-meta">Or type the {NAMED[p.name]?.what} yourself
+                <input type="text" value={typed[p.name] ?? p.text} onChange={(e) => setTyped({ ...typed, [p.name]: e.target.value })} />
               </label>
-              <div className="cmd-meta">Adopting adds this line to .moshpit/project.yaml, commits only that line and then accepts it.</div>
+              <div className="cmd-meta">Adopting adds {NAMED[p.name]?.adds} to .moshpit/project.yaml, commits only that and then accepts it.</div>
             </>}
             <div className="cmd-meta">
               {p.source_file && <>From <Exact text={p.source_file} />{p.source_commit && ` at ${p.source_commit.slice(0, 10)}`}. </>}
@@ -219,7 +224,7 @@ export function CommandsCard({ pid, tick, waits, onListed, fold, children }: { p
             {p.may_unask && <div className="note">{UNASKED}</div>}
             {p.name === 'mobile_start' && <div className="note">{START_RUNS}</div>}
             {latest.problem && <div className="errbox"><Icon name="alert" /><div>{latest.problem}</div></div>}
-            <button className="btn btn-go cmd-act" disabled={act.busy || changed || !!latest.problem || (p.reason === ARCHITECT && typed !== null && !typed.trim())} onClick={() => adopt(p)}>
+            <button className="btn btn-go cmd-act" disabled={act.busy || changed || !!latest.problem || (p.reason === ARCHITECT && typed[p.name]?.trim() === '')} onClick={() => adopt(p)}>
               <Icon name="check" />Adopt {title(p.name)}
             </button>
           </div>
