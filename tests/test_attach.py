@@ -202,6 +202,13 @@ def _shown_names(said):
     return [line for line in _section(said, "Files (lines)").splitlines() if not line.startswith(("... ", "("))]
 
 
+def _scripts_repo(path, count, files):
+    """A repository whose manifests fill a part: `count` scripts of 400 characters, which the text cuts to LINE_CHARS,
+    plus `files`."""
+    scripts = {f"s{i:04}": "x " * 200 for i in range(count)}
+    return _repo(path, {"package.json": json.dumps({"scripts": scripts}), **files})
+
+
 def test_the_file_names_are_there_even_when_the_manifests_fill_the_part(tmp_path):
     """A repository whose manifests alone are longer than one part: its file names still appear, in their own share of
     the part, the text still says that the front was cut, and the whole text still fits one part."""
@@ -227,6 +234,36 @@ def test_the_file_list_says_plainly_how_many_names_were_left_out(tmp_path):
     assert left_out, f"the text says how many names were left out: {said[-200:]}"
     assert (int(left_out.group(2)), int(left_out.group(1))) == (2001, 2001 - len(names)) and len(names) < 2001
     assert len(said) <= PART_CHARS
+    assert said.startswith("Commit ")  # however long the file list, the front is still there
+
+
+def test_a_short_file_list_does_not_cost_the_front_a_share_it_does_not_need(tmp_path):
+    """A repository whose file list is two names: the whole inventory fits one part, so no manifest line is dropped to
+    reserve a share the names do not need."""
+    repo = _scripts_repo(tmp_path / "r", 80, {"a.py": "def add(a, b):\n    return a + b\n"})
+
+    said = existing_code(repo)
+
+    assert len(said) <= PART_CHARS
+    assert "script s0079:" in said  # the last of the 80 scripts is there, not cut off by a reserved share
+    assert "a.py (2)" in said
+    assert "Only the first part of the inventory is shown" not in said and "not listed" not in said
+
+
+def test_a_long_file_name_reserves_only_the_length_the_text_keeps(tmp_path):
+    """File names longer than LINE_CHARS are cut in the text, so they reserve only the cut. Here 20 names of about 510
+    characters, package.json, and a front of 68 scripts: the inventory fits one part with the cut names, and the uncut
+    length must not drop the front."""
+    repo = _scripts_repo(tmp_path / "r", 68, {f"{'d' * 250}/{'e' * 250}/f{i}.py": "x\n" for i in range(20)})
+
+    said = existing_code(repo)
+    names = _shown_names(said)
+
+    assert len(said) <= PART_CHARS
+    assert "script s0067:" in said  # the whole front is there
+    assert len(names) == 21  # the 20 long names and package.json, none left out
+    assert all(len(line) <= LINE_CHARS for line in names)
+    assert "Only the first part of the inventory is shown" not in said and "not listed" not in said
 
 
 def test_a_small_repository_lists_every_name_and_says_nothing_about_what_is_missing(tmp_path):
