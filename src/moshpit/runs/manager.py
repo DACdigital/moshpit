@@ -4276,10 +4276,10 @@ class _Tools:
         return await self._flow().doc_update(self.lv.project_id, self.lv.agent_id, "brief", section, text, complete)
 
     async def architecture_update(self, section: str, text: str | None, complete: bool | None,
-                                  test_command: str | None = None) -> str:
+                                  test_command: str | None = None, start_command: str | None = None) -> str:
         self._architect_only()
         return await self._flow().doc_update(self.lv.project_id, self.lv.agent_id, "architecture", section, text, complete,
-                                             test_command)
+                                             test_command, start_command)
 
     def _architect_only(self) -> None:
         if self.lv.role_id != "architect":

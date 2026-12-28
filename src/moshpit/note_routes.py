@@ -1,4 +1,4 @@
-"""GET /v1/notes and POST /v1/projects/{pid}/notes."""
+"""The notes: list, write, delete and put back. Taking them into a plan is part of /planning/start."""
 
 import sqlite3
 from collections.abc import Iterator
@@ -52,3 +52,23 @@ def write_note(pid: str, body: NewNote, request: Request, c: sqlite3.Connection 
     note = notes.add(c, pid, body.text, body.page, request.app.state.actor)
     c.commit()
     return note
+
+
+@router.delete("/notes/{nid}", response_model=None)
+def delete_note(nid: str, request: Request, c: sqlite3.Connection = Conn) -> dict | JSONResponse:
+    """Errors: FOREIGN_ORIGIN, NOTE_CHANGED (gone, or taken into a plan)."""
+    if refused := refuse_unless_moshpit_page(request):
+        return refused
+    notes.delete(c, nid, request.app.state.actor)
+    c.commit()
+    return {"id": nid}
+
+
+@router.post("/notes/{nid}/put-back", response_model=None)
+def put_note_back(nid: str, request: Request, c: sqlite3.Connection = Conn) -> dict | JSONResponse:
+    """Errors: FOREIGN_ORIGIN, NOTE_CHANGED (gone, or not taken)."""
+    if refused := refuse_unless_moshpit_page(request):
+        return refused
+    notes.put_back(c, nid, request.app.state.actor)
+    c.commit()
+    return {"id": nid}

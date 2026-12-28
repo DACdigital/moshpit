@@ -252,11 +252,17 @@ function MoveButton({ pid, act, onDone, onSaid, folded }: { pid: string; act: Ne
   const [note, setNote] = useState(() => drafts.get(pid) ?? '')  // what is wanted of more work: the planner does not start without it
   const write = (text: string) => { drafts.set(pid, text); setNote(text) }
   const more = act.do === 'plan_more'
+  const { notesSaved, notesChanged } = useProject()
+  const notes = useAsync(() => (more ? api.notes() : Promise.resolve(null)), [more], notesSaved)
+  const open = notes.data?.items.filter((n) => n.project_id === pid && !n.taken_at) ?? []
+  const [ticked, setTicked] = useState<string[]>([])
+  const taken = open.filter((n) => ticked.includes(n.id)).map((n) => n.id)  // only what is still listed
+  const tick = (id: string, on: boolean) => setTicked((t) => (on ? [...t, id] : t.filter((x) => x !== id)))
   const [opened, setOpened] = useState(() => !!drafts.get(pid))  // what was typed is never folded away
   const go = async () => {
     onSaid(''); setAsks('')
     const done = await run.run(async () => {
-      if (act.do === 'plan' || more) await api.planningStart(pid, more ? note.trim() : undefined).catch((e) => { setAsks((e instanceof ApiError && { PLANNER_ASKS_PO: 'inbox', PLANNER_ASKS: 'approvals' }[e.code]) || ''); throw e })
+      if (act.do === 'plan' || more) await api.planningStart(pid, more ? note.trim() : undefined, more ? taken : []).catch((e) => { notesChanged(); setAsks((e instanceof ApiError && { PLANNER_ASKS_PO: 'inbox', PLANNER_ASKS: 'approvals' }[e.code]) || ''); throw e })
       if (act.do === 'sync') { await api.syncProject(pid); onSaid('The project was synced.') }
       if (act.do === 'dispatch') {
         const r = await api.dispatch(pid)
@@ -270,18 +276,27 @@ function MoveButton({ pid, act, onDone, onSaid, folded }: { pid: string; act: Ne
       }
       return true
     })
-    if (done) { write(''); onDone() }
+    if (done) { write(''); setTicked([]); notesChanged(); onDone() }
   }
-  const button = <button className="btn btn-go btn-big" disabled={run.busy || (more && !note.trim())} onClick={go}>{act.primary}<Icon name="chevron" /></button>
+  const button = <button className="btn btn-go btn-big" disabled={run.busy || (more && !note.trim() && !taken.length)} onClick={go}>{act.primary}<Icon name="chevron" /></button>
   if (more && folded && !opened) return <button className="btn btn-go btn-big" style={{ justifySelf: 'start' }} onClick={() => setOpened(true)}>{act.primary}</button>
   return (
     <>
       {!more && button}
       {more && (  // one block under the card's text: alone, the button would widen the icon's column
         <div style={{ gridColumn: '1 / -1' }}>
+          {notes.error && <ErrorBox error={notes.error} />}
+          {open.length > 0 && (
+            <fieldset className="pick-notes">
+              <legend>Take in your notes ({taken.length} of {open.length})</legend>
+              {open.map((n) => (
+                <label key={n.id}><input type="checkbox" checked={ticked.includes(n.id)} disabled={run.busy} onChange={(e) => tick(n.id, e.target.checked)} /><span>{n.text}</span></label>
+              ))}
+            </fieldset>
+          )}
           <div className="field">
-            <label htmlFor="plan-more">What do you want planned?</label>
-            <textarea id="plan-more" rows={3} maxLength={8000} value={note} disabled={run.busy} onChange={(e) => write(e.target.value)} placeholder="For example: add CSV export to the report page" />
+            <label htmlFor="plan-more">{open.length ? 'Anything else to plan?' : 'What do you want planned?'}</label>
+            <textarea id="plan-more" rows={3} maxLength={8000} value={note} disabled={run.busy} onChange={(e) => write(e.target.value)} placeholder={open.length ? 'Optional when a note is ticked' : 'For example: add CSV export to the report page'} />
           </div>
           {button}
         </div>
