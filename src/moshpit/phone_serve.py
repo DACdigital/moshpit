@@ -3,13 +3,12 @@
 One server on two sockets: 127.0.0.1 for the computer, and one address of the home network for signed-in phones
 (phone_gate.py). Never on all addresses, and never on one that the internet can reach."""
 
+import http.client
 import ipaddress
 import json
 import socket
 import sys
 import time
-import urllib.error
-import urllib.request
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -97,15 +96,23 @@ def _ask_server(port: int) -> dict:
     """A new code from the moshpit that runs on this computer. The server makes it, so the link names the address where
     it listens now; the saved one can be of an earlier start."""
     own = f"http://{COMPUTER}:{port}"
-    request = urllib.request.Request(own + "/v1/phones/code", data=b"", method="POST", headers={"Origin": own})
-    direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # a proxy setting is not for this computer
+    server = http.client.HTTPConnection(COMPUTER, port, timeout=20)  # it uses no proxy setting
     try:
-        with direct.open(request, timeout=20) as answer:
-            made = json.load(answer)
-    except (OSError, ValueError) as e:
-        if isinstance(e, urllib.error.HTTPError) and e.code != 409:
-            raise PhoneServeError(f"moshpit at {own} did not make a link (HTTP {e.code})") from None
-        raise PhoneServeError(f"phones cannot connect: moshpit does not run, or not for phones. {START.capitalize()}") from None
+        server.request("POST", "/v1/phones/code", headers={"Origin": own, "Content-Length": "0"})
+        answer = server.getresponse()
+        status, body = answer.status, answer.read()
+    except (OSError, http.client.HTTPException):
+        status, body = 409, b""
+    finally:
+        server.close()
+    if status == 409:  # PHONES_OFF
+        raise PhoneServeError(f"phones cannot connect: moshpit does not run, or not for phones. {START.capitalize()}")
+    if status != 201:
+        raise PhoneServeError(f"moshpit at {own} did not make a link (HTTP {status})")
+    try:
+        made = json.loads(body)
+    except ValueError:
+        made = None
     if not isinstance(made, dict) or not isinstance(made.get("link"), str) or not isinstance(made.get("ends_at"), int):
         raise PhoneServeError(f"another program answers at {own}. {START.capitalize()}")
     return made

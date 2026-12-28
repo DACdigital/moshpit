@@ -156,7 +156,7 @@ def with_a_network(s: Script) -> dict:
     server.kill()  # a crash: the address stays saved
     server.wait()
     seen["phone command after a crash"] = s.phone_command()
-    seen["another program"] = [s.phone_command_beside(200, b"[]"), s.phone_command_beside(200, b"<p>hello"),
+    seen["another program"] = [s.phone_command_beside(201, b"[]"), s.phone_command_beside(201, b"<p>hello"),
                                s.phone_command_beside(500, b"")]
     real, s.db = s.db, s.folder / "broken.db"
     s.db.write_text("this is no database, only some text")

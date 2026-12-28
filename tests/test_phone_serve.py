@@ -72,7 +72,7 @@ def test_the_terminal_command_says_how_to_start_when_phones_cannot_connect(seen,
 def test_the_terminal_command_does_not_trust_another_program_on_the_port(seen):
     for code, said in seen["another program"]:
         assert code == 1 and "error: " in said and "Traceback" not in said
-    assert "another program answers" in seen["another program"][0][1]
+    assert all("another program answers" in said for _, said in seen["another program"][:2])
     assert "HTTP 500" in seen["another program"][2][1]
 
 
