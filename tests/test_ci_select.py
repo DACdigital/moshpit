@@ -1,4 +1,4 @@
-"""The tests a pull request that is not into main runs: chosen from the diff, and every test whenever in doubt."""
+"""The tests a pull request runs: chosen from the diff, and every test whenever in doubt."""
 
 import subprocess
 from pathlib import Path

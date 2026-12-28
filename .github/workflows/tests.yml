@@ -36,7 +36,8 @@ jobs:
     # their number. A pull request and a queue entry: say whether only files under docs/ changed, and then no test job
     # runs. No result here (a red or missing job) means three parts and every test.
     name: pick tests
-    if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+    if: >-
+      github.event_name == 'merge_group' || github.event_name == 'pull_request' && github.base_ref == 'main'
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     outputs:
@@ -52,8 +53,9 @@ jobs:
       - name: Only docs changed?
         id: docs
         env:
+          # a queue entry is compared with main as it is now: what is ahead of it in the queue counts as its change
           BASE: >-
-            ${{ github.event_name == 'merge_group' && github.event.merge_group.base_sha
+            ${{ github.event_name == 'merge_group' && 'origin/main'
             || format('origin/{0}', github.event.pull_request.base.ref) }}
         # a failure leaves the output empty, and then every test job runs
         run: python3 -m tools.ci_select --docs-only --base "$BASE" || echo "the docs question did not run"
@@ -94,11 +96,13 @@ jobs:
 
   pytest-part:
     # One part of the suite (tests/ci_part.py). The required check is the `pytest` job below.
-    # A pull request runs the tests tools/ci_select.py picks, in one job when they are few and in the three parts
-    # otherwise, and no git matrix: the whole suite runs in the merge queue, and on a push to main it did not pass.
+    # A pull request into main runs the tests tools/ci_select.py picks, in one job when they are few and in the three
+    # parts otherwise, and no git matrix: the whole suite runs in the merge queue, and on a push to main it did not pass.
     needs: [pick-tests, queue-run]
     # pick-tests is skipped on a push to main and queue-run off it, and neither's failure must skip the tests
-    if: ${{ !cancelled() && needs.pick-tests.outputs.docs_only != 'true' && needs.queue-run.outputs.green != 'true' }}
+    if: >-
+      ${{ !cancelled() && needs.pick-tests.outputs.docs_only != 'true' && needs.queue-run.outputs.green != 'true'
+      && (github.event_name != 'pull_request' || github.base_ref == 'main') }}
     name: pytest part
     runs-on: ubuntu-26.04
     timeout-minutes: 60
@@ -223,7 +227,9 @@ jobs:
       PARTS: ${{ needs.pick-tests.outputs.one_job == 'true' && '1' || '3' }}
     # The required check: every part succeeded, and together they ran each collected test once.
     needs: [pick-tests, pytest-part, queue-run]
-    if: always() && needs.queue-run.outputs.green != 'true'
+    if: >-
+      always() && needs.queue-run.outputs.green != 'true'
+      && (github.event_name != 'pull_request' || github.base_ref == 'main')
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
