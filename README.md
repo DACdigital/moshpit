@@ -462,7 +462,7 @@ All endpoints are under `/v1`. Errors use `{"error": {"code", "message", "detail
 | `GET /projects/{id}/approvals`, `POST .../approvals/{aid}/decide` | Open gates; approve, reject, answer or withdraw (a gate raised by mistake; refused where it cannot be undone cleanly) |
 | `GET /projects/{id}/roadmap`, `GET .../specs/{item}` | Roadmap with status; one spec |
 | `GET /projects/{id}/roadmap/view`, `PUT .../roadmap/order` | The roadmap as the PO reads it (Now, Next, Later); the PO moves a phase or an item. See below |
-| `POST /projects/{id}/planning/start` | Start the planner (with a note, a replan). Text typed on moshpit's own page is kept as the person's request |
+| `POST /projects/{id}/planning/start` | Start the planner (with a note, a replan) |
 | `POST /projects/{id}/build/dispatch` | Start ready tasks |
 | `GET /projects/{id}/build/dispatcher` | Dispatcher state, the next task and why the others wait |
 | `POST /projects/{id}/build/dispatcher/pass` | Run one dispatch pass now |
