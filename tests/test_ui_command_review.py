@@ -687,3 +687,19 @@ def test_the_architects_command_can_be_retyped_and_is_committed(server, open_hom
     card.get_by_role("button", name="Adopt test").click()
     until(lambda: stored(path, "test") == ["python3", "-m", "unittest"], "the typed command in force", pump=pump(page))
     assert 'test_command: "python3 -m unittest"' in run_git(repo, "show", "main:.moshpit/project.yaml")
+
+
+@pytest.mark.parametrize("width", [390, 1280])
+def test_the_start_command_says_where_it_runs_before_and_after_the_yes(server, open_home, width):
+    change(server[1], propose=[("mobile_start", "npm run dev -- --port {port}"), ("setup", "uv sync")])
+    page, card = open_home(width)
+    offered = card.get_by_role("group", name="Proposed command mobile_start")
+    for said in ("checks the merge", "agent_browser", "without asking you", "can stop a merge"):
+        assert said in offered.inner_text()
+    assert "agent_browser" not in card.get_by_role("group", name="Proposed command setup").inner_text()
+    offered.get_by_role("button", name="Adopt mobile_start").click()
+    used = page.get_by_role("group", name="Accepted command mobile_start")
+    used.wait_for()  # an earlier yes counts too, so the accepted card says it as well
+    for said in ("checks the merge", "agent_browser", "without asking you", "can stop a merge"):
+        assert said in used.inner_text()
+    assert page.evaluate("document.documentElement.scrollWidth") <= width
