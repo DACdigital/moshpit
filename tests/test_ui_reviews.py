@@ -445,3 +445,32 @@ def test_the_buttons_wait_while_a_decision_is_on_its_way(page, server):
     for route in reads:
         route.continue_()
     page.get_by_role("link", name="gate AP-").wait_for()
+
+
+def test_on_another_address_the_page_says_before_the_click_that_it_cannot_decide(page, server):
+    url, path = server
+    aid = propose(path)
+    here = url.split("#")[0]
+    here = here.rstrip("/")
+    there = "http://192.0.2.7"  # as a phone opens it, by an address in the home network
+
+    def answer(route):
+        if "/events" in route.request.url:
+            return route.abort()
+        sent = route.request.url.replace(there, here)
+        return route.fulfill(response=route.fetch(url=sent, headers={"origin": here}))
+
+    page.route("**/*", answer)
+    page.goto(f"{url.replace(here, there)}/reviews/{aid}")  # url has no slash before its #
+    page.get_by_text("Only on the computer that runs moshpit").wait_for()
+    assert button(page, "Accept").is_disabled() and button(page, "Reject").is_disabled()
+    assert button(page, "Change").is_disabled()
+    assert fits(page)
+
+
+def test_on_the_computers_own_address_nothing_is_said(page, server):
+    url, path = server
+    aid = propose(path)
+    page.goto(f"{url}/reviews/{aid}")
+    button(page, "Accept").wait_for()
+    assert button(page, "Accept").is_enabled() and page.get_by_text("Only on the computer").count() == 0
