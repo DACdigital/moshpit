@@ -50,6 +50,9 @@ const SETUP_REACH = "This command also runs on an agent's changes before anyone 
 // recorded by commands.adopt(..., unasked=True) with the accept, or by commands.allow_unasked after it.
 export const UNASKED = 'Builders then run exactly this command without asking you, and files in the task folder can change what it does.'
 
+// Said on the start command, before the yes and after it: an earlier yes counts too.
+const START_RUNS = 'moshpit runs this command in its sandbox when it checks the merge of a task that changes the UI. With agent_browser switched on in .moshpit/project.yaml, builders of such a task also run it while they build, without asking you, and files in the task folder can change what it does. A start command that does not work can stop a merge.'
+
 /** A button to the commands, on a card whose text sends the operator there. */
 export function ToCommands({ detail, listed }: { detail?: string; listed: boolean | null }) {
   if (listed === null || !detail?.includes(TO_REVIEW)) return null  // null: no command is shown to this address
@@ -92,6 +95,7 @@ function Accepted({ pid, d, reload }: { pid: string; d: Commands; reload: () => 
           <div key={c.name} role="group" aria-label={`Accepted ${c.argv ? 'command' : 'setting'} ${title(c.name)}`}>
             <h3>{title(c.name)}</h3>
             {c.argv ? <Argv argv={c.argv} /> : <div><Setting name={c.name} value={c.value} /></div>}
+            {c.name === 'mobile_start' && <div className="note">{START_RUNS}</div>}
             {c.unasked && <div className="cmd-meta">Builders run it without asking you. Files in the task folder can change what it does.{' '}
               <button className="btn btn-line btn-sm" disabled={act.busy} onClick={() => answer(() => api.askEachTime(pid))}>Ask each time</button>
             </div>}
@@ -221,6 +225,7 @@ export function CommandsCard({ pid, tick, waits, onListed, fold, children }: { p
             </div>
             {p.may_unask && <div className="note">{UNASKED}</div>}
             {p.name === 'setup' && <div className="note">{SETUP_REACH}</div>}
+            {p.name === 'mobile_start' && <div className="note">{START_RUNS}</div>}
             {latest.problem && <div className="errbox"><Icon name="alert" /><div>{latest.problem}</div></div>}
             <button className="btn btn-go cmd-act" disabled={act.busy || changed || !!latest.problem || (p.reason === ARCHITECT && typed[p.name]?.trim() === '')} onClick={() => adopt(p)}>
               <Icon name="check" />Adopt {title(p.name)}
