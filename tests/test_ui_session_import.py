@@ -184,15 +184,97 @@ def test_the_end_says_the_result_and_a_failed_session_stays_ticked(app, screen, 
 
 def test_a_refused_import_says_why_and_keeps_the_pick(app, screen):
     add_session(app, 1, "Cart rounding")
+    add_session(app, 2, "Checkout page")
     page = screen(*VIEWPORTS[0])
     broken: list = []
     page.on("pageerror", broken.append)
     dialog = pick_dialog(page)
     box(dialog, "Cart rounding").check()
+    box(dialog, "Checkout page").check()
     next(app.store.rglob(f"{sid(1)}.jsonl")).unlink()
-    dialog.get_by_role("button", name="Import 1 session").click()
+    dialog.get_by_role("button", name="Import 2 sessions").click()
     dialog.get_by_role("alert").get_by_text("not in the list").wait_for()
-    assert box(dialog, "Cart rounding").is_checked() and broken == []
+    # the list is read again: the gone session leaves it, and the next press works
+    box(dialog, "Cart rounding").wait_for(state="detached")
+    assert box(dialog, "Checkout page").is_checked() and broken == []
+    app.release.set()
+    dialog.get_by_role("button", name="Import 1 session").click()
+    row(dialog, "Checkout page").get_by_text("note saved").wait_for()
+
+
+def test_a_refusal_names_the_session_by_its_title(app, screen):
+    add_session(app, 1, "Cart rounding")
+    page = screen(*VIEWPORTS[0])
+    dialog = pick_dialog(page)
+    box(dialog, "Cart rounding").check()
+    path = next(app.store.rglob(f"{sid(1)}.jsonl"))
+    path.write_text(path.read_text().replace(str(app.repo), "/somewhere/else"))
+    dialog.get_by_role("button", name="Import 1 session").click()
+    alert = dialog.get_by_role("alert")
+    alert.get_by_text('session "Cart rounding" did not run in a folder of this project').wait_for()
+
+
+def test_an_import_refused_because_one_runs_shows_that_one(app, screen):
+    add_session(app, 1, "Cart rounding")
+    add_session(app, 2, "Checkout page")
+    first, second = screen(*VIEWPORTS[1]), screen(*VIEWPORTS[1])
+    stale = pick_dialog(second)
+    box(stale, "Checkout page").check()
+    dialog = pick_dialog(first)
+    box(dialog, "Cart rounding").check()
+    dialog.get_by_role("button", name="Import 1 session").click()
+    dialog.get_by_text("writing the note").wait_for()
+    stale.get_by_role("button", name="Import 1 session").click()
+    stale.get_by_role("alert").get_by_text("still running").wait_for()
+    row(stale, "Cart rounding").get_by_text("writing the note").wait_for()
+
+
+def test_a_session_with_a_note_says_so_after_later_imports(app, screen):
+    add_session(app, 1, "Cart rounding")
+    add_session(app, 2, "Checkout page")
+    app.release.set()
+    page = screen(*VIEWPORTS[1])
+    dialog = pick_dialog(page)
+    for title in ("Cart rounding", "Checkout page"):
+        box(dialog, title).check()
+        dialog.get_by_role("button", name="Import 1 session").click()
+        row(dialog, title).get_by_text("note saved").wait_for()
+    row(dialog, "Cart rounding").get_by_text("has a note").wait_for()
+    page.reload()  # nothing kept by the page: the sources say which have a note
+    dialog = pick_dialog(page)
+    row(dialog, "Cart rounding").get_by_text("has a note").wait_for()
+
+
+def test_a_running_import_is_counted_in_the_dialog_and_on_the_card(app, screen):
+    add_session(app, 1, "Cart rounding")
+    add_session(app, 2, "Checkout page")
+    page = screen(*VIEWPORTS[0])
+    dialog = pick_dialog(page)
+    box(dialog, "Cart rounding").check()
+    box(dialog, "Checkout page").check()
+    dialog.get_by_role("button", name="Import 2 sessions").click()
+    dialog.get_by_text("The import is running: 0 of 2 notes saved").wait_for()
+    dialog.get_by_role("button", name="Close").click()
+    card = page.get_by_text("Importing sessions: 0 of 2 notes saved")
+    card.wait_for()
+    app.release.set()
+    card.wait_for(state="detached")
+
+
+@pytest.mark.parametrize("viewport,mobile", VIEWPORTS, ids=IDS)
+def test_a_note_in_the_sources_shows_its_title(app, screen, viewport, mobile):
+    add_session(app, 1, "Cart rounding")
+    app.release.set()
+    page = screen(viewport, mobile)
+    dialog = pick_dialog(page)
+    box(dialog, "Cart rounding").check()
+    dialog.get_by_role("button", name="Import 1 session").click()
+    row(dialog, "Cart rounding").get_by_text("note saved").wait_for()
+    dialog.get_by_role("button", name="Close").click()
+    title = page.locator(".srcs .src .t").filter(has_text="Cart rounding")
+    title.wait_for()
+    assert title.bounding_box()["width"] >= 80
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
 
 
 @pytest.mark.parametrize("viewport,mobile", VIEWPORTS, ids=IDS)
@@ -249,12 +331,14 @@ def test_nothing_starts_before_the_server_says_no_import_is_running(app, screen)
     add_session(app, 1, "Cart rounding")
     page = screen(*VIEWPORTS[1])
     held = hold(page, "GET")
+    page.reload()  # the card asks for the progress as soon as it is shown
     dialog = pick_dialog(page)
     box(dialog, "Cart rounding").check()
     button = dialog.get_by_role("button", name="Import 1 session")
-    until(lambda: held, "the progress is asked for", pump=pump(page))
+    until(lambda: len(held) >= 2, "the card and the dialog ask for the progress", pump=pump(page))
     assert button.is_disabled()
-    held.pop().fulfill(json={"items": [{"id": sid(2), "state": "running", "reason": None, "source": None}]})
+    while held:
+        held.pop().fulfill(json={"items": [{"id": sid(2), "state": "running", "reason": None, "source": None}]})
     dialog.get_by_text("The import is running").wait_for()
     assert button.is_disabled() and box(dialog, "Cart rounding").is_disabled()
 
@@ -280,6 +364,11 @@ def test_a_progress_that_does_not_load_says_why(app, screen):
     page.route(f"{ROUTE}/import", lambda r: r.fulfill(status=500, json={"detail": "no progress now"}))
     dialog = pick_dialog(page)
     dialog.get_by_role("alert").get_by_text("no progress now").wait_for()
+    box(dialog, "Cart rounding").check()
+    page.unroute(f"{ROUTE}/import")
+    dialog.get_by_role("button", name="Try again").click()
+    dialog.get_by_role("alert").wait_for(state="detached")
+    assert dialog.get_by_role("button", name="Import 1 session").is_enabled()
 
 
 def test_a_list_that_does_not_load_can_be_tried_again(app, screen):
