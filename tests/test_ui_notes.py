@@ -353,3 +353,18 @@ def test_nothing_can_be_pressed_twice_while_a_note_changes(browser, served):  # 
     held[0].continue_()
     page.get_by_text("No notes yet").wait_for()
     close_page(page)
+
+
+def test_planning_goes_on_when_the_notes_cannot_be_read(browser, served):  # noqa: F811
+    base, e, _app = served
+    finish(e)
+    page = browser.new_page(viewport=DESKTOP)
+    page.route("**/v1/notes", lambda r: r.abort())
+    page.goto(f"{base}/#/p/demo")
+    card = plan_card(page)
+    card.get_by_role("alert").wait_for()
+    card.get_by_role("textbox", name="What do you want planned?").fill("Add CSV export")
+    card.get_by_role("button", name="Plan more work").click()
+    until(lambda: any("Add CSV export" in p for c in e.sdk.clients for p in c.prompts), "the planner started",
+          pump=pump(page))
+    close_page(page)
