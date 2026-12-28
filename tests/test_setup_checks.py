@@ -9,7 +9,7 @@ from moshpit import sandbox, setup_guard
 from moshpit.flow import checks
 from moshpit.gates.errors import GateError
 from tests.command_store import set_command
-from tests.flow_env import builder, make_api
+from tests.flow_env import GOOD_ADD, builder, make_api
 from tests.test_checks_pinned_commit import Bus, env  # noqa: F401 - a fixture
 
 REFUSED = setup_guard.refusal() if sandbox.available()[0] else sandbox.available()[1]
@@ -71,3 +71,48 @@ def test_a_failed_setup_in_the_review_step_stops_the_task_without_a_builder_run(
         assert f.get(f"/tasks/{tid}/checks").json()["results"] == []
         acts = [a for a in f.get("/audit", params={"limit": 200}).json()["items"] if a["action"] == "review step failed"]
         assert len(acts) == 1 and acts[0]["detail"]["code"] == "SETUP_FAILED"
+
+
+FAILS_IN_MERGE_CHECK = shlex.join(["python3", "-c", "import os; print('registry', 'says no'); "
+                                   "raise SystemExit(3 if '_merge-' in os.getcwd() else 0)"])
+
+
+def test_a_failed_setup_in_the_merge_check_stops_the_task_without_a_builder_run(tmp_path, repo, monkeypatch):
+    client, f = make_api(tmp_path, repo, monkeypatch, auto_merge_request=True)
+    with client:
+        f.ok(client.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}), 201)
+        f.sign_discovery()
+        f.approve_design()
+        prompts = []
+        good = builder({"add.py": GOOD_ADD})
+
+        async def build(c, text, tools):
+            prompts.append(text)
+            await good(c, text, tools)
+
+        async def reviewer(c, text, tools):
+            await tools.review_report("approve", "ok", [])
+
+        f.script.on["backend-dev"] = build
+        f.script.on["reviewer"] = reviewer
+        tid = f.plan_and_approve_specs()[0]
+        pid = f.sql("SELECT id FROM project")[0]["id"]
+        with f.c.app.state.flow.conn() as c:
+            set_command(c, "setup", FAILS_IN_MERGE_CHECK, pid=pid)
+        f.until(lambda: f.task(tid)["status"] == "ready", "ready")
+        f.ok(f.post("/build/dispatch"))
+        f.until(lambda: f.task(tid)["status"] == "stuck", "stuck after the setup failed")
+        assert len(prompts) == 1 and f.approvals("merge") == []
+        acts = f.get("/audit", params={"limit": 200}).json()["items"]
+        failed = [a for a in acts if a["action"] == "merge request failed"]
+        assert len(failed) == 1 and failed[0]["detail"]["code"] == "SETUP_FAILED"
+        assert "registry says no" not in str(acts)
+        log = next((tmp_path / "data" / "tests" / tid).glob("*-setup.log"))
+        assert "registry says no" in log.read_text()
+
+
+def test_the_merge_check_runs_setup_after_the_merge_and_before_the_tests(env, conn):
+    repo, wt, project, task = env
+    out = checks.merged_with_main(project, task, test=shlex.split(NEEDS_INSTALL), setup=shlex.split(INSTALL),
+                                  data_dir=wt.parent / "data")
+    assert out["ok"] and out["reason"] == "tests_pass"

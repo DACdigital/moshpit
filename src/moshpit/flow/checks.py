@@ -64,7 +64,9 @@ def merge_commands(conn, project: dict, task: dict, acceptance_spec: dict | None
     if mobile and mobile["config"]:
         start = accepted("mobile_start", mobile)
         mobile = {**mobile, "start": start} if start else mobilecheck.NOT_CONFIGURED
-    return {"test": test, "acceptance_spec": acceptance_spec, "mobile_spec": mobile}
+    setup = runnable(conn, pid, "setup")
+    return {"test": test, "acceptance_spec": acceptance_spec, "mobile_spec": mobile,
+            **({"setup": setup} if setup else {})}
 
 
 def require_worktree(project: dict, task: dict, what: str) -> Path:
@@ -184,7 +186,7 @@ def _run_cmds(conn, bus, project: dict, task: dict, data_dir: Path, cmds: list, 
 
 def merged_with_main(project: dict, task: dict, *, test: list[str] | None, timeout: int = TIMEOUT_S, acceptance_spec: dict | None = None,
                      data_dir: Path | None = None, mobile_spec: dict | None = None,
-                     main_sha: str | None = None, head_sha: str | None = None) -> dict:
+                     main_sha: str | None = None, head_sha: str | None = None, setup: list[str] | None = None) -> dict:
     """Merge the task branch into the current main in a scratch worktree and run the tests there.
     Each branch can pass alone and still clash with what main got since it started. Blocking: call it from a thread.
     `test` is the accepted test command; None checks only the merge.
@@ -192,6 +194,8 @@ def merged_with_main(project: dict, task: dict, *, test: list[str] | None, timeo
     `merge_commands` gives the three arguments that name a command.
     with `acceptance_spec` (see acceptance.should_run) and `data_dir`, the item's acceptance tests run too
     when the tests pass; a failing scenario gives reason "acceptance_fail" and `scenarios` in the result.
+    with `setup` (the accepted setup command) the merged checkout is set up first, with the network; a failure gives
+    reason "setup_fail" with `message` (no output) and the output in `log_tail`: nothing of the branch was tested.
     with `mobile_spec` (see mobilecheck.plan) the mobile check runs after the tests; findings give reason
     "mobile_fail" and `findings`. Warnings (not configured, no browser) come back in `warnings` and do not fail."""
     repo = project["repo_path"]
@@ -227,6 +231,10 @@ def merged_with_main(project: dict, task: dict, *, test: list[str] | None, timeo
                 return {"ok": False, "reason": "conflict", "files": files, "log_tail": (r.stdout + r.stderr)[-LOG_TAIL:],
                         **({"tests_conflict": True} if tests and extra == tests["commit"] else {})}
         merged = git("rev-parse", "HEAD", cwd=wt).stdout.strip()  # now, before any project command runs in `wt`
+        try:
+            run_setup(project, wt, setup)
+        except SetupFailed as e:
+            return {"ok": False, "reason": "setup_fail", "message": e.said, "log_tail": e.output}
         text = ""
         if test:
             t = sandbox.run_project_command(test, kind="merge_check", cwd=wt, timeout=timeout,

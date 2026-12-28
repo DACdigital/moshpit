@@ -27,7 +27,7 @@ from moshpit.flow import evidence as task_evidence
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import FileKept, branch_sha, clean_error, git, restore_file, snapshot
 from moshpit.workers import runspace
-from moshpit.worktree import review_key
+from moshpit.worktree import SetupFailed, review_key
 from moshpit.marks import from_person, unmark
 from moshpit.privacy import agent_text, error_block, expand_home, neutral_actor, scrub_paths, short_reason, safe_text
 from moshpit.digest import cut_words, lead_prompt
@@ -3288,6 +3288,9 @@ class FlowService:
                                  {"failed_with": failed_with} if failed_with else {}), actor_type="moshpit",
                              actor_id="moshpit")
                 c.commit()
+                if merged["reason"] == "setup_fail":  # not a failed test: the task is stuck, nothing goes to the builder
+                    raise checks.setup_refused(self.get_mgr().data_dir, t,
+                                               SetupFailed(None, merged["log_tail"], merged["message"]))
                 if tests and fault:  # nothing for this builder to fix: it waits for the test task
                     raise MergeCheckFailed("ACCEPTANCE_PENDING", f"task {tid}: the branch of test task {tests['task']} "
                                            f"{fault}, so it cannot be checked with this task", tests["task"], f"The branch {fault}.")
