@@ -15,6 +15,7 @@ from moshpit import audit, commands, db, notes, stops
 from moshpit.flow import (acceptance, autopilot, chat_delivery, design, discovery, future, github_main, lead_chat, plan,
                           session_import, sources)
 from moshpit.flow import evidence as task_evidence
+from moshpit.flow import picture_store
 from moshpit.flow import next_action as next_mod
 from moshpit.flow.gitio import REPO_LOCK, commit_paths, restore_file
 from moshpit.flow.mockup_server import PAGE_CSP
@@ -762,6 +763,24 @@ def evidence_file(pid: str, item: str, scenario: str, run: str, name: str, reque
         headers["Content-Range"] = f"bytes {first}-{last}/{size}"
     headers["Content-Length"] = str(last - first + 1)
     return _FileStream(f, first, last - first + 1, status_code=206 if asked else 200, media_type=media, headers=headers)
+
+
+@router.get("/tasks/{tid}/pictures")
+def task_pictures(pid: str, tid: str, request: Request, c: sqlite3.Connection = Conn):
+    """moshpit's own pictures of the task: the record of the latest result, null without one."""
+    _proj(request, c, pid)
+    tasks.get(c, pid, tid)
+    return picture_store.record(request.app.state.runs.data_dir, pid, tid)
+
+
+@router.get("/tasks/{tid}/pictures/{name}")
+def task_picture(pid: str, tid: str, name: str, request: Request, c: sqlite3.Connection = Conn):
+    _proj(request, c, pid)
+    tasks.get(c, pid, tid)
+    png = picture_store.picture(request.app.state.runs.data_dir, pid, tid, name)
+    if png is None:
+        raise GateError(404, "PICTURE_NOT_FOUND", "no such picture")
+    return Response(png, media_type="image/png", headers={"X-Content-Type-Options": "nosniff"})
 
 
 def install(app: FastAPI, dispatch_auto: bool = False, **flow_kw) -> FlowService:
