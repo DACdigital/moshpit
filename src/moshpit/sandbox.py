@@ -1379,8 +1379,8 @@ def start_beside(app: Sequence[str], browser: Sequence[str], *, cwd: Path | str,
     """Start a project command and moshpit's browser in two sandboxes that stay until Pair.close, moshpit's end, or the
     end of the second one. They share only a private loopback. The app runs in `cwd` and never gets the browser folders
     of the toolchain, and cannot write in `cwd/.claude`. The browser runs in an empty folder of its own, and `cwd` and
-    `repo` are hidden from it. A tree of `app_ro` or `browser_ro` that is inside or holds a hidden path of its box is refused. BesideError when
-    they do not start."""
+    `repo` are hidden from it. A tree of `app_ro` or `browser_ro` that is inside or holds a hidden path of its box is
+    refused. BesideError when they do not start."""
     app, browser = _argv(app), _argv(browser)
     if kind not in KINDS:
         raise ValueError(f"unknown project command kind: {kind}")

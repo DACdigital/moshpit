@@ -287,8 +287,9 @@ def test_a_read_after_the_pipes_are_closed_says_the_pair_has_ended(start, monkey
         except sandbox.BesideError as e:
             said.append(e.reason)
 
-    monkeypatch.setattr(sandbox.os, "rmdir", rmdir)
-    assert pair.close() is True
+    with monkeypatch.context() as patched:  # the test's own folders are removed with the real one
+        patched.setattr(sandbox.os, "rmdir", rmdir)
+        assert pair.close() is True
     assert said == ["the sandboxes have ended"]
 
 
