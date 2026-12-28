@@ -397,7 +397,7 @@ def _wait_for(url: str, proc: subprocess.Popen, seconds: int) -> bool:
     return False
 
 
-def _urls(cfg: dict, port: int) -> tuple[str, list[str]]:
+def loopback_urls(cfg: dict, port: int) -> tuple[str, list[str]]:
     base = str(cfg["url"]).replace("{port}", str(port))
     if urlparse(base).hostname not in LOOPBACK:
         raise ValueError("mobile_check url must be on 127.0.0.1 or localhost")
@@ -451,7 +451,7 @@ def run_project(spec: dict, worktree: Path | str, *, repo: Path | str | None = N
         return {"status": "skipped", "message": "mobile check skipped: no browser", "findings": []}
     port = _free_port()
     try:
-        base, urls = _urls(cfg, port)
+        base, urls = loopback_urls(cfg, port)
     except ValueError as e:
         return {"status": "fail", "message": str(e), "findings": [], "start_failed": True}
     start = commands.substitute(spec["start"], {"port": str(port)})
