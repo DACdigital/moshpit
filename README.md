@@ -87,6 +87,8 @@ A phone stays signed in after a restart of moshpit. The sign-in ends after 30 da
 - Whoever holds your unlocked phone on your network can do the same. End a lost phone on the computer.
 - On 127.0.0.1 there is no sign-in: every program and every user of this computer can use moshpit there.
 
+The audit log does not tell a phone from the computer yet: what you decide on a phone is logged as decided by you. Only the sign-in and its end are logged with the phone's name.
+
 Three things work only on the computer: making a code and ending other phones, the "Choose folder" window (on a phone, type the path), and the control MCP.
 
 If you used a port forward or a proxy to open moshpit on a phone, remove it. moshpit now refuses an address of the network that comes in that way. An SSH forward that you open as `127.0.0.1` or `localhost` still works; there, the SSH login protects moshpit.
