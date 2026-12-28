@@ -11,7 +11,6 @@ const STATE = { running: 'Being written', done: 'Done', too_few: 'Too few done t
 const KIND = { role_text: 'Add to the role text', agent_text: 'Add to the extra instructions', model: 'Change the model', task_mix: 'Change the mix of tasks', none: 'No change' }
 const GATE = { waiting: 'waiting at gate', applied: 'applied by gate', refused: 'refused at gate', undone: 'undone, gate' }
 export const WRITER = 'appraiser'
-const HERE = ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname)  // the server takes a decision only from there
 
 type Name = (subject: string) => string
 const pct = (v: number) => `${Math.round(v * 100)}%`
@@ -64,7 +63,7 @@ function Proposal({ p, where, name }: { p: ReviewProposal; where: Where; name: N
   const [text, setText] = useState<string | null>(null) // not null while the person changes it
   const [sent, setSent] = useState(false) // decided: the buttons stay off until the review is read again
   const act = useAction()
-  const off = act.busy || sent || !HERE
+  const off = act.busy || sent
   // a refusal reads the review again: it says how the proposal stands now
   const decide = (action: 'accept' | 'reject') => act.run(async () => {
     try {
@@ -88,7 +87,6 @@ function Proposal({ p, where, name }: { p: ReviewProposal; where: Where; name: N
         <>
           {text !== null && <Change p={p} pid={pid} text={text} setText={setText} />}
           {p.kind === 'model' && <p className="sub">moshpit cannot change an agent&apos;s model yet.</p>}
-          {!HERE && <p className="note">Only on the computer that runs moshpit: open this page there to decide.</p>}
           <div className="row">
             {p.kind !== 'model' && <button type="button" className="btn btn-go" disabled={off} onClick={() => decide('accept')}>Accept</button>}
             {p.kind !== 'model' && (text === null

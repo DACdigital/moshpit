@@ -16,11 +16,29 @@ export class ApiError extends Error {
 /** An approval was saved while the person's stop holds; the detail is the line to show. */
 export const STOPPED_EVENT = 'moshpit:stopped'
 
+/** False on a phone. On the computer itself moshpit is opened by a loopback address and needs no sign-in. */
+export const ON_COMPUTER = ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname)
+
+/** The server does not know this phone (any more): the page asks for a new sign-in. */
+export const SIGNED_OUT_EVENT = 'moshpit:signed-out'
+const NOT_SIGNED_IN = 'PHONE_NOT_SIGNED_IN'
+
+/** The second secret of a signed-in phone, sent with each write. Not a cookie: a browser sends cookies to every port
+ *  of a computer, and this storage belongs to moshpit's port alone. Without storage it lasts as long as the page. */
+const KEY = 'moshpit-phone-key'
+let keyInPage: string | null = null
+export const phoneKey = (): string | null => { try { return localStorage.getItem(KEY) } catch { return keyInPage } }
+export function keepPhoneKey(key: string | null) {
+  keyInPage = key
+  try { if (key) localStorage.setItem(KEY, key); else localStorage.removeItem(KEY) } catch { /* kept in the page */ }
+}
+
 export const isMissing = (e: unknown): boolean =>
   e instanceof ApiError && (e.status === 404 || e.status === 405) && (e.code === 'HTTP_404' || e.code === 'HTTP_405')
 
 async function req<T>(method: string, path: string, body?: unknown, raw?: BodyInit, headers?: Record<string, string>): Promise<T> {
-  const init: RequestInit = { method, headers: { ...(headers || {}) } }
+  const key = method === 'GET' ? null : phoneKey()
+  const init: RequestInit = { method, headers: { ...(headers || {}), ...(key ? { 'X-Moshpit-Phone-Key': key } : {}) } }
   if (raw !== undefined) init.body = raw
   else if (body !== undefined) {
     init.body = JSON.stringify(body)
@@ -41,6 +59,7 @@ async function req<T>(method: string, path: string, body?: unknown, raw?: BodyIn
   }
   if (!res.ok) {
     const err = data?.error
+    if (err?.code === NOT_SIGNED_IN) window.dispatchEvent(new Event(SIGNED_OUT_EVENT))
     if (err) throw new ApiError(res.status, err.code || `HTTP_${res.status}`, err.message || res.statusText, err.details || [])
     throw new ApiError(res.status, `HTTP_${res.status}`, data?.detail ? String(data.detail) : res.statusText)
   }
@@ -89,7 +108,6 @@ export interface Next {
   not_pushed?: { id: string; title: string; text: string }[]  // the last push of the task branch did not happen
   pr_note?: string | null  // supervised, and autonomous mode would open pull requests
   unchecked?: Unchecked[]  // merges without an acceptance check
-  command_waits?: boolean  // a command or setting from the repository waits for the operator
   github_main?: { ahead: number | null; looked?: boolean } | null  // null: the project is not on GitHub
 }
 export interface OverviewProject {
@@ -337,9 +355,22 @@ export type Finding = {
   state: 'active' | 'not merged' | 'stale' | 'not checked' | 'dropped'; reason: string | null; dropped_by: string | null
 }
 
+/** Times are seconds since 1970. */
+export interface Phone { id: string; name: string; signed_in_at: number; last_used_at: number; ends_at: number }
+/** `address` is where phones connect; null when the server was not started for phones. */
+export interface Phones { address: string | null; items: Phone[] }
+/** `qr` is the picture of the link, as an image address. */
+export interface PhoneCode { link: string; qr: string; ends_at: number }
 export interface FeedbackNote { id: string; project_id: string; project: string; text: string; page: string; author: string; created_at: string; taken_at: string | null }
 
 export const api = {
+  thisPhone: () => get<{ phone: Phone | null }>('/v1/phone'),
+  signInPhone: (code: string, name: string) => post<{ key: string; name: string }>('/v1/phone/sign-in', { code, name }),
+  signOutPhone: () => post<{ phone: null }>('/v1/phone/sign-out'),
+  phones: () => get<Phones>('/v1/phones'),
+  newPhoneCode: () => post<PhoneCode>('/v1/phones/code'),
+  endPhone: (id: string) => post<Phones>(`/v1/phones/${encodeURIComponent(id)}/end`),
+  endAllPhones: () => post<Phones>('/v1/phones/end-all'),
   findings: (pid: string, ids: string[] = []) => get<{ on: boolean; findings: Finding[]; total: number }>(`${P(pid)}/findings?${ids.map((id) => `id=${encodeURIComponent(id)}`).join('&')}`),
   dropFinding: (pid: string, id: string, reason: string) => post<{ id: string }>(`${P(pid)}/findings/${id}/drop`, { reason }),
   health: () => get<{ status: string; sandbox?: SandboxStatus }>('/v1/health'),
