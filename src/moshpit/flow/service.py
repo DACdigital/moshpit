@@ -3599,7 +3599,7 @@ class FlowService:
                                     actor_type="agent" if agent_id else "human", actor_id=agent_id or self.actor)
         if row["status"] == "proposed":
             payload = {"change_id": row["id"], "code_task": tid, "earlier_item": item} | {
-                k: row[k] for k in ("changes", "reason", "source", "quote", "source_problem")}
+                k: row[k] for k in ("changes", "reason", "source", "quote", "question", "said", "source_problem")}
             gate = self._raise_gate(c, pid, scenario_change.GATE, f"Change scenarios of {item} for {tid}",
                                     agent_id=agent_id, payload=payload)
             row["approval_id"] = gate["approval"]["id"]
@@ -4766,10 +4766,14 @@ class FlowService:
         if a["gate"] == "phase":
             phase = a["payload"].get("phase_id")
             if phase == "discovery":  # what was signed, kept by moshpit: a later amendment is not it
-                audit.record(c, pid, scenario_change.SIGNED, "discovery", pid,
-                             {"brief": discovery.read_sections(p["repo_path"], "brief"), "kind": a["decider_kind"]},
-                             actor_type="moshpit", actor_id="moshpit")
-                c.commit()
+                try:  # without the record the brief is no source for a scenario change; all else goes on
+                    with self._step_guard(c, pid, a, "signed text", "the signed text of the brief was not kept"):
+                        audit.record(c, pid, scenario_change.SIGNED, "discovery", pid,
+                                     {"brief": discovery.read_sections(p["repo_path"], "brief"), "kind": a["decider_kind"]},
+                                     actor_type="moshpit", actor_id="moshpit")
+                        c.commit()
+                except StepFailed as e:
+                    fx["signed_error"] = e.message
             if phase == "design":
                 try:  # the gate is decided; say the file was not updated instead of failing the decide
                     with self._step_guard(c, pid, a, "accepted", "the accepted design file was not updated",

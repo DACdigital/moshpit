@@ -530,6 +530,8 @@ CREATE TABLE IF NOT EXISTS scenario_change (
   reason TEXT NOT NULL,
   source TEXT,
   quote TEXT,
+  question TEXT,  -- the question, or the section of the brief, the quote answers
+  said TEXT,  -- the person's whole words there
   decider TEXT,
   status TEXT NOT NULL CHECK (status IN ('proposed','approved','rejected','withdrawn','merged')),
   approval_id TEXT,

@@ -7,7 +7,9 @@ import pytest
 
 from moshpit import audit
 from moshpit.flow import discovery, scenario_change
+from moshpit.gates import approvals
 from moshpit.gates.errors import GateError
+from moshpit.integrations import config
 from moshpit.workers.mcp import build_tools
 from tests.test_acceptance_earlier import BREAKS, merge_r1, two_items  # noqa: F401 - the fixture
 from tests.test_approvals import set_rules
@@ -59,6 +61,10 @@ def code_of(call):
     with pytest.raises(GateError) as e:
         call()
     return e.value.code
+
+
+def approve(f, aid):
+    return f.c.post(f"{f.p}/approvals/{aid}/decide", json={"outcome": "approve"}, headers=UI)
 
 
 def approval(f, aid):
@@ -186,7 +192,8 @@ def test_the_persons_yes_and_no(f):
     status = lambda: [r["status"] for r in f.sql("SELECT status FROM scenario_change ORDER BY rowid")]  # noqa: E731
     assert status() == ["rejected"]
     out = order(f)  # a rejected one does not block the next
-    f.ok(f.decide(out["approval_id"]))
+    assert f.decide(out["approval_id"]).status_code == 403  # a yes comes from moshpit's own page only
+    f.ok(approve(f, out["approval_id"]))
     assert status() == ["rejected", "approved"]
     assert f.sql("SELECT scenarios FROM scenario_set WHERE item_id = 'R-0'")[0]["scenarios"].count("product") == 0
 
@@ -207,6 +214,8 @@ def test_the_persons_yes_and_no(f):
     ({"scenarios": [NEW | {"removed": True}]}, "BAD_CHANGE"),
     ({"scenarios": ["S1"]}, "BAD_CHANGE"),
     ({"reason": "  "}, "REASON_REQUIRED"),
+    ({"source": "A" * 41}, "BAD_SOURCE"),
+    ({"quote": "word " * 500}, "BAD_SOURCE"),
 ])
 def test_what_cannot_be_ordered(f, kw, code):
     assert code_of(lambda: order(f, **kw)) == code
@@ -258,9 +267,9 @@ def test_the_lead_is_offered_the_tool_only_when_it_can_work(on):
     assert ("moshpit_scenario_change" in {t.name for t in build_tools(Tools(), True, "lead")}) is on
 
 
-def problem(f, source, pid="demo"):
+def problem(f, source, pid="demo", quote=QUOTE):
     with f.c.app.state.flow.conn() as c:
-        return scenario_change.check_source(c, pid, source, QUOTE)
+        return scenario_change.check_source(c, pid, source, quote)[0]
 
 
 def test_a_project_with_no_record_of_its_signature_has_no_brief_as_a_source(f):
@@ -296,3 +305,113 @@ def test_a_lead_run_orders_it_through_its_tool(f):
     f.c.portal.call(f.c.app.state.flow.review_step_failed, "demo", "T-1", "ACCEPTANCE_RED_ON_MAIN", "R-0 S1 is red")
     f.until(lambda: said, "the lead used the tool")
     assert said[0].startswith("ok. SC-1 waits for a person (AP-") and said[0].endswith("no source is given.")
+
+
+def override(f, aid, *answers):
+    """The person replaces the answer of `aid`, then replaces the replacement, and so on."""
+    did = f.sql("SELECT object_id FROM audit_event WHERE action = 'recorded decision' AND"
+                " json_extract(detail, '$.approval') = ? ORDER BY id LIMIT 1", aid)[0]["object_id"]
+    for text in answers:
+        with f.c.app.state.flow.conn() as c:
+            did = f.c.app.state.flow.override_decision(c, "demo", did, text)["id"]
+
+
+def test_only_the_last_of_several_replaced_answers_counts(f):
+    aid = question(f, "no")
+    override(f, aid, "Yes, add must multiply now.", "No, add stays as it is.")
+    assert problem(f, aid) == f"the quoted words are not in {aid}"
+    assert problem(f, aid, quote="No, add stays as it is.") is None
+
+
+@pytest.mark.parametrize("answer,quote,counts", [
+    ("Yes", "e", False),
+    ("Yes", "Yes", True),
+    ("Yes, add must multiply now.", "add", False),
+    ("Yes, add must multiply now.", "add must multiply", False),  # three words of five
+    ("Yes, add must multiply now.", "add must multiply now", True),
+    ("Yes, add must multiply now.", "Yes, add must multiply now", True),
+    ("Multiply it.", "multiply it", False),  # capitals are the person's words
+    ("Multiply it.", "Multiply it", True),
+    ("the padd must multiply nowhere", "add must multiply now", False),  # whole words only
+    ("it returns -1 for nobody", "it returns 1 for", False),
+    ("Do not let it: add must multiply now is wrong", "add must", False),
+])
+def test_a_quote_is_the_whole_answer_or_at_least_four_of_its_words(f, answer, quote, counts):
+    aid = question(f, answer)
+    assert (problem(f, aid, quote=quote) is None) is counts
+
+
+@pytest.mark.parametrize("source", ["question", "brief"])
+def test_the_question_and_the_whole_answer_stay_with_the_order(f, source):
+    whole = f"Sums no longer. {QUOTE}."
+    if source == "brief":
+        signed(f, whole)
+        aid, question_text = "brief", "scope"
+    else:
+        aid, question_text = question(f, whole), "What must add do?"
+    out = order(f, source=aid)  # supervised: a person is asked
+    want = {"question": question_text, "said": whole}
+    assert {k: approval(f, out["approval_id"])["payload"][k] for k in want} == want
+    [row] = f.sql("SELECT question, said FROM scenario_change")
+    assert dict(row) == want
+    [entry] = f.sql("SELECT detail FROM audit_event WHERE action = 'ordered scenario change'")
+    assert {k: json.loads(entry["detail"])[k] for k in want} == want
+
+
+@pytest.mark.parametrize("status", ["review", "waived", "not built"])
+def test_only_an_item_whose_tests_the_merge_check_runs_can_be_changed(f, status):
+    with f.c.app.state.flow.conn() as c:
+        if status == "not built":
+            c.execute("UPDATE task SET status = 'cancelled' WHERE id = 'T-90'")
+        else:
+            c.execute("UPDATE scenario_set SET status = ? WHERE item_id = 'R-0'", (status,))
+        c.commit()
+    assert code_of(lambda: order(f)) == "NOT_AN_EARLIER_ITEM"
+
+
+FORGE = ("demo:\n  push: {remote: 'git@github.com:acme/repo.git', key: '~/k'}\n"
+         "  forge: {kind: github, host: github.com, token: acme}\n")
+
+
+@pytest.mark.parametrize("case", ["has a pull request", "gets one", "nobody can read the settings"])
+def test_a_task_that_goes_over_github_is_refused(f, case):
+    with f.c.app.state.flow.conn() as c:
+        if case == "has a pull request":
+            c.execute("UPDATE task SET pr_number = 7 WHERE id = 'T-1'")
+        else:
+            (config.data_dir_of(c) / "integrations.yaml").write_text(FORGE if case == "gets one" else "demo: 5\n")
+            c.execute("UPDATE project SET autonomy = 'autonomous'")
+        c.commit()
+    assert code_of(lambda: order(f)) == "NOT_AVAILABLE"
+
+
+@pytest.mark.parametrize("end", ["cancelled", "done"])
+def test_a_yes_for_a_task_that_is_over_withdraws_the_change(f, end):
+    out = order(f)
+    with f.c.app.state.flow.conn() as c:
+        c.execute("UPDATE task SET status = ? WHERE id = 'T-1'", (end,))
+        c.commit()
+    r = f.ok(approve(f, out["approval_id"]))
+    assert f.sql("SELECT status FROM scenario_change")[0]["status"] == "withdrawn"
+    assert r["effects"] == {"scenario_change": "withdrawn", "why": f"T-1 is {end}"}
+
+
+def test_a_brief_that_cannot_be_read_does_not_stop_the_steps_after_signing(flow, tmp_path):  # noqa: F811
+    for sections in discovery.DOCS.values():
+        for key, (_, required) in sections.items():
+            if required:
+                flow.ok(flow.c.put(flow.p + f"/discovery/sections/{key}", json={"text": "text", "complete": True}))
+    aid = flow.ok(flow.post("/discovery/sign"), 201)["approval"]["id"]
+    seen = flow.get("/discovery").json()["fingerprint"]
+    brief = discovery.ddir(flow.repo) / "brief.md"
+    service = flow.c.app.state.flow
+    with service.conn() as c:  # the file breaks between the check of the read text and the steps after the yes
+        a = approvals.decide(c, service.bus, "demo", aid, "approve", decider_kind="human", decider_id="po", seen=seen,
+                             note="Sums only.")
+        brief.rename(tmp_path / "kept.md")
+        brief.symlink_to(tmp_path / "kept.md")
+        effects = service.after_decision(c, a)
+    assert "not kept" in effects["signed_error"]
+    assert not flow.sql("SELECT 1 FROM audit_event WHERE action = ?", scenario_change.SIGNED)
+    assert flow.sql("SELECT 1 FROM audit_event WHERE action = 'recorded decision' AND"
+                    " json_extract(detail, '$.approval') = ?", aid)  # the signing note: the steps after it ran
