@@ -210,6 +210,11 @@ export type RoadmapBlocker = { kind: 'item' | 'human' | 'stuck' | 'question'; re
 export type RoadmapItem = {
   id: string; title: string; priority: number; status: string; after: string[]; human_step: boolean
   blocked_by: RoadmapBlocker[]; tasks_done: number; tasks_total: number; scenarios: { pass: number; fail: number; not_run: number }
+  in_loop: boolean; criteria: RoadmapCriterion[]; tasks: RoadmapTask[]
+}
+export type RoadmapCriterion = { n: number; name: string | null; text: string; scenarios: { pass: number; fail: number; not_run: number } }
+export type RoadmapTask = {
+  id: string; title: string; status: string; covers: number[] | null; waits_for: string[]; started_at: string | null; ended_at: string | null
 }
 export type RoadmapPhase = {
   id: string; name: string; position: number; lane: 'now' | 'next' | 'later' | 'done'; after: string[]; blocked_by: RoadmapBlocker[]
@@ -218,6 +223,7 @@ export type RoadmapPhase = {
   /** Kept for later: no items and no tasks yet. */
   future: boolean; goal?: string | null; features?: string[]
 }
+export type ReorderBody = { kind: 'milestone' | 'item'; id: string; position: number; reason: string }
 export type FutureBody = { name: string; goal: string; features: string[] }
 /** The architect's draft from discovery, as plain-text blocks. Only present while the planner has no roadmap. */
 export type RoadmapDraft = { blocks: { kind: 'heading' | 'bullet' | 'paragraph'; text: string }[] }
@@ -230,9 +236,8 @@ export type RoadmapDraftPhase = {
 }
 export type RoadmapDraftStructured = { phases: RoadmapDraftPhase[] }
 export type RoadmapView = {
-  phases: RoadmapPhase[]; draft?: RoadmapDraft | null; draft_structured?: RoadmapDraftStructured | null
+  acceptance_on?: boolean; phases: RoadmapPhase[]; draft?: RoadmapDraft | null; draft_structured?: RoadmapDraftStructured | null
 }
-export type ReorderBody = { kind: 'milestone' | 'item'; id: string; position: number; reason: string }
 
 export interface OrderRow {
   id: string; title: string; place: number; functionality: string; milestone: string
