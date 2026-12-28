@@ -1,6 +1,7 @@
 """An accepted card: moshpit writes the brief and lets the planner write what the card lists, and nothing else."""
 
 import asyncio
+import json
 import threading
 
 import pytest
@@ -10,6 +11,9 @@ from moshpit.flow import chat_apply, discovery, replan
 from moshpit.flow.plan_scope import RUNNING
 from moshpit.gates import approvals
 from moshpit.gates.errors import GateError
+from moshpit.runs.manager import HANDOFF_PROMPT
+from tests.fakes import init_msg, result_msg
+from tests.run_env import Env
 from tests.test_chat_card import api, conn, mid, put  # noqa: F401  (fixtures)
 from tests.test_chat_change import _item, changed, cut, new
 from tests.waiting import hold_open
@@ -486,3 +490,76 @@ def test_a_brief_that_cannot_be_read_ends_the_card_before_a_planner(api, conn, p
     assert accept(api, conn, a) == "card not applied"
 
     assert planner.prompts == [] and "cannot be read" in reason(conn, a["id"])
+
+
+@pytest.fixture
+def runs(tmp_path, repo, monkeypatch):
+    env = Env(tmp_path, repo, monkeypatch)
+    yield env
+    env.close()
+
+
+def no_free_seat(env) -> None:
+    env.conn.execute("UPDATE project SET max_parallel_agents = 0 WHERE id = 'demo'")
+    env.conn.commit()
+
+
+@pytest.mark.parametrize("go_on", ["handoff", "resume"])
+def test_the_manager_links_a_queued_next_run_to_the_one_before(runs, go_on):
+    release = asyncio.Event()
+
+    async def worker(client, text):
+        yield init_msg()
+        if text == HANDOFF_PROMPT:
+            await client.options.mcp_servers["moshpit"]["tools"].handoff("goal: x. done: y. next: z.")
+        else:
+            await release.wait()
+            if go_on == "resume":
+                await client.options.mcp_servers["moshpit"]["tools"].done("done", [])
+        yield result_msg()
+    runs.sdk.behavior = worker
+    task = runs.task()
+
+    async def go():
+        await runs.mgr.start_run("demo", "A-05", task)
+        await runs.until(lambda: runs.sdk.clients and runs.client(0).prompts)
+        if go_on == "handoff":
+            no_free_seat(runs)
+            await runs.mgr.request_handoff("demo", "A-05.1")
+            release.set()
+        else:
+            release.set()
+            await runs.until(lambda: runs.run("A-05.1")["status"] != "running" and not runs.mgr.live)
+            no_free_seat(runs)
+            await runs.mgr.resume_run("demo", "A-05.1", manual=True)
+        await runs.until(lambda: runs.mgr.queue and not runs.mgr.live)
+        return runs.mgr.coming("demo")
+
+    assert asyncio.run(go()) == {"A-05.2": "A-05.1"}
+
+
+def test_the_manager_still_counts_a_run_that_is_handing_over(runs):
+    runs.sdk.contexts[:] = [{"totalTokens": 800, "maxTokens": 1000, "percentage": 80.0}]
+    runs.conn.execute("UPDATE agent SET setup = ? WHERE id = 'A-05'",
+                      (json.dumps({"context": {"max_sessions_per_task": 1}}),))
+    runs.conn.commit()
+
+    async def worker(client, text):
+        yield init_msg()
+        if text == HANDOFF_PROMPT:
+            await client.options.mcp_servers["moshpit"]["tools"].handoff("goal: x. done: y. next: z.")
+        yield result_msg()
+    runs.sdk.behavior = worker
+    task = runs.task()
+
+    async def go():
+        runs.gate.hold = asyncio.Event()  # the gate that too many sessions raise waits, so the handoff does too
+        await runs.mgr.start_run("demo", "A-05", task)
+        await runs.until(lambda: runs.gate.calls)
+        during = runs.mgr.coming("demo")
+        assert runs.run("A-05.1")["status"] != "running"
+        runs.gate.hold.set()
+        await runs.until(lambda: not runs.mgr.coming("demo"))
+        return during
+
+    assert asyncio.run(go()) == {"A-05.1": None}
