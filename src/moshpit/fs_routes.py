@@ -42,6 +42,14 @@ def _from_own_ui(request: Request) -> bool:
     return bool(host) and origin == f"{request.url.scheme}://{host}"
 
 
+def refuse_unless_moshpit_page(request: Request) -> JSONResponse | None:
+    """The 403 for a request that is not from moshpit's own page, else None. Unlike the operator guard it also takes the
+    address a phone on the home network uses."""
+    if not _from_own_ui(request):
+        return _forbidden("FOREIGN_ORIGIN", "this request must come from the moshpit UI")
+    return None
+
+
 def _forbidden(code: str, message: str) -> JSONResponse:
     return JSONResponse({"error": {"code": code, "message": message, "details": []}}, status_code=403)
 
