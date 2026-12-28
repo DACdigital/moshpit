@@ -196,11 +196,13 @@ def test_a_project_of_another_name_and_folder_is_not_offered(browser, app):
         for route in held_get:
             route.fulfill(status=200, content_type="application/json", body=project_json(other, name="Other thing",
                                                                                          pid="other-thing"))
-        # the answered lookup found only a stranger: no link, the message stays, nothing opened
+        # the answered lookup found only a stranger: no link, the message stays, nothing opened. Any "Open the
+        # project" link would point at the stranger, so the check is on the link, not on one name.
+        offered = page.get_by_role("link").filter(has_text="Open the project")
         with pytest.raises(AssertionError):
-            until(lambda: page.get_by_role("link", name=LINK).count() > 0,
+            until(lambda: offered.count() > 0,
                   "a stranger project was offered as a link", wait_s=5,
-                  observe=lambda: page.get_by_role("link", name=LINK).count(), pump=pump(page))
+                  observe=lambda: offered.count(), pump=pump(page))
         assert page.url.endswith("/#/new"), page.url
         page.get_by_role("alert").filter(has_text=LOST).wait_for()
     finally:
