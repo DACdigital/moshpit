@@ -5,7 +5,6 @@ Where a card stands is read from the audit log, so it is the same after a restar
 of a card, `card written` says that run wrote the plan, `applied proposal` or `card not applied` end it."""
 
 import json
-import logging
 import sqlite3
 from typing import TYPE_CHECKING
 
@@ -17,8 +16,6 @@ from moshpit.gates.errors import GateError
 
 if TYPE_CHECKING:
     from moshpit.flow.service import FlowService
-
-log = logging.getLogger(__name__)
 
 APPLIED, NOT_APPLIED, WRITTEN = "applied proposal", "card not applied", "card written"
 BY = {"actor_type": "moshpit", "actor_id": "moshpit"}
