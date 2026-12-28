@@ -13,7 +13,7 @@ text). Out of scope: a page that draws something false about itself."""
 
 import logging
 import re
-import shutil
+import subprocess
 import tempfile
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -21,6 +21,8 @@ from pathlib import Path
 
 from moshpit import gitsafe
 from moshpit.flow import browser, hygiene
+from moshpit.gates.errors import GateError
+from moshpit.safe_read import rmtree_under
 from moshpit.worktree import WorktreeError, WorktreeManager
 
 log = logging.getLogger(__name__)
@@ -67,30 +69,33 @@ def take(repo: Path | str, *, base: str | None, commit: str, pages: Sequence[str
     try:
         checkout.mkdir()
         objects = gitsafe.registered_gitdir(repo) / "objects"
-        made = git("init", "-q")
+        hashes = "sha256" if len(str(base)) == 64 else "sha1"
+        made = git("init", "-q", "--template=", f"--object-format={hashes}")
         if made:
             (folder / "git" / "objects" / "info" / "alternates").write_text(f"{objects}\n")
-        if not (made and git("checkout", "-q", "--detach", str(base))):
+        if not (made and git(*gitsafe.NO_LFS_FILTER, "checkout", "-q", "--detach", str(base))):
             taken.reason = "the commit could not be checked out"
             return taken
         try:
-            WorktreeManager(repo, setup=setup).run_setup(checkout)
+            WorktreeManager(repo, setup=setup).run_setup(checkout, hide=[repo])  # a folder of the project on PATH is shown to it else
         except WorktreeError as e:
             log.warning("pictures: %s", e)
             taken.reason = "the setup command failed"  # its output is for no agent
             return taken
         # --force: a file the commit tracks replaces one that setup made
-        if not git("checkout", "-q", "--detach", "--force", commit):
+        if not git(*gitsafe.NO_LFS_FILTER, "checkout", "-q", "--detach", "--force", commit):
             taken.reason = "the commit could not be checked out"
             return taken
         taken.old_packages = bool(hygiene.dependency_files(str(repo), str(base), commit))
         ended = _draw(taken, repo, checkout, pages, command, url, app_hide, chrome, start)
-    except (OSError, ValueError) as e:  # git, the folder or the sandbox
+    except (OSError, ValueError, subprocess.SubprocessError, GateError) as e:  # git, the folder or the sandbox
         log.warning("pictures: %s", e)
         taken.reason = "the pictures could not be taken"
     finally:
         if ended:  # else something may still write there: it stays
-            shutil.rmtree(folder, ignore_errors=True)
+            rmtree_under(folder.parent, (), folder.name)  # also what was left without write rights
+            if folder.exists():
+                log.warning("pictures: %s could not be removed", folder)
     return taken
 
 
