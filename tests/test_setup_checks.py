@@ -214,3 +214,13 @@ def test_a_checkout_still_in_its_setup_is_not_cleared_away_as_left_over(env, con
     os.utime(other, (then, then))
     assert checks.merged_with_main(project, task, test=["true"], timeout=10, data_dir=wt.parent / "data")["ok"]
     assert other.is_dir()
+
+
+@pytest.mark.parametrize("limit, said", [("unavailable", "setup command did not run: the why"),
+                                         ("timeout", "setup command stopped: the why")])
+def test_a_setup_that_did_not_run_to_its_end_is_a_failed_setup(env, conn, monkeypatch, limit, said):
+    monkeypatch.setattr(sandbox, "run_project_command",
+                        lambda cmd, **kw: sandbox.RunResult(None, limit=limit, reason="the why"))
+    with pytest.raises(GateError) as e:
+        run(env, conn, INSTALL)
+    assert e.value.code == "SETUP_FAILED" and said in e.value.message
