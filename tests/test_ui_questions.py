@@ -329,6 +329,23 @@ def test_your_move_points_to_the_list(browser, serve):
         page.close()
 
 
+@pytest.mark.parametrize("width", [390, 1280])
+@pytest.mark.parametrize("batch,plain,line", [
+    (BATCH, (), "The crew goes on with its suggested answers. An answer you give later is kept as a decision and "
+                "changes no finished work by itself."),
+    ((), ("Old style question?",), "The crew is waiting for your answer."),
+], ids=["goes_on", "waits"])
+def test_your_move_says_whether_the_crew_waits(browser, serve, width, batch, plain, line):
+    base_url, _, _ = serve(batch, plain)
+    page = browser.new_page(viewport={"width": width, "height": 900})
+    try:
+        page.goto(f"{base_url}/#/p/{DEMO_ID}")
+        page.get_by_role("region", name="Your move").get_by_text(line, exact=True).wait_for()
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    finally:
+        page.close()
+
+
 def test_project_home_links_to_the_list_and_has_no_answer_box_or_count_for_questions(browser, serve):
     base_url, _, _ = serve(BATCH, ("Old style question?",))
     page = browser.new_page(viewport={"width": 1280, "height": 900})
