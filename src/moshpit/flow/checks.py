@@ -122,11 +122,9 @@ def run_setup(project: dict, checkout: Path, setup: list[str] | None) -> None:
 def setup_refused(data_dir: Path, task: dict, e: SetupFailed) -> GateError:
     """The refusal of a check whose setup failed. The output goes to a log in the data folder only: agents read the
     refusal, and they read no output of a setup command."""
-    folder, name = ("tests", task["id"]), f"{db.now().replace(':', '')}-setup.log"
-    Path(data_dir).mkdir(parents=True, exist_ok=True)
-    where = f"the log is {'/'.join(folder)}/{name} in moshpit's data folder"
     try:
-        write_bytes_under(data_dir, folder, name, f"{e.said}\n{e.output}".encode())
+        name = write_log(data_dir, task["id"], "setup", f"{e.said}\n{e.output}").name
+        where = f"the log is tests/{task['id']}/{name} in moshpit's data folder"
     except ReadError:
         where = "its log could not be saved"
     return GateError(409, "SETUP_FAILED", f"the setup failed before the tests, so nothing was tested: {e.said}; {where}")
@@ -144,14 +142,20 @@ def _remove_scratch(repo: Path | str, path: Path) -> None:
         log.warning("scratch checkout cleanup skipped: it is outside the repo")
 
 
+def write_log(data_dir: Path, tid: str, kind: str, text: str) -> Path:
+    """A check's log in the data folder. ReadError when a link or a file is in place of its folder."""
+    log = Path(data_dir) / "tests" / tid / f"{db.now().replace(':', '')}-{kind}.log"
+    Path(data_dir).mkdir(parents=True, exist_ok=True)  # the operator's folder, the root of the write
+    write_bytes_under(data_dir, ("tests", tid), log.name, text.encode())
+    return log
+
+
 def store_result(conn, bus, project: dict, task: dict, data_dir: Path, *, kind: str, cmd: list[str], commit: str,
                  outcome: str, exit_code: int | None, text: str) -> str:
     """One row of test_result with its log and audit row. Returns the row's uid."""
     pid = project["id"]
-    log = Path(data_dir) / "tests" / task["id"] / f"{db.now().replace(':', '')}-{kind}.log"
-    Path(data_dir).mkdir(parents=True, exist_ok=True)  # the operator's folder, the root of the write
     try:
-        write_bytes_under(data_dir, ("tests", task["id"]), log.name, text.encode())
+        log = write_log(data_dir, task["id"], kind, text)
     except ReadError:
         raise GateError(409, "LOG_NOT_SAVED", "the check log could not be saved: there is a link or a file in place "
                         "of its folder in the data folder") from None
