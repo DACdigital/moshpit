@@ -122,6 +122,15 @@ def test_every_character_outside_printable_ascii_is_marked(server, open_home):
         + "".join(f"a[U+{ord(c):04X}]" for c in only_named)
 
 
+def test_an_accented_latin_letter_is_named_in_a_command_offer(server, open_home):
+    # Try it is the only place an accented Latin letter stays plain: a command offer names every character
+    change(server[1], propose=[("setup", "uv sync ząół")])
+    _, card = open_home()
+    line = card.locator(".cmd-line")
+    line.wait_for()
+    assert line.inner_text() == "uv sync zą[U+0105]ó[U+00F3]ł[U+0142]"
+
+
 def test_adopting_stores_the_command_and_clears_the_proposal(server, open_home):
     change(server[1], propose=[("setup", "uv sync")])
     _, card = open_home()
