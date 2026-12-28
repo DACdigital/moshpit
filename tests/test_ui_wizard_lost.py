@@ -141,6 +141,50 @@ def test_when_the_connection_comes_back_the_lost_project_is_offered_as_a_link(br
         ctx.close()
 
 
+def test_a_lookup_that_failed_is_repeated_when_the_connection_comes_back(browser, app):
+    """The first lookup of the lost project fails — the connection is down, so nothing comes back. One failed lookup
+    must not end the search: when the connection comes back the wizard looks again, and then the link comes."""
+    base, repo, tmp_path = app
+    ctx = browser.new_context(viewport=SIZES["desktop"])
+    page = ctx.new_page()
+    held_post, held_get = [], []
+
+    def hold(route):
+        if route.request.method == "POST":
+            held_post.append(route)  # the press never lands
+        else:
+            held_get.append(route)  # the lookup waits
+
+    try:
+        page.route("**/v1/projects", hold)
+        page.goto(f"{base}/#/new")
+        fill_wizard(page, repo)
+        create_button(page).click()
+        page.get_by_role("button", name="Creating").wait_for()
+        page.context.set_offline(True)
+        page.get_by_role("alert").filter(has_text=LOST).wait_for()
+        until(lambda: held_get, "the wizard never looked for the lost project", observe=lambda: len(held_get),
+              pump=pump(page))
+        make_project(base, repo)  # the request had landed: the project exists for the typed folder
+        held_get[0].abort()  # the first lookup fails: the connection is down and the request cannot come back
+        # a failed lookup offers nothing: the message stays as it is
+        with pytest.raises(AssertionError):
+            until(lambda: page.get_by_role("link", name=LINK).count() > 0, "a failed lookup offered a link",
+                  wait_s=3, observe=lambda: page.get_by_role("link", name=LINK).count(), pump=pump(page))
+        page.context.set_offline(False)  # the connection is back: the wizard looks again
+        until(lambda: len(held_get) > 1, "the wizard did not look again when the connection came back",
+              observe=lambda: len(held_get), pump=pump(page))
+        for route in held_get[1:]:
+            route.continue_()  # this time the lookup reaches the server
+        page.get_by_role("link", name=LINK).wait_for(timeout=15000)
+        page.get_by_role("alert").filter(has_text=repo).wait_for()  # the line names the folder it found
+        assert page.url.endswith("/#/new"), page.url  # nothing opened by itself
+        page.screenshot(path=str(tmp_path / "wizard-lookup-repeated.png"))
+    finally:
+        close_page(page)
+        ctx.close()
+
+
 @pytest.mark.parametrize("size", list(SIZES))
 def test_already_exists_links_to_that_project(browser, app, size):
     """The project exists for the folder (an earlier press landed): the "already exists" message offers a way on —
@@ -163,6 +207,84 @@ def test_already_exists_links_to_that_project(browser, app, size):
         until(lambda: page.url.endswith(f"/p/{SLUG}"), "the project opened from the link",
               observe=lambda: page.url, pump=pump(page))
         page.locator(".top > .ttl", has_text=NAME).wait_for()
+    finally:
+        close_page(page)
+        ctx.close()
+
+
+def test_already_exists_links_to_the_project_the_name_makes(browser, app):
+    """The server answers "already exists" for the id the typed name makes: that project is the one of the message. A
+    stranger may sit on the folder that was typed — the server did not complain about it — so the id wins and the link
+    leads to the project the message names, on the folder it was found on."""
+    base, repo, tmp_path = app
+    elsewhere = str((tmp_path.parent / f"{tmp_path.name}-elsewhere-repo").resolve())
+    make_project(base, elsewhere)  # the project the typed name makes, on another folder
+    make_project(base, repo, name="Other thing")  # a stranger sits on the folder that was typed
+    ctx = browser.new_context(viewport=SIZES["desktop"])
+    page = ctx.new_page()
+    held_get = []
+
+    def hold(route):
+        if route.request.method == "GET":
+            held_get.append(route)  # the lookup of the project to link to waits
+        else:
+            route.continue_()  # the press reaches the server: it answers 409 already exists
+
+    try:
+        page.route("**/v1/projects", hold)
+        page.goto(f"{base}/#/new")
+        fill_wizard(page, repo)
+        create_button(page).click()
+        page.get_by_role("alert").filter(has_text="already exists").wait_for(timeout=5000)
+        until(lambda: held_get, "the press never looked for the project", observe=lambda: len(held_get),
+              pump=pump(page))
+        for route in held_get:
+            route.continue_()  # the lookup answers with the real list: both projects are in it
+        # the link is the project the server named, not the stranger on the typed folder
+        page.get_by_role("link", name=LINK).wait_for(timeout=15000)
+        assert page.get_by_role("link", name="Open the project Other thing").count() == 0
+        page.get_by_role("alert").filter(has_text=elsewhere).wait_for()  # the line names where it was found
+        assert page.url.endswith("/#/new"), page.url  # nothing opened by itself
+        page.screenshot(path=str(tmp_path / "wizard-exists-id-over-folder.png"))
+    finally:
+        close_page(page)
+        ctx.close()
+
+
+def test_a_project_on_the_typed_folder_is_offered_under_its_own_name(browser, app):
+    """The answer was lost and the lookup finds a project that sits on the folder that was typed but carries another
+    name and another id: the folder is the press's own, so the link is offered — naming the project it found. Nothing
+    else in the answer recognises it: the id its name makes is not there, so only the folder match can find it."""
+    base, repo, tmp_path = app
+    ctx = browser.new_context(viewport=SIZES["desktop"])
+    page = ctx.new_page()
+    held_post, held_get = [], []
+
+    def hold(route):
+        if route.request.method == "POST":
+            held_post.append(route)  # the press never lands
+        else:
+            held_get.append(route)  # the lookup waits
+
+    try:
+        page.route("**/v1/projects", hold)
+        page.goto(f"{base}/#/new")
+        fill_wizard(page, repo)
+        create_button(page).click()
+        page.get_by_role("button", name="Creating").wait_for()
+        page.context.set_offline(True)
+        page.get_by_role("alert").filter(has_text=LOST).wait_for()
+        until(lambda: held_get, "the wizard never looked for the lost project", observe=lambda: len(held_get),
+              pump=pump(page))
+        page.context.set_offline(False)
+        for route in held_get:
+            route.fulfill(status=200, content_type="application/json",
+                          body=project_json(repo, name="Renamed thing", pid="renamed-thing"))
+        link = page.get_by_role("link", name="Open the project Renamed thing")
+        link.wait_for(timeout=15000)  # the folder match finds it, under the name it has
+        page.get_by_role("alert").filter(has_text=repo).wait_for()  # the line names the folder it found
+        assert page.url.endswith("/#/new"), page.url  # nothing opened by itself
+        page.screenshot(path=str(tmp_path / "wizard-folder-under-another-name.png"))
     finally:
         close_page(page)
         ctx.close()
