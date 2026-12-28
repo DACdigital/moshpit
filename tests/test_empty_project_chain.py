@@ -6,12 +6,13 @@ import re
 
 import pytest
 
-from moshpit import commands, stops
+from moshpit import commands, sandbox, setup_guard, stops
 from moshpit.commands import ARCHITECT
 from moshpit.gates import tasks
 from moshpit.flow import retry
 from moshpit.integrations import config
 from moshpit.template import write_template
+from tests.command_store import offer_setting
 from tests.conftest import run_git
 from tests.flow_env import (ARCH, ESTIMATE, GOOD_ADD, PLAN, _analyst_script, _designer_script, builder, make_api)
 from tests.test_command_routes import LOCAL, OWN
@@ -103,6 +104,22 @@ def test_a_task_stuck_for_the_missing_accept_goes_on_after_it(empty):
     f.ok(f.post("/discovery/messages", {"text": "A tiny add function."}), 202)
     f.until(lambda: f.sql("SELECT id FROM task WHERE status = 'stuck'"), "a task stuck for the missing command", wait_s=90)
     f.ok(accept(f))
+    merged(f)
+
+
+KERNEL = setup_guard.refusal() if sandbox.available()[0] else sandbox.available()[1]
+
+
+@pytest.mark.skipif(KERNEL is not None, reason=str(KERNEL))
+def test_a_task_still_stuck_because_setup_waited_goes_on_after_the_yes_to_setup(empty):
+    f = empty
+    stuck(f)
+    db_do(f, lambda c: offer_setting(c, "setup", "true", pid="demo"))
+    f.ok(accept(f))  # the retry is refused: setup still waits
+    assert untouched(f)
+    with f.c.app.state.flow.conn() as c:
+        sha256 = next(p["sha256"] for p in commands.pending(c, "demo") if p["name"] == "setup")
+    f.ok(f.c.post(f"{LOCAL}{f.p}/commands/adopt", headers=OWN, json={"name": "setup", "sha256": sha256}))
     merged(f)
 
 

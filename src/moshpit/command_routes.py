@@ -94,10 +94,11 @@ def adopt(pid: str, body: Adopt, request: Request) -> dict | JSONResponse:
         return {"name": body.name, "value" if body.name in commands.SETTINGS else "argv": value}
 
     out = _change(pid, body.name, request, change)
-    if not isinstance(out, JSONResponse) and body.name in ("acceptance", "test"):
-        if body.name == "test":
+    if not isinstance(out, JSONResponse):
+        if body.name in ("test", "setup"):  # a retry that setup held back is as much waiting for this yes
             flow.test_command_accepted(pid)
-        flow.release_command_waiting(pid)
+        if body.name in ("acceptance", "test"):
+            flow.release_command_waiting(pid)
     return out
 
 
