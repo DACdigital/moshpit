@@ -492,7 +492,7 @@ def job_runs(job_id, ctx):
     return bool(expr(f"${{{{ {cond} }}}}", {**ctx, "always()": True}))
 
 
-@pytest.mark.parametrize(("event", "base"), [("pull_request", "origin/main"), ("merge_group", "queue-base")])
+@pytest.mark.parametrize(("event", "base"), [("pull_request", "origin/main"), ("merge_group", "origin/main")])
 def test_a_pull_request_and_a_queue_entry_ask_whether_only_docs_changed(tmp_path, event, base):
     assert job_runs("pick-tests", context(event, None))
     step = next(s for s in JOBS["pick-tests"]["steps"] if s.get("id") == "docs")
@@ -504,6 +504,42 @@ def test_a_pull_request_and_a_queue_entry_ask_whether_only_docs_changed(tmp_path
                    env={"PATH": f"{tmp_path}:/usr/bin:/bin", "BASE": base})
 
     assert (tmp_path / "args").read_text() == f"-m tools.ci_select --docs-only --base {base}\n"
+
+
+@pytest.mark.parametrize(("case", "docs_alone"), [
+    ("docs on main", True), ("docs behind docs", True), ("docs behind code", False), ("main is not known", False),
+    ("main shares no history", False)])
+def test_a_queue_entry_leaves_the_tests_out_only_when_nothing_but_docs_is_ahead_of_main(tmp_path, case, docs_alone):
+    def git(*args):
+        done = subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args], cwd=tmp_path,
+                              check=True, capture_output=True, text=True, timeout=30)
+        return done.stdout.strip()
+
+    def commit(path):
+        (tmp_path / path).parent.mkdir(exist_ok=True)
+        (tmp_path / path).write_text("x\n")
+        git("add", path)
+        git("commit", "-qm", path)
+        return git("rev-parse", "HEAD")
+
+    git("init", "-q", "-b", "queue")
+    on_main = commit("README.md")
+    if case == "main shares no history":
+        on_main = git("commit-tree", "-m", "other", git("rev-parse", "HEAD^{tree}"))
+    if case != "main is not known":
+        git("update-ref", "refs/remotes/origin/main", on_main)
+    ahead = {"docs behind docs": "docs/a.md", "docs behind code": "src/a.py"}.get(case)
+    before = commit(ahead) if ahead else on_main  # what GitHub calls the base of this entry
+    commit("docs/b.md")
+    (tmp_path / "tools").symlink_to(ROOT / "tools")
+    step = next(s for s in JOBS["pick-tests"]["steps"] if s.get("id") == "docs")
+    ctx = {**context("merge_group", None), "github.event.merge_group.base_sha": before}
+
+    subprocess.run(["bash", "-e", "-c", step["run"]], cwd=tmp_path, check=True, capture_output=True, timeout=60,
+                   env={"PATH": f"{Path(sys.executable).parent}{os.pathsep}/usr/bin:/bin",
+                        "BASE": expr(step["env"]["BASE"], ctx), "GITHUB_OUTPUT": str(tmp_path / "out")})
+
+    assert (tmp_path / "out").read_text() == f"docs_only={str(docs_alone).lower()}\n"
 
 
 def test_a_push_to_main_never_asks_and_runs_everything():

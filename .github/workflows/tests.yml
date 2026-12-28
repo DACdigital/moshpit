@@ -64,8 +64,9 @@ jobs:
       - name: Only docs changed?
         id: docs
         env:
+          # a queue entry is compared with main as it is now: what is ahead of it in the queue counts as its change
           BASE: >-
-            ${{ github.event_name == 'merge_group' && github.event.merge_group.base_sha
+            ${{ github.event_name == 'merge_group' && 'origin/main'
             || format('origin/{0}', github.event.pull_request.base.ref) }}
         # a failure leaves the output empty, and then every test job runs
         run: python3 -m tools.ci_select --docs-only --base "$BASE" || echo "the docs question did not run"
