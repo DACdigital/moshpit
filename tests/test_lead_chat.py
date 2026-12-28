@@ -185,3 +185,15 @@ def test_a_database_without_the_chat_table_gets_it_at_start(tmp_path):
 def test_the_table_refuses_a_row_the_chat_cannot_read(database, sql):
     with pytest.raises(sqlite3.IntegrityError):
         database.execute(sql)
+
+
+def test_waiting_for_you_counts_what_the_menu_badge_counts(chat, database, tmp_path):
+    for n, mode in enumerate(("human", "human", "reviewer", "auto", "lead")):  # only the first two wait for a person
+        database.execute("INSERT INTO approval (project_id, id, uid, gate, title, configured_mode, mode, created_at)"
+                         " VALUES ('demo',?,?,'spec','A spec',?,?,?)", (f"AP-9{n}", db.new_uid(), mode, mode, db.now()))
+    database.commit()
+    badge = next(p for p in chat.c.get("/v1/overview").json()["projects"] if p["id"] == "demo")["pending_approvals"]
+
+    counted = lead_chat.numbers(database, tmp_path / "data", "demo")["waiting_for_person"]
+
+    assert badge >= 2 and counted == badge
