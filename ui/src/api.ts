@@ -215,7 +215,10 @@ export type RoadmapPhase = {
   id: string; name: string; position: number; lane: 'now' | 'next' | 'later' | 'done'; after: string[]; blocked_by: RoadmapBlocker[]
   progress: { tasks_done: number; tasks_total: number; scenarios_pass: number; scenarios_total: number; pct: number }
   items: RoadmapItem[]
+  /** Kept for later: no items and no tasks yet. */
+  future: boolean; goal?: string | null; features?: string[]
 }
+export type FutureBody = { name: string; goal: string; features: string[] }
 /** The architect's draft from discovery, as plain-text blocks. Only present while the planner has no roadmap. */
 export type RoadmapDraft = { blocks: { kind: 'heading' | 'bullet' | 'paragraph'; text: string }[] }
 /** The architect's structured draft (agent text: show it as text only). Preferred over `draft` when present. */
@@ -356,6 +359,9 @@ export const api = {
   restartTask: (pid: string, tid: string) => post<unknown>(`${P(pid)}/tasks/${encodeURIComponent(tid)}/restart`, {}),
   roadmapView: (pid: string) => get<RoadmapView>(`${P(pid)}/roadmap/view`),
   reorderRoadmap: (pid: string, b: ReorderBody) => put<{ decision: string; order: string[]; warnings: string[] }>(`${P(pid)}/roadmap/order`, b),
+  addFuture: (pid: string, b: FutureBody) => post<{ id: string }>(`${P(pid)}/roadmap/future`, b),
+  editFuture: (pid: string, mid: string, b: FutureBody) => put<{ id: string }>(`${P(pid)}/roadmap/future/${encodeURIComponent(mid)}`, b),
+  removeFuture: (pid: string, mid: string) => req<{ id: string }>('DELETE', `${P(pid)}/roadmap/future/${encodeURIComponent(mid)}`),
   taskOrder: (pid: string) => get<OrderList>(`${P(pid)}/roadmap/order`),
   moveTask: (pid: string, b: TaskMove) => post<{ order: string[]; version: number; moved: string[] }>(`${P(pid)}/roadmap/order/move`, b),
   meter: () => get<{ seats: MeterSeat[] }>('/v1/usage/meter'),
@@ -450,7 +456,7 @@ export const api = {
   designRequestChanges: (pid: string, note?: string) => post<unknown>(`${P(pid)}/design/request-changes`, { note }),
   designApprove: (pid: string, version?: number) => post<unknown>(`${P(pid)}/design/approve`, { version }),
 
-  planningStart: (pid: string, note?: string) => post<unknown>(`${P(pid)}/planning/start`, note ? { note } : undefined),
+  planningStart: (pid: string, note?: string) => post<{ id: string; status?: string; state?: string; exit_reason?: string | null }>(`${P(pid)}/planning/start`, note ? { note } : undefined),
   dispatch: (pid: string) => post<{ started: unknown[]; waiting: { task_id: string; code: string; reason: string }[] }>(`${P(pid)}/build/dispatch`),
   syncProject: (pid: string) => post<unknown>(`${P(pid)}/sync`),
   askForSpec: (pid: string, item: string) => post<{ outcome: 'pending' | 'approved' | 'denied' }>(`${P(pid)}/specs/${encodeURIComponent(item)}/ask`),
