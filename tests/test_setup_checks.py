@@ -2,7 +2,9 @@
 own result: no test result, the task is stuck, no builder run. Real bubblewrap and kernel; no network is used."""
 
 import functools
+import os
 import shlex
+import time
 
 import pytest
 
@@ -10,6 +12,7 @@ from moshpit import sandbox, setup_guard
 from moshpit.flow import checks
 from moshpit.gates.errors import GateError
 from tests.command_store import set_command
+from tests.conftest import run_git
 from tests.flow_env import GOOD_ADD, builder, make_api
 from tests.test_checks_pinned_commit import Bus, env  # noqa: F401 - a fixture
 
@@ -136,6 +139,12 @@ def test_the_lead_sends_a_task_whose_setup_failed_to_the_builder_twice_at_most(t
         pid = f.sql("SELECT id FROM project")[0]["id"]
         with f.c.app.state.flow.conn() as c:
             set_command(c, "setup", FAILS_IN_CHECK, pid=pid)
+        told = []
+
+        async def ask_lead(project, text):
+            told.append(text)
+            return False
+        monkeypatch.setattr(f.c.app.state.flow, "_ask_lead", ask_lead)
         f.until(lambda: f.task(tid)["status"] == "ready", "ready")
         f.ok(f.post("/build/dispatch"))
 
@@ -151,6 +160,8 @@ def test_the_lead_sends_a_task_whose_setup_failed_to_the_builder_twice_at_most(t
         with pytest.raises(GateError) as e:
             send()
         assert e.value.code == "RETRY_LIMIT" and len(prompts) == 3
+        stuck = [t for t in told if f"{tid} is stuck" in t]
+        assert len(stuck) == 3 and "moshpit_send_to_builder" in stuck[0]  # once for each time it stopped
 
 
 def test_only_a_failed_setup_is_sent_to_the_builder(tmp_path, repo, monkeypatch):
@@ -163,7 +174,16 @@ def test_only_a_failed_setup_is_sent_to_the_builder(tmp_path, repo, monkeypatch)
         async def reviewer(c, text, tools):
             raise RuntimeError("the reviewer crashes")
 
-        f.script.on["backend-dev"] = builder({"add.py": GOOD_ADD})
+        refused = []
+
+        async def build(c, text, tools):
+            try:
+                await tools.send_to_builder("T-1")
+            except PermissionError as e:  # the lead only
+                refused.append(str(e))
+            await builder({"add.py": GOOD_ADD})(c, text, tools)
+
+        f.script.on["backend-dev"] = build
         f.script.on["reviewer"] = reviewer
         tid = f.plan_and_approve_specs()[0]
         pid = f.sql("SELECT id FROM project")[0]["id"]
@@ -173,3 +193,24 @@ def test_only_a_failed_setup_is_sent_to_the_builder(tmp_path, repo, monkeypatch)
         with pytest.raises(GateError) as e:
             f.c.portal.call(functools.partial(f.c.app.state.flow.retry_review, pid, tid, by="lead", to_builder=True))
         assert e.value.code == "NOT_A_SETUP_FAILURE" and f.task(tid)["status"] == "stuck"
+        assert len(refused) == 1
+
+
+def test_a_failed_setup_whose_log_cannot_be_saved_is_still_refused_as_one(env, conn):
+    data = env[1].parent / "data"
+    data.mkdir()
+    (data / "tests").write_text("a file in place of the folder")
+    with pytest.raises(GateError) as e:
+        run(env, conn, FAILS)
+    assert e.value.code == "SETUP_FAILED" and "its log could not be saved" in e.value.message
+
+
+@pytest.mark.parametrize("name, age", [("_merge-T-1-running", 310 + 100), ("_test-T-1-running", 2 * 310 + 100)])
+def test_a_checkout_still_in_its_setup_is_not_cleared_away_as_left_over(env, conn, name, age):
+    repo, wt, project, task = env
+    other = wt.parent / name  # of a check that runs now: older than its tests may take, younger than setup plus tests
+    run_git(repo, "worktree", "add", "-q", "--detach", str(other), "main")
+    then = time.time() - age
+    os.utime(other, (then, then))
+    assert checks.merged_with_main(project, task, test=["true"], timeout=10, data_dir=wt.parent / "data")["ok"]
+    assert other.is_dir()
