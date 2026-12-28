@@ -16,7 +16,7 @@ from moshpit import db
 from tests.ui_demo import DEMO_ID, seed_demo
 from tests.ui_routes import wait_for_frame
 from tests.ui_server import serve
-from tests.waiting import until
+from tests.waiting import WAIT_S, until
 
 DIST = Path(__file__).resolve().parents[1] / "ui" / "dist"
 PHONE = {"width": 390, "height": 844}
@@ -220,7 +220,7 @@ def test_open_rows_stay_open_when_new_events_arrive(run_server, browser, tmp_pat
             conn.commit()
         finally:
             conn.close()
-        page.locator(f"{RUNLOG} .ev", has_text="the agent moved on").wait_for(timeout=15000)
+        page.locator(f"{RUNLOG} .ev", has_text="the agent moved on").wait_for(timeout=WAIT_S * 1000)  # the usual wait (tests/waiting.py)
         assert row.get_attribute("aria-expanded") == "true", "the opened row stays open"
         assert "23 suites, 412 tests, 0 failures" in (row.text_content() or ""), "its full text stays"
         assert page.locator(f"{RUNLOG} .ev").count() == 6, "the new event is its own row"

@@ -64,6 +64,7 @@ class RunTools(Protocol):
     async def proposal_applied(self, proposal_id: str, note: str) -> str: ...
     async def retry_review(self, task_id: str) -> str: ...
     async def approval_read(self, approval_id: str, offset: int = 0) -> str: ...
+    async def chat_answer(self, message_id: str, text: str) -> str: ...
     async def task_restart(self, task_id: str) -> str: ...
     async def tests_send_back(self, task_id: str, reason: str) -> str: ...
     async def task_cancel(self, task_id: str, reason: str) -> str: ...
@@ -122,7 +123,7 @@ ROLE_TOOLS = {"analyst": ["brief_update", "discovery_ready", "challenge_write"],
               **{r: ["add_dependency"] for r in BUILDERS},
               "fetcher": ["source_save", "source_failed"], "advisor": ["propose", "advisor_report"]}
 LEAD_TOOLS = ["decide", "escalate", "propose_role", "verdict_write", "answer", "brief_amend", "replan", "proposal_applied", "retry_review", "task_restart", "tests_send_back",
-              "findings_list", "finding_drop", "approval_read"]
+              "findings_list", "finding_drop", "approval_read", "chat_answer"]
 NO_PO = ("fetcher",)  # roles that never ask the PO
 NO_PROMPT = ("fetcher",)  # reads pages anybody can write: a page must not suggest a prompt change
 ALL_NAMES = ["status", "ask", "ask_po", "handoff", "done", "html_text", "add_dependency", *LEAD_TOOLS, "brief_update", "architecture_update", "estimate_write",
@@ -130,7 +131,9 @@ ALL_NAMES = ["status", "ask", "ask_po", "handoff", "done", "html_text", "add_dep
              "source_save", "source_failed", "propose", "advisor_report", "task_cancel", "propose_prompt", "ask_batch", "review_write"]
 
 
-def tool_names(lead: bool, role_id: str | None = None) -> list[str]:
+def tool_names(lead: bool, role_id: str | None = None, done_only: bool = False) -> list[str]:
+    if done_only:
+        return ["moshpit_done"]
     if role_id == appraisal_writer.ROLE:
         return [appraisal_writer.REPORT_TOOL]
     names = ["status", "ask"] + ([] if role_id in NO_PO else ["ask_po"]) + ["handoff", "done", "html_text"] + (LEAD_TOOLS if lead else [])
@@ -138,12 +141,14 @@ def tool_names(lead: bool, role_id: str | None = None) -> list[str]:
             + ([] if role_id in NO_PROMPT else ["propose_prompt"]) + ([] if role_id in NO_PO else ["ask_batch"])]
 
 
-def build_server(tools: RunTools, lead: bool = False, role_id: str | None = None):
+def build_server(tools: RunTools, lead: bool = False, role_id: str | None = None, done_only: bool = False):
     """Return an SDK MCP server config named `moshpit`. Tools show up as mcp__moshpit__<name>."""
-    return create_sdk_mcp_server("moshpit", tools=build_tools(tools, lead, role_id))
+    return create_sdk_mcp_server("moshpit", tools=build_tools(tools, lead, role_id, done_only))
 
 
-def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None) -> list:
+def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None, done_only: bool = False) -> list:
+    if done_only:
+        return [t for t in build_tools(tools, False, role_id) if t.name == "moshpit_done"]
 
     async def guarded(fn, *args) -> dict[str, Any]:
         try:
@@ -242,7 +247,7 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None)
         @tool("moshpit_decide", "Lead only: decide an open approval. decision is approve or reject. To approve an "
               "advisor proposal also say inside_scope (true only inside the agreed scope and cost, with no earlier "
               "decision of the person changed); "
-              "to_person true passes it to the PO.",
+              "to_person true passes it to the PO. Approve the Discovery gate only after moshpit_approval_read to the end.",
               {"type": "object", "properties": {
                   "approval_id": {"type": "string"}, "decision": {"type": "string"}, "reason": {"type": "string"},
                   "inside_scope": {"type": "boolean"},
@@ -312,8 +317,10 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None)
             return await guarded(tools.retry_review, args["task_id"])
 
         @tool("moshpit_task_restart",
-              "Lead only: start again a builder task the human stopped (the digest lists them). It goes back to ready, "
-              "with its branch, and the dispatcher gives it to a builder. No other stuck task.",
+              "Lead only: start again a builder task the human stopped (the digest lists them), or, in an autonomous "
+              "project, a stuck task that the crew or moshpit set stuck (none a person set aside), with no open "
+              "question and no review to retry. It goes back to ready, with its branch, and the dispatcher gives it to "
+              "a builder.",
               {"task_id": str})
         async def task_restart(args):
             return await guarded(tools.task_restart, args["task_id"])
@@ -328,13 +335,19 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None)
 
         @tool("moshpit_approval_read",
               "Lead only: read one approval whole, when the digest or a message shows it cut. offset continues a "
-              "long one.", {"type": "object", "properties": {"approval_id": {"type": "string"},
+              "long one. The Discovery gate is approved only after this read, to the end.", {"type": "object", "properties": {"approval_id": {"type": "string"},
                                                              "offset": {"type": "integer"}},
                             "required": ["approval_id"]})
         async def approval_read(args):
             return await guarded(tools.approval_read, args["approval_id"], args.get("offset") or 0)
 
-        all_tools += [approval_read, decide, escalate, propose_role, verdict_write, answer, brief_amend, replan, proposal_applied,
+        @tool("moshpit_chat_answer",
+              "Lead only: answer one message the person wrote to you in the chat. Give the message id and your answer. "
+              "The chat shows only this.", {"message_id": str, "text": str})
+        async def chat_answer(args):
+            return await guarded(tools.chat_answer, args["message_id"], args["text"])
+
+        all_tools += [chat_answer, approval_read, decide, escalate, propose_role, verdict_write, answer, brief_amend, replan, proposal_applied,
                       retry_review, task_restart, tests_send_back]
 
     if lead and getattr(tools, "lead_findings", False):

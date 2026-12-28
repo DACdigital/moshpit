@@ -865,10 +865,10 @@ def test_a_decision_on_a_gate_takes_the_next_step_at_once(at_discovery_gate, who
     f, aid = at_discovery_gate
     f.script.on["designer"] = draws
     if who == "person":
-        f.ok(f.post(f"/approvals/{aid}/decide", {"outcome": "approve"}))
+        f.ok(f.post(f"/approvals/{aid}/decide", {"outcome": "approve", "seen": f.get("/discovery").json()["fingerprint"]}))
     else:
         f.c.portal.call(partial(f.c.app.state.gate_client.decide, aid, "approve", "fits", "A-01",
-                                project_id="demo"))
+                                project_id="demo", seen=f.get("/discovery").json()["fingerprint"]))
 
     f.until(lambda: designers(f) == 1, "the designer")  # nobody calls go_on here
     settled(f)
@@ -882,9 +882,10 @@ def test_a_decision_and_the_tick_at_the_same_moment_start_one_run(at_discovery_g
         await hold_open(release)
 
     f.script.on["designer"] = slow
+    seen = f.get("/discovery").json()["fingerprint"]
 
     async def both():
-        await f.c.app.state.gate_client.decide(aid, "approve", "fits", "A-01", project_id="demo")
+        await f.c.app.state.gate_client.decide(aid, "approve", "fits", "A-01", project_id="demo", seen=seen)
         await f.c.app.state.flow.go_on()
 
     f.c.portal.call(both)

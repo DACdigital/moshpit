@@ -109,7 +109,7 @@ def test_with_no_open_work_the_home_card_asks_to_stop_the_stale_run(env, monkeyp
     tid = e.task()
     e.conn.execute("UPDATE task SET status = 'done' WHERE project_id = 'demo' AND id = ?", (tid,))
     e.conn.commit()
-    assert next_action.compute(e.conn, "demo", e.mgr)["action"]["title"].startswith("All quiet")
+    assert next_action.compute(e.conn, "demo", e.mgr)["action"]["title"] == "Built: 1 of 1 task is done"
     ghost(e)
     action = next_action.compute(e.conn, "demo", e.mgr)["action"]
     assert (action["title"], action["screen"]) == ("A-05's run has no process. Stop it.", "runs")

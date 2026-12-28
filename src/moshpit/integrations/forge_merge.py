@@ -6,6 +6,7 @@ list, or a guessed value, in its place."""
 import json
 import re
 from dataclasses import dataclass
+from typing import Any
 
 from moshpit.integrations import forge
 
@@ -63,6 +64,14 @@ def _commit(sha: str) -> str:
 
 
 class GitHubMerge(forge.GitHubPulls):
+    def _gh(self, *argv: str, stdin: str | None = None, as_it_is: bool = False) -> Any:
+        try:
+            return super()._gh(*argv, stdin=stdin, as_it_is=as_it_is)
+        except (forge.ForgeError, forge.Stopped):
+            raise
+        except Exception as e:  # noqa: BLE001 - a timeout or a missing gh: nobody knows if GitHub got the call
+            raise forge.ForgeError(f"gh {argv[0]} did not answer: {type(e).__name__}") from None
+
     def _pages(self, endpoint: str) -> list:
         pages = self._gh("api", f"repos/{self.repo}/{endpoint}?per_page=100", "--paginate", "--slurp")
         _need(isinstance(pages, list) and bool(pages), "a list")
@@ -101,6 +110,12 @@ class GitHubMerge(forge.GitHubPulls):
                       "the reviews")
                 out.append(Review(r["id"], r.get("commit_id"), r["state"], r.get("body") or ""))
         return out
+
+    def branch_head(self, name: str) -> str:
+        got = self._gh("api", f"repos/{self.repo}/git/ref/heads/{name}")
+        _need(isinstance(got, dict) and isinstance(got.get("object"), dict)
+              and got.get("ref") == f"refs/heads/{name}" and _sha(got["object"].get("sha")), "a branch")
+        return got["object"]["sha"]
 
     def checks(self, sha: str) -> Checks:
         at = f"commits/{_commit(sha)}"

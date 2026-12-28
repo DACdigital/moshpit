@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from datetime import datetime, UTC
 from typing import Any, Callable
 
-from moshpit import audit, db, gitsafe, prompt_edit, role_edit
+from moshpit import audit, db, gitsafe, prompt_edit, role_edit, stops
 from moshpit.flow import autopilot
 from moshpit.digest import cut_words
 from moshpit.gates import phases, tasks
@@ -31,6 +31,7 @@ log = logging.getLogger(__name__)
 
 GATES = ("phase", "spec", "risky", "merge", "budget", "stuck", "role", "question", "proposal", "dependency")
 ANSWERABLE = ("stuck", "question")
+UNPARKED_VIA = "answered"  # on the transition that takes a parked task back
 OUTCOMES = {"approve": "approved", "reject": "rejected", "answer": "answered", "withdraw": "withdrawn"}
 
 
@@ -241,6 +242,31 @@ def show_verdict(conn, project_id: str, approval_id: str, verdict: dict | None, 
     if override:
         audit.record(conn, project_id, "marked override sign gate", "approval", approval_id, {"reason": override},
                      actor_type="moshpit", actor_id="moshpit")
+
+
+# how each kind of signer reads the documents and gets their fingerprint
+HOW_TO_READ = {"human": "read the brief, the architecture and the estimate on the Discovery page, and approve there",
+               "lead": "call moshpit_approval_read({aid}), read it to the end, then decide again",
+               "mcp": "call get_approval, read its documents, and pass its `seen` to decide"}
+
+
+def _check_read_text(conn, project_id: str, approval_id: str, decider_kind: str, seen: dict[str, str] | None) -> None:
+    """A signature covers only the text its signer read."""
+    from moshpit.flow import discovery  # lazy: the flow imports this module
+    from moshpit.safe_read import ReadError
+
+    how = HOW_TO_READ[decider_kind].format(aid=approval_id)
+    if seen is None:
+        raise GateError(409, "NOT_READ", f"Sign what you have read: {how}.")
+    repo = conn.execute("SELECT repo_path FROM project WHERE id = ?", (project_id,)).fetchone()[0]
+    try:
+        changed = discovery.changed_since(repo, seen)
+    except (OSError, ReadError, GateError):
+        raise GateError(422, "DOCS_UNREADABLE", "the brief, the architecture or the estimate cannot be read") from None
+    if changed:
+        again = "" if decider_kind == "human" else f" To sign: {how}."  # a person sees the page it came from
+        raise GateError(409, "TEXT_CHANGED", "The text changed since you opened it. Read it again. "
+                        f"Changed: {', '.join(changed)}.{again}")
 
 
 def _verdict_gap(conn, project_id: str) -> tuple[str, str | None]:
@@ -673,8 +699,11 @@ def _announce_decided(conn, bus, a: dict, effects: Callable[[dict], None] | None
 def decide(conn: sqlite3.Connection, bus, project_id: str, approval_id: str, outcome: str, *,
            decider_kind: str, decider_id: str, note: str | None = None, answer=None,
            reason: str | None = None, effects: Callable[[dict], None] | None = None,
-           inside_scope: bool | None = None, to_person: bool = False) -> dict:
-    """`effects(approval)` is what the caller does with the decision. It runs before "decided" is published, so who
+           inside_scope: bool | None = None, to_person: bool = False, seen: dict[str, str] | None = None) -> dict:
+    """`seen` is the fingerprint of the brief, the architecture and the estimate the signer read
+    (discovery.fingerprint); an approval of the Discovery gate needs it.
+
+    `effects(approval)` is what the caller does with the decision. It runs before "decided" is published, so who
     reloads on that event reads the result, for example the recorded decisions. outcome: approve, reject, answer or withdraw (a gate raised by mistake; no flow effects). decider_kind: human, lead (a reviewer counts as human in v0) or mcp
     (an outside agent through the control MCP; the caller checks `mcp_can_decide`; `reason` is required)."""
     if outcome not in OUTCOMES:
@@ -726,10 +755,12 @@ def decide(conn: sqlite3.Connection, bus, project_id: str, approval_id: str, out
             return escalate(conn, bus, project_id, approval_id, decider_id=decider_id, for_person=why,
                             note=f"The lead would accept it (inside_scope {str(inside_scope).lower()}): {note}")
     if outcome == "approve" and a["gate"] == "phase" and a["payload"].get("phase_id") == "discovery":
+        db.begin_write(conn)  # no write of a document lands between the check and the signature
         stage, gap = _verdict_gap(conn, project_id)
         # before Discovery starts there is no verdict to wait for: an agent's decision is not refused there
         if gap and decider_kind != "human" and stage != "not_started":
             raise GateError(403, "NOT_READY", "Discovery has no ready verdict; only a human can sign it")
+        _check_read_text(conn, project_id, approval_id, decider_kind, seen)
         if gap and decider_kind == "human" and not a["payload"].get("override"):  # a gate left from before
             show_verdict(conn, project_id, approval_id, a["payload"].get("verdict"), gap)
     if outcome == "approve" and a["gate"] == "phase" and a["payload"].get("phase_id") == "design":
@@ -745,6 +776,7 @@ def decide(conn: sqlite3.Connection, bus, project_id: str, approval_id: str, out
                   **({"inside_scope": inside_scope} if a["gate"] == "proposal" and inside_scope is not None else {}),
                   **({"reason": reason} if decider_kind == "mcp" else {})}, **actor)
     a = get(conn, project_id, approval_id)
+    unparked = _unpark(conn, a, **actor)  # first: what the decision does expects the task where it was
     with audit.approved(decider_kind, decider_id):
         if status == "approved":
             _side_effects_approved(conn, bus, a, **actor)
@@ -752,10 +784,45 @@ def decide(conn: sqlite3.Connection, bus, project_id: str, approval_id: str, out
             _side_effects_rejected(conn, bus, a, **actor)
         after = _side_effects_withdrawn(conn, bus, a, **actor) if status == "withdrawn" else None
     conn.commit()
+    if unparked:
+        tasks.publish_task(bus, project_id, unparked)
     if after:
         after()
     _announce_decided(conn, bus, a, effects)
     return a
+
+
+def _unpark(conn, a: dict, actor_type: str, actor_id: str) -> dict | None:
+    """The question of a task that an escalation parked is decided: the task goes back to what it was. It stays stuck
+    while another escalated question of it is open, and while its work is stopped. No commit; returns the task when it
+    moved."""
+    pid, tid = a["project_id"], a["task_id"]
+    if not tid or not answered_but_parked(conn, pid, tid) or stops.work_stopped_at(conn, pid, tid):
+        return None
+    before = tasks.get(conn, pid, tid)["status_before_stuck"]
+    for to in ("building", "review") if before == "review" else ("building",):
+        out = tasks.apply_transition(conn, pid, tid, to, actor_type=actor_type, actor_id=actor_id,
+                                     note=f"answered {a['id']}", via=UNPARKED_VIA)
+    return out
+
+
+def answered_but_parked(conn, pid: str, tid: str) -> bool:
+    """An escalation parked the task and no escalated question of it is open any more."""
+    return parked_by_escalation(conn, pid, tid) and not conn.execute(
+        "SELECT 1 FROM approval WHERE project_id = ? AND task_id = ? AND status = 'open' AND escalated = 1",
+        (pid, tid)).fetchone()
+
+
+def parked_by_escalation(conn, pid: str, tid: str) -> bool:
+    """The task is stuck because the lead's escalation parked it."""
+    if tasks.get(conn, pid, tid)["status"] != "stuck":
+        return False
+    for r in conn.execute("SELECT detail FROM audit_event WHERE project_id = ? AND object_type = 'task' AND"
+                          " object_id = ? AND action = 'changed task status' ORDER BY id DESC", (pid, tid)):
+        d = json.loads(r["detail"] or "{}")
+        if d.get("to") == "stuck":
+            return d.get("via") == "gate"  # only an escalation makes a task stuck through a gate
+    return False
 
 
 def _check_design_screens(conn, pid: str, version: int | None) -> None:

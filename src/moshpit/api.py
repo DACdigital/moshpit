@@ -45,13 +45,14 @@ from moshpit.runs.manager import RunError, RunManager
 from moshpit.runs.routes import install as install_run_routes
 from moshpit.sync import ProjectExists, gates_note, sync_project
 from moshpit.integrations import config as integrations_config
-from moshpit.lead import silent_give_up_line
+from moshpit.lead import give_up_line
 from moshpit.integrations import push as push_mod
 from moshpit.integrations.config import ConfigError
 from moshpit.integrations import review_post
 from moshpit.integrations.plane import PlaneSync
 from moshpit.project_types import PROJECT_TYPE_IDS, PROJECT_TYPES, as_list
-from moshpit.template import TemplateError, ensure_identity, git_init, slugify, write_template
+from moshpit.template import (CommitFailed, TemplateError, check_committed, check_not_removed, ensure_identity,
+                              git_init, give_identity, not_committed, register_branch, slugify, write_template)
 from moshpit.time_api import install as install_time_routes
 from moshpit.worktree import WorktreeError, WorktreeManager
 from moshpit.workers import readonly
@@ -218,7 +219,7 @@ def project_detail(conn: sqlite3.Connection, pid: str, data_dir: Path | str | No
                 a["silent"] = silent[a["id"]]
     p["rule_sets"] = [{k: r[k] for k in r.keys() if k != "body"} for r in q("rule_set", "id")]  # prompt text
     p["gate_rules"] = [dict(r) for r in q("gate_rule", "level, gate")]
-    p["stopped"] = stops.line(conn, pid) or silent_give_up_line(conn, pid)
+    p["stopped"] = stops.line(conn, pid) or give_up_line(conn, pid, runs)
     return p
 
 
@@ -262,13 +263,24 @@ async def create_project_from(app: FastAPI, conn: sqlite3.Connection, body: Crea
         except (OSError, subprocess.CalledProcessError) as e:
             raise ApiError(409, "REPO_INIT_FAILED", f"cannot create the repository: {e}")
     try:
-        ensure_identity(repo, pid)
+        # a refused registration leaves the repository's git config as it was: the checks come before the identity
+        if (repo / ".moshpit").is_symlink() and not (repo / ".moshpit").exists():
+            raise TemplateError(".moshpit is a link that leads nowhere; remove it, then try again")
         if not (repo / ".moshpit").exists():
+            branch = register_branch(repo)
+            check_not_removed(repo)
+            ensure_identity(repo, pid)
             write_template(repo, body.name, pid, project_type=types, share=body.share,
-                           max_agents=body.max_parallel_agents)
-        sync_project(conn, repo, actor_id=app.state.actor)
+                           max_agents=body.max_parallel_agents, main_branch=branch)
+            pid = sync_project(conn, repo, actor_id=app.state.actor)
+        else:
+            # the definition's own id, which the typed name need not give
+            pid = sync_project(conn, repo, actor_id=app.state.actor, check=check_committed)
+            give_identity(repo, pid)  # the project is saved: a locked config is logged, each run start sets it again
     except LoadError as e:
         raise ApiError(422, "INVALID_DEFINITION", "the .moshpit files are invalid", e.problems)
+    except CommitFailed as e:
+        raise ApiError(409, "COMMIT_FAILED", not_committed(e.gitignore))
     except (TemplateError, ProjectExists) as e:
         raise ApiError(409, "PROJECT_CONFLICT", str(e))
     added, failed = [], []
@@ -306,7 +318,7 @@ def overview_data(app: FastAPI, conn: sqlite3.Connection) -> dict:
                     **{f"waiting_{kind}": n for kind, n in approvals.waiting_for_person(conn, p["id"]).items()},
                     **{f"agents_{kind}": n for kind, n in agents.items()},
                     "agents_total": total, "next": nxt["action"], "waiting_on": nxt.get("waiting_on"),
-                    "stopped": mgr.stopped_line(p["id"]) or silent_give_up_line(conn, p["id"])})
+                    "stopped": mgr.stopped_line(p["id"]) or give_up_line(conn, p["id"], mgr)})
     q = mgr.overview_queue()
     return {"projects": out, "settings_problem": mgr.keys_problem(), "meter": mgr.meter(), "queue": {"cap": q["cap"], "running": q["running"],
                                                             "queued": len(q["queued"]), "split": q["split"]},
