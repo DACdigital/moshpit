@@ -13,8 +13,9 @@ import pytest
 from tests.flow_env import make_api
 from tests.test_session_import_run import write_session
 from tests.test_ui_mobile import browser  # noqa: F401  (the browser fixture)
-from tests.ui_routes import close_page
+from tests.ui_routes import close_page, pump
 from tests.ui_server import serve
+from tests.waiting import until
 
 DIST = Path(__file__).resolve().parents[1] / "ui" / "dist"
 VIEWPORTS = [({"width": 390, "height": 844}, True), ({"width": 1280, "height": 900}, False)]
@@ -169,6 +170,50 @@ def test_no_sessions_is_said(app, screen, viewport, mobile):
     dialog = pick_dialog(screen(viewport, mobile))
     dialog.get_by_text("No Claude Code sessions of this project").wait_for()
     assert dialog.get_by_role("checkbox").count() == 0
+
+
+def hold(page, method):
+    """Hold the requests of `method` to the import route, so the test says when and how each is answered."""
+    held: list = []
+    page.route(f"{ROUTE}/import", lambda r: held.append(r) if r.request.method == method else r.continue_())
+    return held
+
+
+def test_nothing_starts_before_the_server_says_no_import_is_running(app, screen):
+    add_session(app, 1, "Cart rounding")
+    page = screen(*VIEWPORTS[1])
+    held = hold(page, "GET")
+    dialog = pick_dialog(page)
+    box(dialog, "Cart rounding").check()
+    button = dialog.get_by_role("button", name="Import 1 session")
+    until(lambda: held, "the progress is asked for", pump=pump(page))
+    assert button.is_disabled()
+    held.pop().fulfill(json={"items": [{"id": sid(2), "state": "running", "reason": None, "source": None}]})
+    dialog.get_by_text("The import is running").wait_for()
+    assert button.is_disabled() and box(dialog, "Cart rounding").is_disabled()
+
+
+def test_a_second_press_does_not_start_a_second_import(app, screen):
+    add_session(app, 1, "Cart rounding")
+    page = screen(*VIEWPORTS[1])
+    held = hold(page, "POST")
+    dialog = pick_dialog(page)
+    box(dialog, "Cart rounding").check()
+    button = dialog.get_by_role("button", name="Import 1 session")
+    button.click()
+    until(lambda: held, "the import is sent", pump=pump(page))
+    assert button.is_disabled()
+    held.pop().fulfill(status=409, json={"detail": "finish or stop the analyst first"})
+    dialog.get_by_role("alert").get_by_text("finish or stop the analyst first").wait_for()
+    assert button.is_enabled()
+
+
+def test_a_progress_that_does_not_load_says_why(app, screen):
+    add_session(app, 1, "Cart rounding")
+    page = screen(*VIEWPORTS[1])
+    page.route(f"{ROUTE}/import", lambda r: r.fulfill(status=500, json={"detail": "no progress now"}))
+    dialog = pick_dialog(page)
+    dialog.get_by_role("alert").get_by_text("no progress now").wait_for()
 
 
 def test_a_list_that_does_not_load_can_be_tried_again(app, screen):

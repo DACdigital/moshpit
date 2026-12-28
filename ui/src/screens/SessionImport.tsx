@@ -30,9 +30,8 @@ export function SessionImport({ pid, onClose }: { pid: string; onClose: () => vo
   useInterval(() => { if (running) poll() }, POLL_MS)
 
   const sessions: SessionInfo[] = list.data?.items ?? []
-  const chosen = picked.filter((id) => sessions.some((s) => s.id === id))
   const start = async () => {
-    const r = await act.run(() => api.sessionImportStart(pid, chosen))
+    const r = await act.run(() => api.sessionImportStart(pid, picked))
     if (r) { setProgress(r.items); setPicked([]) }
   }
   const error = list.error ?? pollError
@@ -45,11 +44,11 @@ export function SessionImport({ pid, onClose }: { pid: string; onClose: () => vo
       <div className="sessions">
         {sessions.map((s) => {
           const item = progress?.find((i) => i.id === s.id)
-          const on = chosen.includes(s.id)
+          const on = picked.includes(s.id)
           return (
             <label key={s.id} className="check sess">
-              <input type="checkbox" checked={on} disabled={running || (!on && chosen.length >= MAX)}
-                onChange={() => setPicked(on ? chosen.filter((x) => x !== s.id) : [...chosen, s.id])} />
+              <input type="checkbox" checked={on} disabled={running || (!on && picked.length >= MAX)}
+                onChange={() => setPicked(on ? picked.filter((x) => x !== s.id) : [...picked, s.id])} />
               <span className="what">
                 <b>{s.title || 'Claude Code session'}</b>
                 <span className="meta">{(s.ended || s.started) && <><Time ts={s.ended || s.started} /> · </>}{s.branch ? `${s.branch} · ` : ''}{size(s.bytes)}{s.live ? ' · in use now' : ''}</span>
@@ -62,10 +61,10 @@ export function SessionImport({ pid, onClose }: { pid: string; onClose: () => vo
       {act.error && <ErrorBox error={act.error} />}
       {running && <p role="status">The import is running. You can close this window.</p>}
       <div className="row" style={{ flexWrap: 'wrap', marginTop: 10 }}>
-        {chosen.length > 0 && <span className="meta grow">{chosen.length} of at most {MAX} picked</span>}
+        {picked.length > 0 && <span className="meta grow">{picked.length} of at most {MAX} picked</span>}
         <button className="btn btn-line" onClick={onClose}>Close</button>
-        <button className="btn btn-go" disabled={!chosen.length || !progress || running || act.busy} onClick={start}>
-          {chosen.length ? `Import ${chosen.length} session${chosen.length === 1 ? '' : 's'}` : 'Import'}
+        <button className="btn btn-go" disabled={!picked.length || !progress || running || act.busy} onClick={start}>
+          {picked.length ? `Import ${picked.length} session${picked.length === 1 ? '' : 's'}` : 'Import'}
         </button>
       </div>
     </Modal>
