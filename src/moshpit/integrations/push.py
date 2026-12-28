@@ -110,7 +110,8 @@ def _git(repo, *args, env=None, protocols: tuple[str, ...] = ()):
     so git does not discover a repo or follow a .git file or symlink. The pin does not stop git from reading a
     commondir (git 2.43 and 2.56.1 do, whatever GIT_COMMON_DIR says): `_pinned_git_dir` refuses one on every call, and a
     commondir written after that check is a race it cannot close. No pin: PushRefused.
-    `protocols` is what this call may use for the network (none: no network). It replaces what `env` says."""
+    `protocols` is what this call may use for the network (none: no network). It replaces what `env` says.
+    Neither git nor the ssh it starts can reach the server's terminal."""
     git_dir = _pinned_git_dir(repo)
     if git_dir is None:
         raise PushRefused(GIT_DIR_MISMATCH)
@@ -118,7 +119,7 @@ def _git(repo, *args, env=None, protocols: tuple[str, ...] = ()):
     base["GIT_DIR"] = base["GIT_COMMON_DIR"] = git_dir
     base["GIT_ALLOW_PROTOCOL"] = ":".join(protocols)  # it beats every protocol.* key of the config
     return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, env=base,
-                          timeout=TIMEOUT_S)
+                          timeout=TIMEOUT_S, stdin=subprocess.DEVNULL, start_new_session=True)
 
 
 # Protocols git may use besides ssh. Empty in production; tests that push to a local bare repo set ("file",).

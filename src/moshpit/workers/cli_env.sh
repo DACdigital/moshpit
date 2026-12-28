@@ -6,8 +6,8 @@
 #   MOSHPIT_CHILD_CLI   the absolute path of the real CLI (resolved by moshpit, never looked up here)
 #   MOSHPIT_CHILD_KEEP  the names to pass on, separated by spaces; their values are in this env
 # The wrapper rebuilds the env from those names alone with `env -i` and execs the CLI, so its own input and every
-# inherited name are gone. It reads nothing from a file. It runs env and, for the namespace below, bwrap, id and
-# unshare, each by its absolute path. The name check keeps `eval` safe.
+# inherited name are gone. It reads no file but its own /proc entry. It runs env, setsid and, for the namespace below,
+# bwrap, id and unshare, each by its absolute path. The name check keeps `eval` safe.
 # One name is never passed on: ANTHROPIC_API_KEY. The CLI gives its env to every command an agent starts, so the key
 # goes to the CLI on descriptor 3 instead (a here-document), which the CLI reads before it starts any command.
 # Its own variables all start with _mp_, so a name that is passed on (cli, keep, name, value, count) never collides.
@@ -28,6 +28,14 @@ if [ -n "${MOSHPIT_CHILD_NS-}" ]; then
     else
         set -- "$MOSHPIT_CHILD_NS" --die-with-parent --unshare-pid --dev-bind / / --proc /proc -- "$@"
     fi
+fi
+# The CLI gets a session of its own, so no process of the run can reach the terminal of the server and switch Ctrl-C off
+# there. setsid keeps the pid, by which moshpit holds the run, unless this process leads its group: then it already has
+# a session of its own. macOS has no setsid; no run starts there.
+_mp_group=
+if [ -x /usr/bin/setsid ]; then
+    { read -r _mp_x _mp_x _mp_x _mp_x _mp_group _mp_x <"/proc/$$/stat"; } 2>/dev/null
+    [ "$_mp_group" = "$$" ] || set -- /usr/bin/setsid "$@"
 fi
 _mp_count=$#
 _mp_key_given=
