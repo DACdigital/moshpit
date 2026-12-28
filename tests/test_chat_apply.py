@@ -6,7 +6,7 @@ import threading
 import pytest
 
 from moshpit import stops
-from moshpit.flow import discovery
+from moshpit.flow import chat_apply, discovery, replan
 from moshpit.flow.plan_scope import RUNNING
 from moshpit.gates import approvals
 from moshpit.gates.errors import GateError
@@ -436,3 +436,31 @@ def test_an_accepted_card_is_applied_after_a_restart(api, conn, put):
     api.c.portal.call(api.c.app.state.flow.start_queue_at_boot)
 
     api.until(lambda: outcome(conn, a["id"]) == "applied proposal")
+
+
+@pytest.mark.parametrize("coming, at_work", [({}, False), ({"A-02.1": None}, True), ({"A-02.2": "A-02.1"}, True),
+                                             ({"A-07.1": None}, False)],
+                         ids=["ended", "handing over", "next one queued", "another run"])
+def test_a_run_is_at_work_while_one_that_goes_on_from_it_is_to_come(conn, coming, at_work):
+    assert replan.alive(conn, "demo", "A-02.1", coming) is at_work
+
+
+def test_only_the_card_planner_cancels_tasks_while_it_works(api, conn, put):
+    release = threading.Event()
+    planner = Planner(api, {"milestones": [], "remove": ["R-9"]}, release=release)
+    task = task_of(conn, "R-9")
+    a = put(cut("R-9"))
+    api.ok(api.decide(a["id"]))
+    api.until(lambda: planner.prompts)
+
+    with pytest.raises(GateError) as e:
+        api.c.portal.call(api.c.app.state.flow.task_cancel, "demo", "A-99", task, "cut")
+    release.set()
+
+    assert e.value.code == "OUT_OF_SCOPE"
+
+
+@pytest.mark.parametrize("doc", [{}, {"milestones": "M2"}, {"milestones": [None]}, {"milestones": [{"items": 3}]},
+                                 {"milestones": [{"items": [None]}]}, {"remove": "R-9"}])
+def test_a_plan_of_another_shape_is_left_to_the_plan_check(conn, doc):
+    chat_apply.refuse_beyond(conn, "demo", {"changes": []}, doc)
