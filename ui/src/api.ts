@@ -89,12 +89,14 @@ export interface Next {
   not_pushed?: { id: string; title: string; text: string }[]  // the last push of the task branch did not happen
   pr_note?: string | null  // supervised, and autonomous mode would open pull requests
   unchecked?: Unchecked[]  // merges without an acceptance check
+  command_waits?: boolean  // a command or setting from the repository waits for the operator
   github_main?: { ahead: number | null; looked?: boolean } | null  // null: the project is not on GitHub
 }
 export interface OverviewProject {
   /** The line to show while the person's stop holds. */
   stopped?: string | null
   id: string; name: string; phase: string; phases: PhaseInfo[]; progress: Progress
+  waiting_on?: string | null
   pending_approvals: number; waiting_approvals?: number; waiting_questions?: number; waiting_proposals?: number
   agents_running: number; agents_waiting?: number; agents_paused?: number
   agents_idle?: number; agents_queued?: number; agents_total: number; autonomy: Autonomy; next: NextAction
