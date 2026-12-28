@@ -8,6 +8,8 @@ const MODES: { id: Autonomy; name: string; icon: string; means: string }[] = [
   { id: 'autonomous', name: 'Let it rip', icon: 'flame', means: 'The lead agent decides most gates and pushes task branches once push is set up.' },
 ]
 
+const place = (chip: HTMLElement) => ({ x: chip.offsetLeft, y: chip.offsetTop + chip.offsetHeight })
+
 /** The project's mode in the top bar, and the small menu that changes it. The mode shown is the project's own, so a
  *  change that fails leaves the old one. */
 export function ModeChip({ pid, autonomy, onChanged, onError }: { pid: string; autonomy: Autonomy; onChanged: () => void; onError: (text: string) => void }) {
@@ -31,6 +33,17 @@ export function ModeChip({ pid, autonomy, onChanged, onError }: { pid: string; a
     document.addEventListener('pointerdown', outside)
     return () => { document.removeEventListener('keydown', key); document.removeEventListener('pointerdown', outside) }
   }, [open])
+  useEffect(() => { // the bar re-lays itself out under an open menu (a late font or reading, a resize): it follows the chip
+    if (!open) return
+    let frame = 0
+    const follow = () => {
+      const next = place(chip.current!)
+      setAt((was) => (was && (was.x !== next.x || was.y !== next.y) ? next : was))
+      frame = requestAnimationFrame(follow)
+    }
+    follow()
+    return () => cancelAnimationFrame(frame)
+  }, [open])
   const done = () => { setAt(null); chip.current?.focus() }
   const choose = async (mode: Autonomy) => {
     if (mode === autonomy) return done()
@@ -45,7 +58,7 @@ export function ModeChip({ pid, autonomy, onChanged, onError }: { pid: string; a
     done()
   }
   // the menu hangs from the bar, not from the chip: the chip cuts what overflows it
-  const toggle = () => setAt(open ? null : { x: chip.current!.offsetLeft, y: chip.current!.offsetTop + chip.current!.offsetHeight })
+  const toggle = () => setAt(open ? null : place(chip.current!))
   return (
     <>
       <button ref={chip} type="button" className={`chip mode-chip ${autonomy === 'autonomous' ? 'gold' : ''}`} aria-expanded={open} onClick={toggle}

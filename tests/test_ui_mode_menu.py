@@ -117,7 +117,24 @@ def test_the_current_mode_closes_the_menu_and_sends_nothing(page):
     assert sent == [] and page.locator(CHIP).evaluate("e => e === document.activeElement")
 
 
-@pytest.mark.parametrize("close", ["escape", "outside", "chip", "another page"])
+def test_the_open_menu_stays_under_its_chip_when_the_bar_grows(page):
+    chip = page.locator(CHIP)
+    chip.click()
+    page.get_by_role("group", name="Mode").wait_for()
+    before = chip.bounding_box()["y"]
+    # what a late reading or a late font does: something above the chip grows after the menu is open
+    page.locator("header.top .ttl").evaluate("e => e.style.paddingBottom = '60px'")
+    assert chip.bounding_box()["y"] > before
+    page.wait_for_function("""() => {
+        const chip = document.querySelector('header.top .mode-chip').getBoundingClientRect()
+        const menu = document.querySelector('.mode-menu').getBoundingClientRect()
+        return Math.abs(menu.top - chip.bottom - 6) <= 1
+    }""")
+    chip.click()
+    page.get_by_role("group", name="Mode").wait_for(state="detached")
+
+
+@pytest.mark.parametrize("close",["escape", "outside", "chip", "another page"])
 def test_the_menu_closes_without_a_change(page, app_url, close):  # noqa: F811
     chip = page.locator(CHIP)
     chip.click()
