@@ -7,6 +7,8 @@ answers late belongs to the press that started it, so it never adds a link to a 
 
 Skipped when playwright, a browser or ui/dist is missing (CI builds the UI and installs chromium)."""
 
+import json
+
 import httpx
 import pytest
 
@@ -57,8 +59,8 @@ def make_project(base, repo, name=NAME):
 
 def project_json(repo, name=NAME, pid=SLUG):
     """A project-list answer holding this project, for a held lookup to be released with."""
-    return ('{"items": [{"id": "%s", "name": "%s", "repo_path": "%s", "current_phase": "discovery"}]}'
-            % (pid, name, repo))
+    return json.dumps({"items": [{"id": pid, "name": name, "repo_path": repo,
+                                  "current_phase": "discovery"}]})
 
 
 @pytest.mark.parametrize("size", list(SIZES))
