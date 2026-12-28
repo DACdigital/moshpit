@@ -307,14 +307,17 @@ def test_a_review_of_a_run_that_stopped_twice_gets_both_stops_and_may_name_the_c
     with f.c.app.state.flow.conn() as c:
         here = SimpleNamespace(db=c)
         asked(here, "AP-90", "A-05", "T-1", since, answered=since + 600)
+        lead = c.execute("SELECT a.id FROM agent a JOIN project p ON p.id = a.project_id AND p.lead_role = a.role_id"
+                         " WHERE p.id = 'demo'").fetchone()["id"]
         merge_failed(here, "m1", "T-2", since)
         moved(here, "s1", "T-2", since + 5, "stuck", "the acceptance tests failed 3 times")
         c.commit()
     problem = {"agent": "crew", "title": "Stopped twice", "text": "An old test.",
                "evidence": ["question:AP-90", "blocked:s1"], "proposal": {"kind": "none", "reason": "The process."}}
-    said = writer(f, report(problems=[problem]))
+    of_the_lead = {**problem, "agent": lead, "title": "Left waiting"}  # stops of another agent's tasks
+    said = writer(f, report(problems=[problem, of_the_lead]))
     got = settled(f, start(f)["id"])
     assert got["state"] == "done", said
-    assert got["report"]["problems"][0]["agent"] == "crew"
+    assert [p["agent"] for p in got["report"]["problems"]] == ["crew", lead] and lead != "A-05"
     assert {"question:AP-90", "merge:m1", "blocked:s1"} <= {e["id"] for e in got["evidence"]}
     assert got["numbers"]["now"]["questions"] == {"to_person": 1, "waited_seconds": 600}

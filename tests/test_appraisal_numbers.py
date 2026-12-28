@@ -246,3 +246,35 @@ def test_the_numbers_count_the_stops_and_how_long_the_project_waited(client):  #
     out = numbers(client, until=DAY + 1060)
     assert (out["now"]["agents"]["A-05"]["merge_fails"], out["now"]["agents"]["A-05"]["stopped"]) == (2, 1)
     assert out["now"]["questions"] == {"to_person": 2, "waited_seconds": 660}
+
+
+def test_waits_that_overlap_count_once_and_end_with_the_period(client):  # noqa: F811
+    task(client, "T-1")
+    client.db.execute("UPDATE task SET agent_id = 'A-05' WHERE id = 'T-1'")
+    for n in (1, 2, 3):  # one batch, answered together
+        asked(client, f"AP-{n}", "A-05", "T-1", DAY + 100, answered=DAY + 700)
+    asked(client, "AP-4", "A-05", "T-1", DAY + 400, answered=DAY + 1000)  # overlaps the batch
+    asked(client, "AP-5", "A-05", "T-1", DAY + 2000, answered=DAY + 9000)  # answered after the period
+    out = numbers(client, until=DAY + 2600)
+    assert out["now"]["questions"] == {"to_person": 5, "waited_seconds": 900 + 600}
+
+
+def test_a_question_that_nobody_waits_for_has_no_wait(client):  # noqa: F811
+    task(client, "T-1")
+    client.db.execute("UPDATE task SET agent_id = 'A-05' WHERE id = 'T-1'")
+    asked(client, "AP-1", "A-05", "T-1", DAY + 100, answered=DAY + 700, gate="question", question="q", blocking=False)
+    asked(client, "AP-2", "A-05", "T-1", DAY + 100, answered=DAY + 160, gate="question", question="q", blocking=True)
+    assert numbers(client)["now"]["questions"] == {"to_person": 2, "waited_seconds": 60}
+    assert stops(client)["question:AP-1"][2] == "question to a person: which test is right AP-1"
+    assert "waited 1 min" in stops(client)["question:AP-2"][2]
+
+
+def test_an_escalated_question_that_parks_its_task_is_one_stop(client):  # noqa: F811
+    task(client, "T-1")
+    client.db.execute("UPDATE task SET agent_id = 'A-05' WHERE id = 'T-1'")
+    asked(client, "AP-1", "A-05", "T-1", DAY + 100)
+    moved(client, "s1", "T-1", DAY + 200, "stuck", "escalated AP-1")
+    asked(client, "AP-2", "A-05", "T-1", 100)  # asked before the period: the move is all this period sees of it
+    moved(client, "s2", "T-1", DAY + 300, "stuck", "escalated AP-2")
+    assert sorted(stops(client)) == ["blocked:s2", "question:AP-1"]
+    assert numbers(client)["now"]["agents"]["A-05"]["stopped"] == 1
