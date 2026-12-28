@@ -9,7 +9,7 @@ from moshpit.flow import discovery
 from moshpit.loader import load_definition
 from moshpit.template import write_template
 from tests.flow_env import make_api
-from tests.conftest import run_git
+from tests.conftest import init_repo, run_git
 
 NOBODY_NAMED = "The person who made this project"
 
@@ -42,7 +42,9 @@ def brief_of(f) -> dict:
     (None, {"label": {"kind": "human", "name": "Kim\n## Scope"}}, "Kim ## Scope"),  # one line, never a heading
     ("sam", {"label": {"kind": "nobody"}}, "sam"),  # a broken seats section does not stop the project
     ("sam", ["not", "a", "mapping"], "sam"),
-], ids=["no name", "the maker", "project owner", "outside project owner", "two-line name", "broken seats", "seats not a mapping"])
+    (None, {"label": {"kind": "human", "name": "## Scope"}}, "Scope"),  # a name is never a heading
+    ("sam", {"label": {"kind": "human", "name": "# #"}}, "sam"),  # nothing left of the name
+], ids=["no name", "the maker", "project owner", "outside project owner", "two-line name", "broken seats", "seats not a mapping", "a heading as name", "only heading marks"])
 def test_a_new_project_has_its_decision_owner_and_no_question(tmp_path, repo, monkeypatch, actor, seats, expected):
     if actor:
         monkeypatch.setenv("MOSHPIT_ACTOR", actor)
@@ -96,6 +98,57 @@ def test_init_on_a_repository_with_moshpit_files_keeps_its_brief(tmp_path, repo)
     conn = db.connect(tmp_path / "db" / "c.db")
     brief = discovery.get_doc(conn, {"id": "demo", "repo_path": str(repo)}, "brief")
     assert (owner_of(brief)["text"], owner_of(brief)["complete"]) == ("", False)
+
+
+def left_half_way(tmp_path, repo):
+    """A first registration that failed after the template commit: the id is taken by another repository."""
+    other = init_repo(tmp_path / "other")
+    taken = str(tmp_path / "taken" / "c.db")
+    assert main(["init", str(other), "--name", "Demo", "--db", taken]) == 0
+    assert main(["init", str(repo), "--name", "Demo", "--db", taken]) != 0
+    assert discovery.read_sections(repo, "brief")["owner"]
+
+
+def test_init_tried_again_completes_the_decision_owner(tmp_path, repo):
+    left_half_way(tmp_path, repo)
+
+    assert main(["init", str(repo), "--db", str(tmp_path / "db" / "c.db")]) == 0
+
+    conn = db.connect(tmp_path / "db" / "c.db")
+    owner = owner_of(discovery.get_doc(conn, {"id": "demo", "repo_path": str(repo)}, "brief"))
+    assert (owner["text"], owner["complete"]) == (NOBODY_NAMED, True)
+
+
+def test_the_wizard_tried_again_completes_the_decision_owner(tmp_path, repo, monkeypatch):
+    left_half_way(tmp_path, repo)
+    client, f = make_api(tmp_path, repo, monkeypatch, existing_project=True)
+
+    with client:
+        f.ok(client.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}), 201)
+        owner = owner_of(brief_of(f))
+
+    assert (owner["text"], owner["complete"]) == (NOBODY_NAMED, True)
+
+
+def test_init_again_leaves_a_decision_owner_the_person_marked_open(tmp_path, repo):
+    args = ["init", str(repo), "--name", "Demo", "--db", str(tmp_path / "db" / "c.db")]
+    assert main(args) == 0
+    conn = db.connect(tmp_path / "db" / "c.db")
+    project = {"id": "demo", "repo_path": str(repo)}
+    discovery.update_section(conn, None, project, "owner", complete=False, actor_type="human", actor_id="po")
+
+    assert main(args) == 0
+
+    assert owner_of(discovery.get_doc(conn, project, "brief"))["complete"] is False
+
+
+def test_an_unreadable_brief_does_not_stop_a_registration(tmp_path, repo):
+    write_template(repo, "Demo", "demo")
+    (discovery.ddir(repo) / "brief.md").write_bytes(b"\xff")
+    run_git(repo, "add", ".")
+    run_git(repo, "commit", "-q", "-m", "a brief that is not text")
+
+    assert main(["init", str(repo), "--db", str(tmp_path / "db" / "c.db")]) == 0
 
 
 def test_the_question_bank_does_not_ask_who_decides_or_how_fast():
