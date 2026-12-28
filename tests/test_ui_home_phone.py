@@ -92,17 +92,6 @@ def test_a_card_that_names_the_command_has_no_button_to_show_it(browser, server)
         close_page(page)
 
 
-def test_another_failure_to_load_the_commands_is_still_said(browser, server):  # noqa: F811
-    change(server[1])
-    page = browser.new_page()
-    try:
-        page.route("**/commands", lambda r: r.fulfill(status=500, json={"error": {"code": "BOOM", "message": "it broke"}}))
-        page.goto(f"{server[0]}/#/p/{DEMO_ID}")
-        page.get_by_text("Could not load the commands to review. it broke").wait_for()
-    finally:
-        close_page(page)
-
-
 def test_an_address_from_the_home_network_learns_only_that_a_command_waits(server):
     """Plain requests, as another program on the network could send them."""
     import httpx
