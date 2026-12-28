@@ -19,6 +19,7 @@ log = logging.getLogger(__name__)
 UNREADABLE = "the report could not be read"
 
 MAX_SCENARIOS = 10
+MAX_PAGES, MAX_PAGE = 5, 200  # pages of a UI change
 MAX_TEXT = {"title": 200, "command": 8000, "note": 500, "result": 40}
 RESULTS = ("pass", "fail", "not_run")
 TEXT_SUFFIXES = (".md", ".txt", ".rst")
@@ -38,8 +39,8 @@ TOLD = {"title": 200, "command": 300, "note": 200, "output": 300}  # in the revi
 
 
 def report(raw: object) -> dict | None:
-    """The builder's evidence in its stored form: {scenarios: [...]} or {no_runtime_change: why}. None: it holds
-    neither a scenario nor a reason."""
+    """The builder's evidence in its stored form: {scenarios: [...], pages?: [...]} or {no_runtime_change: why}. None: it
+    holds neither a scenario nor a reason."""
     if isinstance(raw, str):
         try:
             raw = json.loads(raw)
@@ -56,9 +57,24 @@ def report(raw: object) -> dict | None:
         if entry["title"].strip() or entry["command"].strip():
             scenarios.append(entry)
     if scenarios:
-        return {"scenarios": scenarios[:MAX_SCENARIOS]}
+        pages = _pages(raw.get("pages"))
+        return {"scenarios": scenarios[:MAX_SCENARIOS], **({"pages": pages} if pages else {})}
     why = _text(raw.get("no_runtime_change")).strip()
     return {"no_runtime_change": why[:MAX_TEXT["note"]]} if why else None
+
+
+def _pages(given: object) -> list[str]:
+    """The paths of the app's pages, each once; anything a browser could take elsewhere is left out."""
+    pages: dict[str, None] = {}
+    for path in given if isinstance(given, list) else []:
+        if not isinstance(path, str) or not path.startswith("/") or len(path) > MAX_PAGE:
+            continue
+        try:
+            mobilecheck.loopback_urls({"url": "http://127.0.0.1:{port}/", "paths": [path]}, 1)
+        except ValueError:
+            continue
+        pages[path] = None
+    return list(pages)[:MAX_PAGES]
 
 
 def _text(value: object) -> str:
