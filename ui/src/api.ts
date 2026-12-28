@@ -89,12 +89,14 @@ export interface Next {
   not_pushed?: { id: string; title: string; text: string }[]  // the last push of the task branch did not happen
   pr_note?: string | null  // supervised, and autonomous mode would open pull requests
   unchecked?: Unchecked[]  // merges without an acceptance check
+  command_waits?: boolean  // a command or setting from the repository waits for the operator
   github_main?: { ahead: number | null; looked?: boolean } | null  // null: the project is not on GitHub
 }
 export interface OverviewProject {
   /** The line to show while the person's stop holds. */
   stopped?: string | null
   id: string; name: string; phase: string; phases: PhaseInfo[]; progress: Progress
+  waiting_on?: string | null
   pending_approvals: number; waiting_approvals?: number; waiting_questions?: number; waiting_proposals?: number
   agents_running: number; agents_waiting?: number; agents_paused?: number
   agents_idle?: number; agents_queued?: number; agents_total: number; autonomy: Autonomy; next: NextAction
@@ -196,7 +198,7 @@ export interface Approval {
 }
 export interface Decision {
   id: string; question: string; answer: string; kind?: string; asked_by?: string; by?: string; approval_id?: string | null
-  context?: string; replaced_by?: string | null; replaces?: string | null; note?: string; lead?: boolean; covers?: string; replan?: string
+  context?: string; replaced_by?: string | null; replaces?: string | null; note?: string; lead?: boolean; covers?: string; replan?: string; followup?: string
 }
 export interface ScenarioView {
   id: string; title: string; covers: number[]; given: string; when: string; then: string
@@ -330,11 +332,15 @@ export type Finding = {
   state: 'active' | 'not merged' | 'stale' | 'not checked' | 'dropped'; reason: string | null; dropped_by: string | null
 }
 
+export interface FeedbackNote { id: string; project_id: string; project: string; text: string; page: string; author: string; created_at: string }
+
 export const api = {
   findings: (pid: string, ids: string[] = []) => get<{ on: boolean; findings: Finding[]; total: number }>(`${P(pid)}/findings?${ids.map((id) => `id=${encodeURIComponent(id)}`).join('&')}`),
   dropFinding: (pid: string, id: string, reason: string) => post<{ id: string }>(`${P(pid)}/findings/${id}/drop`, { reason }),
   health: () => get<{ status: string; sandbox?: SandboxStatus }>('/v1/health'),
   overview: () => get<Overview>('/v1/overview'),
+  notes: () => get<{ items: FeedbackNote[] }>('/v1/notes'),
+  writeNote: (pid: string, text: string, page: string) => post<FeedbackNote>(`${P(pid)}/notes`, { text, page }),
   projects: () => get<{ items: ProjectRow[] }>('/v1/projects'),
   project: (pid: string) => get<ProjectDetail>(P(pid)),
   createProject: (b: CreateProjectBody) => post<ProjectDetail>('/v1/projects', b),

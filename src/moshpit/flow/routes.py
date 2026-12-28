@@ -11,7 +11,7 @@ from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 from starlette.types import Receive, Scope, Send
 
-from moshpit import audit, db, stops
+from moshpit import audit, commands, db, stops
 from moshpit.flow import (acceptance, autopilot, chat_delivery, design, discovery, future, github_main, lead_chat, plan,
                           session_import, sources)
 from moshpit.flow import evidence as task_evidence
@@ -369,9 +369,13 @@ def send_back_discovery(pid: str, body: SendBack, request: Request, c: sqlite3.C
 
 @router.get("/next")
 def next_action(pid: str, request: Request, c: sqlite3.Connection = Conn):
-    """Your move: the one thing the human should do next in this project."""
+    """Your move: the one thing the human should do next in this project.
+
+    `command_waits` says only that a command or setting from the repository waits for the operator. It carries no name
+    or text of one."""
     p = _proj(request, c, pid)
-    return next_mod.compute(c, pid, request.app.state.runs) | {"github_main": github_main.ahead(c, p)}
+    return next_mod.compute(c, pid, request.app.state.runs) | {"github_main": github_main.ahead(c, p),
+                                                              "command_waits": bool(commands.pending(c, pid))}
 
 
 @router.post("/github-main/look")
@@ -755,6 +759,7 @@ def install(app: FastAPI, dispatch_auto: bool = False, **flow_kw) -> FlowService
     app.router.on_startup.append(flow.start_watch)
     app.router.on_startup.append(flow.start_queue_at_boot)  # starts a stopped server left in the queue
     app.router.on_startup.append(flow.tell_lead_of_boot_stuck)  # tasks the restart marked stuck
+    app.router.on_startup.append(flow.tell_lead_late_answers)
     app.router.on_shutdown.append(flow.stop_watch)
     app.router.on_shutdown.append(flow.stop_pushes)
     if dispatch_auto:  # moshpit starts ready tasks by itself
