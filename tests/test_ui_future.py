@@ -295,6 +295,20 @@ def test_a_name_and_a_goal_are_both_needed(site, page):
         assert button(dialog, "Keep for later").is_enabled(), label
 
 
+def test_a_field_takes_no_more_than_the_server_does(site, page):
+    f, url = site
+    dialog = all_built(f, url, page, (201, {"id": "A-1.1"}), [])
+    note = dialog.get_by_label("What do you want planned?")
+    note.fill("x" * 8001)
+    assert len(note.input_value()) == 8000
+    button(dialog, "Cancel").click()
+    button(page, "Add a milestone").click()
+    dialog = page.get_by_role("dialog", name="What do you want next?")
+    for label, most in (("Name", 80), ("What should be better then?", 500)):
+        dialog.get_by_label(label).fill("x" * (most + 1))
+        assert len(dialog.get_by_label(label).input_value()) == most, label
+
+
 def test_no_milestone_is_added_before_there_is_a_plan(site, page):
     f, url = site
     keep(f, "Search")
