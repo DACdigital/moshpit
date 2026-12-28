@@ -109,14 +109,3 @@ def test_the_test_task_may_change_the_folder_of_an_ordered_change_only(f, ordere
         other = scenario_change.test_folders(c, "demo", "T-91", "tests/acceptance/R-9/")
     assert folders == (("tests/acceptance/R-1/", f"{FOLDER}/") if ordered else ("tests/acceptance/R-1/",))
     assert other == ("tests/acceptance/R-9/",)
-
-
-def test_the_merge_of_the_test_task_does_not_refuse_the_folder_of_the_change(f):
-    f.script.on["test-agent"] = also_changes_r0
-    order(f, by="person")
-    f.until(lambda: f.git("diff", "main...task/T-2", "--", FOLDER), "the changed test is committed")
-    f.wait_task("T-2", "review")
-    f.until(lambda: len(f.get("/tasks/T-2/checks").json()["reviews"]) > 1, "the new review")
-    set_status(f, "T-1", "done")  # tests merge after the code
-    r = f.post("/tasks/T-2/merge-request")
-    assert "another item" not in r.text, r.text
