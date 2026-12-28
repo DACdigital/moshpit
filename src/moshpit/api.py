@@ -280,11 +280,11 @@ async def create_project_from(app: FastAPI, conn: sqlite3.Connection, body: Crea
                            max_agents=body.max_parallel_agents, main_branch=branch,
                            brief=discovery.brief_with_owner(owner))
             pid = sync_project(conn, repo, actor_id=app.state.actor)
-            discovery.note_decision_owner(conn, pid)
         else:
             # the definition's own id, which the typed name need not give
             pid = sync_project(conn, repo, actor_id=app.state.actor, check=check_committed)
             give_identity(repo, pid)  # the project is saved: a locked config is logged, each run start sets it again
+        discovery.note_decision_owner(conn, pid, repo)
     except LoadError as e:
         raise ApiError(422, "INVALID_DEFINITION", "the .moshpit files are invalid", e.problems)
     except CommitFailed as e:

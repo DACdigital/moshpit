@@ -151,6 +151,16 @@ def test_an_unreadable_brief_does_not_stop_a_registration(tmp_path, repo):
     assert main(["init", str(repo), "--db", str(tmp_path / "db" / "c.db")]) == 0
 
 
+def test_an_empty_decision_owner_stays_open(tmp_path, repo):
+    write_template(repo, "Demo", "demo", brief="## Decision owner\n")
+
+    assert main(["init", str(repo), "--db", str(tmp_path / "db" / "c.db")]) == 0
+
+    conn = db.connect(tmp_path / "db" / "c.db")
+    brief = discovery.get_doc(conn, {"id": "demo", "repo_path": str(repo)}, "brief")
+    assert owner_of(brief)["complete"] is False
+
+
 def test_the_question_bank_does_not_ask_who_decides_or_how_fast():
     for ptype in discovery.read_bank():
         groups = [g for role in ("analyst", "architect") for g in ptype[role]]

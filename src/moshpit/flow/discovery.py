@@ -274,7 +274,9 @@ def decision_owner(data_dir: Path | str | None, project_id: str, maker: str) -> 
         name = seats.project_owner(data_dir, project_id)
     except ConfigError:  # shown on the project page as its config error
         name = None
-    return " ".join((name or ("The person who made this project" if maker == NEUTRAL else maker)).split())
+    # one line, and no leading "#": "## Scope" would be read as the heading of another section
+    name = " ".join((name or "").split()).lstrip("# ")
+    return name or ("The person who made this project" if maker == NEUTRAL else maker)
 
 
 def brief_with_owner(owner: str) -> str:
@@ -282,8 +284,18 @@ def brief_with_owner(owner: str) -> str:
     return scrub_paths(f"# Brief\n\n## {BRIEF['owner'][0]}\n\n{owner}\n")
 
 
-def note_decision_owner(conn: sqlite3.Connection, project_id: str) -> None:
-    """Mark the decision owner that the project's first commit holds as complete."""
+def note_decision_owner(conn: sqlite3.Connection, project_id: str, repo: Path | str) -> None:
+    """After a registration: mark the decision owner of a first brief as complete. A first brief holds nothing else,
+    and the project has no section noted yet, so this also ends a registration that failed half way. A section that
+    was noted before keeps its flag."""
+    try:
+        sections = read_sections(repo, "brief")
+    except (ReadError, OSError):  # the page says what is wrong with the file
+        return
+    if set(sections) != {"owner"} or not sections["owner"]:
+        return
+    if conn.execute("SELECT 1 FROM brief_section WHERE project_id = ?", (project_id,)).fetchone():
+        return
     _note_section(conn, project_id, "owner", True)
     conn.commit()
 
