@@ -444,8 +444,9 @@ def test_a_drop_that_is_no_other_card_moves_nothing(site, page, what):
     page.goto(url)
     card(page, "M4 Numbers").wait_for()
     button(page, "List").click()  # its tasks are links, which a browser lets you drag
-    onto = card(page, "M3 Search").get_by_text("Only a sketch")
-    (onto if what.startswith("M") else page.locator("a.tl-item").first).drag_to(onto)
+    own = card(page, "M3 Search")
+    what = own.get_by_text("Only a sketch") if what.startswith("M") else page.locator("a.tl-item").first
+    what.drag_to(own.get_by_text(GOAL, exact=True))  # a drop fires only away from where the drag started
     page.evaluate("new Promise((done) => setTimeout(done))")
     assert page.get_by_role("button", name="Record and move").count() == 0
 
