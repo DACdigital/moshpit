@@ -685,3 +685,25 @@ def test_a_look_for_one_project_leaves_the_others_notices(build):
     f.c.portal.call(f.c.app.state.flow.tell_lead_late_answers, "another")
     settled(f)
     assert lead_runs(f) == before and rows(f, TOLD) == []
+
+
+def test_a_look_kept_over_a_stop_finds_the_notice_told_and_does_nothing(build):
+    from moshpit.flow.service import LATE_REF  # here: a tree without it must still collect this file
+
+    f = build
+    q = answered(f, answer="Port 8080")  # supervised: due, nobody to tell
+    settled(f)
+    autonomous(f)
+    assert f.c.post("/v1/stop-all").status_code == 200
+    flow = f.c.app.state.flow
+    f.c.portal.call(flow.tell_lead_late_answers)
+    f.until(lambda: f.sql("SELECT 1 FROM held_step WHERE step = '_tell_lead_late'"), "kept")
+    with flow.conn() as c:
+        stops.lift(c, "demo")
+        c.commit()
+    before = lead_runs(f)
+    flow.messages_delivered("demo", [f"{LATE_REF}{q['id']}"])  # a lead has had it by now
+    f.c.portal.call(flow.replay_held)
+    settled(f)
+    assert lead_runs(f) == before and notices(f) == []
+    assert rows(f, "could not tell the lead") == []
