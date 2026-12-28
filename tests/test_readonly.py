@@ -870,3 +870,20 @@ def test_ordinary_names_are_still_listable(name):
 def test_the_normal_form_strips_case_and_a_trailing_version():
     assert _ro.normal_program("Python3.12") == "python" and _ro.normal_program("SH") == "sh"
     assert _ro.normal_program("tclsh86") == "tclsh" and _ro.normal_program("a.b") == "a.b"
+
+
+@pytest.mark.parametrize("cmd", [
+    f"{start} -- --made-up" for start in (
+        "cat", "ls -I", "head -n", "tail -c", "wc", "grep -e", "rg -e", "sort -k", "uniq -f", "diff -U", "stat -c",
+        "file -m", "tree -I", "basename -s", "dirname", "nl -v", "cut -f", "tr", "git log -n", "git diff -S")
+] + ["rg --regexp -- --made-up x", "cat a && grep -e -- -Y x"])
+def test_every_option_is_checked_wherever_it_stands(cmd):
+    assert not read_only_bash(cmd), cmd
+    assert not _ro.rule_allows(["Bash"], cmd, _WD["path"]), cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    "git diff main -- src/app.py", "git log -p -- src", "grep -rn -- foo src", "grep -e -- src", "rg -n -- foo",
+    "cat -- a", "uniq -- a", "uniq -c -- a", "ls -- -l"])
+def test_plain_words_after_a_double_dash_stay_a_read(cmd):
+    assert read_only_bash(cmd), cmd
