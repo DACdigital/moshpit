@@ -40,6 +40,7 @@ def _current(conn: sqlite3.Connection, pid: str, item_done: Callable[[sqlite3.Co
                           "after": json.loads(it["after_items"] or "[]"), "human_done": bool(it["human_done"]),
                           "tasks": ts, "criteria_names": json.loads(it["criteria_names"] or "{}")})
         out.append({"id": m["id"], "name": m["name"], "after": json.loads(m["after_items"] or "[]"), "items": items,
+                    "later": m["goal"] is not None and not items,  # kept for later by a person
                     "closed": bool(items) and all(item_done(conn, pid, i["id"]) for i in items)})
     return out
 
@@ -109,11 +110,15 @@ def merge(conn: sqlite3.Connection, pid: str, plan: dict, scope: Scope | None, *
         return plan, set(), closed
     by_m = {m["id"]: m for m in old}
     by_item = {i["id"]: (m["id"], i) for m in old for i in m["items"]}
+    later = {m["id"] for m in old if m["later"]}
 
     def refuse(mid: str, what: str) -> NoReturn:
         if mid in closed:
             raise GateError(409, "MILESTONE_CLOSED", f"{what}: milestone {mid} is finished, no plan changes it. Leave it "
                             "out of the plan and it is kept as it is")
+        if scope is None and mid in later:
+            raise GateError(409, "OUT_OF_SCOPE", f"{what}: milestone {mid} is kept for later and starts only when a "
+                            "person starts it. Leave it out of the plan and it is kept; give new work another id")
         raise GateError(409, "OUT_OF_SCOPE", f"{what}: this is outside what was accepted. Send only the items you were "
                         "asked to change or add; the rest is kept as it is")
 
@@ -121,7 +126,9 @@ def merge(conn: sqlite3.Connection, pid: str, plan: dict, scope: Scope | None, *
         return by_item[iid][0] not in closed and (scope is None or iid in scope.items)
 
     def may_add(mid: str) -> bool:
-        return mid not in closed and (scope is None or mid in scope.new_in)
+        if mid in closed:
+            return False
+        return mid not in later if scope is None else mid in scope.new_in
 
     def running(iid: str) -> list[str]:
         return [t["title"] for t in by_item[iid][1]["tasks"] if t["status"] in RUNNING]
@@ -132,7 +139,7 @@ def merge(conn: sqlite3.Connection, pid: str, plan: dict, scope: Scope | None, *
         if om is None:
             if not may_add(mid):
                 refuse(mid, f"new milestone {mid}")
-        elif mid in closed or scope is not None:
+        elif mid in closed or mid in later or scope is not None:
             if str(m.get("name", "")).strip() != om["name"]:
                 refuse(mid, f"name of milestone {mid}")
             if "after" in m and not may_add(mid) and _ids(m["after"]) != set(om["after"]):
@@ -169,7 +176,9 @@ def merge(conn: sqlite3.Connection, pid: str, plan: dict, scope: Scope | None, *
     if scope is None:  # the planner's order; a closed milestone as it was, at its old place when it was left out
         out = []
         for m in sent:
-            if (mid := str(m.get("id"))) in closed:
+            if (mid := str(m.get("id"))) in later:
+                continue
+            if mid in closed:
                 out.append({**by_m[mid], "items": [keep(i) for i in by_m[mid]["items"]]})
                 continue
             out.append({**m, "items": [keep(by_item[iid][1]) if (iid := str(i.get("id"))) in frozen else i
@@ -177,6 +186,7 @@ def merge(conn: sqlite3.Connection, pid: str, plan: dict, scope: Scope | None, *
         for at, om in enumerate(old):
             if om["closed"] and om["id"] not in {str(m.get("id")) for m in out}:
                 out.insert(at, {**om, "items": [keep(i) for i in om["items"]]})
+        out += [om for om in old if om["later"]]  # after all planned work, in the order the person gave them
         return {**plan, "milestones": out}, kept, closed
     by_sent = {str(m.get("id")): m for m in sent}
     out = []

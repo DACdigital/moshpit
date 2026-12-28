@@ -14,6 +14,7 @@ from moshpit.flow import discovery
 from tests.ui_demo import DEMO_ID, seed_demo
 from tests.ui_routes import close_page
 from tests.ui_server import serve
+from tests.waiting import WAIT_S
 
 DIST = Path(__file__).resolve().parents[1] / "ui" / "dist"
 SIGN_CARD = "section.card.hi"  # the sign card; the closed-state card carries an aria-label instead
@@ -112,7 +113,7 @@ def test_the_sign_dialog_keeps_the_ok_button_reachable_with_150_flagged_lines(br
         box = dialog.bounding_box()
         assert box is not None and box["y"] >= 0 and box["y"] + box["height"] <= 800, \
             f"the dialog grows past the viewport: {box}"
-        dialog.get_by_role("button", name="Raise the pass").click(timeout=2000)  # reachable through the scroll
+        dialog.get_by_role("button", name="Raise the pass").click(timeout=WAIT_S * 1000)  # reachable through the scroll; the usual wait (tests/waiting.py)
     finally:
         close_page(page)
 
@@ -131,6 +132,8 @@ def test_the_sign_card_and_the_pass_cut_a_long_summary(browser, base_url, tmp_pa
         assert note.inner_text().count("y" * 300) == 1 and "y" * 301 not in note.inner_text()
         page.get_by_role("button", name="Sign anyway").click()
         page.get_by_role("dialog").get_by_role("button", name="Raise the pass").click()
+        page.get_by_role("button", name="Open Architecture first").wait_for()  # raised: it is signed on this page
+        page.goto(f"{base_url}/#/p/{DEMO_ID}/approvals")
         card = page.get_by_text(re.compile(r"^Override: the last verdict is not yet\."))
         assert "y" * 300 in card.inner_text() and "y" * 301 not in card.inner_text()
     finally:
@@ -158,6 +161,8 @@ def test_signing_without_a_ready_verdict_is_marked_as_an_override_in_the_dialog_
         dialog = page.get_by_role("dialog")
         dialog.get_by_text("It is an override: no verdict yet.").wait_for()
         dialog.get_by_role("button", name="Raise the pass").click()
+        page.get_by_role("button", name="Open Architecture first").wait_for()  # raised: it is signed on this page
+        page.goto(f"{base_url}/#/p/{DEMO_ID}/approvals")
         # the pass, in Approvals: its text starts with the mark. A plain string would also match the closing dialog.
         page.get_by_text(re.compile(r"^Override: no verdict yet\.")).wait_for()
     finally:
