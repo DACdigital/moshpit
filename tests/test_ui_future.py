@@ -261,3 +261,197 @@ def test_plan_this_now_waits_for_the_offer_to_plan_more(site, page):
     page.goto(url)
     button(card(page, "M3 Search"), "Edit").wait_for()
     assert button(page, "Plan this now").count() == 0
+
+
+def hold(page, pattern, method):
+    """Requests of this method wait in the returned list until the test answers them."""
+    held = []
+    page.route(pattern, lambda route: held.append(route) if route.request.method == method else route.fallback())
+    return held
+
+
+def refusal(route, code="BUSY", message="not now"):
+    route.fulfill(status=409, json={"error": {"code": code, "message": message}})
+
+
+def open_form(page):
+    button(page, "Add a milestone").click()
+    dialog = page.get_by_role("dialog", name="What do you want next?")
+    dialog.get_by_label("Name").fill("Much")
+    dialog.get_by_label("What should be better then?").fill(GOAL)
+    return dialog
+
+
+def test_a_name_and_a_goal_are_both_needed(site, page):
+    f, url = site
+    page.goto(url)
+    dialog = open_form(page)
+    for label in ("Name", "What should be better then?"):
+        field = dialog.get_by_label(label)
+        was = field.input_value()
+        field.fill("  ")
+        assert button(dialog, "Keep for later").is_disabled(), label
+        field.fill(was)
+        assert button(dialog, "Keep for later").is_enabled(), label
+
+
+def test_no_milestone_is_added_before_there_is_a_plan(site, page):
+    f, url = site
+    keep(f, "Search")
+
+    def no_items(route):
+        answer = route.fetch()
+        view = answer.json()
+        route.fulfill(response=answer, json={**view, "phases": [{**p, "items": []} for p in view["phases"]]})
+
+    page.route("**/roadmap/view", no_items)
+    page.goto(url)
+    card(page, "M3 Search").wait_for()
+    page.get_by_text("Only a sketch").wait_for()
+    assert button(page, "Add a milestone").count() == 0
+
+
+def start_keep(f, url, page):
+    held = hold(page, "**/roadmap/future", "POST")
+    page.goto(url)
+    dialog = open_form(page)
+    button(dialog, "Keep for later").click()
+    return dialog, "Keep for later", held
+
+
+def start_save(f, url, page):
+    keep(f, "Search")
+    held = hold(page, "**/roadmap/future/M3", "PUT")
+    page.goto(url)
+    button(card(page, "M3 Search"), "Edit").click()
+    dialog = page.get_by_role("dialog", name="Change M3")
+    button(dialog, "Save").click()
+    return dialog, "Save", held
+
+
+def start_remove(f, url, page):
+    keep(f, "Search")
+    held = hold(page, "**/roadmap/future/M3", "DELETE")
+    page.goto(url)
+    button(card(page, "M3 Search"), "Edit").click()
+    dialog = page.get_by_role("dialog", name="Change M3")
+    button(dialog, "Remove").click()
+    button(page.get_by_role("dialog", name="Remove M3?"), "Remove").click()
+    return dialog, "Save", held
+
+
+def start_plan(f, url, page):
+    keep(f, "Search")
+    change(f, "UPDATE task SET status = 'done'")
+    held = hold(page, "**/planning/start", "POST")
+    page.goto(url)
+    button(card(page, "M3 Search"), "Plan this now").click()
+    dialog = page.get_by_role("dialog", name="Plan M3 now")
+    button(dialog, "Plan more work").click()
+    return dialog, "Plan more work", held
+
+
+@pytest.mark.parametrize("start", [start_keep, start_save, start_remove, start_plan])
+def test_a_box_stays_while_its_request_runs(site, page, start):
+    f, url = site
+    dialog, send, held = start(f, url, page)
+    page.wait_for_function("() => document.querySelector('[role=dialog] button:disabled')")
+    assert button(dialog, send).is_disabled()
+    assert button(dialog, "Cancel").is_disabled()
+    page.keyboard.press("Escape")
+    page.mouse.click(5, 5)
+    dialog.press("Enter")
+    page.evaluate("new Promise((done) => setTimeout(done))")  # what a close would draw is drawn
+    assert dialog.count() == 1
+    assert len(held) == 1
+    refusal(held[0])
+    dialog.get_by_role("alert").get_by_text("not now").wait_for()
+    button(dialog, "Cancel").click()
+    dialog.wait_for(state="detached")
+
+
+def test_a_refused_remove_says_it_was_not_removed(site, page):
+    f, url = site
+    dialog, _, held = start_remove(f, url, page)
+    page.wait_for_function("() => document.querySelector('[role=dialog] button:disabled')")
+    refusal(held[0])
+    dialog.get_by_role("alert").get_by_text("Not removed.").wait_for()
+
+
+def test_a_refused_start_sends_no_remove(site, page):
+    f, url = site
+    sent, deletes = [], []
+    page.on("request", lambda r: deletes.append(r.url) if r.method == "DELETE" else None)
+    dialog = all_built(f, url, page, (409, {"error": {"code": "AGENT_BUSY", "message": "busy"}}), sent)
+    button(dialog, "Plan more work").click()
+    dialog.get_by_role("alert").get_by_text("busy").wait_for()
+    page.wait_for_function("() => !document.querySelector('[role=dialog] button[type=submit]').disabled")
+    assert deletes == []
+    assert names(f) == ["Search"]
+    assert dialog.get_by_role("link").count() == 0
+
+
+@pytest.mark.parametrize("code, screen", [("PLANNER_ASKS_PO", "inbox"), ("PLANNER_ASKS", "approvals")])
+def test_a_planner_that_asks_is_linked(site, page, code, screen):
+    f, url = site
+    dialog = all_built(f, url, page, (409, {"error": {"code": code, "message": "the planner waits"}}), [])
+    button(dialog, "Plan more work").click()
+    link = dialog.get_by_role("link", name="See what it asks")
+    assert link.get_attribute("href") == f"#/p/demo/{screen}"
+
+
+def test_an_empty_text_is_not_sent_to_the_planner(site, page):
+    f, url = site
+    dialog = all_built(f, url, page, (201, {"id": "A-1.1"}), [])
+    dialog.get_by_label("What do you want planned?").fill("  \n ")
+    assert button(dialog, "Plan more work").is_disabled()
+
+
+def test_a_card_that_could_not_be_removed_is_said(site, page):
+    f, url = site
+    page.route("**/roadmap/future/M3", lambda route: refusal(route, message="the file is locked"))
+    dialog = all_built(f, url, page, (201, {"id": "A-1.1", "status": "running"}), [])
+    button(dialog, "Plan more work").click()
+    page.get_by_role("status").get_by_text(
+        "The planner started on Search, but its card could not be removed: the file is locked").wait_for()
+    card(page, "M3 Search").wait_for()
+
+
+@pytest.mark.parametrize("what, onto", [("Polish", "M3 Search"), ("M4 Numbers", "Proof")],
+                         ids=["planned onto a card", "a card onto planned"])
+def test_a_drag_between_the_two_lists_moves_nothing(site, page, what, onto):
+    f, url = site
+    keep(f, "Search")
+    keep(f, "Numbers")
+    page.set_viewport_size({"width": 1280, "height": 2000})  # both ends of the drag on screen
+    page.goto(url)
+    card(page, "M4 Numbers").wait_for()
+
+    def part(name):
+        if name.startswith("M"):
+            return card(page, name).get_by_text("Only a sketch")
+        return page.get_by_role("heading", name=name, exact=True)
+
+    part(what).drag_to(part(onto))
+    page.evaluate("new Promise((done) => setTimeout(done))")
+    assert page.get_by_role("button", name="Record and move").count() == 0
+
+
+@pytest.mark.parametrize("what, onto, moved", [("M4 Numbers", "M3 Search", "Numbers"), ("Polish", "Proof", "Polish"),
+                                               ("Add function", "Measure it", "Add function")],
+                         ids=["card", "milestone", "item"])
+def test_the_reason_box_names_what_was_dragged(site, page, what, onto, moved):
+    f, url = site
+    keep(f, "Search")
+    keep(f, "Numbers")
+    page.set_viewport_size({"width": 1280, "height": 2000})
+    page.goto(url)
+    card(page, "M4 Numbers").wait_for()
+
+    def part(name):
+        if name.startswith("M") and name[1].isdigit():
+            return card(page, name).get_by_text("Only a sketch")
+        return page.get_by_text(name, exact=True)
+
+    part(what).drag_to(part(onto))
+    page.get_by_label(f"Why move {moved}? This is recorded as a decision.").wait_for()
