@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { Link, Navigate, useNavigate } from 'react-router-dom'
-import { ApiError, api, isMissing, type AdvisorReport, type Next, type NextAction, type Dispatcher } from '../api'
+import { ApiError, api, isMissing, type Agent, type AdvisorReport, type Next, type NextAction, type Dispatcher } from '../api'
 import { useAsync, useCardFonts } from '../hooks'
 import { Avatar, Icon } from '../lib/avatar'
 import { Md } from '../lib/md'
@@ -10,6 +10,7 @@ import { UncheckedNotes } from '../lib/unchecked'
 import { WaiveAcceptance } from '../lib/waive'
 import { PHASE_FUN, useStore } from '../store'
 import { Bar, Empty, ErrorBox, Guard, Loading, PageHead, PhaseBar, Time, screenPath, useAction } from '../ui'
+import { AgentDetail } from './AgentDetail'
 import { CommandsCard, ToCommands } from './Commands'
 import { CrewCard, CrewLink, crewSorted } from './CrewCard'
 import { FindingsList } from './Findings'
@@ -95,6 +96,8 @@ export default function ProjectHome() {
   const fonts = useCardFonts()
   const [anyway, setAnyway] = useState<string>()  // the project whose passes the person asked for at once
   const [listed, setListed] = useState(false)  // the command cards below are on the page
+  const [open, setOpen] = useState<Agent | null>(null)  // the agent whose configuration a crew card opens
+  const close = useCallback(() => setOpen(null), [])  // stable: the dialog takes the focus again when it changes
   // what the card's button did. `left`: how many more cards it is read under, as the card it was on can be gone
   const [said, setSaid] = useState({ pid: '', text: '', card: '', left: 0 })
   const nextQ = useAsync(() => api.next(pid!), [pid], tick)
@@ -136,6 +139,7 @@ export default function ProjectHome() {
   return (
     <>
       <PageHead title={detail.name} sub={detail.repo_path}><Link to={`/p/${pid}/runs`} className="btn btn-line btn-sm"><Icon name="activity" />Runs</Link></PageHead>
+      {open && <AgentDetail pid={pid} aid={open.id} name={open.stage_name} onClose={close} />}
       <PhaseBar phases={phases} />
       {next?.progress && next.progress.total > 0 && (
         <div style={{ margin: '12px 0 18px' }}>
@@ -225,7 +229,7 @@ export default function ProjectHome() {
 
       <CommandsCard pid={pid} tick={tick} onListed={setListed} fold={!!next?.done}>
         <h2 className="sec">The crew <small>{detail.agents.length} agents</small><span className="grow" style={{ flex: 1 }} /><CrewLink pid={pid} /></h2>
-        <div className="crewgrid">{crewSorted(detail).map((a) => <CrewCard key={a.id} a={a} d={detail} />)}</div>
+        <div className="crewgrid">{crewSorted(detail).map((a) => <CrewCard key={a.id} a={a} d={detail} onOpen={setOpen} />)}</div>
         {detail.agents.length === 0 && <Empty icon="users" title="No crew yet">Agents appear here with a stage name and their job label. Sync the project to load the default crew.</Empty>}
 
         {!next?.done && <FindingsList pid={pid} />}

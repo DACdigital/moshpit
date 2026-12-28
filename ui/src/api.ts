@@ -117,7 +117,7 @@ export interface Agent {
   status: string; silent?: string | null; step?: string | null; task_id?: string | null; started_at?: string | null; ended_at?: string | null; model?: string | null; runs_on?: string; worker?: string | null
 }
 export interface AgentDetail {
-  id: string; stage_name: string; status: string; role: { id: string; name: string; purpose: string }
+  id: string; stage_name: string; status: string; step: string | null; role: { id: string; name: string; purpose: string }
   model: string; seat: string; mode: string; tools: { allow: string[]; deny: string[]; added: string[] }
   mcp_servers: string[]; limits: Record<string, number>
   worktree: { task_id: string; branch: string; path: string | null } | null

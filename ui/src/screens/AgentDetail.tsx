@@ -31,6 +31,7 @@ function Config({ a, onEdit }: { a: Detail; onEdit: (kind: PromptKind) => void }
       <dl>
         <Row name="Role">{a.role.name} ({a.role.id}). {a.role.purpose}</Row>
         <Row name="Status">{a.status}</Row>
+        {a.step && <Row name="Step">{a.step}</Row>}
         <Row name="Model">{a.model}</Row>
         <Row name="Seat">{a.seat}</Row>
         <Row name="Mode">{a.mode}</Row>
