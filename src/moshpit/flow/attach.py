@@ -20,7 +20,7 @@ from moshpit.privacy import safe_text
 
 PART_CHARS = 30_000  # one part fits one tool result
 MAX_PARTS = 6
-FILE_SHARE = PART_CHARS // 3  # what the file list keeps of one part, so that a large repository does not lose its names
+FILE_SHARE = PART_CHARS // 3  # at most what the file list keeps of one part, so a large repository keeps its names
 NOTE_ROOM = 160  # room kept for the two lines that say what was left out
 LINE_CHARS = 300
 MAX_MANIFEST = 200_000  # bytes of a manifest or CI file that is parsed
@@ -259,8 +259,8 @@ def existing_code(repo: Path | str) -> str | None:
     """The inventory of the last commit when it holds code, else None; also None for a repository that cannot be read
     this way, so that Discovery still starts.
 
-    One part holds all of it and the file list is always there: FILE_SHARE of the part belongs to the names, whatever
-    the front sections take, and the last lines say plainly what was left out."""
+    One part holds all of it and the file list is always there: the names keep the room they need and at most FILE_SHARE
+    of it, so an inventory that fits one part drops nothing, and the last lines say plainly what was left out."""
     try:
         repo, commit = top(repo)
         if all(_NOT_CODE.fullmatch(path) for path in _tree(repo, commit)):
@@ -268,7 +268,10 @@ def existing_code(repo: Path | str) -> str | None:
         front, files = _sections(repo, commit)
     except GateError:
         return None
-    head, front_left = _fit(front, PART_CHARS - FILE_SHARE - NOTE_ROOM)
+    # The names keep only the room they need, and never more than FILE_SHARE: a repository whose file list is short must
+    # not lose a section of the front to reserve a share the names do not use.
+    room = PART_CHARS - NOTE_ROOM - min(FILE_SHARE, sum(min(len(line), LINE_CHARS) + 1 for line in files))
+    head, front_left = _fit(front, room)
     said = "\n".join(head)
     names, names_left = _fit(files, PART_CHARS - len(said) - 1 - NOTE_ROOM)
     text = "\n".join([*head, *names])
