@@ -9,7 +9,7 @@ from pathlib import Path
 
 from moshpit import audit, commands, db
 from moshpit.db import dumps, new_uid, now
-from moshpit.flow.gitio import REPO_LOCK, branch_sha, git
+from moshpit.flow.gitio import REPO_LOCK, branch_sha, git, git_bytes
 from moshpit.loader import (AgentDef, Definition, LoadError, ProjectDef, RoleDef, load_definition, project_from_text,
                             role_from_text)
 from moshpit.project_types import dump_stored
@@ -278,12 +278,15 @@ def _suggest_setup(conn: sqlite3.Connection, pid: str, found: dict[str, tuple[st
     setup command and the person has not set another one."""
     if "setup" in found:
         return
-    listed = git(repo, "ls-tree", "-z", "--name-only", ref, check=False).stdout.split("\0")
+    # bytes: a file name need not be UTF-8
+    listed = git_bytes(repo, "ls-tree", "-z", "--name-only", ref).stdout.decode("utf-8", "replace").split("\0")
     locks = [name for name in commands.LOCK_FILES if name in listed]
     if not locks:
         return
     line = " && ".join(commands.LOCK_FILES[name] for name in locks)
-    if commands.get(conn, pid, "setup") in (None, commands.offer(line)[1]):  # accepted: it stays offered, not dropped
+    accepted = commands.get(conn, pid, "setup")
+    # an accepted suggestion stays offered, not dropped, and changes with the lock files
+    if accepted is None or accepted in [commands.offer(s)[1] for s in commands.suggestions()]:
         found["setup"] = (line, locks[0])
 
 

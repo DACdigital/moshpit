@@ -65,11 +65,12 @@ def setup_failed(c: sqlite3.Connection, pid: str, tid: str) -> str | None:
 
 
 def start_refused(c: sqlite3.Connection, pid: str, tid: str) -> str | None:
-    """Why the newest start of the task was refused by its setup command, while no setup command was accepted since."""
+    """Why the newest start of the task was refused by its setup command, while the person has not accepted or removed a
+    setup command since."""
     r = c.execute("SELECT id, detail FROM audit_event WHERE project_id = ? AND object_type = 'task' AND object_id = ?"
                   " AND action = ? ORDER BY id DESC LIMIT 1", (pid, tid, START_REFUSED)).fetchone()
     if not r or c.execute("SELECT 1 FROM audit_event WHERE project_id = ? AND object_id = 'setup' AND id > ? AND action"
-                          " IN ('command.adopted', 'command.set')", (pid, r["id"])).fetchone():
+                          " IN ('command.adopted', 'command.set', 'command.removed')", (pid, r["id"])).fetchone():
         return None
     return json.loads(r["detail"])["message"]
 

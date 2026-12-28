@@ -45,6 +45,12 @@ LOCK_FILES = {"uv.lock": "uv sync", "package-lock.json": "npm ci"}
 SUGGESTED = "suggested by moshpit because of this lock file, nothing runs until you accept it"
 
 
+def suggestions() -> list[str]:
+    """Every setup line moshpit can suggest: one lock file, or both in the order of LOCK_FILES."""
+    lines = list(LOCK_FILES.values())
+    return [*lines, " && ".join(lines)]
+
+
 class CommandError(ValueError):
     """A refused command, name, argv or adoption. `code` is stable; `hint` says what to do instead."""
 
@@ -568,5 +574,6 @@ def remove(conn: sqlite3.Connection, project_id: str, name: str, by: str) -> Non
     row = conn.execute("SELECT * FROM repo_command WHERE project_id = ? AND name = ? AND code IS NULL",
                        (project_id, name)).fetchone()
     if row:
-        propose(conn, project_id, name, row["text"], row["source_file"], row["source_commit"], "from the repository",
+        reason = SUGGESTED if row["source_file"] in LOCK_FILES else "from the repository"
+        propose(conn, project_id, name, row["text"], row["source_file"], row["source_commit"], reason,
                 actor_type="human", actor_id=by)
