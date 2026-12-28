@@ -11,7 +11,7 @@ from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 from starlette.types import Receive, Scope, Send
 
-from moshpit import audit, commands, db, stops
+from moshpit import audit, db, stops
 from moshpit.flow import (acceptance, autopilot, chat_delivery, design, discovery, future, github_main, lead_chat, plan,
                           session_import, sources)
 from moshpit.flow import evidence as task_evidence
@@ -369,13 +369,9 @@ def send_back_discovery(pid: str, body: SendBack, request: Request, c: sqlite3.C
 
 @router.get("/next")
 def next_action(pid: str, request: Request, c: sqlite3.Connection = Conn):
-    """Your move: the one thing the human should do next in this project.
-
-    `command_waits` says only that a command or setting from the repository waits for the operator. It carries no name
-    or text of one."""
+    """Your move: the one thing the human should do next in this project."""
     p = _proj(request, c, pid)
-    return next_mod.compute(c, pid, request.app.state.runs) | {"github_main": github_main.ahead(c, p),
-                                                              "command_waits": bool(commands.pending(c, pid))}
+    return next_mod.compute(c, pid, request.app.state.runs) | {"github_main": github_main.ahead(c, p)}
 
 
 @router.post("/github-main/look")
