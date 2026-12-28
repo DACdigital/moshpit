@@ -99,3 +99,23 @@ def test_a_server_that_is_only_slow_to_stop_is_a_warning(monkeypatch):
     said = r"did not stop within 1 s and was then forced to: .* 0 connections were open, in .*only_slow"
     with pytest.warns(UserWarning, match=said), serve(FastAPI(), join_timeout=1):
         pass
+
+
+def test_a_connection_accepted_as_the_stop_began_does_not_keep_the_server(monkeypatch):
+    """A browser opens spare connections that carry no request. uvicorn tells the connections it has to close when the
+    stop begins, and one that the loop has accepted but not yet set up is not among them."""
+    real = uvicorn.Server.shutdown
+    with socket.socket() as spare:  # stays open to the end: the server has to end without its help
+
+        async def accept_one_first(self, sockets=None):
+            spare.settimeout(10)
+            spare.connect(sockets[0].getsockname())
+            for _ in range(3):  # the loop: sees it waiting, accepts it, makes its transport; not yet the protocol
+                await asyncio.sleep(0)
+            assert not self.server_state.connections
+            await real(self, sockets)
+
+        monkeypatch.setattr(uvicorn.Server, "shutdown", accept_one_first)
+        with serve(FastAPI(), join_timeout=1):
+            pass
+        assert spare.recv(10) == b""  # the server closed it

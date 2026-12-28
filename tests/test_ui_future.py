@@ -2,6 +2,7 @@
 
 Skipped when playwright, a browser or ui/dist is missing (CI builds the UI and installs chromium)."""
 
+import re
 from pathlib import Path
 
 import pytest
@@ -76,7 +77,9 @@ def test_a_person_keeps_a_milestone_for_later(site, page):
     for text in ("Later", "Only a sketch", GOAL, *FEATURES.split("\n")):
         kept.get_by_text(text, exact=True).wait_for()
     assert kept.get_by_role("progressbar").count() == 0
-    assert page.get_by_role("progressbar").count() == 3  # the planned milestones only
+    button(page, "List").click()  # a wide page starts with the rows
+    page.get_by_role("region", name=re.compile(": Polish$")).wait_for()
+    assert page.get_by_role("region", name=re.compile(": German customers$")).count() == 0  # the timeline draws planned work only
     page.reload()
     card(page, "M3 German customers").wait_for()
 
@@ -154,14 +157,14 @@ def test_typing_stays_in_its_field_while_the_page_loads_again(site, page):
     assert goal.input_value() == "half done"
 
 
-def test_kept_milestones_move_among_themselves_and_planned_ones_skip_them(site, page):
+def test_kept_milestones_move_among_themselves(site, page):
     f, url = site
     keep(f, "Search")
     keep(f, "Numbers")
     change(f, "UPDATE milestone SET position = -1 WHERE id = 'M3'")  # as when a plan adds a milestone after a kept one
     page.goto(url)
-    assert button(page, "Move Proof up").is_disabled()
     assert button(page, "Move Search up").is_disabled()
+    assert button(page, "Move Proof up").count() == 0  # planned work is moved in Order
     button(page, "Move Numbers up").click()
     page.get_by_label("Why move Numbers? This is recorded as a decision.").fill("sooner")
     button(page, "Record and move").click()
@@ -252,6 +255,21 @@ def test_the_card_stays_when_planning_did_not_start(site, page, answer, said):
     dialog = all_built(f, url, page, answer, [])
     button(dialog, "Plan more work").click()
     page.get_by_text(said).wait_for()
+    card(page, "M3 Search").wait_for()
+    assert names(f) == ["Search"]
+
+
+@pytest.mark.parametrize("code, said", [("auth", "The planner did not start: the seat login failed"),
+                                        ("start", "The planner did not start"),
+                                        (None, "The planner did not start: see Runs")],
+                     ids=["auth-code", "start-code", "no-code"])
+def test_a_failed_start_says_its_code_in_words(site, page, code, said):
+    f, url = site
+    dialog = all_built(f, url, page, (201, {"id": "A-1.1", "status": "failed", "exit_reason": code}), [])
+    button(dialog, "Plan more work").click()
+    err = dialog.get_by_role("alert").locator("div")
+    err.wait_for()
+    assert err.inner_text() == said  # the code the run left is said in words; nothing of it shows through
     card(page, "M3 Search").wait_for()
     assert names(f) == ["Search"]
 
@@ -432,43 +450,27 @@ def test_a_card_that_could_not_be_removed_is_said(site, page):
     card(page, "M3 Search").wait_for()
 
 
-@pytest.mark.parametrize("what, onto", [("Polish", "M3 Search"), ("M4 Numbers", "Proof")],
-                         ids=["planned onto a card", "a card onto planned"])
-def test_a_drag_between_the_two_lists_moves_nothing(site, page, what, onto):
+@pytest.mark.parametrize("what", ["a task's link", "M3 Search"], ids=["a task onto a card", "a card onto itself"])
+def test_a_drop_that_is_no_other_card_moves_nothing(site, page, what):
     f, url = site
     keep(f, "Search")
     keep(f, "Numbers")
     page.set_viewport_size({"width": 1280, "height": 2000})  # both ends of the drag on screen
     page.goto(url)
     card(page, "M4 Numbers").wait_for()
-
-    def part(name):
-        if name.startswith("M"):
-            return card(page, name).get_by_text("Only a sketch")
-        return page.get_by_role("heading", name=name, exact=True)
-
-    part(what).drag_to(part(onto))
+    button(page, "List").click()  # its tasks are links, which a browser lets you drag
+    own = card(page, "M3 Search")
+    what = own.get_by_text("Only a sketch") if what.startswith("M") else page.locator("a.tl-item").first
+    what.drag_to(own.get_by_text(GOAL, exact=True))  # a drop fires only away from where the drag started
     page.evaluate("new Promise((done) => setTimeout(done))")
     assert page.get_by_role("button", name="Record and move").count() == 0
 
 
-@pytest.mark.parametrize("what, onto, moved", [("M4 Numbers", "M3 Search", "Numbers"), ("Polish", "Proof", "Polish"),
-                                               ("Add function", "Measure it", "Add function")],
-                         ids=["card", "milestone", "item"])
-def test_the_reason_box_names_what_was_dragged(site, page, what, onto, moved):
+def test_the_reason_box_names_the_card_that_was_dragged(site, page):
     f, url = site
     keep(f, "Search")
     keep(f, "Numbers")
     page.set_viewport_size({"width": 1280, "height": 2000})
     page.goto(url)
-    card(page, "M4 Numbers").wait_for()
-
-    def part(name):
-        if name.startswith("M") and name[1].isdigit():
-            return card(page, name).get_by_text("Only a sketch")
-        if name in ("Polish", "Proof"):
-            return page.get_by_role("heading", name=name, exact=True)
-        return page.get_by_text(name)  # an item's row: its id, then its title
-
-    part(what).drag_to(part(onto))
-    page.get_by_label(f"Why move {moved}? This is recorded as a decision.").wait_for()
+    card(page, "M4 Numbers").get_by_text("Only a sketch").drag_to(card(page, "M3 Search").get_by_text("Only a sketch"))
+    page.get_by_label("Why move Numbers? This is recorded as a decision.").wait_for()

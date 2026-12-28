@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useState, type ReactNode } from 'react'
-import { api, ApiError, type Commands, type SettingValue } from '../api'
+import { api, type Commands, type SettingValue } from '../api'
 import { useAsync } from '../hooks'
 import { Icon } from '../lib/avatar'
 import { ErrorBox, useAction } from '../ui'
@@ -8,13 +8,20 @@ import { ErrorBox, useAction } from '../ui'
 const ODD = /([^\x20-\x7E])/gu
 // Of those, only a character that shows on its own is also printed: not a blank, a control or a combining mark.
 const SHOWN = /^(?!\p{Default_Ignorable_Code_Point})[\p{L}\p{N}\p{P}\p{S}]$/u
+// An ASCII letter with an accent, or one of a few Latin letters that do not split into a letter and an accent.
+const ACCENTED = (c: string) => c === c.normalize('NFC') && /^[a-z]\p{M}+$/iu.test(c.normalize('NFD'))
+  || /^[łŁđĐøØßæÆœŒþÞðÐ]$/.test(c)
 
 /** Repository text exactly as it is: each character outside printable ASCII carries its code point, and nothing is
- *  reordered. */
-export function Exact({ text }: { text: string }) {
-  const parts: ReactNode[] = text.split(ODD).map((part, i) => i % 2
-    ? <Fragment key={i}>{SHOWN.test(part) && part}<mark>[U+{part.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}]</mark></Fragment>
-    : part)
+ *  reordered. With `accentsPlain` only an accented Latin letter, or one of a short list, stays plain; every other
+ *  character outside printable ASCII carries its code point, look-alikes and right-to-left letters included. */
+export function Exact({ text, accentsPlain = false }: { text: string; accentsPlain?: boolean }) {
+  const parts: ReactNode[] = text.split(ODD).map((part, i) => {
+    if (i % 2 === 0) return part
+    const shown = SHOWN.test(part)
+    return <Fragment key={i}>{shown && part}{!(accentsPlain && ACCENTED(part)) &&
+      <mark>[U+{part.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}]</mark>}</Fragment>
+  })
   return <>{parts}</>
 }
 
@@ -44,13 +51,18 @@ const NAMED: Record<string, { what: string; adds: string }> = {
   test: { what: 'test command', adds: 'this line' },
   mobile_start: { what: 'start command', adds: 'a mobile_check with this line and the address of the app' },
 }
+const SETUP_REACH = "This command also runs on an agent's changes before anyone has reviewed them, with internet access. " +
+  "Install scripts can read the project's code and its history."
 // Said before every yes that lets builders run a command on their own, on every card that offers one. Such a yes is
 // recorded by commands.adopt(..., unasked=True) with the accept, or by commands.allow_unasked after it.
 export const UNASKED = 'Builders then run exactly this command without asking you, and files in the task folder can change what it does.'
 
+// Said on the start command, before the yes and after it: an earlier yes counts too.
+const START_RUNS = 'moshpit runs this command in its sandbox when it checks the merge of a task that changes the UI. With agent_browser switched on in .moshpit/project.yaml, builders of such a task also run it while they build, without asking you, and files in the task folder can change what it does. A start command that does not work can stop a merge.'
+
 /** A button to the commands, on a card whose text sends the operator there. */
-export function ToCommands({ detail, listed }: { detail?: string; listed: boolean | null }) {
-  if (listed === null || !detail?.includes(TO_REVIEW)) return null  // null: no command is shown to this address
+export function ToCommands({ detail, listed }: { detail?: string; listed: boolean }) {
+  if (!detail?.includes(TO_REVIEW)) return null
   const go = () => {
     const at = (label: string) => document.querySelector<HTMLElement>(`[aria-label="${label}"]`)
     const card = at(TO_REVIEW) ?? at(ACCEPTED)  // an accepted command that cannot run has nothing to review yet
@@ -90,6 +102,7 @@ function Accepted({ pid, d, reload }: { pid: string; d: Commands; reload: () => 
           <div key={c.name} role="group" aria-label={`Accepted ${c.argv ? 'command' : 'setting'} ${title(c.name)}`}>
             <h3>{title(c.name)}</h3>
             {c.argv ? <Argv argv={c.argv} /> : <div><Setting name={c.name} value={c.value} /></div>}
+            {c.name === 'mobile_start' && <div className="note">{START_RUNS}</div>}
             {c.unasked && <div className="cmd-meta">Builders run it without asking you. Files in the task folder can change what it does.{' '}
               <button className="btn btn-line btn-sm" disabled={act.busy} onClick={() => answer(() => api.askEachTime(pid))}>Ask each time</button>
             </div>}
@@ -138,12 +151,10 @@ function Fold({ fold, children }: { fold: boolean; children: ReactNode }) {
 }
 
 /** Commands and policy settings from the repository that wait for the operator, texts that cannot be one, and the accepted
- *  commands. `children` follow them; with `fold` they are behind one closed line together with the accepted commands.
- *  A page opened by another address than a loopback one gets none of them: it only says that one `waits`. */
-export function CommandsCard({ pid, tick, waits, onListed, fold, children }: { pid: string; tick: number; waits: boolean; onListed: (listed: boolean | null) => void; fold: boolean; children: ReactNode }) {
+ *  commands. `children` follow them; with `fold` they are behind one closed line together with the accepted commands. */
+export function CommandsCard({ pid, tick, onListed, fold, children }: { pid: string; tick: number; onListed: (listed: boolean) => void; fold: boolean; children: ReactNode }) {
   const q = useAsync(() => api.commands(pid), [pid], tick)
-  const elsewhere = q.error instanceof ApiError && q.error.code === 'FOREIGN_HOST'
-  const listed = elsewhere ? null : !!q.data
+  const listed = !!q.data
   useEffect(() => onListed(listed), [listed, onListed])  // until then the button to these cards has nowhere to go
   const act = useAction()
   const [saved, setSaved] = useState<Proposal | null>(null)  // what this operator last adopted
@@ -161,12 +172,6 @@ export function CommandsCard({ pid, tick, waits, onListed, fold, children }: { p
   }
   // one shape in every state: what follows the commands is not started again when they arrive
   const page = (review: ReactNode, accepted: ReactNode) => <>{review}<Fold fold={fold}>{accepted}{children}</Fold></>
-  if (elsewhere) return page(waits && <>
-    <h2 className="sec">{TO_REVIEW}</h2>
-    <section className="card" aria-label={TO_REVIEW}>
-      A command or setting from the repository waits for you. It must be accepted on the computer moshpit runs on: open moshpit there, at localhost.
-    </section>
-  </>, null)
   if (q.error && !d) return page(<ErrorBox error={q.error} what="Could not load the commands to review." />, null)
   if (!d) return page(null, null)
   const adopt = async (p: Proposal) => {
@@ -218,6 +223,8 @@ export function CommandsCard({ pid, tick, waits, onListed, fold, children }: { p
               <Exact text={p.reason} />
             </div>
             {p.may_unask && <div className="note">{UNASKED}</div>}
+            {p.name === 'setup' && <div className="note">{SETUP_REACH}</div>}
+            {p.name === 'mobile_start' && <div className="note">{START_RUNS}</div>}
             {latest.problem && <div className="errbox"><Icon name="alert" /><div>{latest.problem}</div></div>}
             <button className="btn btn-go cmd-act" disabled={act.busy || changed || !!latest.problem || (p.reason === ARCHITECT && typed[p.name]?.trim() === '')} onClick={() => adopt(p)}>
               <Icon name="check" />Adopt {title(p.name)}

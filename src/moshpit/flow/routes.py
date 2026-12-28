@@ -11,7 +11,7 @@ from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 from starlette.types import Receive, Scope, Send
 
-from moshpit import audit, commands, db, notes, stops
+from moshpit import audit, db, notes, stops
 from moshpit.flow import (acceptance, autopilot, chat_delivery, design, discovery, future, github_main, lead_chat, plan,
                           session_import, sources)
 from moshpit.flow import evidence as task_evidence
@@ -369,13 +369,9 @@ def send_back_discovery(pid: str, body: SendBack, request: Request, c: sqlite3.C
 
 @router.get("/next")
 def next_action(pid: str, request: Request, c: sqlite3.Connection = Conn):
-    """Your move: the one thing the human should do next in this project.
-
-    `command_waits` says only that a command or setting from the repository waits for the operator. It carries no name
-    or text of one."""
+    """Your move: the one thing the human should do next in this project."""
     p = _proj(request, c, pid)
-    return next_mod.compute(c, pid, request.app.state.runs) | {"github_main": github_main.ahead(c, p),
-                                                              "command_waits": bool(commands.pending(c, pid))}
+    return next_mod.compute(c, pid, request.app.state.runs) | {"github_main": github_main.ahead(c, p)}
 
 
 @router.post("/github-main/look")
@@ -465,18 +461,27 @@ class PlanNote(BaseModel):
 @router.post("/planning/start", status_code=201, dependencies=PERSON)
 async def start_planning(pid: str, request: Request, body: PlanNote | None = None):
     """Start the planner. A replan passes the PO's note; the planner gets the full context either way. Feedback notes
-    in `note_ids` go with it and are marked taken once it started; only moshpit's own page may send them."""
+    in `note_ids` go with it and are marked taken once it started; only moshpit's own page may send them. Text typed on that page is
+    saved as a note too: the person's own request. From elsewhere it only goes to the planner."""
     flow = _flow(request)
     note, ids = (body.note, list(dict.fromkeys(body.note_ids))) if body else (None, [])
-    if ids and (refused := refuse_unless_moshpit_page(request)):
+    refused = refuse_unless_moshpit_page(request)
+    if ids and refused:
         return refused
+    typed = (note or "").strip()
+    typed_id = db.new_uid() if typed and not refused else None
     async with autopilot.lock(flow, pid):
         if ids:
             with flow.conn() as c:
                 note = notes.planning_text(c, pid, ids, note or "")
+        if ids or typed_id:
+            note = f"{note}\n\n{notes.source_line(typed_id)}"
         async with flow.noted(pid, note):
             run = await flow.start_planning(pid, note=note, to_open=True)
         with flow.conn() as c:
+            if typed_id:
+                notes.add(c, pid, typed, f"/p/{pid}", flow.actor, typed_id)
+                ids.append(typed_id)
             notes.take(c, pid, ids, run["id"], flow.actor)
             autopilot.clear(c, pid, "planning")  # a person took the step again
             c.commit()

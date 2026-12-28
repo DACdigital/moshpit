@@ -122,6 +122,15 @@ def test_every_character_outside_printable_ascii_is_marked(server, open_home):
         + "".join(f"a[U+{ord(c):04X}]" for c in only_named)
 
 
+def test_an_accented_latin_letter_is_named_in_a_command_offer(server, open_home):
+    # Try it is the only place an accented Latin letter stays plain: a command offer names every character
+    change(server[1], propose=[("setup", "uv sync ząół")])
+    _, card = open_home()
+    line = card.locator(".cmd-line")
+    line.wait_for()
+    assert line.inner_text() == "uv sync zą[U+0105]ó[U+00F3]ł[U+0142]"
+
+
 def test_adopting_stores_the_command_and_clears_the_proposal(server, open_home):
     change(server[1], propose=[("setup", "uv sync")])
     _, card = open_home()
@@ -690,6 +699,22 @@ def test_the_architects_command_can_be_retyped_and_is_committed(server, open_hom
     assert 'test_command: "python3 -m unittest"' in run_git(repo, "show", "main:.moshpit/project.yaml")
 
 
+@pytest.mark.parametrize("width", [390, 1280])
+def test_the_start_command_says_where_it_runs_before_and_after_the_yes(server, open_home, width):
+    change(server[1], propose=[("mobile_start", "npm run dev -- --port {port}"), ("setup", "uv sync")])
+    page, card = open_home(width)
+    offered = card.get_by_role("group", name="Proposed command mobile_start")
+    for said in ("checks the merge", "agent_browser", "without asking you", "can stop a merge"):
+        assert said in offered.inner_text()
+    assert "agent_browser" not in card.get_by_role("group", name="Proposed command setup").inner_text()
+    offered.get_by_role("button", name="Adopt mobile_start").click()
+    used = page.get_by_role("group", name="Accepted command mobile_start")
+    used.wait_for()  # an earlier yes counts too, so the accepted card says it as well
+    for said in ("checks the merge", "agent_browser", "without asking you", "can stop a merge"):
+        assert said in used.inner_text()
+    assert page.evaluate("document.documentElement.scrollWidth") <= width
+
+
 def drop_accepted_lines(repo: Path) -> None:
     """The tests share one repository: take out what an earlier accept committed, so both names can be offered."""
     file = repo / ".moshpit" / "project.yaml"
@@ -723,3 +748,12 @@ def test_the_start_command_stands_beside_the_test_command_and_each_is_accepted(s
     until(lambda: stored(path, "mobile_start") == ["python3", "app.py", "{port}"], "the start command in force",
           pump=pump(page))
     assert 'start_command: "python3 app.py {port}"' in run_git(repo, "show", "main:.moshpit/project.yaml")
+
+
+@pytest.mark.parametrize("width", [390, 1280])
+def test_the_card_of_a_setup_command_says_what_it_can_reach_before_a_review(server, open_home, width):
+    change(server[1], propose=[("setup", "uv sync"), ("test", "make check")])
+    _, card = open_home(width)
+    setup = card.get_by_role("group", name="Proposed command setup").inner_text()
+    assert "before anyone has reviewed them, with internet access" in setup and "code and its history" in setup
+    assert "internet" not in card.get_by_role("group", name="Proposed command test").inner_text()

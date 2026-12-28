@@ -17,7 +17,7 @@ src/moshpit/flow/deps.py:_run:write: agent-writable, already safe: mkdir of .ven
 src/moshpit/worktree.py:create_own:write: agent-writable, already safe: mkdir of the new task folder; it fails when anything, a link too, is at the name, and the folders above are made with make_dirs_under
 
 # not agent-writable
-src/moshpit/flow/checks.py:store_result:write: not agent-writable: makes the operator's data folder itself; the log in it goes through write_bytes_under
+src/moshpit/flow/checks.py:write_log:write: not agent-writable: makes the operator's data folder itself; the log in it goes through write_bytes_under
 src/moshpit/runs/manager.py:_write_note:write: not agent-writable: makes the operator's data folder itself; the note in it goes through write_bytes_under
 src/moshpit/db.py:init_db:write: not agent-writable: the operator's database folder
 src/moshpit/neutral.py:folder:write: not agent-writable: a folder in the operator's data folder, which no project command may see; lstat then refuses a link, another owner or another mode
@@ -27,6 +27,7 @@ src/moshpit/gitsafe.py:_empty_dir:write: not agent-writable: a scratch folder th
 src/moshpit/sandbox.py:_npm_links:write: not agent-writable: a folder beside the data folder that runs only read, refused unless a real 0700 folder; a new link is renamed over an old one
 src/moshpit/sandbox.py:_seat_config_dirs:write: not agent-writable: opens the operator's database read only
 src/moshpit/sandbox.py:close:write: not agent-writable: rmdir of a mkdtemp folder of moshpit that the box had read-only; it removes only an empty folder and follows no link
+src/moshpit/flow/browser.py:serve:write: not agent-writable: opens /dev/null, a fixed path, to put the box's error output there
 src/moshpit/sandbox.py:start_beside:write: not agent-writable: the same folder, when the boxes did not start
 src/moshpit/integrations/plane.py:stdio_session:write: not agent-writable: opens the null device
 src/moshpit/integrations/forge.py:_private_dir:write: not agent-writable: the operator's private data folder, refused unless it is a real 0700 folder of this user

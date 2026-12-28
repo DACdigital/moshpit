@@ -279,6 +279,11 @@ def safe_text(text: str, *, last: int | None = None, wrapped: bool = False, long
     return text[-last:] if last else text
 
 
+def hide_secrets(text: str) -> str:
+    """Keys, passwords, logins and home folders hidden, for text of an app: its paths and addresses stay."""
+    return _TOKEN.sub("<secret>", _hide_config_secrets(_cap(text)))
+
+
 def error_block(text: str) -> str:
     """What a failed installer says went wrong: from its first `error:` or `×` line on, on one line, at most 300
     characters. With no such line, the last line."""

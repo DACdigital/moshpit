@@ -12,12 +12,14 @@ from pathlib import PurePosixPath
 
 from moshpit.flow import mobilecheck
 from moshpit.privacy import safe_text
+from moshpit.workers import browser_log
 from moshpit.worktree import WorktreeManager
 
 log = logging.getLogger(__name__)
 UNREADABLE = "the report could not be read"
 
 MAX_SCENARIOS = 10
+MAX_PAGES, MAX_PAGE = 5, 200  # pages of a UI change
 MAX_TEXT = {"title": 200, "command": 8000, "note": 500, "result": 40}
 RESULTS = ("pass", "fail", "not_run")
 TEXT_SUFFIXES = (".md", ".txt", ".rst")
@@ -37,8 +39,8 @@ TOLD = {"title": 200, "command": 300, "note": 200, "output": 300}  # in the revi
 
 
 def report(raw: object) -> dict | None:
-    """The builder's evidence in its stored form: {scenarios: [...]} or {no_runtime_change: why}. None: it holds
-    neither a scenario nor a reason."""
+    """The builder's evidence in its stored form: {scenarios: [...], pages?: [...]} or {no_runtime_change: why}. None: it
+    holds neither a scenario nor a reason."""
     if isinstance(raw, str):
         try:
             raw = json.loads(raw)
@@ -55,9 +57,24 @@ def report(raw: object) -> dict | None:
         if entry["title"].strip() or entry["command"].strip():
             scenarios.append(entry)
     if scenarios:
-        return {"scenarios": scenarios[:MAX_SCENARIOS]}
+        pages = _pages(raw.get("pages"))
+        return {"scenarios": scenarios[:MAX_SCENARIOS], **({"pages": pages} if pages else {})}
     why = _text(raw.get("no_runtime_change")).strip()
     return {"no_runtime_change": why[:MAX_TEXT["note"]]} if why else None
+
+
+def _pages(given: object) -> list[str]:
+    """The paths of the app's pages, each once; anything a browser could take elsewhere is left out."""
+    pages: dict[str, None] = {}
+    for path in given if isinstance(given, list) else []:
+        if not isinstance(path, str) or not path.startswith("/") or len(path) > MAX_PAGE:
+            continue
+        try:
+            mobilecheck.loopback_urls({"url": "http://127.0.0.1:{port}/", "paths": [path]}, 1)
+        except ValueError:
+            continue
+        pages[path] = None
+    return list(pages)[:MAX_PAGES]
 
 
 def _text(value: object) -> str:
@@ -151,6 +168,21 @@ def _clean(key: str, text: str, sizes: dict[str, int]) -> str:
     """Without secrets and paths, then cut: of a command's output the end is kept."""
     text = safe_text(text, secrets=True)
     return text[-sizes[key]:] if key == "output" else text[:sizes[key]]
+
+
+def browser_mark(events: list[tuple[str, dict]]) -> str | None:
+    """What a builder's log says when no browser answered it: moshpit's "no browser: <reason>", or that none was asked for
+    or that no result was logged. None when a call of it was answered by a browser."""
+    calls = {p.get("id") for kind, p in events if kind == "tool_call" and p.get("name") == browser_log.TOOL}
+    results = [p for kind, p in events if kind == "tool_result" and p.get("id") in calls]
+    if calls and not results:
+        return "no result of the browser in the log"
+    said = [str(p.get("summary")) for p in results if p.get("ok") is not False]
+    if not said:
+        return "browser not used or not offered"
+    if all(s.startswith("no browser: ") for s in said):
+        return said[-1].removesuffix(". Go on without it.")
+    return None
 
 
 def view(conn: sqlite3.Connection, project: dict, task: dict) -> dict | None:

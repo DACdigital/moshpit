@@ -93,7 +93,7 @@ def test_a_button_shows_only_where_it_stays_once_the_detail_is_in(browser, app, 
         held.let_in()
         _send(page).wait_for()
         first = _place(page)
-        page.locator(".top > .chip", has_text="Seats").wait_for()
+        page.locator(".top .chip", has_text="Seats").wait_for()
         page.wait_for_function("document.fonts.status === 'loaded'")
         _drawn(page)
         assert _place(page) == first
@@ -112,7 +112,7 @@ def test_a_detail_that_is_later_than_the_limit_does_not_hide_the_page(browser, a
         _box(page).wait_for()
         _box(page).fill("the detail hangs")
         held.let_in()
-        page.locator(".top > .chip", has_text="Seats").wait_for()
+        page.locator(".top .chip", has_text="Seats").wait_for()
         assert _box(page).input_value() == "the detail hangs"
     finally:
         close_page(page)
@@ -136,7 +136,7 @@ def test_a_button_waits_for_the_overview_and_its_warning_too(browser, app):  # n
         page.add_init_script(HOLD_FONT_LIMIT)
         page.route("**/v1/overview", held)
         page.goto(f"{app[0]}/#/p/{DEMO_ID}/discovery")
-        page.locator(".top > .chip", has_text="Seats").wait_for()
+        page.locator(".top .chip", has_text="Seats").wait_for()
         _send(page).wait_for(state="attached")
         _drawn(page)
         assert _place(page) is None

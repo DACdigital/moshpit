@@ -19,7 +19,7 @@ from typing import Any, Callable, cast
 
 import anyio
 
-from moshpit import audit, commands, db, prompt_edit, role_edit, stops
+from moshpit import audit, commands, db, notes as feedback, prompt_edit, role_edit, stops
 from moshpit.events import append_run_event
 from moshpit.flow.dispatcher import Dispatcher
 from moshpit.flow import acceptance, advisor, attach, autopilot, buildstart, chat_apply, chat_delivery, checks, codemap, deps, design, discovery, discovery_next, forge_flow, github_main, hygiene, lead_chat, merge, merge_guard, mobilecheck, order, plan, plan_scope, po, replan, retry, reviewed, sources, stall, start_queue, takeover, testline
@@ -27,10 +27,10 @@ from moshpit.flow import evidence as task_evidence
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import FileKept, branch_sha, clean_error, git, restore_file, snapshot
 from moshpit.workers import runspace
-from moshpit.worktree import review_key
+from moshpit.worktree import SetupFailed, review_key
 from moshpit.marks import from_person, unmark
 from moshpit.privacy import agent_text, error_block, expand_home, neutral_actor, scrub_paths, short_reason, safe_text
-from moshpit.digest import cut_words, lead_prompt
+from moshpit.digest import cut_words, lead_prompt, requests_text
 from moshpit.gates import approvals, tasks
 from moshpit.gates.engine import load_policy
 from moshpit.gates.errors import GateError, StepFailed
@@ -1747,6 +1747,10 @@ class FlowService:
                        f"leave it out, it is kept as it is. {plan_scope.RESEND}"]
             if not current and (asked := self._asked_and_open(c, pid)):  # answered ones are among the decisions
                 prompt += ["", "Questions a planner asked before that have no answer yet:"] + asked
+            earlier, _ = requests_text(c, pid)
+            if earlier:
+                prompt += ["", f"What the person asked for before in Plan more work, newest first. {feedback.WINS} A spec "
+                           "made for one of them says so, as \"Source: note <id>\"."] + [f"- {line}" for line in earlier]
             for x in replan.for_answers(c, pid):
                 if x["state"] == replan.ENDED:  # the planner that got it wrote no plan
                     prompt += ["", f"{replan.answer_head(x['approval'], x['decision'])} The lead's note: {x['note']}"]
@@ -1892,7 +1896,7 @@ class FlowService:
         """Is a process of an earlier run of this task still alive? It could change what is read now."""
         with self.conn() as c:
             folder = tasks.get(c, pid, tid).get("worktree_path")
-        return await self.get_mgr().adapter.held(folder, review_key(folder)) if folder else False
+        return await self.get_mgr().held(folder, review_key(folder)) if folder else False
 
     async def _push_task(self, pid: str, tid: str, run_id: str, sha: str | None = None) -> None:
         def commit() -> str | None:
@@ -2232,12 +2236,15 @@ class FlowService:
         with stops.by_moshpit(), contextlib.suppress(GateError):  # stopped or paused, or it moved on: a later pass looks again
             await self.retry_review(pid, tid, by="moshpit")
 
-    async def retry_review(self, pid: str, tid: str, *, by: str = "human", actor_id: str | None = None) -> dict:
+    async def retry_review(self, pid: str, tid: str, *, by: str = "human", actor_id: str | None = None,
+                           to_builder: bool = False) -> dict:
         """Send a task whose review step failed through the step again. The one function behind the card button, the
         route and the lead's tool. It takes a task id and nothing else: the command that runs is the project's
         test_command, never a caller's text. It refuses any task the review step did not stick (409 NOT_STUCK_REVIEW),
         a review that is running (409 REVIEW_RUNNING), a missing test_command or a command that is not accepted yet (the task
-        stays stuck) and, for the lead only, a third retry since a person last acted (409 RETRY_LIMIT)."""
+        stays stuck) and, for the lead only, a third retry since a person last acted (409 RETRY_LIMIT).
+        `to_builder`: the builder gets the task back instead. Only after a failed setup (409 NOT_A_SETUP_FAILURE), and
+        it counts as a retry."""
         lead, own = by == "lead", by == "moshpit"
         actor = {"actor_type": "agent", "actor_id": actor_id or "lead"} if lead else \
                 {"actor_type": "moshpit", "actor_id": "moshpit"} if own else \
@@ -2262,18 +2269,29 @@ class FlowService:
                                 f"{retry.LEAD_CAP} times; a person decides now")
             try:
                 checks.commands_for(c, pid, t)
+                checks.runnable(c, pid, "setup")  # waiting for a person: the retry would only stick again
             except GateError as e:
                 raise GateError(409, e.code, (buildstart.setup_text(c, pid) or buildstart.fix_text(c, pid))
                                 if e.code == "NO_TEST_COMMAND" else e.message)
+            said = retry.setup_failed(c, pid, tid)
+            if to_builder and said is None:
+                raise GateError(409, "NOT_A_SETUP_FAILURE", f"{tid} did not stop on a failed setup")
             tasks.apply_transition(c, pid, tid, "building", note="review retried", via="retry review", **actor)
             out = tasks.apply_transition(c, pid, tid, "review", note="review retried", via="retry review", **actor)
             closed = approvals.withdraw_open_for_task(c, pid, tid, "stuck", raised_by_role="reviewer",
                                                       note="the review was retried", **actor)
-            audit.record(c, pid, "review retried", "task", tid, {"by": by}, **actor)
+            audit.record(c, pid, "review retried", "task", tid, {"by": by} | ({"to": "builder"} if to_builder else {}),
+                         **actor)
             c.commit()
         tasks.publish_task(self.bus, pid, out)
         for a in closed:
             approvals.publish(self.bus, "decided", a)
+        if to_builder:
+            done = await self._send_back(pid, tid, "The checks set up a fresh checkout of your branch and the setup command "
+                                  f"failed there, so no test ran. {said} A package or lock file of the branch that is "
+                                  "wrong or not committed is the usual cause.",
+                                  by=actor["actor_id"])  # a new review round: the old approval is for the old commit
+            return {"task": tid, "status": "stuck" if done == "stuck" else "building"}
         self._spawn(self._retry_step(pid, tid, person=by == "human"))
         return {"task": tid, "status": "review"}
 
@@ -2374,6 +2392,9 @@ class FlowService:
         interrupted. Safe to call twice: a task that is already stuck is left alone, so there is no second notice. A
         message is scrubbed of home paths here, whoever calls. `notice` is more text for the lead only."""
         message = _stuck_cause_text(message)  # no path, no URL: it reaches the card, the audit log and the lead
+        if code == "SETUP_FAILED":
+            notice += (" Retry the review if it can pass now (moshpit_retry_review), or give the task back to the builder"
+                       " (moshpit_send_to_builder).")
         cause = message.rstrip(".") + "."
         # The same marking, in words that name the step that failed. The vias of `retry.review_step_stuck` offer another review.
         action, what, via = {
@@ -2479,9 +2500,9 @@ class FlowService:
                                               if rebase else blocked)
         return {"passed": passed, "results": results, "next": restarted}
 
-    async def _send_back(self, pid: str, tid: str, text: str, stuck_note: str | None = None) -> str:
+    async def _send_back(self, pid: str, tid: str, text: str, stuck_note: str | None = None, by: str | None = None) -> str:
         with self._working(pid, tid):
-            return await self._send_back_step(pid, tid, text, stuck_note)
+            return await self._send_back_step(pid, tid, text, stuck_note, by=by)
 
     async def send_tests_back(self, pid: str, tid: str, reason: str, agent_id: str) -> str:
         """The lead sends wrong acceptance tests back to the test-agent, with a reason for the audit log. Only the test
@@ -2961,6 +2982,8 @@ class FlowService:
             setup = self._steers_tests(p, t, main_sha, head_sha)
             desc = (t["description"] or "").split("\n\nSpec: ")[0].strip()
             built = task_evidence.view(c, p, t)
+            browsed = (task_evidence.browser_mark(task_evidence.task_log(c, pid, tid))
+                       if hygiene.agent_browser_on(p) and mobilecheck.is_frontend(t) else None)
             siblings = [f"{s['id']} ({s['title']}): {(s['description'] or '').split(chr(10))[0][:160]}" for s in c.execute(
                 "SELECT id, title, description FROM task WHERE project_id = ? AND item_id = ? AND id != ?"
                 " AND status != 'cancelled' ORDER BY rowid", (pid, t["item_id"], tid))] if t["item_id"] else []
@@ -2969,6 +2992,7 @@ class FlowService:
                   f"(the {p['main_branch']} branch). "
                   f"See the diff with `git diff {main_sha}...{head_sha}`.\n{spec}Checks: {summary}.\n"
                   f"{task_evidence.for_reviewer(built)}\n"
+                  + (f"The builder's browser: {browsed}.\n" if browsed else "")
                   + ("The tests are not run on this branch: they need the code, and run at its merge check after "
                      "the code is merged. Judge them by reading them against the approved scenarios, never against "
                      "the code: a test that asks for something else than its scenario is blocking. That they fail now "
@@ -3288,6 +3312,9 @@ class FlowService:
                                  {"failed_with": failed_with} if failed_with else {}), actor_type="moshpit",
                              actor_id="moshpit")
                 c.commit()
+                if merged["reason"] == "setup_fail":  # not a failed test: the task is stuck, nothing goes to the builder
+                    raise checks.setup_refused(self.get_mgr().data_dir, t,
+                                               SetupFailed(None, merged["log_tail"], merged["message"]))
                 if tests and fault:  # nothing for this builder to fix: it waits for the test task
                     raise MergeCheckFailed("ACCEPTANCE_PENDING", f"task {tid}: the branch of test task {tests['task']} "
                                            f"{fault}, so it cannot be checked with this task", tests["task"], f"The branch {fault}.")
@@ -4121,7 +4148,8 @@ class FlowService:
         q, ctx, opts = po.check_question(question, context, options)
         with self.conn() as c:
             p = self.project(c, pid)
-            known = po.find_answer(p["repo_path"], q)
+            asked = feedback.requests(c, pid)
+            known = po.find_answer(p["repo_path"], q, asked_at=asked[0]["taken_at"] if asked else None)
             if known:
                 return {"known": known}
             open_ = next((a for a in approvals.list_approvals(c, pid, "open")
@@ -4161,8 +4189,10 @@ class FlowService:
         asked = f"{a['agent_id'] or 'moshpit'}" + (f" on {a['task_id']}" if a["task_id"] else "") + \
             (", blocking" if pl.get("blocking") else "")
         row = ({"by": by}, "agent" if a["decider_kind"] == "lead" else "human", a["decided_by"] or self.actor)
-        did, failed = self._gate_decision(c, p, a, pl.get("question") or a["title"], answer, row=row, by=by,
-                                          asked_by=asked, context=pl.get("context") or "", note=a["decision_note"] or "")
+        question = pl.get("question") or a["title"]
+        did, failed = self._gate_decision(c, p, a, question, answer, row=row, by=by,
+                                          asked_by=asked, context=pl.get("context") or "", note=a["decision_note"] or "",
+                                          replaces=po.answers_of_lead(p["repo_path"], question))
         changes = bool(a["decision_note"]) or \
             (a["status"] == "answered" and answer.strip() != (pl.get("recommendation") or "").strip())
         self._person_answer_lifts(c, p, a["agent_id"], self._person(a), changes)
@@ -4885,9 +4915,11 @@ class FlowService:
             raise GateError(409, "PROPOSAL_APPLIED", f"{aid} is already applied")
         return a
 
-    def _brief_source(self, c, pid: str, aid: str) -> None:
-        """What the brief may be changed for: a proposal that a person accepted and that is not applied, or a gate of
-        this project that the person approved or answered."""
+    def _brief_source(self, c, pid: str, aid: str) -> str:
+        """What the brief may be changed for: a proposal that a person accepted and that is not applied, a gate of
+        this project that the person approved or answered, or a note they took into a plan. Returns its audit type."""
+        if feedback.is_request(c, pid, aid):
+            return "feedback_note"
         a = approvals.get(c, pid, aid)
         if a["gate"] == "proposal":
             if self._approved_proposal(c, pid, aid)["decider_kind"] != "human":
@@ -4902,14 +4934,15 @@ class FlowService:
         elif a["decider_kind"] != "human" or a["status"] not in ("approved", "answered"):
             raise GateError(409, "NOT_A_SOURCE", f"{aid} is not a decision of the person: give an accepted proposal, "
                                                  "or a gate the person approved or answered")
+        return "approval"
 
     async def brief_amend(self, pid: str, agent_id: str, aid: str, section: str, text: str) -> str:
         with self.conn() as c:
             db.begin_write(c)  # nobody changes the source before the brief is written
-            self._brief_source(c, pid, aid)
+            source = self._brief_source(c, pid, aid)
             p = self.project(c, pid)
             discovery.update_section(c, self.bus, p, section, text, None, actor_type="agent", actor_id=agent_id)
-            audit.record(c, pid, "amended brief", "approval", aid, {"section": section}, actor_type="agent",
+            audit.record(c, pid, "amended brief", source, aid, {"section": section}, actor_type="agent",
                          actor_id=agent_id)
             c.commit()
         return f"ok. Section {section} rewritten for {aid}."
