@@ -266,7 +266,7 @@ export default function Shell() {
               <span className="hc seats" role="tooltip"><b>Project seats</b>
                 {SEAT_ORDER.map((s) => <span key={s} className="seat-row" data-seat={s}><span>{SEAT_LABEL[s]}</span> {holderText(d.seats![s])}</span>)}</span></span>}
             {d?.seats && !d.config_error && !d.seats.label.kind && <span className="chip" title={`Nobody is set as the project owner yet. Nothing is blocked. To set one, add this to integrations.yaml in the moshpit data folder, under ${pid}: seats: {label: {kind: human, name: Your name}}`}><Icon name="user" />Project owner not set</span>}
-            {d && <ModeChip key={pid} pid={pid!} autonomy={d.autonomy} onChanged={() => { detail.reload(); refresh() }} onError={(text) => setToast({ kind: 'err', text })} />}
+            {d && <ModeChip pid={pid!} autonomy={d.autonomy} onChanged={() => { detail.reload(); refresh() }} onError={(text) => setToast({ kind: 'err', text })} />}
             <span className={`chip ${running ? 'live' : ''}`} title="Agents now. Idle: never ran, or its run waits for a message."><Icon name="zap" />{agentWords(counted)}</span>
             <span className="grow" />
             {canNote && <button className="btn btn-line btn-sm nbtn" onClick={addNote}><Icon name="pen" />Add note</button>}
