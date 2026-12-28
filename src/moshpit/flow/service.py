@@ -3976,8 +3976,10 @@ class FlowService:
         asked = f"{a['agent_id'] or 'moshpit'}" + (f" on {a['task_id']}" if a["task_id"] else "") + \
             (", blocking" if pl.get("blocking") else "")
         row = ({"by": by}, "agent" if a["decider_kind"] == "lead" else "human", a["decided_by"] or self.actor)
-        did, failed = self._gate_decision(c, p, a, pl.get("question") or a["title"], answer, row=row, by=by,
-                                          asked_by=asked, context=pl.get("context") or "", note=a["decision_note"] or "")
+        question = pl.get("question") or a["title"]
+        did, failed = self._gate_decision(c, p, a, question, answer, row=row, by=by,
+                                          asked_by=asked, context=pl.get("context") or "", note=a["decision_note"] or "",
+                                          replaces=po.answers_of_lead(p["repo_path"], question))
         changes = bool(a["decision_note"]) or \
             (a["status"] == "answered" and answer.strip() != (pl.get("recommendation") or "").strip())
         self._person_answer_lifts(c, p, a["agent_id"], self._person(a), changes)

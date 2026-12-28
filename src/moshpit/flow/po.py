@@ -103,6 +103,13 @@ def find_answer(repo: Path | str, question: str, asked_at: str | None = None) ->
     return None
 
 
+def answers_of_lead(repo: Path | str, question: str) -> str | None:
+    """The live answers the lead gave alone to the same question, as `add` takes them in `replaces`."""
+    q = norm(question)
+    return ", ".join(d["id"] for d in _readable_decisions(repo) if d["kind"] == "question" and d["lead"]
+                     and not d["replaced_by"] and norm(d["question"]) == q) or None
+
+
 _KIND_PREFIX = re.compile(r"^(change|add|cut|pivot):\s*", re.I)
 
 
@@ -163,6 +170,7 @@ def add(conn, project: dict, question: str, answer: str, *, kind: str = "questio
         replaces: str | None = None, covers: str = "", authority: str = "", exception: str = "",
         commit: bool = True) -> dict:
     """Write a new decision at the top. `by` says who answered: "human", "lead (autonomous)".
+    `replaces`: the decision it takes the place of, or several as "D-3, D-1".
     With `commit=False` the file is written but not committed; the caller commits it together with its own files
     and puts the old bytes back if anything fails."""
     if kind not in KINDS:
@@ -183,7 +191,7 @@ def add(conn, project: dict, question: str, answer: str, *, kind: str = "questio
          "covers": covers, "authority": authority, "exception": exception}
     if replaces:
         for old in items:
-            if old["id"] == replaces:
+            if old["id"] in replaces.split(", "):
                 old["replaced_by"] = did
     _write(repo, [d, *items], (f"Record decision {did}" + (f" (replaces {replaces})" if replaces else "")) if commit else None)
     return {**d, "lead": by.startswith("lead"), "replaced_by": None}

@@ -31,17 +31,17 @@ def listed(conn: sqlite3.Connection) -> list[dict]:
 
 def planning_text(conn: sqlite3.Connection, pid: str, ids: list[str], typed: str) -> str:
     """The typed text and the words of the ticked notes. Errors: NOTE_NOT_OPEN, NOTES_TOO_LONG."""
-    lines = []
+    lines, words = [], len(typed.strip())
     for nid in ids:
         row = conn.execute("SELECT text FROM feedback_note WHERE id = ? AND project_id = ? AND taken_at IS NULL"
                            " AND deleted_at IS NULL", (nid, pid)).fetchone()
         if not row:
             raise GateError(409, "NOTE_NOT_OPEN", "a ticked note is not open any more: look at the list and tick again")
+        words += len(row["text"])
         lines.append(f"- note {nid}: " + "\n  ".join(row["text"].splitlines()))
-    text = "\n\n".join(part for part in (typed.strip(), "The person's notes:\n" + "\n".join(lines)) if part)
-    if len(text) > MAX_PLAN:
+    if words > MAX_PLAN:
         raise GateError(422, "NOTES_TOO_LONG", "that is too much for one plan: tick fewer notes or write less")
-    return text
+    return "\n\n".join(part for part in (typed.strip(), "The person's notes:\n" + "\n".join(lines)) if part)
 
 
 def source_line(typed_id: str | None) -> str:
