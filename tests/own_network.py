@@ -16,6 +16,7 @@ import struct
 import subprocess
 import sys
 import threading
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -26,6 +27,7 @@ if __name__ == "__main__":
 from tests.waiting import until
 
 ADDRESS, NEIGHBOUR = "192.168.77.5", "192.168.78.6"
+CODE = "abcdefghij-_ABCDEFGHIJ"  # as long as a real one
 _MOSHPIT = [sys.executable, "-c", "import moshpit; moshpit.main()"]
 _SIOCADDRT, _SIOCSIFADDR = 0x890B, 0x8916
 
@@ -156,8 +158,14 @@ def with_a_network(s: Script) -> dict:
     server.kill()  # a crash: the address stays saved
     server.wait()
     seen["phone command after a crash"] = s.phone_command()
-    seen["another program"] = [s.phone_command_beside(201, b"[]"), s.phone_command_beside(201, b"<p>hello"),
-                               s.phone_command_beside(500, b"")]
+    ours, soon = f"{s.computer}/#/phone/{CODE}", int(time.time()) + 200  # noqa: TID251  the command reads the real clock
+    answers = {"no object": b"[]", "no JSON": b"<p>hello"} | {name: json.dumps({"link": link, "ends_at": end}).encode() for name, link, end in (
+        ("control characters", ours + "\x1b[2J", soon), ("a line after it", ours + "\n", soon), ("half an address", "http://[", soon),
+        ("a long code", ours + "a" * 5000, soon), ("a short code", ours[:-1], soon), ("no link", "", soon), ("a script", f"javascript://127.0.0.1:{s.port}/#/phone/{CODE}", soon),
+        ("another port", f"http://127.0.0.1:{s.port + 1}/#/phone/{CODE}", soon), ("no number", f"http://999.1.1.1:{s.port}/#/phone/{CODE}", soon),
+        ("far away", ours, 10 ** 30), ("over", ours, 1), ("no time", ours, None), ("a true", ours, True))}
+    seen["another program"] = {name: s.phone_command_beside(201, body) for name, body in answers.items()}
+    seen["another status"] = s.phone_command_beside(500, b"")
     real, s.db = s.db, s.folder / "broken.db"
     s.db.write_text("this is no database, only some text")
     seen["no database"], s.db = s.phone_command(), real

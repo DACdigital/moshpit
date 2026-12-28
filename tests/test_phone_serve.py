@@ -70,10 +70,11 @@ def test_the_terminal_command_says_how_to_start_when_phones_cannot_connect(seen,
 
 
 def test_the_terminal_command_does_not_trust_another_program_on_the_port(seen):
-    for code, said in seen["another program"]:
-        assert code == 1 and "error: " in said and "Traceback" not in said
-    assert all("another program answers" in said for _, said in seen["another program"][:2])
-    assert "HTTP 500" in seen["another program"][2][1]
+    line = f"error: another program answers at http://127.0.0.1:{seen['port']}. Start moshpit with `moshpit serve --phone`\r\n"
+    assert len(seen["another program"]) == 15
+    assert {name: got for name, got in seen["another program"].items() if got != [1, line]} == {}
+    code, said = seen["another status"]
+    assert code == 1 and "HTTP 500" in said and "Traceback" not in said
 
 
 def test_no_link_is_shown_for_an_address_that_another_device_can_have_now(seen):
