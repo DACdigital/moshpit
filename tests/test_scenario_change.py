@@ -256,3 +256,27 @@ def test_the_lead_is_offered_the_tool_only_when_it_can_work(on):
         scenario_changes = on
 
     assert ("moshpit_scenario_change" in {t.name for t in build_tools(Tools(), True, "lead")}) is on
+
+
+def problem(f, source, pid="demo"):
+    with f.c.app.state.flow.conn() as c:
+        return scenario_change.check_source(c, pid, source, QUOTE)
+
+
+def test_a_project_with_no_record_of_its_signature_has_no_brief_as_a_source(f):
+    assert problem(f, "brief", pid="signed-before-this") == "there is no record of the brief as it was signed"
+
+
+def test_an_approval_that_is_no_question_is_no_source(f):
+    gate = f.sql("SELECT id FROM approval WHERE gate = 'spec' LIMIT 1")[0]["id"]
+    assert problem(f, gate) == f"{gate} is not a question"
+
+
+def test_a_replaced_answer_whose_new_words_were_not_kept_is_no_source(f):
+    aid = question(f)
+    with f.c.app.state.flow.conn() as c:  # an override made before the words were kept
+        did = c.execute("SELECT object_id FROM audit_event WHERE action = 'recorded decision' AND"
+                        " json_extract(detail, '$.approval') = ?", (aid,)).fetchone()["object_id"]
+        audit.record(c, "demo", "overrode decision", "decision", did, {"new": "D-99", "note": ""})
+        c.commit()
+    assert "not kept" in problem(f, aid)
