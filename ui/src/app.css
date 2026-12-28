@@ -124,7 +124,7 @@ h2.sec small { font: 700 12px/1 var(--cond); letter-spacing: .14em; text-transfo
 .move .eyebrow { font: 700 12px/1 var(--cond); letter-spacing: .2em; text-transform: uppercase; color: var(--gold); display: flex; align-items: center; gap: 8px; }
 .move .eyebrow .i { width: 14px; height: 14px; }
 .move h2 { margin: 6px 0 4px; font: 400 34px/1.05 var(--display); color: var(--text); text-shadow: 0 2px 0 var(--ink-hard); }
-.move p { margin: 0; color: var(--text-2); font-size: 15px; max-width: 70ch; }
+.move p { margin: 0; color: var(--text-2); font-size: 15px; max-width: 70ch; overflow-wrap: anywhere; }
 .move .bulb { width: 54px; height: 54px; border-radius: 50%; display: grid; place-items: center; background: var(--gold); color: var(--ink); border: 2px solid var(--ink-hard); }
 [data-theme="neon"] .move .bulb { box-shadow: 0 0 22px rgba(232,184,74,.5); }
 .move.quiet .bulb { background: var(--panel-hi); color: var(--text-2); box-shadow: none; }

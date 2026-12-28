@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Link, Navigate, useNavigate } from 'react-router-dom'
-import { ApiError, api, isMissing, type AdvisorReport, type Next, type NextAction, type Dispatcher } from '../api'
+import { ApiError, api, isMissing, startFailText, type AdvisorReport, type Next, type NextAction, type Dispatcher } from '../api'
 import { useAsync, useCardFonts } from '../hooks'
 import { Avatar, Icon } from '../lib/avatar'
 import { Md } from '../lib/md'
@@ -258,7 +258,7 @@ function MoveButton({ pid, act, onDone, onSaid, folded }: { pid: string; act: Ne
     const done = await run.run(async () => {
       if (act.do === 'plan' || more) {
         const started = await api.planningStart(pid, more ? note.trim() : undefined).catch((e) => { setAsks((e instanceof ApiError && { PLANNER_ASKS_PO: 'inbox', PLANNER_ASKS: 'approvals' }[e.code]) || ''); throw e })
-        if (started.status === 'failed') throw new Error(`The planner did not start: ${started.exit_reason ?? 'see Runs'}`)  // a failed start says so and keeps what was typed
+        if (started.status === 'failed') throw new Error(startFailText(started.exit_reason))  // a failed start says so and keeps what was typed
       }
       if (act.do === 'sync') { await api.syncProject(pid); onSaid('The project was synced.') }
       if (act.do === 'dispatch') {

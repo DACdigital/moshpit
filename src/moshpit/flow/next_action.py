@@ -14,6 +14,7 @@ from moshpit.flow import (acceptance, autopilot, buildstart, design, discovery, 
 from moshpit.gates import approvals, routing
 from moshpit.gates.errors import GateError
 from moshpit.integrations import review_post
+from moshpit.privacy import safe_text, unseen
 
 FUN = {"discovery": "Soundcheck", "design": "Album art", "build": "The tour"}
 AUTOPILOT_STEPS = {"discovery": ("discovery_gate",), "design": ("design", "design_gate"), "build": ("planning",)}
@@ -152,9 +153,21 @@ def _design_is_moshpits(conn: sqlite3.Connection, pid: str, version: int | None)
     return not g or (g["status"], g["decider_kind"]) == ("rejected", "lead")
 
 
+# The two exit reasons a failed start leaves, said in words: a code is not for a person.
+_START_WORDS = {"start": "the planner did not start", "auth": "the seat login failed"}
+
+
+def _say(reason: str) -> str:
+    """Stored error text as one line for a card: cleaned like every other agent text, then one line and capped."""
+    if reason in _START_WORDS:
+        return _START_WORDS[reason]
+    reason = "".join(c for c in safe_text(reason, secrets=True) if not unseen(c))
+    return " ".join(reason.split())[:200]
+
+
 def _failed_planning(conn: sqlite3.Connection, pid: str) -> str | None:
     """The last planner run failed and no plan came of it: one short line for the card that offers the start again.
-    The reason is the run's last error event (scrubbed where it was written), else its exit reason."""
+    The reason is the run's last error event (scrubbed where it was written), else its exit reason; it is cleaned here."""
     row = conn.execute("SELECT r.id, r.status, r.exit_reason FROM run r JOIN agent a ON a.id = r.agent_id"
                        " WHERE r.project_id = ? AND a.role_id = 'planner' ORDER BY r.rowid DESC LIMIT 1",
                        (pid,)).fetchone()
@@ -165,7 +178,8 @@ def _failed_planning(conn: sqlite3.Connection, pid: str) -> str | None:
                         " ORDER BY seq DESC LIMIT 1", (pid, row["id"])).fetchone()
     if last:
         reason = json.loads(last["payload"]).get("message") or reason
-    return f"Planning failed: {reason.rstrip('.')}. Start planning to try again." if reason \
+    said = _say(reason).rstrip(".") if reason else ""
+    return f"Planning failed: {said}. Start planning to try again." if said \
         else "Planning failed. Start planning to try again."
 
 
@@ -378,6 +392,8 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
                 a["waive_item"] = items[0]
             if not busy and not auto and not planned():  # the planner needs no test command
                 a["also"] = {"do": "plan", "primary": "Start planning"}
+                if line := _failed_planning(conn, pid):  # the card says too when the last planner run failed
+                    a["detail"] = f"{a['detail']} {line}"
             return a, w
         if phase == "build" and not busy and not planned():
             if auto:
