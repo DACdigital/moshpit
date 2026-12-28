@@ -169,6 +169,7 @@ def test_use_moves_the_end_but_not_past_90_days(conn):
     assert phones.listed(conn, AT + 80 * DAY)[0].ends_at == AT + 90 * DAY
     assert phones.check(conn, got.cookie, AT + 90 * DAY - 1)
     assert phones.check(conn, got.cookie, AT + 90 * DAY) is None
+    assert phones.listed(conn, AT + 80 * DAY) == []  # the row is gone, not only refused
 
 
 def test_use_is_written_once_a_minute(conn):
