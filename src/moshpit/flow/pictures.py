@@ -1,0 +1,123 @@
+"""moshpit's own pictures of a UI change, drawn from one commit of the builder's and nothing else.
+
+moshpit checks out with a git dir of its own, beside the checkout, that reads the project's objects: setup and the app see the checkout only,
+so nothing they write is a git setting that moshpit's git would follow. The checkout starts on the task's recorded base
+commit, the accepted setup command runs there, then it moves to the builder's commit. Setup has the network, so it never
+runs the builder's code. The app and the
+browser get a new pair of boxes (flow/browser.py) with no network, and the project folder is hidden from both: nothing
+the builder left there uncommitted can reach a picture.
+
+Design note. Inputs: the commit (the builder: what is run and drawn; boundary: the pair of boxes), the pages (the
+builder: paths of the app only), the base commit, the commands and the address (moshpit's records and the accepted
+text). Out of scope: a page that draws something false about itself."""
+
+import logging
+import re
+import shutil
+import tempfile
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from moshpit import gitsafe
+from moshpit.flow import browser, hygiene
+from moshpit.worktree import WorktreeError, WorktreeManager
+
+log = logging.getLogger(__name__)
+COMMIT = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+
+
+@dataclass(frozen=True)
+class Shot:
+    page: str  # as asked
+    reached: str  # where the page ended, without what a query held
+    size: str  # "phone" or "desktop"
+    png: bytes
+
+
+@dataclass
+class Taken:
+    commit: str
+    shots: list[Shot] = field(default_factory=list)
+    reason: str | None = None  # why there is no picture, or not every one; moshpit's words and the asked page
+    old_packages: bool = False  # the commit changes a dependency file; the packages are from the base commit
+
+
+def take(repo: Path | str, *, base: str | None, commit: str, pages: Sequence[str], setup: list[str] | None,
+         command: list[str], url: str, app_hide: Sequence[Path | str], chrome: str | None = None) -> Taken:
+    """Pictures of `pages` of the app of `commit`. `setup` and `command` must be the accepted ones (commands.runnable),
+    `base` the one moshpit wrote on the task before its builder started, `app_hide` what the app must not read besides
+    the project. Never raises for what the commit or a command does: the reason is in the result. Blocking."""
+    taken = Taken(commit)
+    if not all(COMMIT.fullmatch(c or "") for c in (base, commit)):  # a name can be moved by who writes the refs
+        taken.reason = "there is no recorded commit"
+        return taken
+    if not pages:
+        taken.reason = "no page was named"
+        return taken
+    repo = Path(repo).resolve()
+    folder = Path(tempfile.mkdtemp(prefix="moshpit-picture-")).resolve()
+    checkout = folder / "checkout"
+    ended = True
+
+    def git(*args: str) -> bool:
+        return gitsafe.run_new(folder / "git", *args, work_tree=checkout).returncode == 0
+
+    try:
+        checkout.mkdir()
+        objects = gitsafe.registered_gitdir(repo) / "objects"
+        made = git("init", "-q")
+        if made:
+            (folder / "git" / "objects" / "info" / "alternates").write_text(f"{objects}\n")
+        if not (made and git("checkout", "-q", "--detach", str(base))):
+            taken.reason = "the commit could not be checked out"
+            return taken
+        try:
+            WorktreeManager(repo, setup=setup).run_setup(checkout)
+        except WorktreeError as e:
+            log.warning("pictures: %s", e)
+            taken.reason = "the setup command failed"  # its output is for no agent
+            return taken
+        # --force: a file the commit tracks replaces one that setup made
+        if not git("checkout", "-q", "--detach", "--force", commit):
+            taken.reason = "the commit could not be checked out"
+            return taken
+        taken.old_packages = bool(hygiene.dependency_files(str(repo), str(base), commit))
+        ended = _draw(taken, repo, checkout, pages, command, url, app_hide, chrome)
+    except (OSError, ValueError) as e:  # git, the folder or the sandbox
+        log.warning("pictures: %s", e)
+        taken.reason = "the pictures could not be taken"
+    finally:
+        if ended:  # else something may still write there: it stays
+            shutil.rmtree(folder, ignore_errors=True)
+    return taken
+
+
+def _draw(taken: Taken, repo: Path, checkout: Path, pages: Sequence[str], command: list[str], url: str,
+          app_hide: Sequence[Path | str], chrome: str | None) -> bool:
+    """A new session for the pages; after a page that failed, another one: the app or the browser may be broken then.
+    True once every session has ended."""
+    session, failed = None, []
+    try:
+        for page in pages:
+            if session is None:
+                try:
+                    session = browser.Browser.start(command, url, cwd=checkout, app_hide=[*app_hide, repo],
+                                                    repo=repo, chrome=chrome)
+                except browser.BrowserError as e:  # no app or no browser: the other pages would fail the same way
+                    failed.append(e.reason)
+                    return e.still_running is None or e.still_running.close()
+            said = page.encode("utf-8", "replace").decode()[:browser.MAX_URL]  # it is stored; half a character cannot be
+            try:
+                reached = session.open(page)  # refuses a page that ended outside the app
+                taken.shots += [Shot(said, reached, size, session.picture(size)) for size in browser.SIZES]
+            except (browser.Refused, browser.BrowserError) as e:
+                failed.append(f"{said}: {e.reason}")
+                if not session.close():
+                    return False
+                session = None
+        return session is None or session.close()
+    finally:
+        taken.reason = "; ".join(failed) or None
+        if session is not None:
+            session.close()  # a second close is nothing; this one is for an error no handler took
