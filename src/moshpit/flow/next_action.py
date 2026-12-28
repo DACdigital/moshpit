@@ -402,8 +402,9 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
                 return a, w
         ready_rows = [dict(r) for r in conn.execute("SELECT id, item_id, worktree_path FROM task WHERE project_id = ?"
                                                     " AND status = 'ready'", (pid,))]
-        free = [t for t in ready_rows
-                if not plan.task_hold(conn, pid, t) and not replan.answer_hold(conn, pid, t["item_id"])]
+        noted = stall.noted_items(conn, pid)
+        free = [t for t in ready_rows if t["item_id"] not in noted and not plan.task_hold(conn, pid, t)
+                and not replan.answer_hold(conn, pid, t["item_id"])]
         ready = len(free)
         no_setup = commands.refusal(conn, pid, "setup")
         held = sum(1 for t in free if not t["worktree_path"]) if no_setup else 0  # sending these would be refused

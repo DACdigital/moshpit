@@ -20,6 +20,7 @@ from tests.waiting import until
 DIST = Path(__file__).resolve().parents[1] / "ui" / "dist"
 VIEWPORTS = [({"width": 390, "height": 844}, True), ({"width": 1280, "height": 900}, False)]
 IDS = ["390px", "1280px"]
+NARROW = [({"width": w, "height": 844}, True) for w in (481, 600)]  # between a phone and a tablet
 ROUTE = "**/v1/projects/demo/discovery/sessions"
 
 
@@ -214,6 +215,74 @@ def test_a_refusal_names_the_session_by_its_title(app, screen):
     alert.get_by_text('session "Cart rounding" did not run in a folder of this project').wait_for()
 
 
+def move_away(app, n: int) -> None:
+    """Session `n` now says it ran outside the project, so the server refuses it by name."""
+    path = next(app.store.rglob(f"{sid(n)}.jsonl"))
+    path.write_text(path.read_text().replace(str(app.repo), "/somewhere/else"))
+
+
+def test_a_refusal_keeps_the_signs_of_a_title_that_look_like_a_pattern(app, screen):
+    add_session(app, 1, "Price $& and $$ rounding")
+    dialog = pick_dialog(screen(*VIEWPORTS[0]))
+    box(dialog, "rounding").check()
+    move_away(app, 1)
+    dialog.get_by_role("button", name="Import 1 session").click()
+    dialog.get_by_role("alert").get_by_text('session "Price $& and $$ rounding" did not run').wait_for()
+
+
+def test_a_refusal_marks_the_row_among_sessions_of_one_title(app, screen):
+    add_session(app, 1, "Cart rounding")
+    add_session(app, 2, "Cart rounding")
+    dialog = pick_dialog(screen(*VIEWPORTS[0]))
+    rows = dialog.locator("label.sess")
+    rows.nth(1).wait_for()
+    for n in range(2):
+        rows.nth(n).get_by_role("checkbox").check()
+    move_away(app, 2)
+    dialog.get_by_role("button", name="Import 2 sessions").click()
+    marked = rows.filter(has_text="refused, see the message below")
+    marked.wait_for()
+    assert marked.count() == 1
+    marked.get_by_role("checkbox").uncheck()
+    app.release.set()
+    dialog.get_by_role("button", name="Import 1 session").click()
+    dialog.get_by_text("1 note saved", exact=True).wait_for()
+    assert rows.filter(has_text="refused").count() == 0
+
+
+def ended(n: int, state: str) -> dict:
+    return {"id": sid(n), "state": state, "reason": "it failed" if state == "failed" else None, "source": None}
+
+
+def ticked_before_the_progress_is_known(app, screen, sessions: int, ticks: int, progress: list[dict]):
+    """A dialog where the person ticked `ticks` sessions and the end of an import arrived after that."""
+    for n in range(1, sessions + 1):
+        add_session(app, n, f"Session number {n:02d}")
+    page = screen(*VIEWPORTS[1])
+    held = hold(page, "GET")
+    page.reload()
+    dialog = pick_dialog(page)
+    for n in range(1, ticks + 1):
+        box(dialog, f"Session number {n:02d}").check()
+    until(lambda: len(held) >= 2, "the card and the dialog ask for the progress", pump=pump(page))
+    while held:
+        held.pop().fulfill(json={"items": progress})
+    return dialog
+
+
+def test_the_failed_of_an_import_do_not_take_the_ticks_past_twenty(app, screen):
+    dialog = ticked_before_the_progress_is_known(app, screen, 23, 20, [ended(n, "failed") for n in (21, 22, 23)])
+    row(dialog, "Session number 21").get_by_text("failed: it failed").wait_for()
+    dialog.get_by_role("button", name="Import 20 sessions").wait_for()
+    assert not box(dialog, "Session number 21").is_checked()
+
+
+def test_the_end_of_an_import_keeps_the_ticks_of_other_sessions(app, screen):
+    dialog = ticked_before_the_progress_is_known(app, screen, 3, 1, [ended(2, "done"), ended(3, "failed")])
+    dialog.get_by_role("button", name="Import 2 sessions").wait_for()
+    assert box(dialog, "Session number 01").is_checked() and box(dialog, "Session number 03").is_checked()
+
+
 def test_an_import_refused_because_one_runs_shows_that_one(app, screen):
     add_session(app, 1, "Cart rounding")
     add_session(app, 2, "Checkout page")
@@ -261,7 +330,7 @@ def test_a_running_import_is_counted_in_the_dialog_and_on_the_card(app, screen):
     card.wait_for(state="detached")
 
 
-@pytest.mark.parametrize("viewport,mobile", VIEWPORTS, ids=IDS)
+@pytest.mark.parametrize("viewport,mobile", VIEWPORTS + NARROW, ids=IDS + ["481px", "600px"])
 def test_a_note_in_the_sources_shows_its_title(app, screen, viewport, mobile):
     add_session(app, 1, "Cart rounding")
     app.release.set()
