@@ -72,13 +72,14 @@ def test_a_test_command_cannot_list_the_hidden_dirs(world):
     assert "id_x" not in r.output and "mcp.token" not in r.output and "hosts.yml" not in r.output, r.output
 
 
-def test_a_test_command_cannot_reach_127_0_0_1_on_the_host(world):
+@pytest.mark.parametrize("address", ["127.0.0.1", "127.0.0.2"])  # moshpit can listen on two addresses
+def test_a_test_command_cannot_reach_an_address_of_the_host(world, address):
     srv = socket.socket()
-    srv.bind(("127.0.0.1", 0))
+    srv.bind((address, 0))
     srv.listen(5)
     srv.settimeout(0.5)
     port = srv.getsockname()[1]
-    code = (f"import socket\ntry:\n s=socket.create_connection(('127.0.0.1',{port}),timeout=3);print('CONNECTED')\n"
+    code = (f"import socket\ntry:\n s=socket.create_connection(('{address}',{port}),timeout=3);print('CONNECTED')\n"
             "except OSError as e:\n print('REFUSED', type(e).__name__)")
     r = world.run(f"python3 -c \"{code}\" 2>&1; true")
     assert "CONNECTED" not in r.output and "REFUSED" in r.output, r.output  # python ran, the connect failed

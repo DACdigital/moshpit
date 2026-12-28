@@ -273,6 +273,23 @@ def test_only_a_builder_on_a_task_is_asked(build_api):
         "planner": False, "backend-dev": True, "reviewer": False}
 
 
+def test_the_builder_can_name_the_pages_it_changed(flow):
+    switch_on(flow)
+    said = []
+
+    async def backend(client, text, tools):
+        if text.startswith("Task"):
+            done = next(t for t in build_tools(tools, role_id="backend-dev") if t.name == "moshpit_done")
+            said.append((done.description, done.input_schema["properties"]["evidence"]["anyOf"][0]["properties"]))
+
+    flow.script.on["backend-dev"] = backend
+    tid = flow.plan_and_approve_specs()[0]
+    flow.until(lambda: flow.task(tid)["status"] == "ready", "ready")
+    flow.ok(flow.post("/build/dispatch"))
+    text, form = flow.until(lambda: said, "the builder started")[0]
+    assert form["pages"] == {"type": "array", "items": {"type": "string"}} and "evidence.pages" in text
+
+
 ROLES = files("moshpit").joinpath("template", "default", "roles")
 
 

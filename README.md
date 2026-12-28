@@ -33,7 +33,7 @@ uv run moshpit init /path/to/repo    # write .moshpit/, commit it to the repo's 
 
 `moshpit serve --port <n>` serves on another port (default 8765). `moshpit init --name <n>` names the project when `init` writes `.moshpit/` (default: the repo folder's name); it does nothing when `.moshpit/` already exists.
 
-Open http://127.0.0.1:8765 in a browser. Open it by IP address or `localhost`; a computer name is refused.
+Open http://127.0.0.1:8765 in a browser. Open it by IP address or `localhost`; a computer name is refused. To use it on your phone, see [Open moshpit on a phone](#open-moshpit-on-a-phone).
 
 `moshpit init` changes your repo. The repo must already be a git repository, it needs at least one commit on a branch (moshpit records the branch you are on as the main branch, `main_branch` in `.moshpit/project.yaml`; if the repo has a `main` branch, you must be on it, and a detached HEAD is refused), the branch name may use only letters, digits, `.`, `_`, `-` and `/`, and it must be under your home folder (to use other folders, list them all in `fs: {roots: [/abs/path, ...]}` in `~/.moshpit/config.yaml`; this list replaces the home folder, so add home to it if you still want it). It writes a `.moshpit/` folder (project settings, roles, agents, rules, gates and discovery questions) and, if neither the folder nor the last commit has one, a `.gitignore`. Then it **commits** what it wrote, on that branch, with the message "Add moshpit project definition". If the commit fails, the files stay in the folder, unstaged. A `.gitignore` of your own is not committed. If `.moshpit/` is already committed on the main branch (`main_branch` in its `project.yaml`), it is kept as it is and only registered, also from another branch; a `.moshpit/` that the main branch does not hold is refused. A `.moshpit/` that is in the folder but not in the last commit, or in the last commit but not in the folder, is refused. Use a branch or a throwaway repo if you want to try it first.
 
@@ -72,6 +72,28 @@ sudo apparmor_parser -R /etc/apparmor.d/moshpit-bwrap
 sudo rm /etc/apparmor.d/moshpit-bwrap
 if [ -L /etc/apparmor.d/disable/bwrap-userns-restrict ]; then sudo rm /etc/apparmor.d/disable/bwrap-userns-restrict && sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict; fi
 ```
+
+### Open moshpit on a phone
+
+Your phone can do everything that the page on the computer does: approve, answer, chat, stop. It signs in once.
+
+1. Start moshpit with `uv run moshpit serve --phone`. It then listens on 127.0.0.1 and on one more address: the one this computer has on your home network. To choose the address, name it: `--phone 192.168.1.20`. It must be a home network address (10.x.x.x, 172.16.x.x to 172.31.x.x or 192.168.x.x). With a VPN on, moshpit can pick the VPN's address: look at the address it prints at the start, and name your home one if it is another.
+2. On the computer, choose **Phones** and press **New code**. Or run `uv run moshpit phone` in a terminal.
+3. Connect the phone to the same Wi-Fi, point its camera at the code, open the link and tap **Sign in this phone**. A code works once, for 5 minutes.
+
+A phone stays signed in after a restart of moshpit. The sign-in ends after 30 days without use, and after 90 days in any case. To end it earlier, press **End** on the Phones page, or **Sign out this phone** in the phone's menu. When the computer gets another address, sign the phone in again. If the phone cannot open the link, the firewall of the computer may block the port; the Phones page names it.
+
+**What is not protected.** Use this only on a network you trust.
+
+- The connection is plain HTTP, not encrypted. Someone who can read the traffic of your Wi-Fi can take over a signed-in phone, and then do all that you can, until you end that phone.
+- Whoever holds your unlocked phone on your network can do the same. End a lost phone on the computer.
+- On 127.0.0.1 there is no sign-in: every program and every user of this computer can use moshpit there.
+
+The audit log does not tell a phone from the computer yet: what you decide on a phone is logged as decided by you. Only the sign-in and its end are logged with the phone's name.
+
+Three things work only on the computer: making a code and ending other phones, the "Choose folder" window (on a phone, type the path), and the control MCP.
+
+If you used a port forward or a proxy to open moshpit on a phone, remove it. moshpit now refuses an address of the network that comes in that way. An SSH forward that you open as `127.0.0.1` or `localhost` still works; there, the SSH login protects moshpit.
 
 ### Sign-in
 
@@ -277,7 +299,7 @@ acceptance: true            # default; false switches the flow off
 acceptance_command: python3 -m pytest tests/acceptance/{item} -q --junitxml={results}  # only if yours differs
 ```
 
-The setup command gets this computer's network, on ports 53, 80 and 443 only, so that it can install packages; it cannot listen on a port. A program of yours that answers on port 80 or 443 and passes requests on to moshpit would let setup reach moshpit: do not run one. Setup can also reach other devices on your network on these ports. The other commands have no network.
+The setup command gets this computer's network, on ports 53, 80 and 443 only, so that it can install packages; it cannot listen on a port. A program of yours that answers on port 80 or 443 and passes requests on to moshpit would let setup reach moshpit: do not run one. Setup can also reach other devices on your network on these ports. The other commands have no network. Setup runs in a new task folder, and again in the fresh copy that the task check and the merge check test. When it fails there, no test runs: the task is stuck, and the log is in the data folder under `tests/`. So the setup command also runs on an agent's changes before anyone has reviewed them, with internet access, and install scripts can read the project's code and its history. Accept it only if you agree to that.
 
 moshpit runs the setup, test, acceptance, mobile start and eval commands only after you accept them under "Commands to review" on the project home page. A changed command runs only after you accept the new one. No shell runs them, unless the accepted line needs one. When you accept the `test` command, builders then run exactly that command without asking you, and files in the task folder can change what it does; a command that needs a shell, and any gate rule that names it, is still asked.
 
@@ -470,7 +492,8 @@ All endpoints are under `/v1`. Errors use `{"error": {"code", "message", "detail
 | `GET /projects/{id}/next` | The next human action and the phase bar |
 | `GET /projects/{id}/approvals`, `POST .../approvals/{aid}/decide` | Open gates; approve, reject, answer or withdraw (a gate raised by mistake; refused where it cannot be undone cleanly) |
 | `GET /projects/{id}/roadmap`, `GET .../specs/{item}` | Roadmap with status; one spec |
-| `GET /projects/{id}/roadmap/view`, `PUT .../roadmap/order` | The roadmap as the PO reads it (Now, Next, Later); the PO moves a phase or an item. See below |
+| `GET /projects/{id}/roadmap/view` | What the Roadmap page shows: phases, functionalities, tasks, criteria and waits |
+| `PUT /projects/{id}/roadmap/order` | Move a phase, or a functionality inside its phase. In the UI only milestones kept for later have move buttons. See below |
 | `POST /projects/{id}/planning/start` | Start the planner (with a note, a replan) |
 | `POST /projects/{id}/build/dispatch` | Start ready tasks |
 | `GET /projects/{id}/build/dispatcher` | Dispatcher state, the next task and why the others wait |
@@ -550,11 +573,11 @@ Rules to paste into every worker brief: [docs/worker-brief-template.md](docs/wor
 
 ### Reordering the roadmap
 
-`PUT /projects/{id}/roadmap/order` moves a phase, or an item inside its phase. Each move is recorded as a `reorder` decision with the PO's reason.
+`PUT /projects/{id}/roadmap/order` moves a phase, or an item inside its phase. Each move is recorded as a `reorder` decision with the PO's reason. The UI uses it only on the cards of milestones kept for later: the order of the tasks is changed in Order.
 
 - **One commit.** `roadmap.yaml` and `decisions.md` change in one git commit. If any step fails, the files, the git history and the database are put back as they were. The audit row is written last; if it fails, the move still stands.
 - **One move at a time per project.** The same move sent twice is refused the second time (409 `NO_CHANGE`) and records no second decision.
-- **Dependencies.** A move that goes against an `after` dependency is allowed. The response has `warnings`, and the screen shows them.
+- **Dependencies.** A move that goes against an `after` dependency is allowed. The response has `warnings`.
 - **`roadmap.yaml` comments are not kept.** The file is read and written as plain YAML, so comments and hand formatting are lost on a move. Keys that moshpit does not know are kept. The planner writes no comments.
 - **Not in agent prompts.** `reorder` decisions are left out of task prompts, the lead digest and the advisor prompt.
 - **"Human only" means HTTP only.** Nothing checks who calls the route; it is not an MCP tool, and that is the whole boundary. `POST /roadmap/item/{item}/done` is the same. Authentication for human-only routes is a follow-up.

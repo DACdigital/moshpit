@@ -1,9 +1,10 @@
 """The one Host and Origin check in front of every route: HTTP, websocket, the event stream, the built UI and /mcp.
 
 moshpit is opened by `localhost` or an IP address, never by a name, so a page that reaches it under its own domain
-name is refused. A phone on the home network uses the computer's IP address and needs no setup. There is no login:
-whoever can reach the port and sends none of these browser headers is answered. Routes that open a window or store a
-command also keep their stricter guard (`fs_routes.refuse_unless_operator_ui`), and /mcp its token.
+name is refused. On the computer's own address there is no login: whoever can reach the port and sends none of these
+browser headers is answered, if the Host is a loopback one too: a request for another address came through a forward
+or a proxy. On any other address the phone gate (phone_gate.py) asks for a sign-in. Routes that open
+a window or store a command also keep their stricter guard (`fs_routes.refuse_unless_operator_ui`), and /mcp its token.
 """
 
 import ipaddress
@@ -12,6 +13,8 @@ import re
 from fastapi.responses import JSONResponse
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+from moshpit.phone_gate import on_computer
 
 # host[:port], an IPv6 address in brackets
 _AUTHORITY = re.compile(r"(?P<host>\[[0-9a-fA-F:.]+\]|[A-Za-z0-9.-]+)(?::(?P<port>[0-9]{1,5}))?")
@@ -45,6 +48,10 @@ def _refusal(scope: Scope) -> tuple[str, str] | None:
     own = _authority(hosts[0], scheme) if len(hosts) == 1 else None
     if own is None:
         return "FOREIGN_HOST", "open moshpit by its IP address or localhost"
+    if on_computer(scope) and not (own[0] == "localhost" or ipaddress.ip_address(own[0]).is_loopback):
+        # it came through a forward or a proxy on this computer, which would skip the phone's sign-in
+        return "FOREIGN_HOST", ("on this computer open moshpit as 127.0.0.1 or localhost. "
+                                "To use it on a phone, start `moshpit serve --phone` and choose Phones")
     foreign = "FOREIGN_ORIGIN", "this request must come from the moshpit UI"
     origins, sites = seen.get(b"origin", []), seen.get(b"sec-fetch-site", [])
     if len(origins) > 1 or len(sites) > 1:
