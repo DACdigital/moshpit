@@ -6,9 +6,7 @@ import json
 import socket
 import struct
 import sys
-from pathlib import Path
 
-import playwright
 import pytest
 
 from moshpit import sandbox
@@ -213,10 +211,12 @@ def test_without_a_browser_nothing_starts(wt, monkeypatch):
     assert e.value.reason == "no Chrome or Chromium was found"
 
 
-def test_a_missing_playwright_is_said(wt):
-    package = Path(playwright.__file__).parent  # hidden from the browser's box, as if it were not installed
+def test_a_missing_playwright_is_said(wt, monkeypatch):
+    *python, code, source = browser.driver()  # the real driver, in a Python that cannot import it
+    missing = 'import sys; sys.modules["playwright"] = None; '
+    monkeypatch.setattr(browser, "driver", lambda: [*python, missing + code, source])
     with pytest.raises(browser.BrowserError) as e:
-        start(["python3", "app.py", "{port}"], cwd=wt, chrome=sys.executable, browser_hide=[package])
+        start(["python3", "app.py", "{port}"], cwd=wt, chrome=sys.executable)
     assert e.value.reason == "Playwright is not installed"
 
 

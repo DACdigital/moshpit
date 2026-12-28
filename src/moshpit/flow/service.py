@@ -2876,6 +2876,8 @@ class FlowService:
             setup = self._steers_tests(p, t, main_sha, head_sha)
             desc = (t["description"] or "").split("\n\nSpec: ")[0].strip()
             built = task_evidence.view(c, p, t)
+            browsed = (task_evidence.browser_mark(task_evidence.task_log(c, pid, tid))
+                       if hygiene.agent_browser_on(p) and mobilecheck.is_frontend(t) else None)
             siblings = [f"{s['id']} ({s['title']}): {(s['description'] or '').split(chr(10))[0][:160]}" for s in c.execute(
                 "SELECT id, title, description FROM task WHERE project_id = ? AND item_id = ? AND id != ?"
                 " AND status != 'cancelled' ORDER BY rowid", (pid, t["item_id"], tid))] if t["item_id"] else []
@@ -2884,6 +2886,7 @@ class FlowService:
                   f"(the {p['main_branch']} branch). "
                   f"See the diff with `git diff {main_sha}...{head_sha}`.\n{spec}Checks: {summary}.\n"
                   f"{task_evidence.for_reviewer(built)}\n"
+                  + (f"The builder's browser: {browsed}.\n" if browsed else "")
                   + ("The tests are not run on this branch: they need the code, and run at its merge check after "
                      "the code is merged. Judge them by reading them against the approved scenarios, never against "
                      "the code: a test that asks for something else than its scenario is blocking. That they fail now "

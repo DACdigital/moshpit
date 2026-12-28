@@ -47,7 +47,8 @@ WHY = {
     "left_app": "the page is not the app's: open a path of the app",
     "failed": "the browser could not do it",
 }
-START_FAILED = {"app": "the app did not start", "chrome": "the browser did not start"}
+START_FAILED = {"app": "the app did not start", "chrome": "the browser did not start",
+                "playwright": "Playwright is not installed"}
 
 
 class BrowserError(Exception):
@@ -84,7 +85,7 @@ class Browser:
         repository, hidden from the browser. BrowserError when there is no session."""
         chrome = chrome or find_chrome()
         if not chrome:
-            raise BrowserError("no browser")
+            raise BrowserError("no Chrome or Chromium was found")
         try:
             base, _ = mobilecheck.loopback_urls({"url": url}, PORT)
             if urlsplit(base).scheme != "http" or urlsplit(base).port != PORT:
@@ -313,7 +314,11 @@ def serve() -> None:
             _say(id=hello["id"], ok=False, why="app")
             return
         time.sleep(0.2)
-    from playwright.sync_api import sync_playwright
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError:
+        _say(id=hello["id"], ok=False, why="playwright")
+        return
 
     with sync_playwright() as pw:
         try:
