@@ -84,6 +84,14 @@ def test_init_from_the_command_line_fills_the_decision_owner(tmp_path, repo, mon
     assert discovery.read_sections(repo, "brief") == {"owner": "sam"}
 
 
+def test_init_on_a_repository_with_moshpit_files_keeps_its_brief(tmp_path, repo):
+    write_template(repo, "Demo", "demo")
+
+    assert main(["init", str(repo), "--db", str(tmp_path / "db" / "c.db")]) == 0
+
+    assert discovery.read_sections(repo, "brief") == {}
+
+
 def test_a_brief_that_cannot_be_written_does_not_stop_the_project(tmp_path, repo):
     write_template(repo, "Demo", "demo")
     brief = discovery.ddir(repo) / "brief.md"
