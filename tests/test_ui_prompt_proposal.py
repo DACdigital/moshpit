@@ -38,7 +38,9 @@ def now(site):  # noqa: F811
 
 def card(page, site, title="Prompt change: role backend-dev"):  # noqa: F811
     page.goto(f"{site.url}/#/p/demo/approvals")
-    return page.locator("article.pass", has_text=title).first
+    drawn = page.locator("article.pass", has_text=title).first
+    drawn.wait_for()  # a cold page on a loaded machine takes longer than the 5 s an assertion waits
+    return drawn
 
 
 def fits(page, c):  # noqa: F811

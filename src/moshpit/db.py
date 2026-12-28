@@ -183,6 +183,7 @@ def _add_columns(conn: sqlite3.Connection) -> None:
     v40 adds task.merges_on_github.
     v41 adds appraisal and appraisal_proposal (new tables only).
     v42 adds chat_message (a new table only).
+    v43 adds server_gap (a new table only).
     v44 adds chat_message.run_id, asks and numbers."""
     cols = lambda t: {r["name"] for r in conn.execute(f"PRAGMA table_info({t})")}  # noqa: E731
     for table, column, decl in (("project", "test_command", "TEXT"), ("role", "eval_command", "TEXT"),
