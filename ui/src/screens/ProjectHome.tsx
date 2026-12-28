@@ -94,7 +94,7 @@ export default function ProjectHome() {
   const { overview, overviewLoading } = useStore()
   const fonts = useCardFonts()
   const [anyway, setAnyway] = useState<string>()  // the project whose passes the person asked for at once
-  const [listed, setListed] = useState(false)  // the command cards below are on the page
+  const [listed, setListed] = useState<boolean | null>(false)  // the command cards below are on the page
   // what the card's button did. `left`: how many more cards it is read under, as the card it was on can be gone
   const [said, setSaid] = useState({ pid: '', text: '', card: '', left: 0 })
   const nextQ = useAsync(() => api.next(pid!), [pid], tick)
@@ -179,6 +179,7 @@ export default function ProjectHome() {
       ))}
       {act?.kind === 'human_done' && act.item && <MarkDone pid={pid!} item={act.item} onDone={nextQ.reload} />}
       {act?.kind === 'stuck' && act.retry_task && <RetryReview pid={pid!} task={act.retry_task} onDone={nextQ.reload} />}
+      {act?.kind === 'stuck' && act.restart_task && <StartAgain pid={pid!} task={act.restart_task} onDone={nextQ.reload} />}
       {act?.kind === 'stuck' && act.replan && <Replan key={pid} pid={pid!} act={act} onDone={nextQ.reload} />}
       {act?.retry_item && <RetryScenarios pid={pid!} item={act.retry_item} onDone={nextQ.reload} />}
       {act?.waive_item && <WaiveAcceptance key={act.waive_item} pid={pid!} item={act.waive_item} onDone={nextQ.reload} />}
@@ -222,7 +223,7 @@ export default function ProjectHome() {
         </Guard>
       </>}
 
-      <CommandsCard pid={pid} tick={tick} onListed={setListed} fold={!!next?.done}>
+      <CommandsCard pid={pid} tick={tick} waits={!!next?.command_waits} onListed={setListed} fold={!!next?.done}>
         <h2 className="sec">The crew <small>{detail.agents.length} agents</small><span className="grow" style={{ flex: 1 }} /><CrewLink pid={pid} /></h2>
         <div className="crewgrid">{crewSorted(detail).map((a) => <CrewCard key={a.id} a={a} d={detail} />)}</div>
         {detail.agents.length === 0 && <Empty icon="users" title="No crew yet">Agents appear here with a stage name and their job label. Sync the project to load the default crew.</Empty>}
@@ -319,6 +320,16 @@ function RetryReview({ pid, task, onDone }: { pid: string; task: string; onDone:
     <section className="card" aria-label={`Retry the review of ${task}`} style={{ marginTop: 14 }}>
       {err && <p className="detail">{err}</p>}
       <button className="btn btn-go" disabled={busy} onClick={go}>Retry review<Icon name="refresh" /></button>
+    </section>
+  )
+}
+
+function StartAgain({ pid, task, onDone }: { pid: string; task: string; onDone: () => void }) {
+  const run = useAction()
+  return (
+    <section className="card" aria-label={`Start ${task} again`} style={{ marginTop: 14 }}>
+      {run.error && <ErrorBox error={run.error} />}
+      <button className="btn btn-go" disabled={run.busy} onClick={() => run.run(async () => { await api.restartTask(pid, task); onDone() })}>Start it again<Icon name="refresh" /></button>
     </section>
   )
 }

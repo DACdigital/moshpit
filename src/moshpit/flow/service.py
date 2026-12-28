@@ -22,13 +22,13 @@ import anyio
 from moshpit import audit, commands, db, notes as feedback, prompt_edit, role_edit, stops
 from moshpit.events import append_run_event
 from moshpit.flow.dispatcher import Dispatcher
-from moshpit.flow import acceptance, advisor, attach, autopilot, buildstart, chat_delivery, checks, codemap, deps, design, discovery, discovery_next, forge_flow, github_main, hygiene, lead_chat, merge, merge_guard, mobilecheck, order, plan, plan_scope, po, replan, retry, reviewed, sources, stall, start_queue, takeover, testline
+from moshpit.flow import acceptance, advisor, attach, autopilot, buildstart, chat_apply, chat_delivery, checks, codemap, deps, design, discovery, discovery_next, forge_flow, github_main, hygiene, lead_chat, merge, merge_guard, mobilecheck, order, plan, plan_scope, po, replan, retry, reviewed, sources, stall, start_queue, takeover, testline
 from moshpit.flow import evidence as task_evidence
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import FileKept, branch_sha, clean_error, git, restore_file, snapshot
 from moshpit.workers import runspace
 from moshpit.worktree import review_key
-from moshpit.marks import unmark
+from moshpit.marks import from_person, unmark
 from moshpit.privacy import agent_text, error_block, expand_home, neutral_actor, scrub_paths, short_reason, safe_text
 from moshpit.digest import cut_words, lead_prompt, requests_text
 from moshpit.gates import approvals, tasks
@@ -40,6 +40,12 @@ from moshpit.workers import connectors
 from moshpit.safe_read import ReadError, read_text_safe
 
 log = logging.getLogger(__name__)
+ANSWER_LIMIT = 1000
+NEWER_SHOWN = 20  # of a person's decisions in a review prompt, the newest
+LATE_DUE, LATE_TOLD = "late answer for the lead", "told the lead of a late answer"
+LATE_REF = "late:"  # the ref of the message that carries one to the lead
+LATE_MOOT = "no late answer left for the lead"
+LATE_TRIES = 2  # to one lead run: a turn that fails gets one more
 
 # The reply when git has the new decision but the database does not (the audit row or the DB commit failed).
 KEPT = "the decision is in the decisions file but not in the database"
@@ -70,6 +76,7 @@ LEAD_WAITS = "LEAD_WAITS"  # GateError code: the lead's start still waits, so wh
 FOR_A_LATER_LEAD = (LEAD_SILENT, LEAD_WAITS)  # a step refused with one is kept, and made when a lead is up
 MOBILE_NOTE = "The mobile check passed, but it runs the task's own code. Look at the pages yourself."
 PLANNER_NOTE = stall.PLANNER_NOTE
+ITEM_NOTE = stall.ITEM_NOTE
 NOTE_STARTS = 3  # refused or failed planner starts for kept notes before only a running planner gets them
 DEFAULT_ROLE = plan.DEFAULT_ROLE
 EXCEPTION_KINDS = ("scope", "spec", "hours")
@@ -102,6 +109,15 @@ async def _in_daemon_thread[T](work: Callable[[], T]) -> T:
     if failed:
         raise failed[0]
     return out[0]
+
+
+def _cut_answer(text: str, did: str | None, how: str = "in .moshpit/decisions.md") -> str:
+    """A decision's text on one line for a message; a long one is cut, and the cut says where the whole is."""
+    line = " ".join((text or "").split()).rstrip(".")
+    if len(line) <= ANSWER_LIMIT:
+        return line
+    where = f"read the decision {did} {how}" if did else "moshpit has no decision entry with the whole text"
+    return f"{line[:ANSWER_LIMIT].rsplit(' ', 1)[0]} (cut, {where})"
 
 
 def _context_text(f: Path, fallback: str) -> str:
@@ -234,6 +250,7 @@ class FlowService:
         self.fetch_wait_s = fetch_wait_s  # Discovery waits this long at most for the source fetcher
         self._feas: dict[tuple[str, int], asyncio.Task] = {}
         self._feas_lost: set[tuple[str, int]] = set()  # asks the architect was too busy for
+        self._late_sends: dict[tuple[str, str, str], int] = {}  # by project, message ref and lead run
         self.background: set[asyncio.Task] = set()
         self._loop: asyncio.AbstractEventLoop | None = None  # the loop of the server, known from its first step on
         self._sending: set[str] = set()  # chat refs whose background delivery still runs
@@ -272,6 +289,7 @@ class FlowService:
         self._saving: list[str] = []  # the project of each screen being saved now: no design gate meanwhile
         self._po_sending: set[tuple[str, str]] = set()   # a rejected set on its way back to the po-agent
         self.chat_locks: dict[str, asyncio.Lock] = {}  # chat_delivery: one delivery at a time per project
+        self.chat_starting: set[str] = set()  # projects the chat is starting a lead for
         self._chat_turns: dict[tuple[str, str], int] = {}  # (project, lead run) -> the last turn counted
         self._po_notes: dict[tuple[str, str], str] = {}  # the PO's last reject note, kept for a restart
 
@@ -352,7 +370,7 @@ class FlowService:
             with self.conn() as c:
                 rows = stops.kept(c)
             for row in rows:
-                if row["step"] == PLANNER_NOTE:
+                if row["step"] in (PLANNER_NOTE, ITEM_NOTE):
                     continue  # delivered with the start queue, which keeps them until a planner has them
                 if row["step"] not in LONG_STEPS:
                     await self._replay_step(row)
@@ -398,7 +416,8 @@ class FlowService:
                 return rid
         return None
 
-    async def _start(self, pid: str, role: str, prompt: str, ref: str | None = None) -> dict:
+    async def _start(self, pid: str, role: str, prompt: str, ref: str | None = None,
+                     on_run_id: Callable[[str], None] | None = None) -> dict:
         with self.conn() as c:
             agent = self.pick_agent(c, pid, role)
             repo = self.project(c, pid)["repo_path"]
@@ -407,7 +426,7 @@ class FlowService:
             prompt += "\n\n" + block
         try:
             return await self.get_mgr().start_phase_run(pid, agent, prompt, actor_id=self.actor,
-                                                        refs=[ref] if ref else None)
+                                                        refs=[ref] if ref else None, on_run_id=on_run_id)
         except RunError as e:
             raise GateError(e.status, e.code, e.message)
 
@@ -843,7 +862,8 @@ class FlowService:
     # tools of the Discovery agents ---
 
     async def doc_update(self, pid: str, agent_id: str, doc: str, section: str, text: str | None,
-                         complete: bool | None, test_command: str | None = None) -> str:
+                         complete: bool | None, test_command: str | None = None,
+                         start_command: str | None = None) -> str:
         with self.conn() as c:
             db.begin_write(c)  # no signature lands between this check and the write
             if self.discovery_signed(c, pid):
@@ -852,12 +872,14 @@ class FlowService:
             p = self.project(c, pid)
             out = discovery.update_section(c, self.bus, p, section, text, complete, actor_type="agent", actor_id=agent_id, doc=doc)
             said = ""
-            if test_command and test_command.strip():
-                try:
-                    said = " " + testline.name_it(c, pid, agent_id, test_command)
-                except commands.CommandError as e:
-                    said = f" The test command was refused: {e.message}."
-                publish(self.bus, pid, "commands", name="test")
+            for offer, name, line in ((testline.name_it, "test", test_command),
+                                      (testline.name_start, "mobile_start", start_command)):
+                if line and line.strip():
+                    try:
+                        said += " " + offer(c, pid, agent_id, line)
+                    except commands.CommandError as e:
+                        said += f" The {testline.NAMES[name]} was refused: {e.message}."
+                    publish(self.bus, pid, "commands", name=name)
         return f"ok. {out['required_complete']} of {out['required_total']} required {doc} sections complete.{said}"
 
     async def estimate_write(self, pid: str, agent_id: str, raw: dict) -> str:
@@ -1729,6 +1751,9 @@ class FlowService:
             if earlier:
                 prompt += ["", f"What the person asked for before in Plan more work, newest first. {feedback.WINS} A spec "
                            "made for one of them says so, as \"Source: note <id>\"."] + [f"- {line}" for line in earlier]
+            for x in replan.for_answers(c, pid):
+                if x["state"] == replan.ENDED:  # the planner that got it wrote no plan
+                    prompt += ["", f"{replan.answer_head(x['approval'], x['decision'])} The lead's note: {x['note']}"]
             if note and note.strip():
                 prompt += ["", "The PO asks for this replan. Change only what it asks; keep every other item, task, "
                            "owns list and spec as it is. Name every roadmap item you change by its exact id."
@@ -1769,10 +1794,13 @@ class FlowService:
     def replan_state(self, c, pid: str) -> dict | None:
         """The replan that runs now (proposal, planner agent, items it changes), read from the database."""
         try:
-            queued = {e.run_id for e in self.get_mgr().queue if e.project_id == pid}
+            coming = self.get_mgr().coming(pid)
         except AttributeError:  # no run manager (a bare service)
-            queued = set()
-        return replan.running(c, pid, queued)
+            coming = {}
+        return replan.running(c, pid, coming)
+
+    def coming_runs(self, pid: str) -> dict[str, str | None]:
+        return self.get_mgr().coming(pid)
 
     def plan_writer(self, c, pid: str) -> dict | None:
         """Who writes the plan now: {"agent_id", "proposal"} of the planner that is replanning for a proposal, or of
@@ -1793,12 +1821,16 @@ class FlowService:
             raise GateError(409, "REPLAN_RUNNING", f"{what}: {', '.join(sorted(items & set(st['items']))) if items else 'the plan'}"
                             f" is being replanned for {st['proposal']}; wait until the replan is done")
 
-    async def plan_write(self, pid: str, agent_id: str, plan_doc: dict) -> str:
+    async def plan_write(self, pid: str, agent_id: str, plan_doc: dict, run_id: str | None = None) -> str:
         with self.conn() as c:
             st = self.replan_state(c, pid)
             if st and st["agent_id"] != agent_id:  # only the planner of the replan writes the plan
                 self.refuse_during_replan(c, pid, "plan_write")
-            res = plan.write_plan(c, self.bus, self.project(c, pid), plan_doc, agent_id=agent_id)
+            card = chat_apply.card_of_run(c, pid, run_id)
+            if card:
+                chat_apply.refuse_beyond(c, pid, card[1], plan_doc)
+            res = plan.write_plan(c, self.bus, self.project(c, pid), plan_doc, agent_id=agent_id,
+                                  scope=chat_apply.scope(card[1]) if card else None)
         return (f"ok. Created {len(res['tasks'])} task(s): " + ", ".join(t["task_id"] for t in res["tasks"]) +
                 ". Each has a spec gate; the human approves the specs."
                 + (f" Cancelled the replaced task(s): {', '.join(res['cancelled'])}." if res["cancelled"] else ""))
@@ -2250,20 +2282,69 @@ class FlowService:
         return {"task": tid, "status": "review"}
 
     async def restart_stopped(self, pid: str, tid: str, *, actor_id: str) -> None:
-        """The lead takes back a builder task a person's stop set aside: stuck -> ready, and the dispatcher starts it.
-        Any other stuck task is refused: a person or the review retry is for those."""
+        """The lead starts a stuck task again: stuck -> ready, and the dispatcher starts it. A builder task a person's
+        stop set aside, and in an autonomous project one that nothing else takes on (retry.lead_may_restart)."""
         with self.conn() as c:
             db.begin_write(c)
             t = tasks.get(c, pid, tid)
-            if t["status"] != "stuck" or t["status_before_stuck"] != "building" or retry.stuck_via(c, pid, tid) != stops.VIA:
-                raise GateError(409, "NOT_SET_ASIDE", f"{tid} is not a builder task the human stopped")
+            stopped = (t["status"] == "stuck" and t["status_before_stuck"] == "building"
+                       and retry.stuck_via(c, pid, tid) == stops.VIA)
+            if not stopped and not (load_policy(c, pid)[1] == "autonomous" and retry.lead_may_restart(c, pid, tid)
+                                    and tid not in self.get_mgr().active_task_ids(pid)):
+                raise GateError(409, "NOT_SET_ASIDE", f"{tid} is not a task you may start again")
             if at := stops.work_stopped_at(c, pid, tid):  # its worker was stopped too: the dispatcher would refuse it
                 raise GateError(409, stops.STOPPED, f"{stops.note(at)}: only the person can start {tid} again")
-            out = tasks.apply_transition(c, pid, tid, "ready", actor_type="agent", actor_id=actor_id,
-                                         note="started again by the lead", via="task restart")
+            out = self._ready_again(c, pid, tid, "agent", actor_id, "started again by the lead")
             c.commit()
         tasks.publish_task(self.bus, pid, out)
         self.dispatcher.wake(pid)
+
+    async def restart_stuck(self, pid: str, tid: str, *, actor_id: str) -> dict:
+        """A person starts again a stuck task that nothing else takes on (retry.restartable). Their start passes a stop
+        of its work and lifts it once the run is up."""
+        with self.conn() as c:
+            db.begin_write(c)
+            tasks.get(c, pid, tid)
+            if not retry.restartable(c, pid, tid) or tid in self.get_mgr().active_task_ids(pid):
+                raise GateError(409, "NOT_RESTARTABLE", f"{tid} is not a stuck task that waits for nothing")
+            out = self._ready_again(c, pid, tid, "human", actor_id, "started again")
+            c.commit()
+        tasks.publish_task(self.bus, pid, out)
+        try:
+            await self.assign(pid, tid)
+        except GateError:  # held, or no agent is free: the dispatcher or the person sends it later
+            self.dispatcher.wake(pid)
+        return {"task": tid}
+
+    @staticmethod
+    def _ready_again(c, pid: str, tid: str, actor_type: str, actor_id: str, note: str) -> dict:
+        out = tasks.apply_transition(c, pid, tid, "ready", actor_type=actor_type, actor_id=actor_id,
+                                     note=note, via="task restart")
+        audit.record(c, pid, retry.RESTARTED, "task", tid, {}, actor_type=actor_type, actor_id=actor_id)
+        return out
+
+    async def _resume_unparked(self, pid: str, a: dict) -> None:
+        """The task that `a` parked is back. A live run got the answer from its wait; when none works on the task, the
+        builder starts again with the answer. A review starts again through the stalled pass."""
+        tid = a["task_id"]
+        with self.conn() as c:
+            t = tasks.get(c, pid, tid)
+            last = c.execute("SELECT detail FROM audit_event WHERE project_id = ? AND object_type = 'task' AND"
+                             " object_id = ? AND action = 'changed task status' ORDER BY id DESC LIMIT 1",
+                             (pid, tid)).fetchone()
+            d = json.loads(last["detail"]) if last else {}
+            if (d.get("via"), d.get("note")) != (approvals.UNPARKED_VIA, f"answered {a['id']}"):
+                return
+        if t["status"] == "review":
+            await self.stalled_pass()
+        elif t["status"] == "building" and tid not in self.get_mgr().active_task_ids(pid):
+            said = po.answer_text(a["answer"]) if a["status"] == "answered" else \
+                f"{a['status']}. {a['decision_note'] or ''}".strip()
+            asked = a["payload"].get("question") or a["title"]
+            self.queue_start(pid, tid, "builder_restart", t["role_id"] or plan.DEFAULT_ROLE, {
+                "agent_id": t["agent_id"] or "", "prompt":
+                f"Task {tid} goes on: what it waited for is decided.\n{a['id']}: {asked}\nDecision: {said}\n"
+                "Look at the branch, finish the task, commit, and call moshpit_done."})
 
     async def _retry_step(self, pid: str, tid: str, *, person: bool) -> None:
         with stops.by_person() if person else contextlib.nullcontext(), self._working(pid, tid):  # as after a build: the task is in review and its step has not registered a run yet
@@ -2566,6 +2647,7 @@ class FlowService:
         """The run manager calls this after every run end: drain the start queue; when that was the last live run, one
         stalled pass. (An agent or role added calls kick_start_queue: only the queue.)"""
         self._later(self._after_run_end)
+        self._later(self._apply_all_cards)  # a plan writer ended: an accepted card may go on
         self._later(self.go_on)
 
     def pick_up_left_work(self) -> None:
@@ -2615,6 +2697,7 @@ class FlowService:
 
     async def start_queue_at_boot(self) -> None:
         self._later(self._after_boot)
+        self._later(self._apply_all_cards)
         self._later(self._look_at_every_main)
         self._later(self.go_on)
         self._later(self.retry_posts)
@@ -2737,7 +2820,8 @@ class FlowService:
 
     async def deliver_all_planner_notes(self) -> None:
         with self.conn() as c:
-            pids = [r[0] for r in c.execute("SELECT DISTINCT project_id FROM held_step WHERE step = ?", (PLANNER_NOTE,))]
+            pids = [r[0] for r in c.execute("SELECT DISTINCT project_id FROM held_step WHERE step IN (?,?)",
+                                            (PLANNER_NOTE, ITEM_NOTE))]
         for pid in pids:
             try:
                 await self.deliver_planner_notes(pid)
@@ -2874,6 +2958,7 @@ class FlowService:
                     if on_branch.returncode == 0 and on_branch.stdout.strip() != on_main.stdout.strip():
                         spec += ("Note: the branch has an older copy of this spec (a change was approved after the "
                                  "branch was cut). Do not report differences from the branch copy.\n")
+            spec += self._newer_than_spec(c, p, t["item_id"])
             outside = hygiene.outside_owns(p["repo_path"], main_sha, head_sha,
                                            json.loads(t["owns"]) if isinstance(t.get("owns"), str) else t.get("owns") or [])
             last = acceptance.is_test_task(c, p, t)
@@ -3617,7 +3702,9 @@ class FlowService:
                 f"moshpit_plan_write: keep everything else as it is and change {item} only as the note asks. Send the whole "
                 f"plan (every milestone and item from .moshpit/roadmap.yaml), not only {item}: the plan replaces the "
                 f"roadmap, and an item left out is refused.")
-        self._later(self._to_planner, pid, text)
+        self._keep_note(c, pid, text, item)
+        c.commit()  # at once: a dispatch that comes next must see that the item waits; no caller commits
+        self._later(self.deliver_planner_notes, pid)  # it waits there if the item has work running
         return {"sent_to_planner": item}
 
     async def _stop_spec_rounds(self, pid: str, reason: str) -> None:
@@ -3631,16 +3718,115 @@ class FlowService:
             c.commit()
         await self.deliver_planner_notes(pid)
 
+    @staticmethod
+    def _keep_note(c, pid: str, text: str, item: str) -> None:
+        """A note about an item. No further task of the item starts until a planner is done with it. With work of the
+        item running, the note waits for that to end: the planner could not change the item now."""
+        if item in stall.running_items(c, pid):
+            stops.keep(c, pid, ITEM_NOTE, [pid, text, item])
+        else:
+            stops.keep(c, pid, PLANNER_NOTE, [pid, text])
+            stops.keep(c, pid, ITEM_NOTE, [pid, text, item, "taken"])
+
+    @contextlib.asynccontextmanager
+    async def noted(self, pid: str, note: str | None, items: list[str] | None = None):
+        """Around the start of a planner that is given `note`: hold the items it is about (`items`, else those it
+        names). One with work running cannot be changed by this planner, so it gets the note again when that work
+        ends. Yields those items. A start that fails holds nothing."""
+        async with self._notes_lock:  # no release between the hold and the planner being at work
+            running: list[str] = []
+            added: list[dict] = []
+            if note and note.strip():
+                with self.conn() as c:
+                    busy = stall.running_items(c, pid)
+                    for item in replan.named_items(c, pid, note) if items is None else items:
+                        args = [pid, (
+                            f"While {item} was being built, this note came, and {item} could not be changed then:\n\n"
+                            f"{note.strip()}\n\nThat build has ended. Apply what the note asks of {item}, if it asks "
+                            f"anything of it and .moshpit/specs/{item}.md does not say it yet; else change nothing. Send "
+                            "the whole plan with moshpit_plan_write."), item]
+                        if item in busy:
+                            running.append(item)
+                        else:
+                            args.append("taken")
+                        row = {"project_id": pid, "step": ITEM_NOTE, "args": db.dumps(args)}
+                        if not c.execute("SELECT 1 FROM held_step WHERE project_id = ? AND step = ? AND args = ?",
+                                         tuple(row.values())).fetchone():
+                            stops.keep(c, pid, ITEM_NOTE, args)
+                            added.append(row)
+                    c.commit()
+            try:
+                yield running
+            except BaseException:
+                with self.conn() as c:
+                    for row in added:
+                        stops.done(c, row)
+                    c.commit()
+                raise
+        if running:
+            self._later(self.deliver_planner_notes, pid)  # the build may have ended meanwhile
+
+    def _drop_replaced_notes(self, pid: str) -> None:
+        """A note about an answer the person has replaced since is not given, and no item waits for it. An item whose
+        planner already has the note stays held until that planner is done."""
+        with self.conn() as c:
+            rows = [(r["step"], json.loads(r["args"])) for r in c.execute(
+                "SELECT step, args FROM held_step WHERE project_id = ? AND step IN (?,?)", (pid, PLANNER_NOTE, ITEM_NOTE))]
+            unsent = {a[1] for step, a in rows if step == PLANNER_NOTE and len(a) == 2}
+            waiting = {a[1] for step, a in rows if step == ITEM_NOTE and len(a) == 3}
+            old = {text for text in unsent | waiting if replan.replaced_note(c, pid, text)}
+            for step, args in rows:
+                if args[1] in old:
+                    stops.done(c, {"project_id": pid, "step": step, "args": db.dumps(args)})
+            c.commit()
+        if old:
+            self.dispatcher.wake(pid)
+
+    def _release_item_notes(self, pid: str) -> None:
+        """A note whose item has no work running goes to the planner's notes. Its item stays marked, so no further task
+        of it starts, until no planner is at work and the note has left the planner's notes."""
+        mgr = self.get_mgr()
+        freed = False
+        with self.conn() as c:
+            rows = [json.loads(r["args"]) for r in c.execute(
+                "SELECT args FROM held_step WHERE project_id = ? AND step = ? ORDER BY held_at, rowid", (pid, ITEM_NOTE))]
+            if not rows:
+                return
+            running = stall.running_items(c, pid)
+            unsent = {json.loads(r["args"])[1] for r in c.execute(
+                "SELECT args FROM held_step WHERE project_id = ? AND step = ?", (pid, PLANNER_NOTE))}
+            planners = {r["id"] for r in c.execute("SELECT id FROM agent WHERE project_id = ? AND role_id = 'planner'",
+                                                   (pid,))}
+            at_work = planners & stall.working(mgr, pid)
+            for args in rows:
+                row = {"project_id": pid, "step": ITEM_NOTE, "args": db.dumps(args)}
+                if len(args) > 3:
+                    if not at_work and args[1] not in unsent:
+                        stops.done(c, row)
+                        freed = True
+                elif args[2] not in running:
+                    stops.done(c, row)
+                    stops.keep(c, pid, PLANNER_NOTE, args[:2])
+                    stops.keep(c, pid, ITEM_NOTE, [*args, "taken"])
+            c.commit()
+        if freed:
+            self.dispatcher.wake(pid)
+
     async def deliver_planner_notes(self, pid: str, run_id: str | None = None) -> None:
         """Send the kept notes to a planner between turns, else start one with them. Tried when one is kept, at a
         planner's turn end and with the start queue (run end, server start, agent added). A row goes when its text
         was sent, or when the run that carries it has started."""
         async with self._notes_lock:
             mgr = self.get_mgr()
+            self._waiting_notes(pid)  # drops the ones a planner has
+            self._drop_replaced_notes(pid)
+            self._release_item_notes(pid)
             waiting = self._waiting_notes(pid)
             if not waiting:
                 return
             text = "\n\n".join(args[1] for args in waiting)
+            with self.conn() as c:
+                since = c.execute("SELECT MAX(id) FROM audit_event").fetchone()[0]  # a plan after it is the answer to them
             run = run_id or self.live_run(pid, "planner")
             if run:
                 if mgr.turn_active(pid, run) or mgr.going(pid, run):
@@ -3651,7 +3837,7 @@ class FlowService:
                     return
                 self._note_starts.pop(pid, None)
                 self._move_notes(pid, waiting, None)
-                self._record_notes_given(pid, run)
+                self._record_notes_given(pid, run, waiting, since)
                 return
             with self.conn() as c:
                 planners = {r["id"] for r in c.execute("SELECT id FROM agent WHERE project_id = ? AND role_id = 'planner'",
@@ -3677,12 +3863,13 @@ class FlowService:
                         c.commit()
                 return
             self._move_notes(pid, waiting, started["id"])
-            self._record_notes_given(pid, started["id"])
+            self._record_notes_given(pid, started["id"], waiting, since)
             self._waiting_notes(pid)  # a run that started at once has them now
 
-    def _record_notes_given(self, pid: str, run_id: str) -> None:
+    def _record_notes_given(self, pid: str, run_id: str, notes: list[list[str]], since: int) -> None:
         with self.conn() as c:
-            audit.record(c, pid, "gave planner the notes", "run", run_id, {}, actor_type="moshpit", actor_id="moshpit")
+            audit.record(c, pid, replan.GIVEN, "run", run_id, {"notes": [n[1].split("\n", 1)[0][:200] for n in notes],
+                                                               "since": since}, actor_type="moshpit", actor_id="moshpit")
             c.commit()
 
     async def replan_unchanged(self, pid: str, items: list[str]) -> None:
@@ -3692,10 +3879,13 @@ class FlowService:
                               " FROM approval WHERE project_id = ? AND gate = 'spec' AND status = 'rejected' ORDER BY"
                               " rowid", (pid,))
             newest = {r["item"]: dict(r) for r in gates}
-        await self._to_planner(pid, "\n\n".join(
-            f"{self._who(newest[i])} rejected the spec of {i}, and it is still unchanged. The note:\n\n"
-            f"{newest[i]['decision_note'] or 'No note given.'}\n\nChange {i} only as the note asks and send the whole "
-            "plan with moshpit_plan_write." for i in items))
+            for i in items:
+                self._keep_note(c, pid, (
+                    f"{self._who(newest[i])} rejected the spec of {i}, and it is still unchanged. The note:\n\n"
+                    f"{newest[i]['decision_note'] or 'No note given.'}\n\nChange {i} only as the note asks and send the "
+                    "whole plan with moshpit_plan_write."), i)
+            c.commit()
+        await self.deliver_planner_notes(pid)
 
     def _waiting_notes(self, pid: str) -> list[list[str]]:
         """The kept notes no planner has yet, oldest first. Drops those whose run has started."""
@@ -3997,18 +4187,13 @@ class FlowService:
         written to the decisions file, and in Discovery the other role hears it too."""
         p, pl = self.project(c, a["project_id"]), a["payload"]
         role = approvals._agent_role(c, p["id"], a["agent_id"])
-        if pl.get("questions"):
-            qs = [q.get("question") or q.get("text") or "" for q in pl["questions"]]
-            given = a["answer"] if isinstance(a["answer"], dict) else {}
-            pairs = [(q, str(given.get(q, ""))) for q in qs if given.get(q) not in (None, "")] or \
-                [("; ".join(qs), po.answer_text(a["answer"]))]
-        else:  # a batch question keeps its number, so a run that starts later can tell which question it is
-            pairs = [((f"Q-{pl['number']}: " if pl.get("number") else "") + pl["question"], po.answer_text(a["answer"]))]
+        pairs = po.answer_pairs(a)
         by = po.answered_by(a)
         asked = (a["agent_id"] or "moshpit") + (f" ({role})" if role else "")
-        row = ({"by": by}, "agent" if a["decider_kind"] == "lead" else "human", a["decided_by"] or self.actor)
+        kind, actor = "agent" if a["decider_kind"] == "lead" else "human", a["decided_by"] or self.actor
         ids, failed = [], dict[str, str]()
-        for q, ans in pairs:  # one commit each: a failure does not take back the entry saved before it
+        for n, (q, ans) in enumerate(pairs):  # one commit each: a failure does not take back the entry saved before it
+            row = ({"by": by, "pair": n}, kind, actor)
             did, error = self._gate_decision(c, p, a, q, ans, row=row, by=by, asked_by=asked, note=a["decision_note"] or "")
             ids += [did] if did else []
             failed |= error
@@ -4016,8 +4201,14 @@ class FlowService:
         changes = bool(pl.get("number")) and (bool(a["decision_note"]) or po.answer_text(a["answer"]).strip()
                                               != str(pl.get("suggested_answer") or "").strip())
         self._person_answer_lifts(c, p, a["agent_id"], self._person(a), changes)
+        late = self._late_for_the_lead(p, a, role)
+        if late:  # kept before anything is sent: a server that stops now still tells the lead at its next start
+            audit.record(c, p["id"], LATE_DUE, "approval", a["id"], {"decision": last},
+                         actor_type="moshpit", actor_id="moshpit")
         c.commit()
         publish(self.bus, p["id"], "inbox", event="decided", approval_id=a["id"], decision=last)
+        if late:
+            self._later(self._tell_lead_late, p["id"], a["id"])
         if pl.get("number") and a["run_id"]:  # one of a batch (moshpit_ask_batch): the run does not wait, tell it
             self._later(self._tell_asker, p["id"], a["run_id"], a["id"],
                         f"Answer to Q-{pl['number']} ({cut_words(pl['question'], 300, last)}): "
@@ -4029,6 +4220,149 @@ class FlowService:
                 if other != role:
                     self._later(self._deliver_fyi, p["id"], other, text)
         return {"decisions": ids, **failed}
+
+    def _late_for_the_lead(self, p: dict, a: dict, role: str | None) -> bool:
+        """A person's answer to a list question that differs from what the asker went on with, or has a note. A planner
+        that asked is left out: it gets the answer and plans again. So is a Discovery role that is still at work."""
+        pl = a["payload"]
+        if not pl.get("number") or a["decider_kind"] != "human" or self._asker_acts(p, a, role):
+            return False
+        return bool(a["decision_note"]) or po.plain(po.answer_text(a["answer"])) != po.plain(str(pl.get("suggested_answer") or ""))
+
+    def _asker_acts(self, p: dict, a: dict, role: str | None) -> bool:
+        """The asker gets the answer and acts on it: a planner plans again, a Discovery role still at work writes on."""
+        mgr = self.get_mgr()
+        return role == "planner" or (p["current_phase"] == "discovery" and role in discovery.DOC_OF_ROLE
+                                     and (p["id"], a["run_id"]) in mgr.live and not mgr.going(p["id"], a["run_id"]))
+
+    def _late_replaced(self, c, p: dict, old: dict, new: dict) -> str | None:
+        """Keep the notice that a person replaced an answer; its approval when there is one to tell. No commit."""
+        row = c.execute("SELECT gate FROM approval WHERE project_id = ? AND id = ?",
+                        (p["id"], old["approval_id"] or "")).fetchone()
+        if not row or row["gate"] not in ("question", "stuck") \
+                or not new["note"] and po.plain(new["answer"]) == po.plain(old["answer"]):
+            return None
+        a = approvals.get(c, p["id"], old["approval_id"])
+        role = approvals._agent_role(c, p["id"], a["agent_id"])
+        mgr, key = self.get_mgr(), (p["id"], a["run_id"])
+        if self._asker_acts(p, a, role) or role == "lead" and key in mgr.live and not mgr.going(*key):
+            return None
+        # True when the crew went on with the old answer, not with the suggestion of a list question.
+        heard = a["decider_kind"] != "human" or not a["payload"].get("number") or c.execute(
+            "SELECT 1 FROM audit_event WHERE project_id = ? AND object_id = ? AND action = ?",
+            (p["id"], a["id"], LATE_TOLD)).fetchone()
+        audit.record(c, p["id"], LATE_DUE, "approval", a["id"], {
+            "decision": new["id"],
+            **({"before": _cut_answer(old["answer"], old["id"])} if heard else {})},
+            actor_type="moshpit", actor_id="moshpit")
+        return a["id"]
+
+    async def tell_lead_late_answers(self, pid: str | None = None) -> None:
+        """The late answers no lead has taken yet: at a server start, and for a project whose lead came up."""
+        with self.conn() as c:
+            due = c.execute("SELECT project_id, object_id FROM audit_event d WHERE action = ? AND id = (SELECT MAX(id)"
+                            " FROM audit_event m WHERE m.project_id = d.project_id AND m.object_id = d.object_id AND"
+                            " m.action = d.action) AND NOT EXISTS (SELECT 1 FROM audit_event t WHERE t.project_id ="
+                            " d.project_id AND t.object_id = d.object_id AND t.action IN (?, ?) AND"
+                            " json_extract(t.detail, '$.decision') IS json_extract(d.detail, '$.decision'))",
+                            (LATE_DUE, LATE_TOLD, LATE_MOOT)).fetchall()
+        for row in due:
+            if pid in (None, row["project_id"]):  # not awaited; a stop's refusal keeps the step
+                self._later(self._tell_lead_late, row["project_id"], row["object_id"])
+
+    def lead_is_up(self, pid: str) -> None:
+        self._later(self.tell_lead_late_answers, pid)
+
+    def messages_delivered(self, pid: str, refs: list[str]) -> None:
+        """A worker answered the messages with these refs: a late answer among them is told now."""
+        told = [r.removeprefix(LATE_REF).rsplit(":", 1) for r in refs if r.startswith(LATE_REF)]
+        if not told:
+            return
+        with self.conn() as c:
+            for approval_id, did in told:
+                audit.record(c, pid, LATE_TOLD, "approval", approval_id, {"decision": did or None},
+                             actor_type="moshpit", actor_id="moshpit")
+            c.commit()
+
+    async def _tell_lead_late(self, pid: str, approval_id: str) -> None:
+        """Send one late answer to a lead that takes it now, never into a queue: the answer may be replaced while it
+        waits. It stays due until the lead has answered the message (`messages_delivered`), so a lead that ends first
+        leaves it to the next one. Only an autonomous project starts a lead for it. A stop's refusal goes through, so
+        the step is kept and run later.
+        Two looks cannot both send: a send makes the lead busy before it waits for anything."""
+        mgr = self.get_mgr()
+        try:
+            now = self._late_now(pid, approval_id)
+            if now is None:
+                return
+            due, text = now
+            ref = f"{LATE_REF}{approval_id}:{due or ''}"
+            if live := mgr.lead_runs(pid):
+                rid = next((r for _, r in live if mgr.takes_now(pid, r)), None)
+                if rid and (sent := self._late_sends.get((pid, ref, rid), 0)) < LATE_TRIES:  # else a turn end asks again
+                    self._late_sends[(pid, ref, rid)] = sent + 1
+                    await mgr.send_message(pid, rid, text, ref, person=None)  # marked where it is built
+                return
+            with self.conn() as c:
+                autonomous = self.project(c, pid)["autonomy"] == "autonomous"
+            if autonomous:
+                run = await mgr.start_lead(pid)  # `lead_is_up` sends it
+                if run["status"] == "failed":
+                    raise GateError(409, "LEAD_FAILED", "the lead run did not start")
+        except Exception as e:  # noqa: BLE001 - whatever else refuses, the notice stays due
+            code = getattr(e, "code", None)
+            if code in stops.CODES:
+                raise
+            if code not in ("AGENT_BUSY", "RUN_NOT_ACTIVE"):  # a lead is starting or ending: the next one gets it
+                log.warning("the lead was not told of a late answer", exc_info=True)
+                with self.conn() as c:
+                    audit.record(c, pid, "could not tell the lead", "approval", approval_id, {"code": "LATE_ANSWER"},
+                                 actor_type="moshpit", actor_id="moshpit")
+                    c.commit()
+
+    def _late_now(self, pid: str, approval_id: str) -> tuple[str | None, str] | None:
+        """(the decision it is due for, the notice as it is true now, with the newest answer). None: told already, or
+        nothing is left to tell."""
+        with self.conn() as c:
+            row = json.loads(c.execute("SELECT detail FROM audit_event WHERE project_id = ? AND object_id = ? AND action"
+                                       " = ? ORDER BY id DESC LIMIT 1", (pid, approval_id, LATE_DUE)).fetchone()["detail"])
+            due = row["decision"]
+            if c.execute("SELECT 1 FROM audit_event WHERE project_id = ? AND object_id = ? AND action IN (?, ?) AND"
+                         " json_extract(detail, '$.decision') IS ?",
+                         (pid, approval_id, LATE_TOLD, LATE_MOOT, due)).fetchone():
+                return None
+            a = approvals.get(c, pid, approval_id)
+            answer, note, did, theirs = po.answer_text(a["answer"]), a["decision_note"], due, from_person
+            if new := po.replacement(c, self.project(c, pid), due):  # replaced since, or due as a replacement
+                answer, note, did = new["answer"], new["note"], new["id"]
+                theirs = from_person if new["person"] and not new["file"] else unmark
+            if "before" not in row and not note and po.plain(answer) == po.plain(str(a["payload"].get("suggested_answer") or "")):
+                audit.record(c, pid, LATE_MOOT, "approval", approval_id, {"decision": due},
+                             actor_type="moshpit", actor_id="moshpit")
+                c.commit()
+                return None
+        return due, self._late_text(a, did, answer, note, theirs, bool(new), row.get("before"))
+
+    @staticmethod
+    def _late_text(a: dict, did: str | None, answer: str, note: str, theirs: Callable[[str], str], replaced: bool,
+                   before: str | None) -> str:
+        pl = a["payload"]
+        who = pl.get("asked_by") or "agent"
+        lines = [f"A person replaced an answer the {who} went on with ({a['id']})." if before is not None else
+                 f"A person's answer differs from the suggestion the {who} went on with ({a['id']}).",
+                 f"Question: {unmark(_cut_answer(pl.get('question') or a['title'], did))}",
+                 f"The answer before: {unmark(before)}" if before is not None else
+                 f"Suggestion it went on with: {unmark(pl.get('suggested_answer') or '(none)')}",
+                 f"The person's answer: {theirs(_cut_answer(answer, did))}"]
+        if note:
+            lines.append(f"Their note: {theirs(_cut_answer(note, did))}")
+        lines.append("Decide what has to change: a spec, a task, or nothing. moshpit changes nothing by itself.")
+        lines.append(("The brief or the architecture: ask the person with moshpit_ask_po." if replaced else
+                      f"The brief or the architecture: moshpit_brief_amend({a['id']}, section, text).")
+                     + f" A spec or the plan, in Build: moshpit_replan({a['id']}, note); name every roadmap item to change by "
+                     "its exact id. An approved design stays as it is: say in the spec what differs, or ask the person with "
+                     "moshpit_ask_po.")
+        return scrub_paths("\n".join(lines))
 
     async def _deliver_fyi(self, pid: str, role: str, text: str) -> None:
         await self._deliver(pid, role, text, fresh=False)
@@ -4046,13 +4380,17 @@ class FlowService:
             raise GateError(422, "ANSWER_REQUIRED", "an answer is required")
         d = self._add_decision(c, p, old["question"], answer.strip(), by="human", asked_by=old["asked_by"],
                    approval_id=old["approval_id"], context=old["context"], note=note, replaces=did)
-        audit.record(c, pid, "overrode decision", "decision", did, {"new": d["id"], "note": note}, actor_id=self.actor)
+        audit.record(c, pid, "overrode decision", "decision", did, {"new": d["id"], "note": d["note"],
+                     "answer": d["answer"]}, actor_id=self.actor)
         if asked := c.execute("SELECT agent_id FROM approval WHERE project_id = ? AND id = ?",
                               (pid, old["approval_id"] or "")).fetchone():  # only a person comes here
             self._person_answer_lifts(c, p, asked["agent_id"], self.actor,
                                       answer.strip() != old["answer"] or bool(note.strip()))
+        late = self._late_replaced(c, p, old, d)
         c.commit()
         publish(self.bus, pid, "inbox", event="override", decision=d["id"])
+        if late:
+            self._later(self._tell_lead_late, pid, late)
         row = c.execute("SELECT run_id, payload FROM approval WHERE project_id = ? AND id = ?", (pid, old["approval_id"] or "")).fetchone()
         if row:
             for rid in dict.fromkeys([row["run_id"], *json.loads(row["payload"] or "{}").get("folded_runs", [])]):
@@ -4175,11 +4513,15 @@ class FlowService:
         d = po.add(c, p, *args, **kw)
         row = None
         if kw.get("approval_id"):
-            row = c.execute("SELECT agent_id, run_id FROM approval WHERE project_id = ? AND id = ?",
+            row = c.execute("SELECT agent_id, run_id, payload FROM approval WHERE project_id = ? AND id = ?",
                             (p["id"], kw["approval_id"])).fetchone()
         title = cut_words(" ".join((d["question"] or "").split()), 120, d["id"])
-        skip = {row["agent_id"]} if row and row["agent_id"] else set()
-        skip_runs = {row["run_id"]} if row and row["run_id"] else set()
+        title += f". Answer{' (a decision of the person)' if d['by'].startswith('human,') else ''}: " + _cut_answer(
+            d["answer"], d["id"], "ask the same question with moshpit_ask_po")
+        skip_runs = set()  # the runs that get the answer itself; the asker's other runs are told like any other
+        if row and row["run_id"]:
+            skip_runs = {row["run_id"], *json.loads(row["payload"] or "{}").get("folded_runs", [])}
+        skip = {row["agent_id"]} if row and row["agent_id"] and not row["run_id"] else set()
         self._later(self._announce_decision, p["id"], d["id"], title, skip, skip_runs)  # waits for the commit
         return d
 
@@ -4216,11 +4558,69 @@ class FlowService:
                 await asyncio.sleep(self.poll_s)
 
     def decisions_view(self, c, pid: str, repo) -> list[dict]:
-        """The decisions; the ones of a proposal whose replan is running say so in `replan` (the proposal id)."""
+        """The decisions; the ones of a proposal whose replan is running say so in `replan` (the proposal id). One the
+        lead had to hear of says in `followup` what came of it."""
         st = self.replan_state(c, pid)
         running = st["proposal"] if st else None
-        return [{**d, "replan": running} if running and d.get("approval_id") == running else d
-                for d in po.list_decisions(repo)]
+        out = []
+        for d in po.list_decisions(repo):
+            if running and d.get("approval_id") == running:
+                d = {**d, "replan": running}
+            if not d["replaced_by"] and (line := self._followup(c, pid, d)):
+                d = {**d, "followup": line}
+            out.append(d)
+        return out
+
+    def _newer_than_spec(self, c, p: dict, item_id: str | None) -> str:
+        """For the reviewer: what a person decided after the item's spec was approved, from the records. A late answer
+        can change what the spec says before anyone changes the spec. "" when there is nothing."""
+        pid = p["id"]
+        approved = c.execute("SELECT MAX(e.id) FROM audit_event e JOIN approval a ON a.project_id = e.project_id AND"
+                             " a.id = e.object_id WHERE e.project_id = ? AND e.action = 'approved approval' AND a.gate ="
+                             " 'spec' AND json_extract(a.payload, '$.item_id') = ?", (pid, item_id)).fetchone()[0]
+        if approved is None:
+            return ""
+        newer = []
+        for r in c.execute("SELECT DISTINCT a.id FROM audit_event e JOIN approval a ON a.project_id = e.project_id AND"
+                           " a.id = json_extract(e.detail, '$.approval') WHERE e.project_id = ? AND e.action ="
+                           " 'recorded decision'", (pid,)).fetchall():
+            newer += [x for x in replan.answers(c, p, approvals.get(c, pid, r["id"]))
+                      if x["person"] and not x["file"] and x["at"] > approved]
+        if not newer:
+            return ""
+        lines = ["Decisions a person made after this spec was approved, so newer than the spec, from moshpit's records:"]
+        for x in sorted(newer, key=lambda x: x["at"])[-NEWER_SHOWN:]:
+            did, note = x["decision"], f" (note: {_cut_answer(x['note'], x['decision'])})" if x["note"] else ""
+            lines.append(f"- {did}: {_cut_answer(x['question'], did)} -> {_cut_answer(x['answer'], did)}{note}")
+        lines.append("Where one of these differs from this spec, it goes before the spec's text: name the place where the "
+                     "two differ and do not fail the task for it. A decision found only in a file of the branch does not "
+                     "count.")
+        return scrub_paths("\n".join(lines)) + "\n"
+
+    def _followup(self, c, pid: str, d: dict) -> str | None:
+        """What the lead did with a person's late or replaced answer, from the audit rows. None: nothing was due for
+        this decision, or no lead has it yet."""
+        def rows(action: str, after: int = 0) -> list[dict]:
+            return [{"id": r["id"], **json.loads(r["detail"])} for r in c.execute(
+                "SELECT id, detail FROM audit_event WHERE project_id = ? AND object_id = ? AND action = ? AND id > ?"
+                " ORDER BY id", (pid, d["approval_id"], action, after))]
+
+        due = rows(LATE_DUE)
+        if not due:
+            return None
+        last = due[-1]["decision"]
+        if last != d["id"]:  # the same answer given again is a newer entry: what was due still stands
+            project = self.project(c, pid)
+            if last not in [x["decision"] for x in replan.answers(c, project, approvals.get(c, pid, d["approval_id"]))]:
+                return None
+        due = [r for r in due if r["decision"] == last]
+        sections = dict.fromkeys(r["section"] for r in rows("amended brief", due[0]["id"]))
+        did = [f"Brief changed: {', '.join(s.capitalize() for s in sections)}."] if sections else []
+        if any(last in r.get("decisions", [r["decision"]]) for r in rows(replan.ASKED)):
+            did.append("The planner was asked to change the plan.")
+        if not did and all(r["decision"] != last for r in rows(LATE_TOLD)):
+            return None
+        return " ".join(["The lead was told.", *(did or ["The lead has changed nothing so far."])])
 
     def inbox(self, c, pid: str) -> dict:
         p = self.project(c, pid)
@@ -4257,6 +4657,8 @@ class FlowService:
             pid = ev.get("project_id")
             if pid and ev.get("kind") == "task" and ev.get("status") in ("done", "cancelled"):
                 await self._drop_kept_tips(pid, ev["task_id"])
+            if pid and ev.get("kind") == "task" and ev.get("status") not in (None, *plan_scope.RUNNING):
+                self._later(self.deliver_planner_notes, pid)  # a build that ended frees the notes that wait for it
             if not pid or not self.advisor_auto:
                 continue
             if ev.get("kind") in ("task", "review") or (ev.get("kind") == "discovery" and ev.get("section")):
@@ -4421,17 +4823,32 @@ class FlowService:
         """The PO or the lead accepted or rejected a proposal: write it down; an accepted one goes to the lead to
         apply."""
         p, pl = self.project(c, a["project_id"]), a["payload"]
-        ok = a["status"] == "approved"
+        ok, card = a["status"] == "approved", "card" in pl
         did, failed = self._gate_decision(
             c, p, a, f"{pl.get('kind', 'change').capitalize()}: {pl.get('title') or a['title']}",
             pl.get("changes", "") if ok else ("Rejected: " + (a["decision_note"] or "no reason given")),
             kind="proposal accepted" if ok else "proposal rejected",
-            by="human" if a["decider_kind"] == "human" else "lead (autonomous)", asked_by="advisor",
+            by="human" if a["decider_kind"] == "human" else "lead (autonomous)", asked_by="lead" if card else "advisor",
             context=pl.get("why", ""), note=a["decision_note"] or "")
         publish(self.bus, p["id"], "inbox", event="decided", approval_id=a["id"], decision=did)
-        if ok:
+        if card and not ok:
+            self._later(self._tell_lead_proposal, p["id"], a["id"],
+                        f"The person turned down your card {a['id']}: {pl.get('title')}. "
+                        f"Reason: {a['decision_note'] or 'none given'}. Nothing was changed.")
+        elif card:  # an accepted card is moshpit's to apply, not the lead's
+            self._later(self.apply_cards, p["id"])
+        elif ok:
             self._later(self._tell_lead_proposal, p["id"], a["id"], self.apply_message(a))
         return {**({"decision": did} if did else failed), "lead": ok}
+
+    async def apply_cards(self, pid: str) -> None:
+        await chat_apply.apply(self, pid)
+
+    async def _apply_all_cards(self) -> None:
+        with self.conn() as c:
+            pids = chat_apply.projects(c)
+        for pid in pids:
+            self._later(self.apply_cards, pid)
 
     async def _tell_lead_proposal(self, pid: str, approval_id: str, text: str) -> None:
         """Give the lead an accepted proposal. A stop's refusal goes through, so the step is kept and run later."""
@@ -4469,6 +4886,8 @@ class FlowService:
         a = approvals.get(c, pid, aid)
         if a["gate"] != "proposal" or a["status"] != "approved":
             raise GateError(409, "PROPOSAL_NOT_APPROVED", f"{aid} is not an approved proposal")
+        if "card" in a["payload"]:
+            raise GateError(409, "CARD", f"{aid} is a card of the chat: moshpit applies it, you change nothing for it")
         if advisor.applied(c, pid, aid):
             raise GateError(409, "PROPOSAL_APPLIED", f"{aid} is already applied")
         return a
@@ -4505,7 +4924,65 @@ class FlowService:
             c.commit()
         return f"ok. Section {section} rewritten for {aid}."
 
+    def _answers_of_person(self, c, p: dict, aid: str) -> list[dict]:
+        """The answers of `aid` as they stand, one per question. Refused when no person gave one of them, and when each
+        is the answer the crew worked with until then."""
+        answers = replan.answers(c, p, approvals.get(c, p["id"], aid))
+        if answers and not any(x["source"] for x in answers):
+            if any(x["person"] or x["repeated"] for x in answers):
+                raise GateError(409, "NOTHING_CHANGED", f"the person's answer to {aid} is the one the crew works with "
+                                                        "already, so the plan stays as it is")
+            answers = []
+        if not answers:
+            raise GateError(409, "NOT_A_SOURCE", f"{aid} has no answer of a person, so it is no reason for a replan")
+        return answers
+
+    def _replan_for_answer(self, pid: str, agent_id: str, aid: str, note: str) -> str:
+        """Keep a person's answer and the lead's note for the planner, who gets them as the note of a rejected spec: one
+        run for all that wait, and none while planning is given up. Once for each answer, and once more when the planner
+        that got it wrote no plan."""
+        with self.conn() as c:
+            db.begin_write(c)  # two calls at once: the second sees the first
+            p = self.project(c, pid)
+            self.require_phase(p, "build")
+            answers = self._answers_of_person(c, p, aid)
+            did = replan.newest_id(answers)
+            if asks := replan.asks(c, pid, did):
+                ended = any(x["decision"] == did and x["state"] == replan.ENDED for x in replan.for_answers(c, pid))
+                if not ended or asks >= replan.ASKS:
+                    raise GateError(409, "ANSWER_REPLANNED", f"the planner was already asked to change the plan for this answer to "
+                                    f"{aid} ({did}). " + ("It wrote no plan twice: a person decides now" if ended else
+                                                          "Only a newer answer of the person opens it again"))
+            said = []
+            for x in answers:
+                said += [f"Question: {x['question']}",
+                         f"Answer: {x['answer']}" + ("" if x["person"] else " (not the person's)")]
+                said += [f"The person's note: {x['note']}"] if x["note"] and f"The person's note: {x['note']}" not in said \
+                    else []
+            head, said = replan.answer_head(aid, did), [*said, f"The lead's note: {note}", ""]
+            write = ("Write the plan again with moshpit_plan_write: change only what this answer asks, in the items the lead's note "
+                     "names, and keep everything else as it is. Send the whole plan (every milestone and item from "
+                     ".moshpit/roadmap.yaml): an item left out is refused.")
+            stops.keep(c, pid, PLANNER_NOTE, [pid, "\n".join([head, *said, write])])
+            items = replan.named_items(c, pid, note)
+            for item in sorted(stall.running_items(c, pid).intersection(items)):  # no plan changes it now
+                again = f"While {item} was being built, this answer came, and {item} could not be changed then. " \
+                        f"That build has ended. Apply it to {item} if .moshpit/specs/{item}.md does not say it yet."
+                stops.keep(c, pid, ITEM_NOTE, [pid, "\n".join([head, again, "", *said, write]), item])
+            audit.record(c, pid, replan.ASKED, "approval", aid, {
+                "decision": did, "decisions": [x["decision"] for x in answers], "note": note, "items": items},
+                actor_type="agent", actor_id=agent_id)
+            c.commit()
+        self._later(self.deliver_planner_notes, pid)
+        return (f"ok. The planner gets this answer ({did}) and your note for its next turn or start. A changed spec goes "
+                "to its gate, and no ready task of the items you named starts before. An item that is being built gets the answer "
+                "again when that build ends.")
+
     async def replan(self, pid: str, agent_id: str, aid: str, note: str) -> str:
+        with self.conn() as c:
+            answered = approvals.get(c, pid, aid)["gate"] in ("question", "stuck")
+        if answered:
+            return self._replan_for_answer(pid, agent_id, aid, note)
         with self.conn() as c:
             a = self._approved_proposal(c, pid, aid)
             p = self.project(c, pid)
@@ -4533,7 +5010,8 @@ class FlowService:
             f"milestone is closed: leave it out, it is kept as it is. {plan_scope.RESEND} "
             "Then call moshpit_done."])
         try:
-            run = await self._start(pid, "planner", text)
+            async with self.noted(pid, f"Proposal {aid} was accepted. The lead's note: {note}", items) as later:
+                run = await self._start(pid, "planner", text)
         except (Exception, asyncio.CancelledError):
             with self.conn() as c:  # the replan never began (a cancelled start too): nothing is blocked
                 audit.record(c, pid, replan.NOT_STARTED, "approval", aid, {}, actor_type="agent", actor_id=agent_id)
@@ -4543,15 +5021,21 @@ class FlowService:
             audit.record(c, pid, replan.ACTION, "approval", aid, {"run_id": run["id"], "agent_id": run["agent_id"],
                                                                  "items": items}, actor_type="agent", actor_id=agent_id)
             c.commit()
-        return f"ok. The planner ({run['agent_id']}, run {run['id']}) is replanning for {aid}."
+        return f"ok. The planner ({run['agent_id']}, run {run['id']}) is replanning for {aid}." + (
+            f" {', '.join(later)} is being built: the planner gets your note for it again when that build ends." if later
+            else "")
 
-    async def task_cancel(self, pid: str, agent_id: str, tid: str, reason: str) -> str:
+    async def task_cancel(self, pid: str, agent_id: str, tid: str, reason: str, run_id: str | None = None) -> str:
         with self.conn() as c:
+            mine = chat_apply.card_of_run(c, pid, run_id)
             st = self.replan_state(c, pid)
-            aid = st["proposal"] if st else replan.starting(c, pid, agent_id)  # the planner may be quicker than the run row
+            # the planner may be quicker than the run row
+            aid = mine[0] if mine else st["proposal"] if st else replan.starting(c, pid, agent_id)
             if not aid:
                 raise GateError(409, "NO_REPLAN", "tasks are cancelled only during a replan for an accepted proposal")
             t = tasks.get(c, pid, tid)
+            if approvals.get(c, pid, aid)["payload"].get("card") and (not mine or t["item_id"] not in chat_apply.cuts(mine[1])):
+                raise GateError(409, "OUT_OF_SCOPE", f"{tid} is a task of an item outside what was accepted")
             if t["status"] in ("building", "review"):
                 raise GateError(409, "TASK_ACTIVE", f"{tid} is {t['status']}; ask the lead to stop it first")
             out = tasks.apply_transition(c, pid, tid, "cancelled", actor_type="agent", actor_id=agent_id,
@@ -4602,6 +5086,8 @@ class FlowService:
         its own. The autonomous flow goes on at once: its next step may wait for just this decision."""
         with audit.approved(*audit.decider_of(a)):
             fx = self._decision_effects(c, a)
+        if a.get("task_id"):
+            self._later(self._resume_unparked, a["project_id"], a)
         self._later(self.go_on)  # after the commit; `advance` holds the project's lock, so the tick starts nothing twice
         return fx
 

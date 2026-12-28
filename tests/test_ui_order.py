@@ -15,6 +15,7 @@ from moshpit import db  # noqa: E402
 from moshpit.flow import order_move  # noqa: E402
 from tests.test_task_order_move import planned, tid, titles  # noqa: E402,F401  (planned is a fixture)
 from tests.test_ui_next_actor import browser  # noqa: E402,F401  (the browser fixture)
+from tests.ui_routes import close_page  # noqa: E402
 from tests.ui_server import serve  # noqa: E402
 
 
@@ -33,7 +34,7 @@ def site(planned):  # noqa: F811
 def page(browser):  # noqa: F811
     p = browser.new_page()
     yield p
-    p.close()
+    close_page(p)
 
 
 def rows(page):
@@ -199,7 +200,13 @@ def test_move_both_names_who_waits_when_the_order_already_contradicts_a_wait(sit
 def test_a_task_can_be_dragged_onto_another(site, page):
     f, _, url = site
     page.goto(url)
-    shows(page, "runbook", "add", "hint", "page", "index")
+    shows(page, "runbook", "add", "hint", "page", "index")  # true of a page that is still held back, too
+    # A drag aims at a row and then presses, so the rows must not move in between. A page that waited too long for the
+    # project's answer is shown without it, and the top bar grows when it comes: wait for it, and for the other two
+    # things that can still move the rows.
+    page.locator('header.top [aria-label="Project seats"]').wait_for()
+    page.locator(".side .ver").wait_for(state="attached")  # the overview's answer
+    page.wait_for_function("document.fonts.status === 'loaded'")
     rows(page).nth(3).drag_to(rows(page).nth(1))
     shows(page, "runbook", "page", "add", "hint", "index")
 

@@ -5,12 +5,13 @@ from tests.flow_env import make_api
 from moshpit import audit
 from moshpit.events import EventBus
 from moshpit.flow import po
-from moshpit.gates import approvals, cover, tasks
+from moshpit.gates import approvals, cover
 from moshpit.gates.engine import match_action
 from moshpit.shellwords import command_strings, simple_commands, strip_heredocs
 from moshpit.sync import sync_project
 from moshpit.template import write_template
 from tests.raised_gates import open_gate
+from tests import task_helpers as tasks
 
 
 # ---- shell words ----

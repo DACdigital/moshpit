@@ -61,6 +61,12 @@ def _lock(flow: "FlowService", pid: str) -> asyncio.Lock:
     return flow.chat_locks.setdefault(pid, asyncio.Lock())  # one delivery at a time: a message goes to one run once
 
 
+def lead_coming(flow: "FlowService", pid: str) -> bool:
+    """A lead runs, waits or is starting: a saved message reaches it without the person doing anything."""
+    mgr = flow.get_mgr()
+    return pid in flow.chat_starting or bool(mgr.lead_runs(pid)) or mgr.lead_coming(pid)
+
+
 async def deliver(flow: "FlowService", pid: str) -> None:
     """Give the lead every open message it does not have. With no lead one is started, unless a stop or a pause holds
     the project: the message stays saved until a lead runs."""
@@ -81,8 +87,8 @@ async def _deliver(flow: "FlowService", pid: str) -> None:
         try:
             if run:
                 await _send_each(flow, pid, run, waiting)
-            elif any(e["agent_id"] in mgr.lead_agents(pid) for e in mgr.queued(pid)):
-                return  # a lead waits for a place: the end of its first turn brings the messages
+            elif mgr.lead_coming(pid):
+                return  # a lead waits or starts: the end of its first turn brings the messages
             else:
                 await _start(flow, pid, waiting)
             _changed(flow, pid)
@@ -115,22 +121,25 @@ async def _start(flow: "FlowService", pid: str, messages: list[sqlite3.Row]) -> 
     """A fresh lead whose first prompt is the digest and the messages."""
     mgr = flow.get_mgr()
     ids = [m["id"] for m in messages]
-    await flow._wait_for_keys()
-    with flow.conn() as c:
-        prompt = lead_prompt(c, pid, data_dir=mgr.data_dir) + "\n\n" + _text(numbers(c, mgr.data_dir, pid), messages)
-
-    def claim(run_id: str) -> None:  # before the run's first turn: it may answer, or end, at once
-        with flow.conn() as c:
-            _claim(c, ids, run_id)
-
     started = False
+    flow.chat_starting.add(pid)  # from here on the page says a lead is on its way
     try:
+        await flow._wait_for_keys()
+        with flow.conn() as c:
+            prompt = lead_prompt(c, pid, data_dir=mgr.data_dir) + "\n\n" + _text(numbers(c, mgr.data_dir, pid), messages)
+
+        def claim(run_id: str) -> None:  # before the run's first turn: it may answer, or end, at once
+            with flow.conn() as c:
+                _claim(c, ids, run_id)
+
         started = (await mgr.start_lead(pid, prompt, on_run_id=claim))["status"] != "failed"
     finally:
+        flow.chat_starting.discard(pid)
         if not started:  # refused, or failed such as with an expired login: they stay saved
             with flow.conn() as c:
                 for i in ids:
                     _release(c, i)
+            _changed(flow, pid)  # the page may have been told a lead was on its way
 
 
 async def follow_up(flow: "FlowService", pid: str, run_id: str, remind: list[str]) -> None:

@@ -3,6 +3,7 @@
 Skipped when playwright, a browser or ui/dist is missing (CI builds the UI and installs chromium)."""
 
 import os
+import re
 from pathlib import Path
 
 import pytest
@@ -245,9 +246,9 @@ def test_a_list_that_cannot_be_loaded_is_said_not_hidden(server, open_home):
     change(server[1], propose=[("setup", "uv sync")])
     page, _ = open_home()
     page.route("**/commands", lambda route: route.fulfill(
-        status=403, json={"error": {"code": "FOREIGN_HOST", "message": "loopback only", "details": []}}))
+        status=403, json={"error": {"code": "FOREIGN_ORIGIN", "message": "not this page", "details": []}}))
     page.reload()
-    page.get_by_role("alert").filter(has_text="Could not load the commands to review. loopback only").wait_for()
+    page.get_by_role("alert").filter(has_text="Could not load the commands to review. not this page").wait_for()
 
 
 def test_with_nothing_to_review_there_is_no_card(server, open_home):
@@ -343,7 +344,7 @@ def test_the_button_to_the_commands_is_off_until_the_list_has_loaded(server, ope
 
     def the_list(route):
         if answer == "is refused":
-            route.fulfill(status=403, json={"error": {"code": "FOREIGN_HOST", "message": "loopback only", "details": []}})
+            route.fulfill(status=403, json={"error": {"code": "FOREIGN_ORIGIN", "message": "not this page", "details": []}})
         elif released:
             route.continue_()
         else:
@@ -687,3 +688,38 @@ def test_the_architects_command_can_be_retyped_and_is_committed(server, open_hom
     card.get_by_role("button", name="Adopt test").click()
     until(lambda: stored(path, "test") == ["python3", "-m", "unittest"], "the typed command in force", pump=pump(page))
     assert 'test_command: "python3 -m unittest"' in run_git(repo, "show", "main:.moshpit/project.yaml")
+
+
+def drop_accepted_lines(repo: Path) -> None:
+    """The tests share one repository: take out what an earlier accept committed, so both names can be offered."""
+    file = repo / ".moshpit" / "project.yaml"
+    old = file.read_text()
+    new = re.sub(r"^(test_command:.*|mobile_check:(\n  .*)*)\n?", "", old, flags=re.MULTILINE)
+    if new != old:
+        file.write_text(new)
+        run_git(repo, "commit", "-q", "-m", "test: without the accepted lines", "--", ".moshpit/project.yaml")
+
+
+@pytest.mark.parametrize("width", [390, 1280], ids=["phone", "desktop"])
+def test_the_start_command_stands_beside_the_test_command_and_each_is_accepted(server, open_home, width, tmp_path):
+    base, path, app = server
+    change(path)
+    conn = db.connect(path)
+    repo = Path(conn.execute("SELECT repo_path FROM project WHERE id = ?", (DEMO_ID,)).fetchone()[0])
+    drop_accepted_lines(repo)
+    testline.name_it(conn, DEMO_ID, "A-01", "python3 -m pytest")
+    testline.name_start(conn, DEMO_ID, "A-01", "npm run dev -- --port {port}")
+    conn.close()
+    page, card = open_home(width=width)
+    field = card.get_by_label("Or type the start command yourself")
+    assert field.input_value() == "npm run dev -- --port {port}"
+    assert "mobile_check" in card.get_by_role("group", name="Proposed command mobile_start").inner_text()
+    field.fill("python3 app.py {port}")
+    assert card.get_by_label("Or type the test command yourself").input_value() == "python3 -m pytest"  # each its own
+    shot(page, f"named-start-{width}", tmp_path)
+    card.get_by_role("button", name="Adopt test").click()
+    until(lambda: stored(path, "test") == ["python3", "-m", "pytest"], "the test command in force", pump=pump(page))
+    card.get_by_role("button", name="Adopt mobile_start").click()
+    until(lambda: stored(path, "mobile_start") == ["python3", "app.py", "{port}"], "the start command in force",
+          pump=pump(page))
+    assert 'start_command: "python3 app.py {port}"' in run_git(repo, "show", "main:.moshpit/project.yaml")

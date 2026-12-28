@@ -86,7 +86,7 @@ class RunTools(Protocol):
     async def propose_prompt(self, kind: str, id: str, text: str, reason: str) -> str: ...
     async def brief_update(self, section: str, text: str | None, complete: bool | None) -> str: ...
     async def architecture_update(self, section: str, text: str | None, complete: bool | None,
-                                  test_command: str | None = None) -> str: ...
+                                  test_command: str | None = None, start_command: str | None = None) -> str: ...
     async def estimate_write(self, estimate: dict) -> str: ...
     async def roadmap_draft_write(self, draft: Any) -> str: ...
     async def discovery_ready(self, note: str) -> str: ...
@@ -129,16 +129,6 @@ NO_PROMPT = ("fetcher",)  # reads pages anybody can write: a page must not sugge
 ALL_NAMES = ["status", "ask", "ask_po", "handoff", "done", "html_text", "add_dependency", *LEAD_TOOLS, "brief_update", "architecture_update", "estimate_write",
              "roadmap_draft_write", "discovery_ready", "challenge_write", "feasibility_write", "design_write", "plan_write", "scenarios_write", "review_report",
              "source_save", "source_failed", "propose", "advisor_report", "task_cancel", "propose_prompt", "ask_batch", "review_write"]
-
-
-def tool_names(lead: bool, role_id: str | None = None, done_only: bool = False) -> list[str]:
-    if done_only:
-        return ["moshpit_done"]
-    if role_id == appraisal_writer.ROLE:
-        return [appraisal_writer.REPORT_TOOL]
-    names = ["status", "ask"] + ([] if role_id in NO_PO else ["ask_po"]) + ["handoff", "done", "html_text"] + (LEAD_TOOLS if lead else [])
-    return [f"moshpit_{n}" for n in names + ROLE_TOOLS.get(role_id or "", [])
-            + ([] if role_id in NO_PROMPT else ["propose_prompt"]) + ([] if role_id in NO_PO else ["ask_batch"])]
 
 
 def build_server(tools: RunTools, lead: bool = False, role_id: str | None = None, done_only: bool = False):
@@ -298,10 +288,11 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None,
             return await guarded(tools.brief_amend, args["source_id"], args["section"], args["text"])
 
         @tool("moshpit_replan",
-              "Lead only: start the planner to change the roadmap for a proposal the PO accepted. The note says what "
-              "to change.", {"proposal_id": str, "note": str})
+              "Lead only: start the planner to change the roadmap for a proposal the PO accepted or for a person's "
+              "answer that changes the plan (once for each answer). The note says what to change and names the items.",
+              {"source_id": str, "note": str})
         async def replan(args):
-            return await guarded(tools.replan, args["proposal_id"], args["note"])
+            return await guarded(tools.replan, args["source_id"], args["note"])
 
         @tool("moshpit_proposal_applied", "Lead only: mark an accepted proposal as applied, with a short note.",
               {"proposal_id": str, "note": str})
@@ -317,8 +308,10 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None,
             return await guarded(tools.retry_review, args["task_id"])
 
         @tool("moshpit_task_restart",
-              "Lead only: start again a builder task the human stopped (the digest lists them). It goes back to ready, "
-              "with its branch, and the dispatcher gives it to a builder. No other stuck task.",
+              "Lead only: start again a builder task the human stopped (the digest lists them), or, in an autonomous "
+              "project, a stuck task that the crew or moshpit set stuck (none a person set aside), with no open "
+              "question and no review to retry. It goes back to ready, with its branch, and the dispatcher gives it to "
+              "a builder.",
               {"task_id": str})
         async def task_restart(args):
             return await guarded(tools.task_restart, args["task_id"])
@@ -383,14 +376,15 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None,
               "Write or update one section of the architecture, and set whether it is complete. section is one of "
               "current_state, decisions, risks, roadmap, costs. Give text (the full new text of the section, "
               "Markdown), complete, or both. When you choose the technology, give test_run_command too: the one line that "
-              "runs the project's tests, without a shell (for example `python3 -m pytest`). A person accepts it.",
+              "runs the project's tests, without a shell (for example `python3 -m pytest`). For an app with pages, give "
+              "app_start_command too: the one line that starts it on port {port}. A person accepts each.",
               {"type": "object", "properties": {
                   "section": {"type": "string"}, "text": {"type": "string"}, "complete": {"type": "boolean"},
-                  "test_run_command": {"type": "string"}},
+                  "test_run_command": {"type": "string"}, "app_start_command": {"type": "string"}},
                "required": ["section"]})
         async def architecture_update(args):
             return await guarded(tools.architecture_update, args["section"], args.get("text"), args.get("complete"),
-                                 args.get("test_run_command"))
+                                 args.get("test_run_command"), args.get("app_start_command"))
 
         all_tools.append(architecture_update)
 

@@ -13,6 +13,7 @@ Every task prompt and the lead digest carry them, so an answered question is not
 A replaced decision gets `- Replaced by: D-5`.
 """
 
+import json
 import logging
 import re
 from contextlib import AbstractContextManager, nullcontext
@@ -212,6 +213,59 @@ def get(repo: Path | str, did: str) -> dict:
         if d["id"] == did:
             return d
     raise GateError(404, "DECISION_NOT_FOUND", f"no decision {did}")
+
+
+def _made(conn, project: dict, did: str | None) -> dict | None:
+    """The replacement that made the decision `did`, as its audit row has it: {"id", "answer", "note", "person",
+    "file"}; None for a first answer. A row without the text (an older moshpit wrote it) is answered from the decisions
+    file, and `file` says so."""
+    row = conn.execute("SELECT id, actor_type, detail FROM audit_event WHERE project_id = ? AND action = 'overrode decision'"
+                       " AND json_extract(detail, '$.new') = ?", (project["id"], did)).fetchone()
+    if not row:
+        return None
+    detail = json.loads(row["detail"])
+    out = {"id": did, "at": row["id"], "note": detail.get("note"), "person": row["actor_type"] == "human", "file": "answer" not in detail}
+    if out["file"]:
+        entry = next((d for d in _readable_decisions(project["repo_path"]) if d["id"] == did), None)
+        return {**out, "answer": f"{entry['answer'] if entry else 'moshpit cannot read it'} (as {FILE} has it)"}
+    return {**out, "answer": detail["answer"]}
+
+
+def chain(conn, project: dict, did: str | None) -> list[dict]:
+    """What replaced the decision `did`, oldest first. Read from the audit rows: the decisions file is the project's,
+    so it says neither which decision replaced which nor what a person said."""
+    out = []
+    while row := conn.execute("SELECT json_extract(detail, '$.new') new FROM audit_event WHERE project_id = ? AND"
+                              " action = 'overrode decision' AND object_id = ? ORDER BY id DESC LIMIT 1",
+                              (project["id"], did)).fetchone():
+        did = row["new"]  # a new number each time, so the chain ends
+        if made := _made(conn, project, did):
+            out.append(made)
+    return out
+
+
+def replacement(conn, project: dict, did: str | None) -> dict | None:
+    """The newest replacement of `did`, or how `did` itself came to be when it is one; None for a first answer that
+    stands."""
+    return (later[-1] if (later := chain(conn, project, did)) else _made(conn, project, did))
+
+
+def plain(text: str) -> str:
+    """Two answers are the same when they differ only in spacing and case."""
+    return " ".join(text.split()).casefold()
+
+
+def answer_pairs(a: dict) -> list[tuple[str, str]]:
+    """The (question, answer) pairs of an answered `stuck` or `question` gate, one decision each."""
+    pl = a["payload"]
+    if pl.get("questions"):
+        qs = [q.get("question") or q.get("text") or "" for q in pl["questions"]]
+        given = a["answer"] if isinstance(a["answer"], dict) else {}
+        return [(q, str(given.get(q, ""))) for q in qs if given.get(q) not in (None, "")] or \
+            [("; ".join(qs), answer_text(a["answer"]))]
+    # a batch question keeps its number, so a run that starts later can tell which question it is
+    number = f"Q-{pl['number']}: " if pl.get("number") else ""
+    return [(number + (pl.get("question") or a["title"]), answer_text(a["answer"]))]
 
 
 def live_decision(repo: Path | str, did: str, pattern: str, also: tuple[str, ...] = ()) -> bool:

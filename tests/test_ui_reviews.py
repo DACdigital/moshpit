@@ -10,6 +10,7 @@ import pytest
 from moshpit import appraisal_decide, appraisal_store, db
 from tests.test_ui_compare import DIST, browser  # noqa: F401 - the browser fixture
 from tests.ui_demo import DEMO_ID, seed_demo
+from tests.ui_routes import close_page
 from tests.ui_server import serve
 
 SIZES = {"phone": {"width": 390, "height": 844}, "desktop": {"width": 1280, "height": 800}}
@@ -58,7 +59,9 @@ def server(tmp_path):
 @pytest.fixture(params=list(SIZES))
 def page(browser, request, server):  # noqa: F811 - after the server, so that it closes first
     ctx = browser.new_context(viewport=SIZES[request.param])
-    yield ctx.new_page()
+    page = ctx.new_page()
+    yield page
+    close_page(page)  # a route handler may still be in flight
     ctx.close()
 
 
@@ -445,3 +448,63 @@ def test_the_buttons_wait_while_a_decision_is_on_its_way(page, server):
     for route in reads:
         route.continue_()
     page.get_by_role("link", name="gate AP-").wait_for()
+
+
+def test_the_numbers_show_the_stops_and_the_wait_and_a_problem_may_be_the_crews(page, server):
+    url, path = server
+    report = {**REPORT, "problems": [{**REPORT["problems"][0], "agent": "crew", "title": "Stopped twice"}]}
+    aid = add(path, "done", report=report)
+    c = db.connect(path)
+    numbers = {"now": {"agents": {"A-05": {**FIGURES, "merge_fails": 3, "stopped": 1}}, "roles": {},
+                       "questions": {"to_person": 2, "waited_seconds": 3900}}, "before": None}
+    c.execute("UPDATE appraisal SET numbers = ? WHERE id = ?", (json.dumps(numbers), aid))
+    c.execute("DELETE FROM appraisal_proposal WHERE appraisal_id = ?", (aid,))
+    c.commit()
+    c.close()
+    page.goto(f"{url}/reviews/{aid}")
+    table = page.locator("table[aria-label='Numbers']")
+    table.wait_for()
+    heads = [h.lower() for h in table.locator("th").all_inner_texts()]
+    cells = table.locator("tbody tr td").all_inner_texts()
+    assert (cells[heads.index("merge fails")], cells[heads.index("stopped")]) == ("3", "1")
+    assert page.get_by_text("Questions to a person: 2, the project waited 65 min").is_visible()
+    assert "whole crew" in page.locator(".card", has=page.get_by_role("heading", name="Stopped twice")).inner_text()
+    assert fits(page)
+
+
+def test_an_older_review_without_these_numbers_still_shows(page, server):
+    url, path = server
+    aid = add(path, "done", report=REPORT)
+    page.goto(f"{url}/reviews/{aid}")
+    table = page.locator("table[aria-label='Numbers']")
+    table.wait_for()
+    assert "n/a" in table.inner_text() and page.get_by_text("Questions to a person").count() == 0
+
+
+def test_on_another_address_the_page_says_before_the_click_that_it_cannot_decide(page, server):
+    url, path = server
+    aid = propose(path)
+    here = url.split("#")[0]
+    here = here.rstrip("/")
+    there = "http://192.0.2.7"  # as a phone opens it, by an address in the home network
+
+    def answer(route):
+        if "/events" in route.request.url:
+            return route.abort()
+        sent = route.request.url.replace(there, here)
+        return route.fulfill(response=route.fetch(url=sent, headers={"origin": here}))
+
+    page.route("**/*", answer)
+    page.goto(f"{url.replace(here, there)}/reviews/{aid}")  # url has no slash before its #
+    page.get_by_text("Only on the computer that runs moshpit").wait_for()
+    assert button(page, "Accept").is_disabled() and button(page, "Reject").is_disabled()
+    assert button(page, "Change").is_disabled()
+    assert fits(page)
+
+
+def test_on_the_computers_own_address_nothing_is_said(page, server):
+    url, path = server
+    aid = propose(path)
+    page.goto(f"{url}/reviews/{aid}")
+    button(page, "Accept").wait_for()
+    assert button(page, "Accept").is_enabled() and page.get_by_text("Only on the computer").count() == 0

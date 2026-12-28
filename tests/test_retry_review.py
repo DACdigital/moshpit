@@ -10,10 +10,11 @@ import pytest
 from moshpit import db
 from moshpit.db import new_uid
 from moshpit.gates import approvals, tasks
-from moshpit.workers.mcp import LEAD_TOOLS, build_tools, tool_names
+from moshpit.workers.mcp import LEAD_TOOLS, build_tools
 from tests.command_store import clear, set_command
 from tests.flow_env import GOOD_ADD, PLAN, builder
 from tests.waiting import hold_open
+from tests.tool_helpers import tool_names
 
 PID = "demo"
 

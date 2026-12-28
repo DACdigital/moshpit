@@ -15,6 +15,7 @@ from moshpit.runs.manager import RunManager
 from tests.conftest import run_git
 from tests.fakes import FakeSDK
 from tests.run_env import FakeGate, OkAdapter
+from tests.ui_routes import close_page
 from tests.ui_server import serve
 from tests.waiting import WAIT_S, until
 
@@ -91,7 +92,7 @@ def browser():
 def page(browser, request):
     page = browser.new_page(viewport=request.param)
     yield page
-    page.close()
+    close_page(page)
 
 
 def open_editor(page, site, button="Edit the role text"):
