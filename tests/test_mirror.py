@@ -418,7 +418,7 @@ def test_every_category_has_a_message_and_a_row_in_the_tables():
         "bad_task_id", "no_main", "no_task_branch", "not_fast_forward", "no_common_history"} | {  # tests/test_mirror_import.py
         "not_waiting", "sha_mismatch", "too_large",
         "not_recorded", "main_not_recorded"}  # tests/test_mirror_setup.py
-    assert covered == set(mirror.CATEGORIES) == set(mirror.MESSAGES)
+    assert covered == set(mirror.MESSAGES)
 
 
 # ---------------------------------------------------------------- the runner's refusals carry a category

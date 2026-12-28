@@ -185,6 +185,7 @@ export default function Shell() {
 
   const links: [string, string, string, string, string?][] = [
     ['', 'home', 'Home', 'Project home'],
+    ['chat', 'msg', 'Chat', 'Talk to the lead'],
     ['approvals', 'ticket', 'Approvals', 'Backstage passes'],
     ['questions', 'mic', 'Open questions', 'Your answers'],
     ['inbox', 'mic', 'PO inbox', 'Setlist questions'],
@@ -290,7 +291,7 @@ export default function Shell() {
         </div>
       </div>
       <nav className="tabbar" aria-label="Quick links">
-        {([['', 'home', 'Home'], ['approvals', 'ticket', 'Passes'], ['inbox', 'mic', 'Inbox'], ['runs', 'activity', 'Runs']] as const).map(([to, icon, label]) => (
+        {([['', 'home', 'Home'], ['chat', 'msg', 'Chat'], ['approvals', 'ticket', 'Passes'], ['inbox', 'mic', 'Inbox']] as const).map(([to, icon, label]) => (
           <NavLink key={to} to={to ? `${base}/${to}` : base} end={!to}
             className={({ isActive }) => (navPid && (to ? isActive : loc.pathname === base) ? 'on' : '')}
             onClick={(e) => { if (!navPid) { e.preventDefault(); nav('/new') } }}>
