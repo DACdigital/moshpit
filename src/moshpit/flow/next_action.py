@@ -9,8 +9,8 @@ import time
 from datetime import datetime
 
 from moshpit import commands, seat
-from moshpit.flow import (acceptance, autopilot, buildstart, design, discovery, discovery_next, forge_flow, github_main, plan,
-                          retry, stall)
+from moshpit.flow import (acceptance, autopilot, buildstart, design, discovery, discovery_next, done, forge_flow, github_main,
+                          plan, retry, stall)
 from moshpit.gates import approvals, routing
 from moshpit.gates.errors import GateError
 from moshpit.integrations import review_post
@@ -379,9 +379,19 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
                        "spec-review", "Review spec", d["blocked"], do="spec_gate")
             a["item"] = d["item"]
             return a, w
+        at_work = mgr.active_task_ids(pid) if mgr is not None else set()
+        for s in stuck_or_stalled:  # before the ready tasks: nothing else takes this one on
+            if s["status"] == "stuck" and s["id"] not in at_work and retry.restartable(conn, pid, s["id"]):
+                more_stuck = len(stuck_or_stalled) - 1
+                a, w = act("stuck", f"{s['id']} {s['title']} is stuck",
+                           f"No question is open for it and nothing is working on it ({s['hint']})."
+                           + (f" {more_stuck} more task(s) are stalled." if more_stuck else ""), "runs", "Look", more_stuck + 1)
+                a["restart_task"] = s["id"]
+                return a, w
         ready_rows = [dict(r) for r in conn.execute("SELECT id, item_id, worktree_path FROM task WHERE project_id = ?"
                                                     " AND status = 'ready'", (pid,))]
-        free = [t for t in ready_rows if not plan.task_hold(conn, pid, t)]
+        noted = stall.noted_items(conn, pid)
+        free = [t for t in ready_rows if t["item_id"] not in noted and not plan.task_hold(conn, pid, t)]
         ready = len(free)
         no_setup = commands.refusal(conn, pid, "setup")
         held = sum(1 for t in free if not t["worktree_path"]) if no_setup else 0  # sending these would be refused
@@ -462,11 +472,17 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
             return act("wait", title, detail, "runs", "Look", waiting_on=who)
         title, detail = "All quiet. Add work or start the next milestone.", "Nothing is running and nothing is open."
         if phase == "build":  # the planner is how work is added
+            if built := done.summary(conn, p):
+                finished.update(built)
+                n = len(built["tasks"])
+                title, detail = f"Built: {n} of {n} {'task is' if n == 1 else 'tasks are'} done", ""
             return act("idle", title, detail, "home", "Plan more work", do="plan_more")
         return act("idle", title, detail, phase if phase in ("discovery", "design") else "roadmap", "Open")
 
+    finished: dict = {}  # filled when the card says that all is built
     action, waiting_on = pick()
     return {"phase": phase, "phases": phases, "progress": progress, "action": action, "waiting_on": waiting_on,
+            "done": finished or None,
             "stalled": stuck_or_stalled, "not_pushed": [*forge_flow.waiting(conn, dict(p)), *review_post.not_posted(conn, pid),
                                                          *github_main.on_page(conn, dict(p))],
             "pr_note": forge_flow.supervised_note(conn, p),

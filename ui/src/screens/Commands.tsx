@@ -11,7 +11,7 @@ const SHOWN = /^(?!\p{Default_Ignorable_Code_Point})[\p{L}\p{N}\p{P}\p{S}]$/u
 
 /** Repository text exactly as it is: each character outside printable ASCII carries its code point, and nothing is
  *  reordered. */
-function Exact({ text }: { text: string }) {
+export function Exact({ text }: { text: string }) {
   const parts: ReactNode[] = text.split(ODD).map((part, i) => i % 2
     ? <Fragment key={i}>{SHOWN.test(part) && part}<mark>[U+{part.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}]</mark></Fragment>
     : part)
@@ -124,8 +124,21 @@ function Accepted({ pid, d, reload }: { pid: string; d: Commands; reload: () => 
   )
 }
 
-/** Commands and policy settings from the repository that wait for the operator, texts that cannot be one, and the accepted commands. */
-export function CommandsCard({ pid, tick, onListed }: { pid: string; tick: number; onListed: (listed: boolean) => void }) {
+/** What the person does not need when all is built, behind one closed line. Not folded, it is as if not there; the
+ *  element stays the same, so nothing in it starts again when the work begins or ends. */
+function Fold({ fold, children }: { fold: boolean; children: ReactNode }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <details className="fold" open={!fold || open}>
+      <summary hidden={!fold} onClick={(e) => { e.preventDefault(); setOpen(!open) }}>Crew and settings</summary>
+      {children}
+    </details>
+  )
+}
+
+/** Commands and policy settings from the repository that wait for the operator, texts that cannot be one, and the accepted
+ *  commands. `children` follow them; with `fold` they are behind one closed line together with the accepted commands. */
+export function CommandsCard({ pid, tick, onListed, fold, children }: { pid: string; tick: number; onListed: (listed: boolean) => void; fold: boolean; children: ReactNode }) {
   const q = useAsync(() => api.commands(pid), [pid], tick)
   const listed = !!q.data
   useEffect(() => onListed(listed), [listed, onListed])  // until then the button to these cards has nowhere to go
@@ -143,8 +156,10 @@ export function CommandsCard({ pid, tick, onListed }: { pid: string; tick: numbe
     const { [saved.name]: _, ...rest } = held
     setHeld(rest)
   }
-  if (q.error && !d) return <ErrorBox error={q.error} what="Could not load the commands to review." />
-  if (!d) return null
+  // one shape in every state: what follows the commands is not started again when they arrive
+  const page = (review: ReactNode, accepted: ReactNode) => <>{review}<Fold fold={fold}>{accepted}{children}</Fold></>
+  if (q.error && !d) return page(<ErrorBox error={q.error} what="Could not load the commands to review." />, null)
+  if (!d) return page(null, null)
   const adopt = async (p: Proposal) => {
     setSaved(null)
     const line = p.reason === ARCHITECT && typed !== null ? typed : undefined
@@ -156,9 +171,8 @@ export function CommandsCard({ pid, tick, onListed }: { pid: string; tick: numbe
   }
   const inForce = saved && d.accepted.some((c) => c.name === saved.name)  // not once it is removed, here or elsewhere
   const review = d.proposals.length > 0 || d.skipped.length > 0 || inForce
-  return (
-    <>
-      {review && <>
+  return page(
+      review && <>
       <h2 className="sec">{TO_REVIEW} <small>{d.proposals.length} proposed</small></h2>
       <section className="card stack cmds" aria-label={TO_REVIEW} tabIndex={-1}>
         {act.error && <ErrorBox error={act.error} what="Not saved." />}
@@ -211,8 +225,6 @@ export function CommandsCard({ pid, tick, onListed }: { pid: string; tick: numbe
           </div>
         ))}
       </section>
-      </>}
-      <Accepted pid={pid} d={d} reload={q.reload} />
-    </>
-  )
+      </>,
+      <Accepted pid={pid} d={d} reload={q.reload} />)
 }

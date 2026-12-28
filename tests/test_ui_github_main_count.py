@@ -9,6 +9,7 @@ import pytest
 from tests.test_ui_next_actor import app_url, browser  # noqa: F401  (fixtures)
 from tests.ui_demo import DEMO_ID
 from tests.ui_routes import close_page
+from tests.waiting import WAIT_S
 
 BLOCK = "section[aria-label=\"GitHub's main\"]"
 TEXTS = {None: "has not seen GitHub's main yet", 0: "has no commits that are not on GitHub",
@@ -93,7 +94,7 @@ def test_an_open_page_shows_the_count_of_a_look_that_moshpit_started(browser, ap
         now = {"ahead": 12, "looked": True}
         for route in events:
             route.fulfill(content_type="text/event-stream", body='event: push\ndata: {"kind": "push"}\n\n')
-        page.locator(BLOCK).get_by_text(TEXTS[12]).wait_for(timeout=10000)
+        page.locator(BLOCK).get_by_text(TEXTS[12]).wait_for(timeout=WAIT_S * 1000)  # the usual wait (tests/waiting.py)
     finally:
         close_page(page)
 

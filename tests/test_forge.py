@@ -71,15 +71,10 @@ def test_approve_verdict_wording():
     assert forge.review_body({"verdict": "approve", "summary": "ok", "findings": []}).startswith("Verdict: approved")
 
 
-def test_inline_comments_only_for_findings_with_file_and_line():
-    cs = forge.inline_comments(REVIEW)
-    assert cs == [{"index": 0, "path": "src/a.py", "line": 12, "side": "RIGHT", "body": "**Blocking.** Off by one."}]
-
-
 def test_text_is_scrubbed_of_attribution_and_home_paths():
     r = {"verdict": "approve", "summary": "Looks fine. Generated with Claude Code\n/home/zed/secret/x.py",
          "findings": [{"severity": "advisory", "file": "a.py", "line": 1, "text": "Co-Authored-By: Claude <n@a.com>\nreal"}]}
-    out = forge.review_body(r) + forge.inline_comments(r)[0]["body"]
+    out = forge.review_body(r) + forge.split_findings(r)[0][0]["body"]
     assert "Claude" not in out and "Generated with" not in out
     assert "real" in out and "/home/zed" not in out
 
