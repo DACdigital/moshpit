@@ -257,7 +257,7 @@ def test_only_accented_letters_stay_unmarked_in_the_command(browser, served, wor
     if marked:
         assert f"[U+{ord(word[-1]):04X}]" in text  # the look-alike and hidden characters are named
     else:
-        assert "[U+" not in text  # the accented Latin letters stay plain
+        assert text == "'ząół'"  # the accented Latin letters stay plain, and none of them is dropped
     close_page(page)
 
 
