@@ -93,6 +93,7 @@ async def _planning(flow: "FlowService", pid: str) -> None:
 async def _unchanged_specs(flow: "FlowService", pid: str) -> None:
     """The planner that got the notes is over and a rejected spec is as it was: a try, then the notes again."""
     from moshpit.gates import approvals  # not at import time: the gates import this module
+    from moshpit.flow import stall
     mgr = flow.get_mgr()
     with flow.conn() as c:
         p = flow.project(c, pid)
@@ -100,7 +101,8 @@ async def _unchanged_specs(flow: "FlowService", pid: str) -> None:
             return
         if held(c, pid, "planning") or specs_rejected_out(c, pid) or mgr.role_busy(pid, "planner", or_idle=True):
             return
-        back = approvals.specs_sent_back(c, pid)
+        waits = stall.noted_items(c, pid, waiting=True)  # not tried yet: the planner gets these after the build
+        back = [i for i in approvals.specs_sent_back(c, pid) if i not in waits]
     if not back or flow._waiting_notes(pid):  # a note on its way has its own delivery
         return
     with flow.conn() as c:
