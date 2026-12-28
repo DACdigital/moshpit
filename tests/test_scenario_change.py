@@ -163,6 +163,25 @@ def test_a_yes_for_a_task_that_is_over_withdraws_the_change(f, end):
     assert r["effects"] == {"scenario_change": "withdrawn", "why": f"T-1 is {end}"}
 
 
+def test_the_lead_is_told_when_its_order_is_decided_at_once(f):
+    said = []
+    aid = question(f)
+    set_autonomy(f, "autonomous")
+
+    async def lead(client, text, tools):
+        if "Task T-1 is stuck" in text:
+            said.append(await tools.scenario_change("T-1", "R-0", [NEW], WHY, aid, QUOTE))
+
+    f.script.on["lead"] = lead
+    with f.c.app.state.flow.conn() as c:
+        c.execute("UPDATE approval SET status = 'withdrawn' WHERE status = 'open'")
+        c.commit()
+    f.c.portal.call(f.c.app.state.flow.review_step_failed, "demo", "T-1", "ACCEPTANCE_RED_ON_MAIN", "R-0 S1 is red")
+    f.until(lambda: said, "the lead used the tool")
+    assert said == ["ok. SC-1 is decided: the tests of R-0 change with T-1."]
+
+
+
 def test_a_brief_that_cannot_be_read_does_not_stop_the_steps_after_signing(flow, tmp_path):  # noqa: F811
     for sections in discovery.DOCS.values():
         for key, (_, required) in sections.items():
