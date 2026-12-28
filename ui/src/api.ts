@@ -73,8 +73,18 @@ export interface NextAction {
 export interface StalledTask { id: string; title: string; status: string; minutes: number; hint: string }
 export type Unchecked = { text: string; crew: boolean }
 
+/** All tasks are done: what was built, what the lead decided, and the accepted start command to copy. */
+export interface Done {
+  tasks: { id: string; title: string; pr_number: number | null; pr_url: string | null }[]
+  decisions: { id: string; question: string; answer: string }[]  // the lead's, newest first
+  signed: string[]; try_it: TryIt | null
+}
+
+export interface TryIt { command: string; address: string | null; folder: string }
+
 export interface Next {
   phase: string; phases: PhaseInfo[]; progress: Progress; action: NextAction; waiting_on?: string
+  done?: Done | null
   stalled?: StalledTask[]
   not_pushed?: { id: string; title: string; text: string }[]  // the last push of the task branch did not happen
   pr_note?: string | null  // supervised, and autonomous mode would open pull requests

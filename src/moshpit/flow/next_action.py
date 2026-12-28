@@ -9,8 +9,8 @@ import time
 from datetime import datetime
 
 from moshpit import commands, seat
-from moshpit.flow import (acceptance, autopilot, buildstart, design, discovery, discovery_next, forge_flow, github_main, plan,
-                          replan, retry, stall)
+from moshpit.flow import (acceptance, autopilot, buildstart, design, discovery, discovery_next, done, forge_flow, github_main,
+                          plan, replan, retry, stall)
 from moshpit.gates import approvals, routing
 from moshpit.gates.errors import GateError
 from moshpit.integrations import review_post
@@ -475,11 +475,17 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
             return act("wait", title, detail, "runs", "Look", waiting_on=who)
         title, detail = "All quiet. Add work or start the next milestone.", "Nothing is running and nothing is open."
         if phase == "build":  # the planner is how work is added
+            if built := done.summary(conn, p):
+                finished.update(built)
+                n = len(built["tasks"])
+                title, detail = f"Built: {n} of {n} {'task is' if n == 1 else 'tasks are'} done", ""
             return act("idle", title, detail, "home", "Plan more work", do="plan_more")
         return act("idle", title, detail, phase if phase in ("discovery", "design") else "roadmap", "Open")
 
+    finished: dict = {}  # filled when the card says that all is built
     action, waiting_on = pick()
     return {"phase": phase, "phases": phases, "progress": progress, "action": action, "waiting_on": waiting_on,
+            "done": finished or None,
             "stalled": stuck_or_stalled, "not_pushed": [*forge_flow.waiting(conn, dict(p)), *review_post.not_posted(conn, pid),
                                                          *github_main.on_page(conn, dict(p))],
             "pr_note": forge_flow.supervised_note(conn, p),
