@@ -175,6 +175,23 @@ def test_no_sessions_is_said(app, screen, viewport, mobile):
     assert dialog.get_by_role("checkbox").count() == 0
 
 
+def test_closing_keeps_the_ticks_of_the_sessions_still_there(app, screen):
+    add_session(app, 1, "Cart rounding")
+    add_session(app, 2, "Checkout page")
+    page = screen(*VIEWPORTS[0])
+    dialog = pick_dialog(page)
+    box(dialog, "Cart rounding").check()
+    box(dialog, "Checkout page").check()
+    for control in (row(dialog, "Cart rounding"), dialog.get_by_role("button", name="Close"),
+                    dialog.get_by_role("button", name="Import 2 sessions")):
+        assert control.bounding_box()["height"] >= 44  # a finger's size
+    dialog.get_by_role("button", name="Close").click()
+    next(app.store.rglob(f"{sid(2)}.jsonl")).unlink()
+    dialog = pick_dialog(page)
+    dialog.get_by_role("button", name="Import 1 session").wait_for()
+    assert box(dialog, "Cart rounding").is_checked()
+
+
 def hold(page, method):
     """Hold the requests of `method` to the import route, so the test says when and how each is answered."""
     held: list = []
