@@ -146,8 +146,9 @@ def test_the_tool_passes_the_start_command_on():
     assert seen == [("decisions", None, None, None, START)]
 
 
-def test_a_project_file_that_cannot_be_read_gets_no_offer(app):
-    (app.repo / PROJECT).write_bytes((app.repo / PROJECT).read_bytes() + b"# \xff\n")
+@pytest.mark.parametrize("more", [b"# \xff\n", b"no_such_key: 1\n"], ids=["not-text", "does-not-load"])
+def test_a_project_file_that_cannot_be_read_gets_no_offer(app, more):
+    (app.repo / PROJECT).write_bytes((app.repo / PROJECT).read_bytes() + more)
     with pytest.raises(commands.CommandError) as refused:
         start(app, START)
     assert refused.value.code == "PROJECT_FILE_UNREADABLE" and pending(app) == {}
