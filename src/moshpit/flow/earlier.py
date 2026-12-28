@@ -10,6 +10,7 @@ from pathlib import Path
 
 from moshpit.flow import acceptance
 from moshpit.gates.errors import GateError
+from moshpit.worktree import SetupFailed
 
 LIMIT_S = 1800  # for all earlier items of one check together, the runs on main included
 MAX_KEPT = 256
@@ -39,23 +40,41 @@ def overlay(git: Callable, new: list[tuple[str, str]]) -> None:
 
 
 def run(project: dict, specs: list[dict], tree: Path, data_dir: Path | str, git: Callable, *, alone: str, main: str,
-        task_id: str, timeout: int, limit: float) -> dict:
+        task_id: str, timeout: int, limit: float, install: Callable[[], None]) -> dict:
     """Run `specs` in `tree` on `alone` (main with the branch) and, where one fails, on `main`. `git(*args, cwd=)` is
     the check's own git. Returns the keys broke, red, not_run, on_main, seconds and
-    log_tail, or only error when git cannot give the tree back. `broke`, `red` and `not_run` are [{item, scenarios}] of the scenarios that did not pass: main passes
+    log_tail, or only error when git cannot give the tree back. `install` (the project's setup command) runs before
+    each run, after the clean: a run whose setup fails did not happen. `broke`, `red` and `not_run` are [{item, scenarios}] of the scenarios that did not pass: main passes
     them, main does not pass them either, they could not run at all."""
     out: dict = {"broke": [], "red": [], "not_run": [], "on_main": [], "seconds": {}, "log_tail": ""}
     deadline = time.monotonic() + limit
+
+    def reset(*steps: tuple) -> None:
+        for step in steps:
+            if git(*step, cwd=tree).returncode != 0:
+                raise _Tree
+
+    def unrun(spec: dict, why: str) -> dict:
+        return {"ok": False, "exit_code": None, "stray": None, "log_tail": "",
+                "scenarios": [{"id": s["id"], "outcome": "not-run", "message": why} for s in spec["scenarios"]]}
+
+    def said(a: dict) -> dict[str, str]:
+        """{scenario id: why} of a run that a failed setup stopped."""
+        return {s["id"]: s["message"] for s in a["scenarios"] if s.get("message", "").startswith("not run: ")}
 
     def at(commit: str, spec: dict, *, bare: bool = False, new: tuple = ()) -> dict:
         """The run of one item on `commit` in a tree without anything an earlier command changed or left. Ignored files
         outside tests/ stay, as installed packages are such files, unless `bare`. When the time is used up, the runner
         stops it at once (no exit code)."""
         ignored = () if bare else ("--", "tests")
-        for args in (("reset", "-q", "--hard", commit), ("clean", "-qffd"), ("clean", "-qffdx", *ignored)):
-            r = git(*args, cwd=tree)
-            if r.returncode != 0:
-                raise _Tree
+        reset(("reset", "-q", "--hard", commit), ("clean", "-qffd"), ("clean", "-qffdx", *ignored))
+        if time.monotonic() < deadline:
+            try:
+                install()
+            except SetupFailed as e:  # its output stays out: agents read this
+                return unrun(spec, f"not run: {e.said}")
+            # it ran the commit's own scripts: the files and the acceptance tests are the commit's again
+            reset(("reset", "-q", "--hard", commit), ("clean", "-qffdx", "--", "tests/acceptance"))
         overlay(lambda *a: git(*a, cwd=tree), list(new))
         return acceptance.run(project, spec, tree, data_dir, task_id=task_id, commit=commit,
                               timeout=max(0, int(min(timeout, deadline - time.monotonic()))))
@@ -73,10 +92,11 @@ def run(project: dict, specs: list[dict], tree: Path, data_dir: Path | str, git:
             a = at(alone, spec)
             if named := spec.get("named"):  # a wanted change: their old tests are outdated, the others still judge
                 a = _without(a, named)
+            why = said(a)
             if a["exit_code"] is None:  # the time limit or no sandbox: nothing is known about the branch
                 out["not_run"].append({"item": item, "scenarios": [
                     {"id": s["id"], "title": s.get("title", ""), "outcome": "not-run",
-                     "message": "the time limit or the sandbox stopped it"} for s in spec["scenarios"]]})
+                     "message": why.get(s["id"], "the time limit or the sandbox stopped it")} for s in spec["scenarios"]]})
             elif not a["ok"]:
                 with _kept_guard:
                     before, m = _on_main.get(key(spec)), None
@@ -105,8 +125,10 @@ def run(project: dict, specs: list[dict], tree: Path, data_dir: Path | str, git:
         # branch's run left in ignored files, so a pass in either run is a pass of main.
         for spec, a, before, m in failing:
             item, began = spec["item"], time.monotonic()
+            why = said(m) if m is not None else {}
             if m is not None and before is not None and not m["ok"]:
                 clean = at(main, spec, bare=True)
+                why = said(clean)
                 before = None if clean["exit_code"] is None else before | {
                     k: v for k, v in scored(clean).items() if v == "pass"}
                 out["seconds"][item] = round(out["seconds"][item] + time.monotonic() - began, 1)
@@ -118,7 +140,8 @@ def run(project: dict, specs: list[dict], tree: Path, data_dir: Path | str, git:
             titles = {s["id"]: s.get("title", "") for s in spec["scenarios"]}
             failed = [s | {"title": titles[s["id"]]} for s in a["scenarios"] if s["outcome"] != "pass"]
             if before is None:  # main could not be run: whose fault it is stays unknown
-                out["not_run"].append({"item": item, "scenarios": failed})
+                on_main = [s | {"message": f"on main {why[s['id']]}"} if s["id"] in why else s for s in failed]
+                out["not_run"].append({"item": item, "scenarios": on_main})
                 continue
             broke = [s for s in failed if before.get(s["id"]) == "pass"]
             red = [s for s in failed if before.get(s["id"]) != "pass"]

@@ -230,7 +230,8 @@ def merged_with_main(project: dict, task: dict, *, test: list[str] | None, timeo
         return gitsafe.run(repo, *args, cwd=cwd)  # pinned git dirs, fsmonitor and hooks off
 
     with _repo_lock(repo):  # add, remove and prune of one repo take turns: they all write its .git/worktrees
-        _remove_stale(repo, base, task["id"], timeout + earlier_limit + 300, git)  # margin for a slow merge
+        _remove_stale(repo, base, task["id"], timeout + earlier_limit + SETUP_TIMEOUT_S + 300,  # margin: a slow merge
+                      git)
         r = git("worktree", "add", "--detach", str(wt), main)
     if r.returncode != 0:
         return {"ok": False, "reason": "error", "log_tail": (r.stdout + r.stderr)[-LOG_TAIL:]}
@@ -290,7 +291,8 @@ def merged_with_main(project: dict, task: dict, *, test: list[str] | None, timeo
                           "scenarios": own["scenarios"], "log_tail": own["log_tail"][-LOG_TAIL:], **extra}
         if earlier and data_dir:
             ran = earlier_runs.run(project, earlier, wt, data_dir, git, alone=alone, main=main, task_id=task["id"],
-                                 timeout=timeout, limit=earlier_limit)
+                                 timeout=timeout, limit=earlier_limit,
+                                 install=lambda: run_setup(project, wt, setup))
             if "error" in ran:
                 return {"ok": False, "reason": "error", "log_tail": ran["error"][-LOG_TAIL:]}
             found = {k: ran[k] for k in waiver.NAMED}
