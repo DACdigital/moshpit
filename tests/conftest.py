@@ -213,6 +213,17 @@ def _own_data_dir(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _own_sandbox_registry(monkeypatch):
+    """What a test registers with sandbox.protect goes with it. The lists grow with every app, and each sandboxed command
+    reads them all: late in a long run a command took seconds and a test ran out of its wait. What a module or session
+    fixture registered is there already, and stays."""
+    from moshpit import sandbox
+
+    monkeypatch.setattr(sandbox, "_protected", list(sandbox._protected))
+    monkeypatch.setattr(sandbox, "_seat_dbs", list(sandbox._seat_dbs))
+
+
+@pytest.fixture(autouse=True)
 def _disk_guard_off(monkeypatch):
     """The disk guard reads the real host disk: a test that does not check the guard must not depend on how full it is."""
     monkeypatch.setenv("MOSHPIT_MIN_FREE_GB", "0")

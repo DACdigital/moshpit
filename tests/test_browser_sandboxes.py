@@ -212,6 +212,87 @@ def test_a_hidden_file_below_a_folder_of_etc_cannot_be_read_in_either_box(start,
     assert ask(pair, f"len(open({str(secret)!r}, 'rb').read())") == "error PermissionError"
 
 
+WRITE = "(echo x > {0} && echo wrote || echo no) 2>/dev/null"
+
+
+def written(pair, start_file: Path) -> str:
+    until(lambda: start_file.exists() and start_file.read_text(), "the app to say what it could write")
+    return start_file.read_text().strip()
+
+
+@pytest.mark.parametrize("there", [True, False])
+def test_the_app_cannot_write_in_the_claude_folder(start, wt, there):
+    """The builder's own tools refuse to write there; the app is the builder's code and must not do it for them."""
+    if there:
+        (wt / ".claude").mkdir()
+        (wt / ".claude" / "settings.json").write_text("{}")
+    pair = start(["sh", "-c", WRITE.format(".claude/settings.json") + " > said; exec sleep 600"])
+    assert written(pair, wt / "said") == "no"
+    assert (wt / ".claude").is_dir()
+    assert not there or (wt / ".claude" / "settings.json").read_text() == "{}"
+
+
+@pytest.mark.parametrize("planted", ["link", "file"])
+def test_a_claude_folder_that_is_not_a_folder_starts_nothing(wt, tmp_path, planted):
+    if planted == "link":
+        (tmp_path / "elsewhere").mkdir()
+        (wt / ".claude").symlink_to(tmp_path / "elsewhere")
+    else:
+        (wt / ".claude").write_text("x")
+    with pytest.raises(sandbox.BesideError):
+        sandbox.start_beside(SLEEPS, SLEEPS, cwd=wt, kind="mobile")
+
+
+def test_a_close_from_another_thread_leaves_the_pipes_until_the_read_is_done(start, monkeypatch):
+    """Idle time, stop and the end of a run close a session while its call waits for a reply. A pipe closed under
+    the read would let its number be used again while the read still holds it."""
+    pair = start(browser=SLEEPS)
+    reading, go, said = threading.Event(), threading.Event(), []
+    real = pair._ready
+
+    def ready(*args):
+        reading.set()
+        go.wait(30)
+        return real(*args)
+
+    monkeypatch.setattr(pair, "_ready", ready)
+
+    def read():
+        try:
+            pair.read_line(100, timeout=20)
+        except sandbox.BesideError as e:
+            said.append(e.reason)
+
+    reader = threading.Thread(target=read, daemon=True)
+    reader.start()
+    assert reading.wait(30)
+    closer = threading.Thread(target=pair.close, daemon=True)
+    closer.start()
+    until(lambda: pair._proc.poll() is not None, "close to have killed the boxes")
+    closer.join(1)
+    assert closer.is_alive() and not pair._proc.stdout.closed
+    go.set()
+    until(lambda: not reader.is_alive() and not closer.is_alive(), "both to come back")
+    assert said == ["the sandboxes have ended"] and pair.ended
+
+
+def test_a_read_after_the_pipes_are_closed_says_the_pair_has_ended(start, monkeypatch):
+    """Also while close still has things to tidy away."""
+    pair = start()
+    said = []
+
+    def rmdir(path):
+        try:
+            pair.read_line(100, timeout=1)
+        except sandbox.BesideError as e:
+            said.append(e.reason)
+
+    with monkeypatch.context() as patched:  # the test's own folders are removed with the real one
+        patched.setattr(sandbox.os, "rmdir", rmdir)
+        assert pair.close() is True
+    assert said == ["the sandboxes have ended"]
+
+
 @pytest.mark.parametrize("box", ["app", "browser"])
 def test_a_named_tree_that_holds_a_hidden_path_is_refused(wt, tmp_path, box):
     tree = tmp_path / "tree"

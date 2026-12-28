@@ -191,6 +191,18 @@ def _via_run_dot_git(w, p):
     return r.limit == "unavailable" and r.reason == sandbox.BIND_REFUSED, [s for a in w.ran for s in a]
 
 
+def _via_dot_claude(w, p):
+    """The `.claude` folder of a task, kept read-only over the worktree for the app of a builder's browser."""
+    if p == w.normal:
+        (w.wt / ".claude").mkdir()
+    else:
+        (w.wt / ".claude").symlink_to(os.readlink(p))
+    try:
+        return False, build(cwd=w.wt, kind="mobile", keep_ro=(".claude",))
+    except sandbox.BindRefused:
+        return True, []
+
+
 def _via_path_dir(w, p):
     """A PATH dir is the operator's: a symlink is judged by where it leads, and that is what is bound (by fd)."""
     w.mp.setenv("PATH", f"{p}:{os.environ['PATH']}")
@@ -222,7 +234,8 @@ CALLERS = {"rw": ("rw", _via_rw), "ro": ("ro", _via_ro), "cwd": ("cwd", _via_cwd
            "git file": ("git common dir", _via_git_file), ".git link relative": (".git", _via_dot_git_relative),
            ".git link absolute": (".git", _via_dot_git_absolute),
            "run_project_command .git link": (".git", _via_run_dot_git),
-           "PATH dir": ("PATH dir", _via_path_dir), "toolchain": ("toolchain", _via_toolchain)}
+           "PATH dir": ("PATH dir", _via_path_dir), "toolchain": ("toolchain", _via_toolchain),
+           ".claude link": (".claude", _via_dot_claude)}
 # A symlink anywhere in a source path is refused with an error. The operator's own dirs (PATH, uv's pythons) are
 # followed on purpose and then checked and bound by fd: a link to HOME or a secret is skipped, not bound.
 FOLLOWED = {"PATH dir", "toolchain"}
