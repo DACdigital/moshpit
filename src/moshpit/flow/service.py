@@ -27,7 +27,7 @@ from moshpit.flow import evidence as task_evidence
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import FileKept, branch_sha, clean_error, git, restore_file, snapshot
 from moshpit.workers import runspace
-from moshpit.worktree import review_key
+from moshpit.worktree import SetupFailed, review_key
 from moshpit.marks import from_person, unmark
 from moshpit.privacy import agent_text, error_block, expand_home, neutral_actor, scrub_paths, short_reason, safe_text
 from moshpit.digest import cut_words, lead_prompt, requests_text
@@ -2236,12 +2236,15 @@ class FlowService:
         with stops.by_moshpit(), contextlib.suppress(GateError):  # stopped or paused, or it moved on: a later pass looks again
             await self.retry_review(pid, tid, by="moshpit")
 
-    async def retry_review(self, pid: str, tid: str, *, by: str = "human", actor_id: str | None = None) -> dict:
+    async def retry_review(self, pid: str, tid: str, *, by: str = "human", actor_id: str | None = None,
+                           to_builder: bool = False) -> dict:
         """Send a task whose review step failed through the step again. The one function behind the card button, the
         route and the lead's tool. It takes a task id and nothing else: the command that runs is the project's
         test_command, never a caller's text. It refuses any task the review step did not stick (409 NOT_STUCK_REVIEW),
         a review that is running (409 REVIEW_RUNNING), a missing test_command or a command that is not accepted yet (the task
-        stays stuck) and, for the lead only, a third retry since a person last acted (409 RETRY_LIMIT)."""
+        stays stuck) and, for the lead only, a third retry since a person last acted (409 RETRY_LIMIT).
+        `to_builder`: the builder gets the task back instead. Only after a failed setup (409 NOT_A_SETUP_FAILURE), and
+        it counts as a retry."""
         lead, own = by == "lead", by == "moshpit"
         actor = {"actor_type": "agent", "actor_id": actor_id or "lead"} if lead else \
                 {"actor_type": "moshpit", "actor_id": "moshpit"} if own else \
@@ -2266,18 +2269,29 @@ class FlowService:
                                 f"{retry.LEAD_CAP} times; a person decides now")
             try:
                 checks.commands_for(c, pid, t)
+                checks.runnable(c, pid, "setup")  # waiting for a person: the retry would only stick again
             except GateError as e:
                 raise GateError(409, e.code, (buildstart.setup_text(c, pid) or buildstart.fix_text(c, pid))
                                 if e.code == "NO_TEST_COMMAND" else e.message)
+            said = retry.setup_failed(c, pid, tid)
+            if to_builder and said is None:
+                raise GateError(409, "NOT_A_SETUP_FAILURE", f"{tid} did not stop on a failed setup")
             tasks.apply_transition(c, pid, tid, "building", note="review retried", via="retry review", **actor)
             out = tasks.apply_transition(c, pid, tid, "review", note="review retried", via="retry review", **actor)
             closed = approvals.withdraw_open_for_task(c, pid, tid, "stuck", raised_by_role="reviewer",
                                                       note="the review was retried", **actor)
-            audit.record(c, pid, "review retried", "task", tid, {"by": by}, **actor)
+            audit.record(c, pid, "review retried", "task", tid, {"by": by} | ({"to": "builder"} if to_builder else {}),
+                         **actor)
             c.commit()
         tasks.publish_task(self.bus, pid, out)
         for a in closed:
             approvals.publish(self.bus, "decided", a)
+        if to_builder:
+            done = await self._send_back(pid, tid, "The checks set up a fresh checkout of your branch and the setup command "
+                                  f"failed there, so no test ran. {said} A package or lock file of the branch that is "
+                                  "wrong or not committed is the usual cause.",
+                                  by=actor["actor_id"])  # a new review round: the old approval is for the old commit
+            return {"task": tid, "status": "stuck" if done == "stuck" else "building"}
         self._spawn(self._retry_step(pid, tid, person=by == "human"))
         return {"task": tid, "status": "review"}
 
@@ -2378,6 +2392,9 @@ class FlowService:
         interrupted. Safe to call twice: a task that is already stuck is left alone, so there is no second notice. A
         message is scrubbed of home paths here, whoever calls. `notice` is more text for the lead only."""
         message = _stuck_cause_text(message)  # no path, no URL: it reaches the card, the audit log and the lead
+        if code == "SETUP_FAILED":
+            notice += (" Retry the review if it can pass now (moshpit_retry_review), or give the task back to the builder"
+                       " (moshpit_send_to_builder).")
         cause = message.rstrip(".") + "."
         # The same marking, in words that name the step that failed. The vias of `retry.review_step_stuck` offer another review.
         action, what, via = {
@@ -2483,9 +2500,9 @@ class FlowService:
                                               if rebase else blocked)
         return {"passed": passed, "results": results, "next": restarted}
 
-    async def _send_back(self, pid: str, tid: str, text: str, stuck_note: str | None = None) -> str:
+    async def _send_back(self, pid: str, tid: str, text: str, stuck_note: str | None = None, by: str | None = None) -> str:
         with self._working(pid, tid):
-            return await self._send_back_step(pid, tid, text, stuck_note)
+            return await self._send_back_step(pid, tid, text, stuck_note, by=by)
 
     async def send_tests_back(self, pid: str, tid: str, reason: str, agent_id: str) -> str:
         """The lead sends wrong acceptance tests back to the test-agent, with a reason for the audit log. Only the test
@@ -3295,6 +3312,9 @@ class FlowService:
                                  {"failed_with": failed_with} if failed_with else {}), actor_type="moshpit",
                              actor_id="moshpit")
                 c.commit()
+                if merged["reason"] == "setup_fail":  # not a failed test: the task is stuck, nothing goes to the builder
+                    raise checks.setup_refused(self.get_mgr().data_dir, t,
+                                               SetupFailed(None, merged["log_tail"], merged["message"]))
                 if tests and fault:  # nothing for this builder to fix: it waits for the test task
                     raise MergeCheckFailed("ACCEPTANCE_PENDING", f"task {tid}: the branch of test task {tests['task']} "
                                            f"{fault}, so it cannot be checked with this task", tests["task"], f"The branch {fault}.")
