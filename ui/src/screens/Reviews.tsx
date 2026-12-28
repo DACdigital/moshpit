@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react'
 import { Link, Navigate, useParams, useSearchParams } from 'react-router-dom'
-import { api, type Mvp, type Review, type ReviewFigures, type ReviewItem, type ReviewListed, type ReviewPeriod } from '../api'
+import { api, type Mvp, type Review, type ReviewFigures, type ReviewItem, type ReviewListed, type ReviewPeriod, type ReviewProposal, type ReviewSection } from '../api'
 import { useAsync } from '../hooks'
 import { useProject } from '../Shell'
-import { Empty, ErrorBox, Guard, PageHead, Time, useAction } from '../ui'
+import { Diff, Empty, ErrorBox, Guard, PageHead, Time, useAction } from '../ui'
 
 const PERIODS: [ReviewPeriod, string][] = [['7d', 'Last 7 days'], ['30d', 'Last 30 days'], ['since', 'Since the last review'], ['all', 'All time']]
 const periodName = (p: ReviewPeriod) => PERIODS.find(([v]) => v === p)?.[1] ?? p
@@ -32,27 +32,82 @@ function Evidence({ ids, review }: { ids: string[]; review: Review }) {
   )
 }
 
-function Item({ item, review, pid, name }: { item: ReviewItem; review: Review; pid: string; name: Name }) {
-  const p = item.proposal
+interface Where { pid: string; rid: string; section: ReviewSection; item: number; reload: () => void }
+
+/** The person's change of a proposed text. For a text of an agent or a role it shows the difference to the one in use. */
+function Change({ p, pid, text, setText }: { p: ReviewProposal; pid: string; text: string; setText: (t: string) => void }) {
+  const { detail } = useProject()
+  const [diff, setDiff] = useState<string | null>(null)
+  const act = useAction()
+  const kind = p.kind === 'role_text' ? 'role' : p.kind === 'agent_text' ? 'agent' : null
+  const show = () => act.run(async () => {
+    const id = kind === 'agent' ? p.agent : detail!.agents.find((a) => a.id === p.agent)!.role_id
+    const now = (await api.prompt(pid, kind!, id)).text ?? ''
+    setDiff((await api.previewPrompt(pid, kind!, id, `${now}\n${text}`)).diff)
+  })
+  useEffect(() => { if (kind) show() }, []) // eslint-disable-line react-hooks/exhaustive-deps -- the proposed text, once
+  return (
+    <>
+      <textarea aria-label={kind ? 'Text to add' : 'Decision'} rows={4} value={text} readOnly={act.busy}
+        onChange={(e) => { setText(e.target.value); setDiff(null) }} />
+      {diff !== null && (diff ? <Diff text={diff} /> : <p>No difference to the current text.</p>)}
+      {kind && diff === null && <button type="button" className="btn btn-line" disabled={act.busy} onClick={show}>Show the difference</button>}
+      {act.error ? <ErrorBox error={act.error} what="No difference to show." /> : null}
+    </>
+  )
+}
+
+function Proposal({ p, where, name }: { p: ReviewProposal; where: Where; name: Name }) {
+  const { pid, rid, section, item, reload } = where
+  const [text, setText] = useState<string | null>(null) // not null while the person changes it
+  const [sent, setSent] = useState(false) // decided: the buttons stay off until the review is read again
+  const act = useAction()
+  const off = act.busy || sent
+  // a refusal reads the review again: it says how the proposal stands now
+  const decide = (action: 'accept' | 'reject') => act.run(async () => {
+    try {
+      await api.decideProposal(pid, rid, section, item, action === 'accept' && text !== null ? { action, text } : { action })
+      setSent(true)
+      setText(null)
+    } finally { reload() }
+  })
+  return (
+    <>
+      <p><b>{p.kind === 'none' ? KIND.none : `Proposal for ${name(p.agent)}: ${KIND[p.kind]}`}</b></p>
+      {p.text && <pre>{p.text}</pre>}
+      <p>{p.reason}</p>
+      {p.kind !== 'none' && (
+        <p className="sub">
+          {p.state === 'accepted' && p.kind === 'task_mix' ? 'accepted, recorded for the planner' : p.state}
+          {p.gate && p.approval_id && <>, <Link to={`/p/${pid}/approvals`}>{GATE[p.gate]} {p.approval_id}</Link></>}
+        </p>
+      )}
+      {p.kind !== 'none' && p.state === 'open' && (
+        <>
+          {text !== null && <Change p={p} pid={pid} text={text} setText={setText} />}
+          {p.kind === 'model' && <p className="sub">moshpit cannot change an agent&apos;s model yet.</p>}
+          <div className="row">
+            {p.kind !== 'model' && <button type="button" className="btn btn-go" disabled={off} onClick={() => decide('accept')}>Accept</button>}
+            {p.kind !== 'model' && (text === null
+              ? <button type="button" className="btn btn-line" disabled={off} onClick={() => setText(p.text ?? '')}>Change</button>
+              : <button type="button" className="btn btn-line" disabled={off} onClick={() => setText(null)}>Cancel</button>)}
+            <button type="button" className="btn btn-line" disabled={off} onClick={() => decide('reject')}>Reject</button>
+          </div>
+        </>
+      )}
+      {act.error ? <ErrorBox error={act.error} what="Nothing was decided." /> : null}
+    </>
+  )
+}
+
+function Item({ item, review, where, name }: { item: ReviewItem; review: Review; where: Where; name: Name }) {
   return (
     <div className="card">
       <h3>{item.title}</h3>
       <p className="sub">{name(item.agent)}</p>
       <p>{item.text ?? item.why}</p>
       <Evidence ids={item.evidence} review={review} />
-      {p && (
-        <>
-          <p><b>{p.kind === 'none' ? KIND.none : `Proposal for ${name(p.agent)}: ${KIND[p.kind]}`}</b></p>
-          {p.text && <pre>{p.text}</pre>}
-          <p>{p.reason}</p>
-          {p.kind !== 'none' && (
-            <p className="sub">
-              {p.state}
-              {p.gate && p.approval_id && <>, <Link to={`/p/${pid}/approvals`}>{GATE[p.gate]} {p.approval_id}</Link></>}
-            </p>
-          )}
-        </>
-      )}
+      {item.proposal && <Proposal p={item.proposal} where={where} name={name} />}
     </div>
   )
 }
@@ -62,7 +117,9 @@ function One({ pid, rid, name }: { pid: string; rid: string; name: Name }) {
   const q = useAsync(() => api.review(pid, rid), [pid, rid], tick)
   const d = q.data
   const r = d?.report
-  const items = (list: ReviewItem[], empty: string) => (list.length ? list.map((i, n) => <Item key={n} item={i} review={d!} pid={pid} name={name} />) : <p>{empty}</p>)
+  const items = (section: ReviewSection, empty: string) => (r![section].length
+    ? r![section].map((i, n) => <Item key={n} item={i} review={d!} where={{ pid, rid, section, item: n, reload: q.reload }} name={name} />)
+    : <p>{empty}</p>)
   const figure = (now: ReviewFigures, before: ReviewFigures | undefined, key: keyof ReviewFigures, fmt: (v: number) => string) => {
     const text = (v: number | null | undefined) => (v === null || v === undefined ? 'n/a' : fmt(v))
     return d!.numbers.before ? `${text(now[key])} (${text(before?.[key])})` : text(now[key])
@@ -89,9 +146,9 @@ function One({ pid, rid, name }: { pid: string; rid: string; name: Name }) {
                   </>
                 )}
                 <h2>What was great</h2>
-                {items(r.great, 'Nothing stood out.')}
+                {items('great', 'Nothing stood out.')}
                 <h2>Problems</h2>
-                {items(r.problems, 'No problem found.')}
+                {items('problems', 'No problem found.')}
               </>
             )}
             <h2>Numbers</h2>
