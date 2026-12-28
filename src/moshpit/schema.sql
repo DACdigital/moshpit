@@ -330,6 +330,8 @@ CREATE TABLE IF NOT EXISTS milestone (
   name TEXT NOT NULL,
   position INTEGER NOT NULL,
   after_items TEXT,  -- JSON list of item ids that must be done before any task of this milestone starts (schema 7)
+  goal TEXT,  -- set on a milestone a person kept for later, with features, a JSON list (schema 45)
+  features TEXT,
   PRIMARY KEY (project_id, id)
 );
 
@@ -518,7 +520,7 @@ CREATE TABLE IF NOT EXISTS scenario_set (
   PRIMARY KEY (project_id, item_id)
 );
 
--- A wanted change of scenarios of an earlier item (schema 44, flow/scenario_change.py).
+-- A wanted change of scenarios of an earlier item (schema 46, flow/scenario_change.py).
 CREATE TABLE IF NOT EXISTS scenario_change (
   project_id TEXT NOT NULL REFERENCES project(id),
   id TEXT NOT NULL,
@@ -528,6 +530,8 @@ CREATE TABLE IF NOT EXISTS scenario_change (
   reason TEXT NOT NULL,
   source TEXT,
   quote TEXT,
+  question TEXT,  -- the question, or the section of the brief, the quote answers
+  said TEXT,  -- the person's whole words there
   decider TEXT,
   test_task TEXT,  -- the task that writes its new tests
   failed_before INTEGER NOT NULL DEFAULT 0,  -- failed test runs of the code task when it was ordered
@@ -671,7 +675,10 @@ CREATE TABLE IF NOT EXISTS chat_message (
   text TEXT NOT NULL,
   created_at TEXT NOT NULL,
   reply_to TEXT REFERENCES chat_message(id),
-  state TEXT CHECK (state IN ('saved','with_lead','answered'))
+  state TEXT CHECK (state IN ('saved','with_lead','answered')),
+  run_id TEXT,  -- the lead run that has it (schema 44)
+  asks INTEGER NOT NULL DEFAULT 0,  -- turns of that run that ended with it and no answer
+  numbers TEXT  -- under an answer of the lead: the state moshpit counted then, as JSON
 );
 CREATE INDEX IF NOT EXISTS chat_message_project ON chat_message (project_id);
 

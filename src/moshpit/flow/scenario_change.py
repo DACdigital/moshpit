@@ -6,7 +6,7 @@ import re
 import sqlite3
 from typing import NoReturn
 
-from moshpit import audit, db
+from moshpit import audit, db, gitsafe
 from moshpit.flow import acceptance, forge_flow, po
 from moshpit.gates import tasks
 from moshpit.gates.errors import GateError
@@ -16,41 +16,62 @@ OPEN = "status IN ('proposed','approved')"
 SIGNED = "signed documents"  # the audit row with the brief as it was signed
 GATE = "scenario_change"
 MAX_REASON = 2000
+MAX_SOURCE, MAX_QUOTE = 40, 2000
+QUOTE_WORDS = 4  # a shorter quote must be the whole text
+PUNCTUATION = ".,;:!?\"'()[]{}<>*`"
 FIELDS = ("given", "when", "then")
 
 
-def _words(text: str) -> str:
-    return " ".join(str(text).split())
+def _words(text: str) -> list[str]:
+    """The words of a text, without the punctuation around them ("-1" keeps its sign)."""
+    return [w for w in (x.strip(PUNCTUATION) for x in str(text).split()) if w]
 
 
-def _signed_brief(conn: sqlite3.Connection, pid: str) -> tuple[list[str], str | None]:
+def _quotes(quote: str, text: str) -> bool:
+    """The quote is the whole text, or at least QUOTE_WORDS whole words of it in a row. moshpit cannot see that a quote
+    leaves out a "not": who reads an order gets the whole text too."""
+    q, t = _words(quote), _words(text)
+    if not q or len(q) < QUOTE_WORDS and q != t:
+        return False
+    return any(t[i:i + len(q)] == q for i in range(len(t) - len(q) + 1))
+
+
+Source = tuple[str | None, list[tuple[str, str]]]  # (why it is no source, [(question or section, a person's words)])
+
+
+def _signed_brief(conn: sqlite3.Connection, pid: str) -> Source:
     row = conn.execute("SELECT detail FROM audit_event WHERE project_id = ? AND action = ? ORDER BY id DESC LIMIT 1",
                        (pid, SIGNED)).fetchone()
     if not row:
-        return [], "there is no record of the brief as it was signed"
+        return "there is no record of the brief as it was signed", []
     d = json.loads(row["detail"])
     if d["kind"] != "human":
-        return [], "the brief was not signed by a person"
-    return list(d["brief"].values()), None
+        return "the brief was not signed by a person", []
+    return None, list(d["brief"].items())
 
 
-def _answer(conn: sqlite3.Connection, pid: str, aid: str) -> tuple[list[str], str | None]:
-    """The words of a person in answer to a question: the latest override, else the answer a person gave."""
-    a = conn.execute("SELECT gate, status, decider_kind, answer FROM approval WHERE project_id = ? AND id = ?",
-                     (pid, aid)).fetchone()
+def _answer(conn: sqlite3.Connection, pid: str, aid: str) -> Source:
+    """The words of a person in answer to a question: the last of the overrides, else the answer a person gave."""
+    a = conn.execute("SELECT gate, status, decider_kind, answer, title, payload FROM approval WHERE project_id = ?"
+                     " AND id = ?", (pid, aid)).fetchone()
     if not a or a["gate"] not in ("question", "stuck"):
-        return [], f"{aid} is not a question"
-    new = conn.execute(
-        "SELECT o.detail FROM audit_event r JOIN audit_event o ON o.project_id = r.project_id AND o.object_id ="
-        " r.object_id AND o.action = 'overrode decision' WHERE r.project_id = ? AND r.action = 'recorded decision'"
-        " AND json_extract(r.detail, '$.approval') = ? ORDER BY o.id DESC LIMIT 1", (pid, aid)).fetchone()
-    if new:
-        said = json.loads(new["detail"]).get("answer")
-        return ([said], None) if said else ([], f"the answer of {aid} was replaced, and the new words are not kept")
+        return f"{aid} is not a question", []
+    question = str(json.loads(a["payload"] or "{}").get("question") or a["title"])
+    row = conn.execute("SELECT object_id FROM audit_event WHERE project_id = ? AND action = 'recorded decision' AND"
+                       " json_extract(detail, '$.approval') = ? ORDER BY id LIMIT 1", (pid, aid)).fetchone()
+    did, last = row["object_id"] if row else None, None
+    while did and (o := conn.execute("SELECT detail FROM audit_event WHERE project_id = ? AND action ="
+                                     " 'overrode decision' AND object_id = ?", (pid, did)).fetchone()):
+        last = json.loads(o["detail"])  # an override replaces a decision, and can itself be overridden
+        did = last["new"]
+    if last:
+        if not last.get("answer"):
+            return f"the answer of {aid} was replaced, and the new words are not kept", []
+        return None, [(question, last["answer"])]
     if a["status"] != "answered" or a["decider_kind"] != "human":
-        return [], f"a person did not answer {aid}"
+        return f"a person did not answer {aid}", []
     given = json.loads(a["answer"])
-    return [po.answer_text(x) for x in (given.values() if isinstance(given, dict) else [given])], None
+    return None, [(question, po.answer_text(x)) for x in (given.values() if isinstance(given, dict) else [given])]
 
 
 def all_failed_runs(conn: sqlite3.Connection, pid: str, tid: str) -> int:
@@ -58,16 +79,22 @@ def all_failed_runs(conn: sqlite3.Connection, pid: str, tid: str) -> int:
                         " AND outcome != 'pass'", (pid, tid)).fetchone()["n"]
 
 
-def check_source(conn: sqlite3.Connection, pid: str, source: str | None, quote: str) -> str | None:
-    """Why `source` ("brief" or the id of an answered question) is not a person's word for `quote`, or None."""
+def check_source(conn: sqlite3.Connection, pid: str, source: str | None, quote: str) -> tuple[str | None, str | None,
+                                                                                               str | None]:
+    """(why `source` is not a person's word for `quote` or None, the question or section, the whole text).
+    `source` is "brief" or the id of an answered question."""
     if not source:
-        return "no source is given"
-    texts, why = _signed_brief(conn, pid) if source == "brief" else _answer(conn, pid, source)
+        return "no source is given", None, None
+    why, texts = _signed_brief(conn, pid) if source == "brief" else _answer(conn, pid, source)
     if why:
-        return why
-    if not _words(quote) or not any(_words(quote) in _words(t) for t in texts):
-        return f"the quoted words are not in {source}"
-    return None
+        return why, None, None
+    for about, said in texts:
+        if _quotes(quote, said):
+            return None, about, said
+    if source == "brief":
+        return f"the quoted words are not in {source}", None, None
+    answers = "; ".join(words for _, words in texts)  # who is asked to decide reads what did not hold the quote
+    return f"the quoted words are not in {source}", texts[0][0], answers
 
 
 def clean_changes(raw: object, old: dict[str, dict]) -> list[dict]:
@@ -108,6 +135,8 @@ def order(conn: sqlite3.Connection, project: dict, tid: str, item: str, scenario
     reason, quote = (reason or "").strip(), (quote or "").strip()
     if not reason:
         raise GateError(422, "REASON_REQUIRED", "say why the scenario is to change")
+    if len(source or "") > MAX_SOURCE or len(quote) > MAX_QUOTE:
+        raise GateError(422, "BAD_SOURCE", f"the source is at most {MAX_SOURCE} characters, the quote {MAX_QUOTE}")
     t = tasks.get(conn, pid, tid)
     if t["status"] in ("done", "cancelled"):
         raise GateError(409, "TASK_CLOSED", f"{tid} is {t['status']}: name the task that changes the behaviour")
@@ -115,29 +144,30 @@ def order(conn: sqlite3.Connection, project: dict, tid: str, item: str, scenario
         raise GateError(409, "NOT_A_CODE_TASK", f"{tid} does not build code")
     if t["merges_on_github"] or t["pr_number"] or forge_flow.gets_pr(conn, project) is not False:
         raise GateError(409, "NOT_AVAILABLE", "a scenario cannot be changed yet in a project that merges on GitHub")
-    s = acceptance.get_set(conn, pid, item)
-    if item == t["item_id"] or not s or s["status"] != "approved" or not s["scenarios"]:
-        raise GateError(409, "NOT_AN_EARLIER_ITEM", f"{item[:40]} is not an earlier item with approved scenarios")
-    changes = clean_changes(scenarios, {x["id"]: x for x in s["scenarios"]})
+    main = gitsafe.branch_sha(project["repo_path"], project["main_branch"])
+    held = {x["item"]: x["scenarios"] for x in acceptance.earlier_items(conn, project, t, main)}  # as the merge check
+    if item == t["item_id"] or item not in held:
+        raise GateError(409, "NOT_AN_EARLIER_ITEM", f"{item[:40]} is not an earlier item whose tests are on main")
+    changes = clean_changes(scenarios, {x["id"]: x for x in held[item]})
     if conn.execute(f"SELECT 1 FROM scenario_change WHERE project_id = ? AND code_task = ? AND item_id = ? AND {OPEN}",
                     (pid, tid, item)).fetchone():
         raise GateError(409, "CHANGE_OPEN", f"{tid} has an open change for {item} already")
-    problem = check_source(conn, pid, source, quote)
-    removes_last = {x["id"] for x in s["scenarios"]} <= {c["id"] for c in changes if c["new"] is None}
+    problem, question, said = check_source(conn, pid, source, quote)
+    removes_last = {x["id"] for x in held[item]} <= {c["id"] for c in changes if c["new"] is None}
     who = decider(by_person=actor_type == "human", autonomous=project["autonomy"] == "autonomous",
                   source_problem=problem, removes_last=removes_last)
     row = {"id": f"SC-{db.next_id(conn, pid, 'scenario_change')}", "code_task": tid, "item_id": item,
            "changes": changes, "reason": reason[:MAX_REASON], "source": source, "quote": quote,
-           "source_problem": problem, "decider": who, "status": "approved" if who else "proposed",
+           "question": question, "said": said, "source_problem": problem, "decider": who, "status": "approved" if who else "proposed",
            "approval_id": None}
     conn.execute(
         "INSERT INTO scenario_change (project_id, id, code_task, item_id, scenarios, reason, source, quote, decider,"
-        " status, failed_before, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+        " status, failed_before, question, said, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (pid, row["id"], tid, item, db.dumps(changes), row["reason"], source, quote, who, row["status"],
-         all_failed_runs(conn, pid, tid), db.now()))
+         all_failed_runs(conn, pid, tid), question, said, db.now()))
     audit.record(conn, pid, "ordered scenario change", "task", tid,
-                 {k: row[k] for k in ("id", "item_id", "changes", "reason", "source", "quote", "source_problem",
-                                      "decider")}, actor_type=actor_type, actor_id=actor_id)
+                 {k: row[k] for k in ("id", "item_id", "changes", "reason", "source", "quote", "question", "said",
+                                      "source_problem", "decider")}, actor_type=actor_type, actor_id=actor_id)
     return row
 
 
@@ -147,12 +177,18 @@ def asked(conn: sqlite3.Connection, pid: str, change_id: str, approval_id: str) 
 
 
 def decided(conn: sqlite3.Connection, a: dict) -> dict:
-    """The person's yes or no on the gate of a change (a withdrawn gate is a no)."""
+    """The person's yes or no on the gate of a change (a withdrawn gate is a no). For a task that is over by then, the
+    change is withdrawn."""
+    pid, tid = a["project_id"], a["payload"]["code_task"]
+    over = tasks.get(conn, pid, tid)["status"]
     status = "approved" if a["status"] == "approved" else "rejected"
+    why = {}
+    if status == "approved" and over in ("done", "cancelled"):
+        status, why = "withdrawn", {"why": f"{tid} is {over}"}
     conn.execute("UPDATE scenario_change SET status = ?, decider = 'person' WHERE project_id = ? AND id = ? AND"
-                 " status = 'proposed'", (status, a["project_id"], a["payload"]["change_id"]))
+                 " status = 'proposed'", (status, pid, a["payload"]["change_id"]))
     conn.commit()
-    return {"scenario_change": status}
+    return {"scenario_change": status, **why}
 
 
 def new_tests(conn: sqlite3.Connection, project: dict, tid: str) -> list[tuple[str, str]]:

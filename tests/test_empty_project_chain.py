@@ -35,6 +35,7 @@ async def lead(client, text, tools):
     if "Discovery verdict" in text:
         await tools.verdict_write(True, "Small and clear.", ["Floats later"])
     for approval_id in sorted(set(re.findall(r"\bAP-\d+\b", text))):
+        await tools.approval_read(approval_id)  # the Discovery gate is signed only after this read
         await tools.decide(approval_id, "approve", "Inside the goal of the brief.", True)
 
 
