@@ -21,6 +21,9 @@ PICK, PART, RESULT = JOBS["pick"], JOBS["part"], JOBS["guard-mutation"]
 
 def test_the_jobs_read_only_and_run_for_pull_requests_alone():
     assert WF[True] == {"pull_request": None}  # YAML reads a bare `on` as the boolean True
+    for job in (PICK, RESULT):  # into main only. The parts follow the pick job
+        assert "github.base_ref == 'main'" in job["if"]
+    assert PART["needs"] == "pick" and "always()" not in PART["if"]
     assert WF["permissions"] == {"contents": "read", "pull-requests": "read"}
     assert list(JOBS) == ["pick", "part", "guard-mutation"] and "secrets" not in str(WF)
     assert all("permissions" not in job for job in JOBS.values())
@@ -37,7 +40,7 @@ def test_nothing_is_installed_without_a_guard_and_every_part_the_pick_names_runs
     assert check["env"]["PART"] == "${{ matrix.part }}" and check["env"]["PARTS"] == "${{ needs.pick.outputs.of }}"
     assert '--part "$PART/$PARTS"' in check["run"]
     assert "continue-on-error" not in str(WF)
-    assert RESULT["needs"] == ["pick", "part"] and RESULT["if"] == "always()"
+    assert RESULT["needs"] == ["pick", "part"] and RESULT["if"].startswith("always() && ")
 
 
 def test_a_part_keeps_its_caps_its_browser_and_its_report():

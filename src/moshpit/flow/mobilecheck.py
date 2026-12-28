@@ -331,6 +331,12 @@ def _config(project: dict) -> dict:
         return {}
 
 
+def check_url(repo: str) -> str | None:
+    """The `mobile_check` url of the project.yaml in `repo`, or None."""
+    cfg = _config({"repo_path": repo}).get("mobile_check")
+    return str(cfg["url"]) if isinstance(cfg, dict) and cfg.get("url") else None
+
+
 def address(project: dict, port: int) -> str | None:
     """The `url` of the project file with this port, for a person to open: only an http address of this computer that
     takes the port."""
@@ -339,7 +345,7 @@ def address(project: dict, port: int) -> str | None:
     if "{port}" not in url:
         return None
     try:
-        base, _ = _urls({"url": url}, port)
+        base, _ = loopback_urls({"url": url}, port)
     except ValueError:
         return None
     return base if urlparse(base).scheme in ("http", "https") else None
@@ -411,7 +417,7 @@ def _wait_for(url: str, proc: subprocess.Popen, seconds: int) -> bool:
     return False
 
 
-def _urls(cfg: dict, port: int) -> tuple[str, list[str]]:
+def loopback_urls(cfg: dict, port: int) -> tuple[str, list[str]]:
     base = str(cfg["url"]).replace("{port}", str(port))
     if urlparse(base).hostname not in LOOPBACK:
         raise ValueError("mobile_check url must be on 127.0.0.1 or localhost")
@@ -465,7 +471,7 @@ def run_project(spec: dict, worktree: Path | str, *, repo: Path | str | None = N
         return {"status": "skipped", "message": "mobile check skipped: no browser", "findings": []}
     port = _free_port()
     try:
-        base, urls = _urls(cfg, port)
+        base, urls = loopback_urls(cfg, port)
     except ValueError as e:
         return {"status": "fail", "message": str(e), "findings": [], "start_failed": True}
     start = commands.substitute(spec["start"], {"port": str(port)})
