@@ -161,6 +161,13 @@ def test_a_changed_dependency_file_says_the_packages_are_old(project):
     assert take(repo, base, head).old_packages is True
 
 
+def test_a_changed_file_with_a_name_that_is_not_utf8_does_not_cost_the_pictures(project):
+    repo, base, builder = project
+    head = commit(builder, {os.fsdecode(b"caf\xe9.txt"): "x\n", "requirements.txt": "httpx\n"})
+    taken = take(repo, base, head)
+    assert [s.size for s in taken.shots] == ["phone", "desktop"] and taken.old_packages is True and taken.reason is None
+
+
 @pytest.mark.parametrize("name", ["main", "task/T-1", "HEAD", "", "--force", "abc123"])
 @pytest.mark.parametrize("which", ["base", "commit"])
 def test_only_a_whole_commit_id_is_taken(project, which, name):
