@@ -134,7 +134,7 @@ def test_the_header_height_holds_at_1920_with_an_owner_set(site, page, owner_set
 
 def test_the_phone_keeps_the_chips_in_their_row_below_the_title(site, page):
     """On a phone the chip row dissolves (display: contents) and the chips are the bar's own items: they keep the
-    phone's order — below the title and the stop button's row, as before the row existed — and do not jump above
+    phone's order — below the title and the stop button's row — and do not jump above
     the title into the menu button's row."""
     page.set_viewport_size({"width": 390, "height": 800})
     page.goto(site)

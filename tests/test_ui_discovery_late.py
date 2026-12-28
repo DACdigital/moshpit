@@ -31,7 +31,7 @@ def test_send_stays_where_it_first_shows(browser, app, last, size):  # noqa: F81
         page.route(OVERVIEW, held)
         page.route(FONTS, fonts)
         page.goto(f"{app[0]}/#/p/{DEMO_ID}/discovery", wait_until="domcontentloaded")
-        page.locator(".top > .chip", has_text="Seats").wait_for()
+        page.locator(".top .chip", has_text="Seats").wait_for()
         _send(page).wait_for(state="attached")
         _drawn(page)
         assert _place(page) is None and held and fonts
