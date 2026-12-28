@@ -739,3 +739,12 @@ def test_the_start_command_stands_beside_the_test_command_and_each_is_accepted(s
     until(lambda: stored(path, "mobile_start") == ["python3", "app.py", "{port}"], "the start command in force",
           pump=pump(page))
     assert 'start_command: "python3 app.py {port}"' in run_git(repo, "show", "main:.moshpit/project.yaml")
+
+
+@pytest.mark.parametrize("width", [390, 1280])
+def test_the_card_of_a_setup_command_says_what_it_can_reach_before_a_review(server, open_home, width):
+    change(server[1], propose=[("setup", "uv sync"), ("test", "make check")])
+    _, card = open_home(width)
+    setup = card.get_by_role("group", name="Proposed command setup").inner_text()
+    assert "before anyone has reviewed them, with internet access" in setup and "code and its history" in setup
+    assert "internet" not in card.get_by_role("group", name="Proposed command test").inner_text()

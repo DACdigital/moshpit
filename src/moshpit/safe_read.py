@@ -365,8 +365,31 @@ def rmtree_under(root: Path | str, parts: Sequence[str], name: str) -> None:
     dfd = _walk(root, parts)
     try:
         shutil.rmtree(name, ignore_errors=True, dir_fd=dfd)
+        if hasattr(os, "O_PATH"):  # Linux, where commands run that may leave folders without rights
+            with contextlib.suppress(OSError, RecursionError):
+                _open_up(name, dfd)
+                shutil.rmtree(name, ignore_errors=True, dir_fd=dfd)
     finally:
         os.close(dfd)
+
+
+def _open_up(name: str, dfd: int) -> None:
+    """Give the owner all rights on the folder `name` under `dfd` and on every folder below it. No link is followed:
+    each folder is held by a descriptor before its rights are changed."""
+    held = os.open(name, os.O_PATH | os.O_NOFOLLOW | os.O_DIRECTORY, dir_fd=dfd)  # fails for a link and a file
+    try:
+        os.chmod(f"/proc/self/fd/{held}", stat.S_IRWXU)
+        fd = os.open(".", os.O_RDONLY | os.O_DIRECTORY, dir_fd=held)
+    finally:
+        os.close(held)
+    try:
+        with os.scandir(fd) as entries:
+            below = [e.name for e in entries if e.is_dir(follow_symlinks=False)]
+        for sub in below:
+            with contextlib.suppress(OSError):
+                _open_up(sub, fd)
+    finally:
+        os.close(fd)
 
 
 def read_bytes_safe(path: Any, *, default: Any = _UNSET, max_bytes: int | None = None,

@@ -1,16 +1,20 @@
 """The check runs the accepted setup command in its own fresh checkout, then the tests there. A failed setup is its
 own result: no test result, the task is stuck, no builder run. Real bubblewrap and kernel; no network is used."""
 
+import asyncio
 import functools
 import os
 import shlex
+import stat
+from types import SimpleNamespace
 
 import pytest
 
 from moshpit import sandbox, setup_guard
-from moshpit.flow import checks
+from moshpit.flow import checks, retry
 from moshpit.gates.errors import GateError
-from tests.command_store import set_command
+from moshpit.runs.manager import _Tools
+from tests.command_store import clear, offer_setting, set_command
 from tests.conftest import run_git
 from tests.flow_env import GOOD_ADD, builder, make_api
 from tests.test_checks_pinned_commit import Bus, env  # noqa: F401 - a fixture
@@ -223,3 +227,102 @@ def test_a_setup_that_did_not_run_to_its_end_is_a_failed_setup(env, conn, monkey
     with pytest.raises(GateError) as e:
         run(env, conn, INSTALL)
     assert e.value.code == "SETUP_FAILED" and said in e.value.message
+
+
+def stuck_in_the_merge_check(f, prompts):
+    """A task with an approved review whose setup then failed in the merge check. Returns (task, project, reviews)."""
+    f.ok(f.c.post("/v1/projects", json={"name": "Demo", "repo_path": str(f.repo)}), 201)
+    f.sign_discovery()
+    f.approve_design()
+    reviews = []
+
+    async def build(c, text, tools):
+        prompts.append(text)
+        await builder({"add.py": GOOD_ADD + f"# try {len(prompts)}\n"})(c, text, tools)
+
+    async def reviewer(c, text, tools):
+        reviews.append(text)
+        await tools.review_report("approve", "ok", [])
+
+    f.script.on["backend-dev"] = build
+    f.script.on["reviewer"] = reviewer
+    tid = f.plan_and_approve_specs()[0]
+    pid = f.sql("SELECT id FROM project")[0]["id"]
+    with f.c.app.state.flow.conn() as c:
+        set_command(c, "setup", FAILS_IN_MERGE_CHECK, pid=pid)
+    f.until(lambda: f.task(tid)["status"] == "ready", "ready")
+    f.ok(f.post("/build/dispatch"))
+    f.until(lambda: f.task(tid)["status"] == "stuck", "stuck after the setup failed")
+    return tid, pid, reviews
+
+
+def give_back(f, pid, tid):
+    return f.c.portal.call(functools.partial(f.c.app.state.flow.retry_review, pid, tid, by="lead", to_builder=True))
+
+
+def test_a_task_given_back_after_the_merge_check_is_reviewed_again(tmp_path, repo, monkeypatch):
+    client, f = make_api(tmp_path, repo, monkeypatch, auto_merge_request=True)
+    with client:
+        prompts = []
+        tid, pid, reviews = stuck_in_the_merge_check(f, prompts)
+        assert len(reviews) == 1
+        with f.c.app.state.flow.conn() as c:
+            set_command(c, "setup", "true", pid=pid)
+        assert give_back(f, pid, tid)["status"] == "building"
+        f.until(lambda: f.approvals("merge"), "the merge gate")
+        assert len(prompts) == 2 and len(reviews) == 2  # the approval of the old commit does not count
+
+
+def test_a_task_that_cannot_go_back_to_its_builder_says_it_stays_stuck(tmp_path, repo, monkeypatch):
+    client, f = make_api(tmp_path, repo, monkeypatch, auto_merge_request=True)
+    with client:
+        prompts = []
+        tid, pid, _ = stuck_in_the_merge_check(f, prompts)
+        f.c.app.state.flow.max_test_failures = 0  # as after the last failed test run it may have
+        assert give_back(f, pid, tid)["status"] == "stuck" and len(prompts) == 1
+        assert f.task(tid)["status"] == "stuck"
+
+
+def test_a_retry_waits_for_the_setup_command_to_be_accepted_and_does_not_count(tmp_path, repo, monkeypatch):
+    client, f = make_api(tmp_path, repo, monkeypatch, auto_merge_request=True)
+    with client:
+        tid, pid, _ = stuck_in_the_merge_check(f, [])
+        with f.c.app.state.flow.conn() as c:
+            clear(c, "setup", pid=pid)
+            offer_setting(c, "setup", "true", pid=pid)
+        with pytest.raises(GateError) as e:
+            give_back(f, pid, tid)
+        assert e.value.code == "COMMAND_NOT_ACCEPTED" and f.task(tid)["status"] == "stuck"
+        with f.c.app.state.flow.conn() as c:
+            assert retry.lead_retries(c, pid, tid) == 0
+
+
+@pytest.mark.parametrize("status, said", [("building", "is back with its builder"), ("stuck", "stays stuck")])
+def test_the_lead_is_told_where_the_task_went(status, said):
+    async def retry_review(*args, **kw):
+        return {"status": status}
+
+    tools = SimpleNamespace(_lead_only=lambda: None, _flow=lambda: SimpleNamespace(retry_review=retry_review),
+                            lv=SimpleNamespace(project_id="demo", agent_id="A-01"))
+    assert said in asyncio.run(_Tools.send_to_builder(tools, "T-1"))
+
+
+@pytest.mark.parametrize("check", ["task", "merge"])
+def test_a_check_folder_with_read_only_folders_is_gone_after_the_check(env, conn, check):
+    repo, away, project, task = env
+    wt = repo / ".worktrees" / "T-1"  # inside the repo, as in a project: nothing outside it is removed
+    wt.parent.mkdir(exist_ok=True)
+    run_git(repo, "worktree", "move", str(away), str(wt))
+    task["worktree_path"] = str(wt)
+    env = (repo, wt, project, task)
+    outside = wt.parent / "outside"
+    outside.mkdir(mode=0o500)
+    locks = shlex.join(["python3", "-c", "import os; os.makedirs('ro/deep'); open('ro/deep/f', 'w').close(); "
+                        f"os.symlink({str(outside)!r}, 'ro/out'); os.chmod('ro/deep', 0); os.chmod('ro', 0o500)"])
+    if check == "task":
+        assert [r["outcome"] for r in run(env, conn, locks, test="true")] == ["pass"]
+    else:
+        assert checks.merged_with_main(project, task, test=["true"], setup=shlex.split(locks),
+                                       data_dir=wt.parent / "data")["ok"]
+    assert not list(wt.parent.glob("_test-*")) and not list(wt.parent.glob("_merge-*"))
+    assert stat.S_IMODE(outside.stat().st_mode) == 0o500  # a link is removed, not followed

@@ -19,7 +19,7 @@ from typing import Any, Callable, cast
 
 import anyio
 
-from moshpit import audit, commands, db, prompt_edit, role_edit, stops
+from moshpit import audit, commands, db, notes as feedback, prompt_edit, role_edit, stops
 from moshpit.events import append_run_event
 from moshpit.flow.dispatcher import Dispatcher
 from moshpit.flow import acceptance, advisor, attach, autopilot, buildstart, chat_apply, chat_delivery, checks, codemap, deps, design, discovery, discovery_next, forge_flow, github_main, hygiene, lead_chat, merge, merge_guard, mobilecheck, order, plan, plan_scope, po, replan, retry, reviewed, sources, stall, start_queue, takeover, testline
@@ -30,7 +30,7 @@ from moshpit.workers import runspace
 from moshpit.worktree import SetupFailed, review_key
 from moshpit.marks import from_person, unmark
 from moshpit.privacy import agent_text, error_block, expand_home, neutral_actor, scrub_paths, short_reason, safe_text
-from moshpit.digest import cut_words, lead_prompt
+from moshpit.digest import cut_words, lead_prompt, requests_text
 from moshpit.gates import approvals, tasks
 from moshpit.gates.engine import load_policy
 from moshpit.gates.errors import GateError, StepFailed
@@ -1747,6 +1747,10 @@ class FlowService:
                        f"leave it out, it is kept as it is. {plan_scope.RESEND}"]
             if not current and (asked := self._asked_and_open(c, pid)):  # answered ones are among the decisions
                 prompt += ["", "Questions a planner asked before that have no answer yet:"] + asked
+            earlier, _ = requests_text(c, pid)
+            if earlier:
+                prompt += ["", f"What the person asked for before in Plan more work, newest first. {feedback.WINS} A spec "
+                           "made for one of them says so, as \"Source: note <id>\"."] + [f"- {line}" for line in earlier]
             for x in replan.for_answers(c, pid):
                 if x["state"] == replan.ENDED:  # the planner that got it wrote no plan
                     prompt += ["", f"{replan.answer_head(x['approval'], x['decision'])} The lead's note: {x['note']}"]
@@ -2265,6 +2269,7 @@ class FlowService:
                                 f"{retry.LEAD_CAP} times; a person decides now")
             try:
                 checks.commands_for(c, pid, t)
+                checks.runnable(c, pid, "setup")  # waiting for a person: the retry would only stick again
             except GateError as e:
                 raise GateError(409, e.code, (buildstart.setup_text(c, pid) or buildstart.fix_text(c, pid))
                                 if e.code == "NO_TEST_COMMAND" else e.message)
@@ -2282,10 +2287,11 @@ class FlowService:
         for a in closed:
             approvals.publish(self.bus, "decided", a)
         if to_builder:
-            await self._send_back(pid, tid, "The checks set up a fresh checkout of your branch and the setup command "
+            done = await self._send_back(pid, tid, "The checks set up a fresh checkout of your branch and the setup command "
                                   f"failed there, so no test ran. {said} A package or lock file of the branch that is "
-                                  "wrong or not committed is the usual cause.")
-            return {"task": tid, "status": "building"}
+                                  "wrong or not committed is the usual cause.",
+                                  by=actor["actor_id"])  # a new review round: the old approval is for the old commit
+            return {"task": tid, "status": "stuck" if done == "stuck" else "building"}
         self._spawn(self._retry_step(pid, tid, person=by == "human"))
         return {"task": tid, "status": "review"}
 
@@ -2494,9 +2500,9 @@ class FlowService:
                                               if rebase else blocked)
         return {"passed": passed, "results": results, "next": restarted}
 
-    async def _send_back(self, pid: str, tid: str, text: str, stuck_note: str | None = None) -> str:
+    async def _send_back(self, pid: str, tid: str, text: str, stuck_note: str | None = None, by: str | None = None) -> str:
         with self._working(pid, tid):
-            return await self._send_back_step(pid, tid, text, stuck_note)
+            return await self._send_back_step(pid, tid, text, stuck_note, by=by)
 
     async def send_tests_back(self, pid: str, tid: str, reason: str, agent_id: str) -> str:
         """The lead sends wrong acceptance tests back to the test-agent, with a reason for the audit log. Only the test
@@ -4142,7 +4148,8 @@ class FlowService:
         q, ctx, opts = po.check_question(question, context, options)
         with self.conn() as c:
             p = self.project(c, pid)
-            known = po.find_answer(p["repo_path"], q)
+            asked = feedback.requests(c, pid)
+            known = po.find_answer(p["repo_path"], q, asked_at=asked[0]["taken_at"] if asked else None)
             if known:
                 return {"known": known}
             open_ = next((a for a in approvals.list_approvals(c, pid, "open")
@@ -4182,8 +4189,10 @@ class FlowService:
         asked = f"{a['agent_id'] or 'moshpit'}" + (f" on {a['task_id']}" if a["task_id"] else "") + \
             (", blocking" if pl.get("blocking") else "")
         row = ({"by": by}, "agent" if a["decider_kind"] == "lead" else "human", a["decided_by"] or self.actor)
-        did, failed = self._gate_decision(c, p, a, pl.get("question") or a["title"], answer, row=row, by=by,
-                                          asked_by=asked, context=pl.get("context") or "", note=a["decision_note"] or "")
+        question = pl.get("question") or a["title"]
+        did, failed = self._gate_decision(c, p, a, question, answer, row=row, by=by,
+                                          asked_by=asked, context=pl.get("context") or "", note=a["decision_note"] or "",
+                                          replaces=po.answers_of_lead(p["repo_path"], question))
         changes = bool(a["decision_note"]) or \
             (a["status"] == "answered" and answer.strip() != (pl.get("recommendation") or "").strip())
         self._person_answer_lifts(c, p, a["agent_id"], self._person(a), changes)
@@ -4906,9 +4915,11 @@ class FlowService:
             raise GateError(409, "PROPOSAL_APPLIED", f"{aid} is already applied")
         return a
 
-    def _brief_source(self, c, pid: str, aid: str) -> None:
-        """What the brief may be changed for: a proposal that a person accepted and that is not applied, or a gate of
-        this project that the person approved or answered."""
+    def _brief_source(self, c, pid: str, aid: str) -> str:
+        """What the brief may be changed for: a proposal that a person accepted and that is not applied, a gate of
+        this project that the person approved or answered, or a note they took into a plan. Returns its audit type."""
+        if feedback.is_request(c, pid, aid):
+            return "feedback_note"
         a = approvals.get(c, pid, aid)
         if a["gate"] == "proposal":
             if self._approved_proposal(c, pid, aid)["decider_kind"] != "human":
@@ -4923,14 +4934,15 @@ class FlowService:
         elif a["decider_kind"] != "human" or a["status"] not in ("approved", "answered"):
             raise GateError(409, "NOT_A_SOURCE", f"{aid} is not a decision of the person: give an accepted proposal, "
                                                  "or a gate the person approved or answered")
+        return "approval"
 
     async def brief_amend(self, pid: str, agent_id: str, aid: str, section: str, text: str) -> str:
         with self.conn() as c:
             db.begin_write(c)  # nobody changes the source before the brief is written
-            self._brief_source(c, pid, aid)
+            source = self._brief_source(c, pid, aid)
             p = self.project(c, pid)
             discovery.update_section(c, self.bus, p, section, text, None, actor_type="agent", actor_id=agent_id)
-            audit.record(c, pid, "amended brief", "approval", aid, {"section": section}, actor_type="agent",
+            audit.record(c, pid, "amended brief", source, aid, {"section": section}, actor_type="agent",
                          actor_id=agent_id)
             c.commit()
         return f"ok. Section {section} rewritten for {aid}."
