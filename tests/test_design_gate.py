@@ -25,7 +25,7 @@ def flow(tmp_path, repo, monkeypatch):
         f.sign_discovery()
         f.script.on["designer"] = _designer_script
         f.ok(f.post("/design/start"), 201)
-        f.until(lambda: "Design v1: home" in f.git("log", "--format=%s"), "v1 saved")
+        f.design_saved()
         yield f
 
 
