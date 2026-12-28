@@ -239,13 +239,19 @@ def test_a_request_does_not_wait_for_another_writer(path, conn):
     conn.execute("PRAGMA busy_timeout = 50")
     writer = db.connect(path)
     db.begin_write(writer)
+    said: list[str] = []
+    conn.set_trace_callback(said.append)
     try:
         phones.used(conn, phones.check(conn, new.cookie, later), later)
         assert phones.check(conn, old.cookie, later) is None
         assert not conn.in_transaction
     finally:
+        conn.set_trace_callback(None)
         writer.rollback()
         writer.close()
+    said = [x for x in said if x.startswith(("PRAGMA busy_timeout =", "UPDATE", "DELETE"))]
+    assert [x.split(" phone")[0] for x in said] == ["PRAGMA busy_timeout = 0", "UPDATE", "PRAGMA busy_timeout = 50",
+                                                    "PRAGMA busy_timeout = 0", "DELETE FROM", "PRAGMA busy_timeout = 50"]
     assert conn.execute("PRAGMA busy_timeout").fetchone()[0] == 50  # other writes of the connection wait as before
     phones.used(conn, phones.check(conn, new.cookie, later), later)
     assert [(p.name, p.last_used_at) for p in phones.listed(conn, later)] == [("New", later)]
