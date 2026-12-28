@@ -48,7 +48,7 @@ async function req<T>(method: string, path: string, body?: unknown, raw?: BodyIn
   return data as T
 }
 
-const get = <T>(p: string) => req<T>('GET', p)
+const get = <T>(p: string, signal?: AbortSignal) => req<T>('GET', p, undefined, undefined, undefined, signal)
 const post = <T>(p: string, b?: unknown, signal?: AbortSignal) => req<T>('POST', p, b ?? {}, undefined, undefined, signal)
 const put = <T>(p: string, b?: unknown) => req<T>('PUT', p, b ?? {})
 const patch = <T>(p: string, b?: unknown) => req<T>('PATCH', p, b ?? {})
@@ -342,7 +342,7 @@ export const api = {
   overview: () => get<Overview>('/v1/overview'),
   notes: () => get<{ items: FeedbackNote[] }>('/v1/notes'),
   writeNote: (pid: string, text: string, page: string) => post<FeedbackNote>(`${P(pid)}/notes`, { text, page }),
-  projects: () => get<{ items: ProjectRow[] }>('/v1/projects'),
+  projects: (signal?: AbortSignal) => get<{ items: ProjectRow[] }>('/v1/projects', signal),
   project: (pid: string) => get<ProjectDetail>(P(pid)),
   createProject: (b: CreateProjectBody, signal?: AbortSignal) => post<ProjectDetail>('/v1/projects', b, signal),
   /** Opens the OS folder dialog on the moshpit computer (not in this browser) and returns the chosen path. */
