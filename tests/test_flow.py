@@ -183,7 +183,7 @@ def test_sign_discovery_opens_design(flow):
         flow.c.put(flow.p + f"/discovery/sections/{key}", json={"text": f"{key} text", "complete": True})
     res = flow.ok(flow.post("/discovery/sign"), 201)         # signing early is allowed; the gate shows what was skipped
     a = res["approval"]
-    assert res["outcome"] == "pending" and a["gate"] == "phase" and a["title"] == "Sign the brief and architecture"
+    assert res["outcome"] == "pending" and a["gate"] == "phase" and a["title"] == "Sign the brief, architecture and estimate"
     assert a["payload"]["phase_id"] == "discovery" and a["payload"]["skipped"] == ["challenge", "verdict"]
     assert a["payload"]["verdict"] is None and {c["id"] for c in a["payload"]["checks"]} == CHECK_IDS
     assert flow.post("/discovery/sign").json()["error"]["code"] == "GATE_OPEN"

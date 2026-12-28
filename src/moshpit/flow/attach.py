@@ -33,9 +33,11 @@ _INSTRUCTIONS = re.compile(r"(^|/)(CLAUDE|AGENTS|GEMINI|CONTRIBUTING)\.md$|(^|/)
 _PARSED = ("package.json", "pyproject.toml", "Cargo.toml")
 _NAMED = ("requirements.txt", "go.mod", "pom.xml", "build.gradle", "Gemfile", "composer.json", "Makefile", "Dockerfile",
           "docker-compose.yml", "compose.yaml")
+# what a repository holds before there is any code: moshpit's own files and the papers
+_NOT_CODE = re.compile(r"(\.moshpit/.*|\.gitignore|\.gitattributes|(README|LICENSE|COPYING)[^/]*)")
 
 
-def _top(repo: Path | str) -> tuple[Path, str]:
+def top(repo: Path | str) -> tuple[Path, str]:
     """The repository and its commit. Only the top of a clone with its own `.git` folder and a commit is read."""
     repo = Path(repo)
     git_dir = repo / ".git"
@@ -65,7 +67,7 @@ def _name(repo: Path, *args: str) -> str | None:
 def read_state(repo: Path | str) -> dict[str, Any]:
     """What a person sees before anything is read. `ahead` and `behind` come from the refs already there (nothing is
     fetched), so `last_fetch` says how old they can be; all three are None when there is nothing to tell them from."""
-    repo, commit = _top(repo)
+    repo, commit = top(repo)
     branch = _name(repo, "symbolic-ref", "-q", "HEAD")
     name = _name(repo, "rev-parse", "--symbolic-full-name", "@{upstream}")
     ahead = behind = None
@@ -198,7 +200,7 @@ def _in_parts(lines: list[str]) -> list[str]:
 def inventory(repo: Path | str) -> list[str]:
     """The inventory of the last commit, in parts of at most PART_CHARS. The file list comes last, so that a
     repository too large for MAX_PARTS loses names of files and nothing else; the last line then says how many."""
-    repo, commit = _top(repo)
+    repo, commit = top(repo)
     tree = _tree(repo, commit)
     lines_of = _line_counts(repo, commit)
     env: dict[str, set[str]] = {}
@@ -230,3 +232,16 @@ def inventory(repo: Path | str) -> list[str]:
         "## Commits", *(_clean(s) for s in subjects),
         "## Files (lines)", *files,
     ])
+
+
+def existing_code(repo: Path | str) -> str | None:
+    """The inventory's first part when the last commit holds code, else None; also None for a repository that
+    cannot be read this way, so that Discovery still starts."""
+    try:
+        repo, commit = top(repo)
+        if all(_NOT_CODE.fullmatch(path) for path in _tree(repo, commit)):
+            return None
+        first, *rest = inventory(repo)
+    except GateError:
+        return None
+    return first + ("\n(Only the first part of the inventory is shown; find the other files with Glob.)" if rest else "")

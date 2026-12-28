@@ -19,7 +19,7 @@ from tests.conftest import run_git
 from tests.flow_env import GOOD_ADD
 from tests.test_exception_decisions_extra import set_policy
 from tests.test_flow import build_flow, build_one, manual  # noqa: F401  (fixtures)
-from tests.waiting import until
+from tests.waiting import until, until_async
 
 
 # Merge check collisions ---------------------------------------------------------------------
@@ -468,7 +468,7 @@ def test_a_step_after_the_end_of_the_server_is_in_the_log(later_env, caplog, rec
 
     async def main():
         flow._later(asyncio.sleep, 0)
-        await asyncio.sleep(0.01)
+        await until_async(lambda: not flow.background, what="the background step ran")
     asyncio.run(main())
     flow._later(step, *args)
     gc.collect()

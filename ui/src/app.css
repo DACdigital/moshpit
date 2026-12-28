@@ -21,7 +21,6 @@
 [data-theme="neon"] .nav a.on { box-shadow: 0 0 14px rgba(232,184,74,.45); }
 .nav a .badge { margin-left: auto; }
 .nav a.on .badge { background: var(--ink); color: var(--gold); border-color: var(--ink-hard); }
-.nav a .fun { display: none; }
 .side .grow { flex: 1; }
 .side .foot { font: 600 11px/1.3 var(--cond); letter-spacing: .08em; color: var(--text-2); text-transform: uppercase; padding: 0 4px; }
 .side .foot .ver { text-transform: none; letter-spacing: .02em; font-weight: 500; opacity: .8; }
@@ -257,6 +256,8 @@ table.cmp td.best .i { width: 14px; height: 14px; margin-right: 4px; vertical-al
 /* discovery */
 .disc { display: grid; grid-template-columns: minmax(340px, 5fr) minmax(0, 7fr); gap: 18px; align-items: start; }
 @media (max-width: 1100px) { .disc { grid-template-columns: 1fr; } }
+/* on a phone, while the pass waits for a signature: the documents first, then the rest */
+@media (max-width: 720px) { .disc.signing > .stack { order: -1; } .disc.signing > .stack > :first-child { order: 1; } }
 .chat { display: flex; flex-direction: column; height: calc(100vh - 190px); min-height: 460px; padding: 0; overflow: hidden; }
 .chat .log { flex: 1; overflow-y: auto; padding: 14px 16px; display: flex; flex-direction: column; gap: 14px; }
 .msg { display: flex; gap: 10px; max-width: 92%; }
@@ -267,17 +268,15 @@ time { text-transform: none; }  /* "19 Dec 22:41", also inside the uppercase hea
 .msg > div { min-width: 0; }
 .msg .who .when { font-weight: 400; white-space: nowrap; overflow-wrap: normal; }
 .msg .who { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; overflow-wrap: anywhere; margin-bottom: 4px; font: 700 12px/1.1 var(--cond); letter-spacing: .08em; text-transform: uppercase; color: var(--text-2); }
+.rlb .band { color: inherit; }  /* every host surface sets its own text colour: the band takes the row colour, ink on the light passes and light on the dark panels */
 .msg.me .who { justify-content: flex-end; }
 .delivery { margin-top: 4px; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; text-align: right; }
 .delivery .muted, .delivery .lost { font-size: 13px; }
 .delivery .lost { display: flex; align-items: center; gap: 6px; color: var(--text); }
 .delivery .lost .i { color: var(--danger); flex: none; }
 .delivery .row { justify-content: flex-end; }
-.qcard { background: var(--card); color: var(--card-text); border: 2px solid var(--gold); border-radius: 8px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
-.qcard textarea { color: var(--card-text); background: var(--card-2); border-color: var(--ink-hard); min-height: 60px; }
 .compose { border-top: 1.5px dashed var(--seam-soft); padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; background: var(--panel); }
 .compose textarea { min-height: 60px; }
-.sticky { position: sticky; top: 78px; }
 .doc .sec { padding: 10px 0; border-bottom: 1px dashed var(--seam-soft); }
 .doc .sec h4 { margin: 0 0 6px; display: flex; align-items: center; gap: 8px; font: 700 14px/1 var(--cond); letter-spacing: .1em; text-transform: uppercase; }
 .doc .sec .txt { white-space: pre-wrap; font-size: 14.5px; }
@@ -340,9 +339,8 @@ time { text-transform: none; }  /* "19 Dec 22:41", also inside the uppercase hea
 .switch2 .opt { padding: 16px; }
 .pill { display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: 10px; border: 1.5px solid currentColor; font: 700 11px/1 var(--cond); letter-spacing: .1em; text-transform: uppercase; color: var(--text-2); }
 .pill.ok { color: var(--acid); } .pill.warn { color: var(--gold); } .pill.bad { color: var(--danger); } .pill.cyan { color: var(--cyan); }
-code, .mono { font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace; font-size: .92em; }
+code { font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace; font-size: .92em; }
 .toast { position: fixed; right: 20px; bottom: 20px; z-index: 120; max-width: 420px; }
-.hdrlink { color: var(--gold); }
 
 a.btn { text-decoration: none; }
 a.chip { text-decoration: none; }
@@ -414,7 +412,7 @@ pre.diff .del { color: var(--danger); }
   .side-scrim { display: block; position: fixed; inset: 0; z-index: 90; background: rgba(5,4,8,.6); }
   .main { min-width: 0; }
 
-  .top { position: static; flex-wrap: wrap; gap: 8px; padding: 10px 14px; }
+  .top { position: relative; flex-wrap: wrap; gap: 8px; padding: 10px 14px; }  /* relative keeps the ::after seam attached */
   .top > .chip { flex-shrink: 0; min-width: 0; max-width: 100%; }
   .top .ttl { order: 1; flex: 1 1 calc(100% - 60px); min-width: 0; font-size: 22px; max-width: none; }
   .top .menu-btn { order: 0; }
@@ -471,7 +469,6 @@ pre.diff .del { color: var(--danger); }
   .move { gap: 12px; padding: 16px; }
   .move h2 { font-size: 26px; }
   .chat { height: auto; min-height: 520px; max-height: 70vh; }  /* holds the empty chat, so nothing moves when it loads */
-  .sticky { position: static; }
   .legs { overflow-x: auto; }
   .leg { flex: none; }
   .steps { flex-wrap: wrap; }
@@ -514,3 +511,13 @@ details.scn summary { cursor: pointer; min-height: 44px; display: flex; align-it
 .timeview { display: grid; gap: 18px; }
 .timeview td.num { white-space: nowrap; }
 .timeview table.t td.inner { padding-left: 24px; }
+.timeview table.t[aria-label^="By "] { display: table; }  /* short enough for a phone; as blocks their rows end at different widths */
+
+/* reviews of the crew: one column */
+.reviews { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; overflow-wrap: anywhere; }
+.reviews .row { flex-wrap: wrap; }
+.reviews ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; }
+.reviews pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.reviews .box { overflow-x: auto; }
+.reviews .btn { white-space: normal; min-height: 44px; }
+.reviews th, .reviews td { white-space: nowrap; overflow-wrap: normal; }  /* the box scrolls, no word is cut */
