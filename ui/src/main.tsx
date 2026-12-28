@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client'
 import { HashRouter, Navigate, Route, Routes } from 'react-router-dom'
 import Shell from './Shell'
 import { StoreProvider } from './store'
+import PhoneDoor from './PhoneDoor'
 import Home from './screens/Home'
 import Wizard from './screens/Wizard'
 import ProjectHome from './screens/ProjectHome'
@@ -23,17 +24,19 @@ import Crew from './screens/Crew'
 import Compare from './screens/Compare'
 import Time from './screens/Time'
 import Reviews from './screens/Reviews'
+import Phones from './screens/Phones'
 import './base.css'
 import './app.css'
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <StoreProvider>
+    <PhoneDoor><StoreProvider>
       <HashRouter>
         <Routes>
           <Route element={<Shell />}>
             <Route path="/" element={<Home />} />
             <Route path="/new" element={<Wizard />} />
+            <Route path="/phones" element={<Phones />} />
             <Route path="/p/:pid" element={<ProjectHome />} />
             <Route path="/p/:pid/approvals" element={<Approvals />} />
             <Route path="/p/:pid/spec-review" element={<SpecReview />} />
@@ -59,6 +62,6 @@ createRoot(document.getElementById('root')!).render(
           </Route>
         </Routes>
       </HashRouter>
-    </StoreProvider>
+    </StoreProvider></PhoneDoor>
   </StrictMode>,
 )
