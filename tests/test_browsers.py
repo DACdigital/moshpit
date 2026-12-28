@@ -286,6 +286,45 @@ def test_the_end_waits_for_the_call_that_is_under_way(world):
     assert result == ["done", True]
 
 
+def test_a_call_that_waited_while_its_run_ended_is_not_done(world):
+    inside, go, said = threading.Event(), threading.Event(), []
+    world.call()
+
+    def slow(*args):
+        inside.set()
+        go.wait(30)
+        return "done"
+
+    def call():
+        try:
+            said.append(world.call())
+        except browsers.NoBrowser as e:
+            said.append(e.reason)
+
+    world.started[0].read = slow
+    first = threading.Thread(target=call, daemon=True)
+    first.start()
+    assert inside.wait(30)
+    second = threading.Thread(target=call, daemon=True)
+    second.start()
+    second.join(0.2)
+    assert world.pool.close_off(KEY) is False
+    go.set()
+    until(lambda: len(said) == 2, "both calls")
+    assert sorted(said) == ["done", "the run has ended"]
+
+
+def test_the_end_of_a_run_that_had_no_browser_is_seen(world):
+    assert world.pool.end(("demo", "A-09.1")) is True
+
+
+def test_one_thread_watches_however_many_sessions(world):
+    before = set(threading.enumerate())
+    world.call()
+    world.call(key=("demo", "A-06.1"))
+    assert [t.name for t in set(threading.enumerate()) - before] == ["moshpit-browsers"]
+
+
 def test_idle_sessions_are_ended_without_a_call(world):
     world.pool = browsers.Browsers(world.db, start=lambda *a, **kw: Fake(world.started, *a, **kw),
                                    clock=lambda: world.now, every=0.01)

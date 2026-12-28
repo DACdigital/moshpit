@@ -50,7 +50,7 @@ class _Run:
         self.folder = ""
         self.started = self.used = 0.0
         self.actions = self.pictures = 0
-        self.over = self.broken = False  # over: the run ended. broken: an end that was not seen
+        self.broken = False  # its session's end was not seen
 
 
 class Browsers:
@@ -76,11 +76,9 @@ class Browsers:
         if action not in ACTIONS:
             raise browser.Refused("bad_request")
         with self._guard:
-            if key in self._over:
-                raise NoBrowser("the run has ended")
             run = self._runs.setdefault(key, _Run())
         with run.lock:
-            if run.over:
+            if key in self._over:  # looked at under the run's lock: also a call that waited while the run ended
                 raise NoBrowser("the run has ended")
             if run.actions >= MAX_ACTIONS:
                 raise NoBrowser(f"this run has used its {MAX_ACTIONS} browser actions")
@@ -88,8 +86,8 @@ class Browsers:
                 raise NoBrowser(f"this run has used its {MAX_PICTURES} browser pictures")
             run.actions += 1
             run.pictures += action == "picture"
-            if (action == "restart" or self._too_old(run)) and not self._close(key, run):
-                raise NoBrowser("the last browser session could not be ended")
+            if action == "restart" or self._too_old(run):
+                self._close(key, run)  # when its end is not seen, `_start` says so
             if run.session is None or run.broken:
                 self._start(key, run, task)
             run.used = self._clock()
@@ -111,7 +109,6 @@ class Browsers:
         if run is None:
             return True
         with run.lock:
-            run.over = True
             if not self._close(key, run):
                 return False
         with self._guard:
@@ -126,9 +123,9 @@ class Browsers:
     def held(self, *folders: str) -> bool:
         """An ended run's session in one of `folders` still has not been seen to end. It is closed again first."""
         with self._guard:
-            runs = [(key, run) for key, run in self._runs.items() if run.folder in folders and (run.over or run.broken)]
-        return any([not self.end(key) for key, run in runs if run.over]
-                   + [True for _, run in runs if not run.over])
+            runs = [(key, key in self._over) for key, run in self._runs.items()
+                    if run.folder in folders and (key in self._over or run.broken)]
+        return any([not over or not self.end(key) for key, over in runs])  # a live run's keeps holding
 
     def expire(self) -> None:
         """End the sessions that are idle or over their time. One that is in a call is left for the next look."""
