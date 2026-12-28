@@ -431,7 +431,8 @@ def _tests_in(repo: str, commit: str, path: str) -> dict[str, str]:
         tree = ast.parse(r.stdout)
     except (SyntaxError, ValueError):
         return {"(not read as Python)": r.stdout}
-    return {n.name: ast.dump(n) for n in ast.walk(tree)
+    scopes = [("", tree), *((f"{c.name}.", c) for c in ast.walk(tree) if isinstance(c, ast.ClassDef))]
+    return {f"{prefix}{n.name}": ast.dump(n) for prefix, scope in scopes for n in scope.body
             if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef) and n.name.startswith("test_")}
 
 
@@ -450,7 +451,7 @@ def beyond(repo: str, main: str, item: str, commit: str, ids: list[str], named: 
             continue
         old, new = _tests_in(repo, base, path), _tests_in(repo, commit, path)
         for name in sorted(old.keys() | new.keys()):
-            if old.get(name) == new.get(name) or acceptance.scenario_of(ids, name) in named:
+            if old.get(name) == new.get(name) or acceptance.scenario_of(ids, name.rpartition(".")[2]) in named:
                 continue
             what = "removed" if name not in new else "added" if name not in old else "changed"
             others.append(f"{path}: {name} ({what})")

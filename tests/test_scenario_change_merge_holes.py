@@ -8,7 +8,7 @@ import pytest
 
 from moshpit.flow import scenario_change
 from tests.flow_env import commit_in
-from tests.scenario_change_env import f  # noqa: F401 - the fixture
+from tests.scenario_change_env import f, order  # noqa: F401 - the fixture
 from tests.test_acceptance_earlier import two_items  # noqa: F401 - the fixture it needs
 from tests.test_scenario_change_merge import (
     FOLDER,
@@ -131,7 +131,7 @@ def test_the_approval_names_what_changes_beyond_the_order(f):
     [shown] = f.ok(request(f), 201)["approval"]["payload"]["scenario_changes"]
     assert shown["files"] == [f"removed {FOLDER}/notes.txt", f"changed {FOLDER}/test_add.py",
                               f"changed {FOLDER}/test_zero.py"]
-    assert shown["others"] == [f"{FOLDER}/test_zero.py: test_s2_opposites (changed)"]
+    assert shown["others"] == [f"{FOLDER}/test_zero.py: T.test_s2_opposites (changed)"]
 
 
 def test_a_failing_new_test_names_the_test_task(f):
@@ -170,3 +170,22 @@ def test_a_merge_by_hand_is_not_taken_for_the_whole_change(f, by_hand):
     f.wait_task("T-1", "done")
     assert on_main(f, f"{FOLDER}/test_add.py") == NEW_TESTS.strip()
     assert "their product" in on_main(f, ".moshpit/scenarios/R-0.md")
+
+
+def test_what_the_test_task_must_repair_is_sent_to_the_test_task(f):
+    writes(f, KEPT | {f"{FOLDER}/requirements.txt": "requests\n"})
+    f.c.app.state.flow.auto_merge_request = True  # as in a real project: nobody asks for the merge by hand
+    order(f, by="person")
+    f.until(lambda: [t for r, t in f.script.calls if r == "test-agent" and "cannot go to main" in t], "told")
+    assert not [t for r, t in f.script.calls if r != "test-agent" and "cannot go to main" in t]
+
+
+def test_tests_of_the_same_name_in_two_classes_are_both_listed(f):
+    second_scenario(f)
+    passing = ZERO.replace("), 0)", "), 4)")
+    twice = passing + passing.split("import add\n")[1].replace("class T(", "class U(")
+    commit_in(f.repo, {f"{FOLDER}/test_zero.py": twice}, "R-0 as it is now")
+    writes(f, KEPT | {f"{FOLDER}/test_zero.py": twice.replace("self.assertEqual(add.add(2, -2), 4)", "pass", 1)})
+    change(f)
+    [shown] = f.ok(request(f), 201)["approval"]["payload"]["scenario_changes"]
+    assert shown["others"] == [f"{FOLDER}/test_zero.py: T.test_s2_opposites (changed)"]

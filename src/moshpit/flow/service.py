@@ -2553,10 +2553,7 @@ class FlowService:
         with self.conn() as c:
             db.begin_write(c)
             n = retry.tests_sent_back(c, pid, tid)
-            if retry.tests_red(c, pid, tid):  # found with new code: through review, where every send-back starts
-                for to in ("building", "review"):
-                    tasks.apply_transition(c, pid, tid, to, actor_type="moshpit", actor_id="moshpit",
-                                           note="the acceptance tests go back", via="tests send back")
+            self._red_tests_to_review(c, pid, tid, "the acceptance tests go back")
             c.commit()
         if n >= retry.TESTS_CAP:
             await self.review_step_failed(pid, tid, "TESTS_SENT_BACK", f"Its tests went back {n} times. A person "
@@ -2566,6 +2563,14 @@ class FlowService:
             return await self._send_back_step(
                 pid, tid, f"{why} Merge main into your branch if it moved (do not rebase, and do not merge the branch "
                 "of a code task). Write the tests from the approved scenarios, not from the code.", tests_back=why, by=by)
+
+    @staticmethod
+    def _red_tests_to_review(c, pid: str, tid: str, note: str) -> None:
+        """A test task stuck on tests that fail on the merged code goes through review, where every send-back starts."""
+        if retry.tests_red(c, pid, tid):
+            for to in ("building", "review"):
+                tasks.apply_transition(c, pid, tid, to, actor_type="moshpit", actor_id="moshpit", note=note,
+                                       via="tests send back")
 
     @staticmethod
     def _tests_leave_review(c, pid: str, tid: str) -> list[dict]:
@@ -3310,7 +3315,10 @@ class FlowService:
             others = acceptance.earlier_items(c, p, t, main_sha, acc_spec)
             run = checks.merge_commands(c, p, t, acc_spec, others)
             pinned = scenario_change.pins(c, p, tid)
-            merge.with_new_tests(c, p, tid, main_sha, head_sha, pinned)  # refuses before any run or gate
+            try:
+                merge.with_new_tests(c, p, tid, main_sha, head_sha, pinned)  # refuses before any run or gate
+            except merge.TestsRefused as e:
+                raise MergeCheckFailed(e.code, e.message, e.task, e.message) from None
             scenario_change.judged(run.get("earlier") or [], pinned)
             new_tests = [(x["item"], x["commit"]) for x in pinned]
             merged = checks.merged_with_main(p, t, **run, new_tests=new_tests, timeout=self.check_timeout, data_dir=self.get_mgr().data_dir,
@@ -3720,6 +3728,9 @@ class FlowService:
         is left where it is. Not counted as a send-back for wrong tests."""
         with self.conn() as c:
             self._refuse_in_hold(c, pid, tid)
+            db.begin_write(c)
+            self._red_tests_to_review(c, pid, tid, "a wanted scenario change")
+            c.commit()
         with self._working(pid, tid):
             await self._send_back_step(pid, tid, "A wanted change of an earlier scenario was ordered or withdrawn: see "
                                        "your task, and write or undo its tests.")

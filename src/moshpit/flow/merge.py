@@ -318,6 +318,14 @@ def approved_to_merge(conn, project: dict, task: dict, approval: dict, *, actor_
     return sha, keep
 
 
+class TestsRefused(GateError):
+    """What a test task adds for a wanted change cannot go to main as it is. `task` is that test task: it repairs it."""
+
+    def __init__(self, code: str, message: str, task: str):
+        super().__init__(409, code, message)
+        self.task = task
+
+
 def with_new_tests(conn, project: dict, tid: str, main_sha: str, sha: str, pinned: list[dict] | None) -> str:
     """The commit a merge of the task takes: `sha`, or with wanted scenario changes a commit that holds main with `sha`
     merged, their new tests and their scenario files, so that one merge commit brings all of it. What a test task adds
@@ -334,7 +342,10 @@ def with_new_tests(conn, project: dict, tid: str, main_sha: str, sha: str, pinne
     plain = scenario_change.build(repo, merged.tree, [sha, main_sha], [], {}, f"Merge of {tid} with {main}")
     for p in pinned:
         writer = scenario_change.test_task_of(conn, pid, p["id"])
-        scenario_change.require_current(repo, main_sha, p["item"], p["commit"], writer)
+        try:
+            scenario_change.require_current(repo, main_sha, p["item"], p["commit"], writer)
+        except GateError as e:
+            raise TestsRefused(e.code, e.message, writer) from None
         added = scenario_change.build(repo, plain, [plain], [(p["item"], p["commit"])], {}, f"New tests of {p['item']}")
         said = f"task {tid}: the new tests of test task {writer} cannot go to {main}"
         try:
@@ -347,7 +358,8 @@ def with_new_tests(conn, project: dict, tid: str, main_sha: str, sha: str, pinne
         only = only_a_person(repo, plain, added, merge_guard.preview(repo, plain, added), project["worktree_dir"])
         found += [f"a test may not bring {path}" for k in ("gates_changed", "dependency_files") for path in only.get(k, [])]
         if found:
-            raise GateError(409, "MERGE_HYGIENE", f"{said}: {'; '.join(found)[:800]}. Send {writer} back to fix them")
+            raise TestsRefused("MERGE_HYGIENE", f"{said}: {'; '.join(found)[:800]}. Send {writer} back to fix them",
+                               writer)
     items = ", ".join(p["item"] for p in pinned)
     return scenario_change.build(repo, plain, [sha, main_sha], [(p["item"], p["commit"]) for p in pinned], files,
                                  f"Change the scenarios of {items} for {tid}")

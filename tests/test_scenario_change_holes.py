@@ -118,3 +118,11 @@ def test_withdrawing_an_order_that_waits_for_a_person_closes_its_card(f):
     assert f.get(f"/approvals/{out['approval_id']}").json()["status"] == "withdrawn"
     assert change_row(f)["status"] == "withdrawn"
     assert not [t for r, t in f.script.calls if r == "test-agent" and "is withdrawn" in t]
+
+
+def test_a_test_task_stuck_on_red_tests_still_gets_the_change(f):
+    f.c.portal.call(f.c.app.state.flow.review_step_failed, "demo", "T-2", "MERGE_CHECK", "red on the merged code",
+                    "tests_red")
+    f.wait_task("T-2", "stuck")
+    order(f, by="person")
+    f.until(lambda: [t for r, t in f.script.calls if r == "test-agent" and "wanted change of an earlier" in t], "told")

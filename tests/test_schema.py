@@ -339,3 +339,16 @@ def test_v26_database_gets_lead_at_and_keeps_its_open_question(tmp_path):
     assert tuple(row) == ("lead", "open", 0, None)  # the old question is kept as it was, with no lead time to age from
     assert c.execute("SELECT MAX(version) v FROM schema_version").fetchone()["v"] == db.SCHEMA_VERSION
     c.close()
+
+
+def test_a_database_at_46_gets_the_scenario_changes(tmp_path):
+    path = tmp_path / "db" / "v46.db"
+    db.init_db(path)
+    c = db.connect(path)
+    c.execute("DROP TABLE scenario_change")  # main's 46 has no such table
+    c.execute("DELETE FROM schema_version")
+    c.execute("INSERT INTO schema_version (version) VALUES (46)")
+    c.commit()
+    c.close()
+    db.init_db(path)
+    assert db.connect(path).execute("SELECT COUNT(*) FROM scenario_change").fetchone()[0] == 0
