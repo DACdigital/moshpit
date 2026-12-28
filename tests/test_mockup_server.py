@@ -22,7 +22,7 @@ from moshpit.flow import design, render
 from moshpit.flow.mockup_server import LISTENER_NAME, MOCKUP_CSP, MOCKUP_HOST, ServerError, serve_one
 from moshpit.gates.errors import GateError
 from tests.conftest import bind_rw, init_repo
-from tests.waiting import until
+from tests.waiting import WAIT_S, until
 
 pytestmark = pytest.mark.usefixtures("real_toolchain")  # the render runs its python driver in the real sandbox
 NEEDS_CHROME = pytest.mark.skipif(render.find_chrome() is None, reason="no Chrome or Chromium")
@@ -37,7 +37,7 @@ def raw(port: int, request: bytes) -> tuple[int, bytes, str]:
     """A request exactly as given (urllib and Chrome would tidy a `..` or a long line away). A server may close
     while the client still sends, so a reset after some bytes is not an error here."""
     data = b""
-    with socket.create_connection(("127.0.0.1", port), timeout=5) as s:
+    with socket.create_connection(("127.0.0.1", port), timeout=WAIT_S) as s:  # the usual wait (tests/waiting.py)
         with contextlib.suppress(ConnectionError):
             s.sendall(request)
         with contextlib.suppress(ConnectionError):
@@ -128,7 +128,8 @@ def test_after_the_block_the_listener_and_every_handler_thread_have_ended():
 
 def test_a_handler_stuck_on_a_slow_client_is_ended_with_the_block(capfd):
     """The client asks for a big page and never reads it: the handler blocks in its write. Leaving the block must
-    not wait for the client (the socket time limit is far over the wait here), and no handler is left."""
+    not wait for the client (the socket time limit, which would end the handler anyway, is longer than the wait
+    here), and no handler is left."""
     port_of, left, release = [], threading.Event(), threading.Event()
 
     def run():
@@ -140,11 +141,11 @@ def test_a_handler_stuck_on_a_slow_client_is_ended_with_the_block(capfd):
     t = threading.Thread(target=run)
     t.start()
     until(lambda: port_of, "the server is up")
-    s = socket.create_connection(("127.0.0.1", port_of[0]), timeout=5)
+    s = socket.create_connection(("127.0.0.1", port_of[0]), timeout=WAIT_S)  # the usual wait (tests/waiting.py)
     s.sendall(request("GET", "/m.html", OK, port_of[0]))
     until(lambda: any("process_request_thread" in t.name for t in threading.enumerate()), "the handler is writing")
     release.set()
-    until(left.is_set, "the block ended", wait_s=5)
+    until(left.is_set, "the block ended", wait_s=5)  # under REQUEST_TIMEOUT_S, not WAIT_S
     t.join()
     assert alive_server_threads() == []
     s.close()
@@ -153,7 +154,7 @@ def test_a_handler_stuck_on_a_slow_client_is_ended_with_the_block(capfd):
 
 def test_a_client_that_resets_the_connection_leaves_no_traceback(capfd):
     with serve_one("m.html", b"x" * (32 * 1024 * 1024)) as port:
-        s = socket.create_connection(("127.0.0.1", port), timeout=5)
+        s = socket.create_connection(("127.0.0.1", port), timeout=WAIT_S)  # the usual wait (tests/waiting.py)
         s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))  # close sends a reset
         s.sendall(request("GET", "/m.html", OK, port))
         until(lambda: any("process_request_thread" in t.name for t in threading.enumerate()))
@@ -842,7 +843,7 @@ def test_no_writer_under_the_design_folder_follows_a_link_that_is_raced_in(raced
             with contextlib.suppress(Exception):
                 calls[writer]()
             # the racer must have run alongside: wait for it to have gone round at least once per call
-            until(lambda n=racer.rounds: racer.rounds > n, "the racer ran", wait_s=10)
+            until(lambda n=racer.rounds: racer.rounds > n, "the racer ran")
     assert victims_kept(victims)
 
 
