@@ -187,12 +187,14 @@ def test_a_task_with_nothing_to_picture_is_left_alone(build_api, case):
         set_up(f, camera)
         tid, _ = build(f)
         picture_store.save(f.c.app.state.runs.data_dir, "demo", tid, Taken("0" * 40), "2026-01-01")  # of another commit
-        f.until(lambda: f.task(tid)["status"] != "review", "the review is over")
-        if case != "not in review":
-            back_in_review(f, tid)
-            with f.c.app.state.flow.conn() as c:
+        f.until(lambda: f.sql("SELECT 1 FROM review"), "the review")
+        with f.c.app.state.flow.conn() as c:
+            if case == "not in review":
+                c.execute("UPDATE task SET status = 'building' WHERE id = ?", (tid,))
+            else:
+                c.execute("UPDATE task SET status = 'review' WHERE id = ?", (tid,))
                 c.execute("DELETE FROM run_event WHERE json_extract(payload, '$.event') = 'done'")
-                c.commit()
+            c.commit()
         f.c.portal.call(f.c.app.state.flow.picture_task, "demo", tid)
         assert len(camera.asked) == 1 and kept(f, tid)["commit"] == "0" * 40
 
