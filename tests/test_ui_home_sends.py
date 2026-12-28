@@ -10,7 +10,7 @@ from tests.command_store import set_command
 from tests.fakes import init_msg
 from tests.run_env import Env
 from tests.test_ui_resume import DESKTOP, DIST, PHONE, browser  # noqa: F401  (browser is a fixture)
-from tests.test_ui_start_planning import move, open_home
+from tests.test_ui_start_planning import move, open_home, served  # noqa: F401  (served is a fixture)
 from tests.ui_routes import close_page
 from tests.ui_server import serve
 
@@ -158,5 +158,15 @@ def test_a_refused_start_leaves_the_send_to_you_until_a_start_works(browser, sen
         e.conn.commit()
         page.reload()
         move(page).get_by_role("heading", name="Nothing for you. 1 agent is on it.").wait_for()
+    finally:
+        close_page(page)
+
+
+def test_without_auto_dispatch_the_send_is_yours(browser, served):  # noqa: F811
+    base, e, _app = served
+    e.task()
+    page = open_home(browser, base)
+    try:
+        move(page).get_by_role("heading", name="Send 1 ready task to the crew").wait_for()
     finally:
         close_page(page)
