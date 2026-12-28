@@ -1,0 +1,121 @@
+"""The decision owner of a new project: moshpit writes it into the brief, so no agent asks who decides."""
+
+import pytest
+import yaml
+
+from moshpit import db
+from moshpit.cli import main
+from moshpit.flow import discovery
+from moshpit.loader import load_definition
+from moshpit.template import write_template
+from tests.flow_env import make_api
+from tests.conftest import run_git
+
+NOBODY_NAMED = "The person who made this project"
+
+
+def owner_of(brief: dict) -> dict:
+    return next(s for s in brief["sections"] if s["section"] == "owner")
+
+
+def made(tmp_path, repo, monkeypatch, seats: dict | None = None):
+    """A project made over the API in a repository that has no moshpit files yet."""
+    if seats is not None:
+        data = tmp_path / "data"
+        data.mkdir()
+        (data / "integrations.yaml").write_text(yaml.safe_dump({"demo": {"seats": seats}}))
+    client, f = make_api(tmp_path, repo, monkeypatch, existing_project=True)
+    with client:
+        f.ok(client.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}), 201)
+        yield client, f
+
+
+def brief_of(f) -> dict:
+    return f.ok(f.get("/discovery"))["brief"]
+
+
+@pytest.mark.parametrize(("actor", "seats", "expected"), [
+    (None, None, NOBODY_NAMED),
+    ("sam", None, "sam"),
+    ("sam", {"label": {"kind": "human", "name": "Kim Example"}}, "Kim Example"),
+    (None, {"label": {"kind": "external", "name": "Kim Example"}}, "Kim Example"),
+    ("sam", {"label": {"kind": "nobody"}}, "sam"),  # a broken seats section does not stop the project
+], ids=["no name", "the maker", "project owner", "outside project owner", "broken seats"])
+def test_a_new_project_has_its_decision_owner_and_no_question(tmp_path, repo, monkeypatch, actor, seats, expected):
+    if actor:
+        monkeypatch.setenv("MOSHPIT_ACTOR", actor)
+    else:
+        monkeypatch.delenv("MOSHPIT_ACTOR", raising=False)
+
+    for client, f in made(tmp_path, repo, monkeypatch, seats):
+        owner = owner_of(brief_of(f))
+        asked = f.ok(f.get("/approvals"))["items"]
+
+    assert (owner["text"], owner["complete"]) == (expected, True)
+    assert not [a for a in asked if a["gate"] == "stuck"]
+    assert run_git(repo, "status", "--porcelain", ".moshpit/discovery").strip() == ""
+
+
+def test_the_person_changes_the_decision_owner_in_the_brief(tmp_path, repo, monkeypatch):
+    for client, f in made(tmp_path, repo, monkeypatch):
+        f.ok(client.put("/v1/projects/demo/discovery/sections/owner", json={"text": "Kim Example"}))
+        owner = owner_of(brief_of(f))
+
+    assert (owner["text"], owner["complete"]) == ("Kim Example", True)
+
+
+def test_a_repository_with_moshpit_files_keeps_its_brief(tmp_path, repo, monkeypatch):
+    write_template(repo, "Demo", "demo")
+    client, f = make_api(tmp_path, repo, monkeypatch, existing_project=True)
+
+    with client:
+        f.ok(client.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}), 201)
+        owner = owner_of(brief_of(f))
+
+    assert (owner["text"], owner["complete"]) == ("", False)
+
+
+def test_init_from_the_command_line_fills_the_decision_owner(tmp_path, repo, monkeypatch):
+    monkeypatch.setenv("MOSHPIT_ACTOR", "sam")
+
+    assert main(["init", str(repo), "--name", "Demo", "--db", str(tmp_path / "db" / "c.db")]) == 0
+
+    assert discovery.read_sections(repo, "brief") == {"owner": "sam"}
+
+
+def test_a_brief_that_cannot_be_written_does_not_stop_the_project(tmp_path, repo):
+    write_template(repo, "Demo", "demo")
+    brief = discovery.ddir(repo) / "brief.md"
+    brief.parent.mkdir(exist_ok=True)
+    brief.symlink_to(tmp_path / "elsewhere.md")
+    database = tmp_path / "db" / "c.db"
+    db.init_db(database)
+
+    discovery.fill_decision_owner(db.connect(database), None, {"id": "demo", "repo_path": str(repo)}, None, "sam")
+
+    assert not (tmp_path / "elsewhere.md").exists()
+
+
+def test_the_question_bank_does_not_ask_who_decides_or_how_fast():
+    for ptype in discovery.read_bank():
+        groups = [g for role in ("analyst", "architect") for g in ptype[role]]
+        assert "owner" not in [g["group"] for g in groups], ptype["id"]
+        text = " ".join(q for g in groups for q in g["questions"])
+        assert "Who decides" not in text and "in days" not in text, ptype["id"]
+
+
+@pytest.fixture
+def roles(repo):
+    write_template(repo, "Demo", commit=False)
+    return {k: v.prompt for k, v in load_definition(repo).roles.items()}
+
+
+@pytest.mark.parametrize("role", ["analyst", "architect"])
+@pytest.mark.parametrize("line", [
+    "Never ask who decides or how fast they answer",
+    "One open decision has one question and one owner",
+    "Never ask again what is answered or recorded",
+    "who is waited on",
+], ids=["no owner question", "one owner", "no second asking", "waited on"])
+def test_the_discovery_role_texts(roles, role, line):
+    assert line in roles[role]
