@@ -66,6 +66,19 @@ def _parse(where: str, seat: str, raw: object, roles: Collection[str]) -> dict:
     return holder(kind, name.strip(), source="configured")
 
 
+def project_owner(data_dir: Path | str | None, project_id: str) -> str | None:
+    """The name in the `label` seat, None when none is set. Needs no roles, so it also answers for a project that
+    is not in the database yet. Raises ConfigError for a bad section."""
+    proj = config.project_strict(data_dir, project_id)
+    raw = proj.get("seats") if proj else None
+    where = f"{config.FILE}: {project_id}.seats"
+    if raw is not None and not isinstance(raw, dict):
+        raise ConfigError(f"{where} must be a mapping of seats, not {type(raw).__name__}")
+    if not raw or raw.get("label") is None:
+        return None
+    return _parse(where, "label", raw["label"], ())["name"]
+
+
 def resolve(data_dir: Path | str | None, project_id: str, roles: Collection[str], lead_role: str | None,
             actor: str | None = None) -> dict:
     """The four seats of the project: configured holders, defaults for the rest. Raises ConfigError for a bad

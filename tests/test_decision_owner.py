@@ -41,7 +41,8 @@ def brief_of(f) -> dict:
     (None, {"label": {"kind": "external", "name": "Kim Example"}}, "Kim Example"),
     (None, {"label": {"kind": "human", "name": "Kim\n## Scope"}}, "Kim ## Scope"),  # one line, never a heading
     ("sam", {"label": {"kind": "nobody"}}, "sam"),  # a broken seats section does not stop the project
-], ids=["no name", "the maker", "project owner", "outside project owner", "two-line name", "broken seats"])
+    ("sam", ["not", "a", "mapping"], "sam"),
+], ids=["no name", "the maker", "project owner", "outside project owner", "two-line name", "broken seats", "seats not a mapping"])
 def test_a_new_project_has_its_decision_owner_and_no_question(tmp_path, repo, monkeypatch, actor, seats, expected):
     if actor:
         monkeypatch.setenv("MOSHPIT_ACTOR", actor)
@@ -55,6 +56,9 @@ def test_a_new_project_has_its_decision_owner_and_no_question(tmp_path, repo, mo
     assert (owner["text"], owner["complete"]) == (expected, True)
     assert not [a for a in asked if a["gate"] == "stuck"]
     assert run_git(repo, "status", "--porcelain", ".moshpit/discovery").strip() == ""
+    # the brief is part of the definition's own commit: nothing waits for a sync
+    assert run_git(repo, "log", "-1", "--format=%s", "--", ".moshpit/discovery/brief.md").strip() == (
+        "Add moshpit project definition")
 
 
 def test_the_person_changes_the_decision_owner_in_the_brief(tmp_path, repo, monkeypatch):
@@ -89,20 +93,9 @@ def test_init_on_a_repository_with_moshpit_files_keeps_its_brief(tmp_path, repo)
 
     assert main(["init", str(repo), "--db", str(tmp_path / "db" / "c.db")]) == 0
 
-    assert discovery.read_sections(repo, "brief") == {}
-
-
-def test_a_brief_that_cannot_be_written_does_not_stop_the_project(tmp_path, repo):
-    write_template(repo, "Demo", "demo")
-    brief = discovery.ddir(repo) / "brief.md"
-    brief.parent.mkdir(exist_ok=True)
-    brief.symlink_to(tmp_path / "elsewhere.md")
-    database = tmp_path / "db" / "c.db"
-    db.init_db(database)
-
-    discovery.fill_decision_owner(db.connect(database), None, {"id": "demo", "repo_path": str(repo)}, None, "sam")
-
-    assert not (tmp_path / "elsewhere.md").exists()
+    conn = db.connect(tmp_path / "db" / "c.db")
+    brief = discovery.get_doc(conn, {"id": "demo", "repo_path": str(repo)}, "brief")
+    assert (owner_of(brief)["text"], owner_of(brief)["complete"]) == ("", False)
 
 
 def test_the_question_bank_does_not_ask_who_decides_or_how_fast():

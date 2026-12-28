@@ -273,11 +273,12 @@ async def create_project_from(app: FastAPI, conn: sqlite3.Connection, body: Crea
             branch = register_branch(repo)
             check_not_removed(repo)
             ensure_identity(repo, pid)
+            owner = discovery.decision_owner(app.state.runs.data_dir, pid, app.state.actor)
             write_template(repo, body.name, pid, project_type=types, share=body.share,
-                           max_agents=body.max_parallel_agents, main_branch=branch)
+                           max_agents=body.max_parallel_agents, main_branch=branch,
+                           brief=discovery.brief_with_owner(owner))
             pid = sync_project(conn, repo, actor_id=app.state.actor)
-            discovery.fill_decision_owner(conn, app.state.bus, {"id": pid, "repo_path": str(repo)},
-                                          app.state.runs.data_dir, app.state.actor)
+            discovery.note_decision_owner(conn, pid)
         else:
             # the definition's own id, which the typed name need not give
             pid = sync_project(conn, repo, actor_id=app.state.actor, check=check_committed)

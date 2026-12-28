@@ -7,7 +7,6 @@ This module has no agent logic; flow/service.py drives the stages and talks to t
 
 import hashlib
 import json
-import logging
 import re
 import sqlite3
 from collections.abc import Iterator
@@ -25,8 +24,6 @@ from moshpit.gates.errors import GateError
 from moshpit.integrations.config import ConfigError
 from moshpit.loader import Discovery as DiscoveryDef
 from moshpit.safe_read import ReadError, read_text_safe, write_bytes_under, write_new_under
-
-log = logging.getLogger(__name__)
 
 # key: (title, required). Keys are unique across both documents.
 BRIEF = {
@@ -271,19 +268,24 @@ def update_section(conn: sqlite3.Connection, bus, project: dict, section: str, t
     return get_doc(conn, project, doc)
 
 
-def fill_decision_owner(conn: sqlite3.Connection, bus, project: dict, data_dir: Path | str | None, maker: str) -> None:
-    """Write who decides into the brief of a new project: the project owner (the `label` seat), else `maker`, the
-    one who made the project. The person can change it in the brief. A brief that cannot be written is left as it
-    is: the project exists already, and the page shows the section as open."""
+def decision_owner(data_dir: Path | str | None, project_id: str, maker: str) -> str:
+    """Who decides in a new project: the project owner (the `label` seat), else `maker`, the one who made it."""
     try:
-        name = seats.for_project(conn, data_dir, project["id"])["label"]["name"]
+        name = seats.project_owner(data_dir, project_id)
     except ConfigError:  # shown on the project page as its config error
         name = None
-    text = " ".join((name or ("The person who made this project" if maker == NEUTRAL else maker)).split())
-    try:
-        update_section(conn, bus, project, "owner", text, True, actor_type="moshpit", actor_id="moshpit")
-    except (GateError, ReadError, OSError) as e:
-        log.warning("the decision owner of project '%s' was not written: %s", project["id"], clean_error(e, project["repo_path"]))
+    return " ".join((name or ("The person who made this project" if maker == NEUTRAL else maker)).split())
+
+
+def brief_with_owner(owner: str) -> str:
+    """The brief.md of a new project: only its decision owner. The person can change it in the brief."""
+    return scrub_paths(f"# Brief\n\n## {BRIEF['owner'][0]}\n\n{owner}\n")
+
+
+def note_decision_owner(conn: sqlite3.Connection, project_id: str) -> None:
+    """Mark the decision owner that the project's first commit holds as complete."""
+    _note_section(conn, project_id, "owner", True)
+    conn.commit()
 
 
 def _as_read(text: str) -> str:
