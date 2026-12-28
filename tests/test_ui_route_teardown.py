@@ -248,6 +248,8 @@ def bare_closes(source: str) -> list[str]:
      "    page.close()\ndef t(page):\n    page.route('x', h)\n", True),
     ("@pytest.fixture\ndef page(browser):\n    p = browser.new_page()\n    p.route('x', h)\n    yield p\n"
      "    p.close()\n", True),
+    ("@fixture\ndef page(browser):\n    p = browser.new_page()\n    yield p\n    p.close()\n"
+     "def t(page):\n    page.route('x', h)\n", True),
     ("@pytest.fixture\ndef page(browser):\n    p = browser.new_page()\n    yield p\n    p.close()\n", False),
     ("@pytest.fixture\ndef browser():\n    b = launch()\n    yield b\n    b.close()\n"
      "def t(page):\n    page.route('x', h)\n", False),
@@ -256,8 +258,8 @@ def bare_closes(source: str) -> list[str]:
 ], ids=["direct", "through a helper", "through a parametrize table", "through a derived table", "close_page",
      "no route", "fetch and context close", "module-level fetching handler", "fetch through a helper",
      "unroute mutes", "close_page mutes the context close", "no fetch", "fixture page, another name",
-     "fixture page named page", "fixture that routes itself", "fixture close, no route in the file",
-     "fixture closes a browser", "fixture closed with close_page"])
+     "fixture page named page", "fixture that routes itself", "bare @fixture decorator",
+     "fixture close, no route in the file", "fixture closes a browser", "fixture closed with close_page"])
 def test_the_guard_flags(source, flagged):
     assert bool(bare_closes(source)) is flagged
 
