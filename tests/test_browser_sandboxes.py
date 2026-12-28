@@ -276,6 +276,23 @@ def test_a_close_from_another_thread_leaves_the_pipes_until_the_read_is_done(sta
     assert said == ["the sandboxes have ended"] and pair.ended
 
 
+def test_a_read_after_the_pipes_are_closed_says_the_pair_has_ended(start, monkeypatch):
+    """Also while close still has things to tidy away."""
+    pair = start()
+    said = []
+
+    def rmdir(path):
+        try:
+            pair.read_line(100, timeout=1)
+        except sandbox.BesideError as e:
+            said.append(e.reason)
+
+    with monkeypatch.context() as patched:  # the test's own folders are removed with the real one
+        patched.setattr(sandbox.os, "rmdir", rmdir)
+        assert pair.close() is True
+    assert said == ["the sandboxes have ended"]
+
+
 @pytest.mark.parametrize("box", ["app", "browser"])
 def test_a_named_tree_that_holds_a_hidden_path_is_refused(wt, tmp_path, box):
     tree = tmp_path / "tree"
