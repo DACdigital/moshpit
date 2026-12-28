@@ -248,3 +248,145 @@ def test_on_a_phone_the_button_leaves_the_end_of_a_page_free(browser, served):  
                            ".filter((el) => el.checkVisibility()).map((el) => el.getBoundingClientRect().bottom))")
     assert lowest <= fab["y"]
     close_page(page)
+
+
+def plan_card(page):
+    move(page).get_by_role("button", name="Plan more work").click()  # the box opens on a press
+    return move(page)
+
+
+@VIEWS
+def test_ticked_notes_go_into_plan_more_work_and_can_be_put_back(browser, served, viewport):  # noqa: F811
+    base, e, app = served
+    other_project(e)
+    finish(e)
+    note(e, "demo", "Add a cancel link", 1)
+    note(e, "demo", "Show prices with VAT", 2)
+    note(e, "other", "Sort the recipes", 3)
+    page = open_at(browser, base, "/p/demo", viewport)
+    card = plan_card(page)
+    ticks = card.get_by_role("checkbox")
+    ticks.first.wait_for()
+    assert ticks.count() == 2 and not ticks.first.is_checked() and not ticks.last.is_checked()
+    button = card.get_by_role("button", name="Plan more work")
+    assert button.is_disabled()
+    card.get_by_role("checkbox", name="Add a cancel link").check()
+    button.click()
+    until(lambda: any("- note n1: Add a cancel link" in p for c in e.sdk.clients for p in c.prompts), "the planner got the note",
+          pump=pump(page))
+    page.goto(f"{base}/#/p/demo/notes")
+    taken = page.get_by_role("region", name="Taken into a plan")
+    taken.get_by_text("Add a cancel link").wait_for()
+    assert texts(page) == ["Show prices with VAT", "Sort the recipes"]
+    add_note(page)
+    dialog(page).get_by_role("link", name="All notes (2)").wait_for()  # the taken one is not counted
+    dialog(page).get_by_role("button", name="Cancel").click()
+    taken.get_by_role("button", name="Put back").click()
+    taken.wait_for(state="detached")
+    assert texts(page) == ["Show prices with VAT", "Add a cancel link", "Sort the recipes"]
+    close_page(page)
+
+
+@VIEWS
+def test_text_typed_into_plan_more_work_is_kept_as_a_request(browser, served, viewport):  # noqa: F811
+    base, e, _app = served
+    finish(e)
+    page = open_at(browser, base, "/p/demo", viewport)
+    card = plan_card(page)
+    card.get_by_role("textbox").fill("Add CSV export")
+    card.get_by_role("button", name="Plan more work").click()
+    until(lambda: any("Add CSV export" in p and "Source: note " in p for c in e.sdk.clients for p in c.prompts),
+          "the planner got the request", pump=pump(page))
+    page.goto(f"{base}/#/p/demo/notes")
+    page.get_by_role("region", name="Taken into a plan").get_by_text("Add CSV export").wait_for()
+    close_page(page)
+
+
+def test_a_note_is_deleted_after_a_yes(browser, served):  # noqa: F811
+    base, e, _app = served
+    note(e, "demo", "Wrong note\nwith a second line", 1)
+    page = open_at(browser, base, "/p/demo/notes")
+    notes = page.get_by_role("region", name="Open notes")
+    ask = page.get_by_role("dialog", name="Delete note?")
+    notes.get_by_role("button", name="Delete").click()
+    assert ask.locator("p").inner_text() == "Wrong note\nwith a second line"  # its lines, as in the list
+    ask.get_by_role("button", name="Cancel").click()
+    assert texts(page) == ["Wrong note\nwith a second line"]
+    notes.get_by_role("button", name="Delete").click()
+    ask.get_by_role("button", name="Delete").click()
+    page.get_by_text("No notes yet").wait_for()
+    close_page(page)
+
+
+def test_a_note_that_cannot_be_deleted_says_why(browser, served):  # noqa: F811
+    base, e, _app = served
+    note(e, "demo", "Taken meanwhile", 1)
+    page = browser.new_page(viewport=DESKTOP)
+    read = []
+    page.on("response", lambda r: read.append(r) if r.url.endswith("/v1/notes") else None)
+    page.goto(f"{base}/#/p/demo/notes")
+    # the menu and the list each read the notes, and once more shortly after: then only the refusal can bring news
+    until(lambda: len(read) >= 4, "the notes are read", pump=pump(page), observe=lambda: f"{len(read)} reads")
+    page.get_by_role("region", name="Open notes").get_by_role("button", name="Delete").click()
+    e.conn.execute("UPDATE feedback_note SET taken_at = created_at")
+    e.conn.commit()
+    page.get_by_role("dialog", name="Delete note?").get_by_role("button", name="Delete").click()
+    page.get_by_text("the note is not there any more").wait_for()
+    page.get_by_role("region", name="Taken into a plan").get_by_text("Taken meanwhile").wait_for()
+    close_page(page)
+
+
+def test_a_ticked_note_that_went_away_is_dropped_from_the_plan(browser, served):  # noqa: F811
+    base, e, _app = served
+    finish(e)
+    note(e, "demo", "Stays here", 1)
+    note(e, "demo", "Goes away", 2)
+    page = browser.new_page(viewport=DESKTOP)
+    read = []
+    page.on("response", lambda r: read.append(r) if r.url.endswith("/v1/notes") else None)
+    page.goto(f"{base}/#/p/demo")
+    card = plan_card(page)
+    for name in ("Stays here", "Goes away"):
+        card.get_by_role("checkbox", name=name).check()
+    # the menu and the card each read the notes, and once more shortly after: then only the refusal can bring news
+    until(lambda: len(read) >= 4, "the notes are read", pump=pump(page), observe=lambda: f"{len(read)} reads")
+    e.conn.execute("UPDATE feedback_note SET deleted_at = created_at WHERE id = 'n2'")
+    e.conn.commit()
+    card.get_by_role("button", name="Plan more work").click()
+    page.get_by_text("a ticked note is not open any more").wait_for()
+    card.get_by_text("Take in your notes (1 of 1)").wait_for()
+    card.get_by_role("button", name="Plan more work").click()
+    until(lambda: any("- note n1: Stays here" in p for c in e.sdk.clients for p in c.prompts), "the planner got the note",
+          pump=pump(page))
+    close_page(page)
+
+
+def test_nothing_can_be_pressed_twice_while_a_note_changes(browser, served):  # noqa: F811
+    base, e, _app = served
+    note(e, "demo", "Once only", 1)
+    page = open_at(browser, base, "/p/demo/notes")
+    held = []
+    page.route("**/v1/notes/n1", held.append)
+    button = page.get_by_role("region", name="Open notes").get_by_role("button", name="Delete")
+    button.click()
+    page.get_by_role("dialog", name="Delete note?").get_by_role("button", name="Delete").click()
+    until(lambda: held, "the delete was asked", pump=pump(page))
+    assert button.is_disabled()
+    held[0].continue_()
+    page.get_by_text("No notes yet").wait_for()
+    close_page(page)
+
+
+def test_planning_goes_on_when_the_notes_cannot_be_read(browser, served):  # noqa: F811
+    base, e, _app = served
+    finish(e)
+    page = browser.new_page(viewport=DESKTOP)
+    page.route("**/v1/notes", lambda r: r.abort())
+    page.goto(f"{base}/#/p/demo")
+    card = plan_card(page)
+    card.get_by_role("alert").wait_for()
+    card.get_by_role("textbox", name="What do you want planned?").fill("Add CSV export")
+    card.get_by_role("button", name="Plan more work").click()
+    until(lambda: any("Add CSV export" in p for c in e.sdk.clients for p in c.prompts), "the planner started",
+          pump=pump(page))
+    close_page(page)

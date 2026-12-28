@@ -11,13 +11,13 @@ const STATE = { running: 'Being written', done: 'Done', too_few: 'Too few done t
 const KIND = { role_text: 'Add to the role text', agent_text: 'Add to the extra instructions', model: 'Change the model', task_mix: 'Change the mix of tasks', none: 'No change' }
 const GATE = { waiting: 'waiting at gate', applied: 'applied by gate', refused: 'refused at gate', undone: 'undone, gate' }
 export const WRITER = 'appraiser'
-const HERE = ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname)  // the server takes a decision only from there
 
 type Name = (subject: string) => string
 const pct = (v: number) => `${Math.round(v * 100)}%`
 const NUMBERS: [keyof ReviewFigures, string, (v: number) => string][] = [
   ['tasks_done', 'Done', String], ['first_pass', 'First pass', pct], ['review_rounds', 'Review rounds', (v) => v.toFixed(1)],
   ['test_fail_rate', 'Test fails', pct], ['stuck', 'Stuck', String],
+  ['merge_fails', 'Merge fails', String], ['stopped', 'Stopped', String],
 ]
 
 const mvpText = (m: Mvp, name: Name) => ('none' in m ? `No MVP: ${m.none}` : `MVP: ${name(m.agent)}`)
@@ -63,7 +63,7 @@ function Proposal({ p, where, name }: { p: ReviewProposal; where: Where; name: N
   const [text, setText] = useState<string | null>(null) // not null while the person changes it
   const [sent, setSent] = useState(false) // decided: the buttons stay off until the review is read again
   const act = useAction()
-  const off = act.busy || sent || !HERE
+  const off = act.busy || sent
   // a refusal reads the review again: it says how the proposal stands now
   const decide = (action: 'accept' | 'reject') => act.run(async () => {
     try {
@@ -87,7 +87,6 @@ function Proposal({ p, where, name }: { p: ReviewProposal; where: Where; name: N
         <>
           {text !== null && <Change p={p} pid={pid} text={text} setText={setText} />}
           {p.kind === 'model' && <p className="sub">moshpit cannot change an agent&apos;s model yet.</p>}
-          {!HERE && <p className="note">Only on the computer that runs moshpit: open this page there to decide.</p>}
           <div className="row">
             {p.kind !== 'model' && <button type="button" className="btn btn-go" disabled={off} onClick={() => decide('accept')}>Accept</button>}
             {p.kind !== 'model' && (text === null
@@ -119,6 +118,7 @@ function One({ pid, rid, name }: { pid: string; rid: string; name: Name }) {
   const q = useAsync(() => api.review(pid, rid), [pid, rid], tick)
   const d = q.data
   const r = d?.report
+  const asked = d?.numbers.now.questions
   const items = (section: ReviewSection, empty: string) => (r![section].length
     ? r![section].map((i, n) => <Item key={n} item={i} review={d!} where={{ pid, rid, section, item: n, reload: q.reload }} name={name} />)
     : <p>{empty}</p>)
@@ -154,6 +154,7 @@ function One({ pid, rid, name }: { pid: string; rid: string; name: Name }) {
               </>
             )}
             <h2>Numbers</h2>
+            {asked && <p>Questions to a person: {asked.to_person}, the project waited {Math.floor(asked.waited_seconds / 60)} min</p>}
             {d.numbers.before && <p className="sub">In brackets: the period before.</p>}
             <div className="box">
               <table className="t" aria-label="Numbers">

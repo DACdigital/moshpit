@@ -132,3 +132,22 @@ def test_a_command_without_a_logged_result_is_marked():
 def test_no_runtime_change_with_an_empty_branch_is_refused():
     why = evidence.missing(evidence.report({"no_runtime_change": "docs"}), [])
     assert why is not None and "commit" in why
+
+
+@pytest.mark.parametrize(("given", "kept"), [
+    (["/", "/book?day=2", "/a#top"], ["/", "/book?day=2", "/a#top"]),
+    (["/", "/", "/b"], ["/", "/b"]),
+    ([f"/{n}" for n in range(9)], ["/0", "/1", "/2", "/3", "/4"]),
+    (["settings", "http://127.0.0.1/x", "//example.com", "/a\\b", "/a\nb", "/" + "x" * 200, 7, None], []),
+    (["/x://y", "/ok"], ["/ok"]),
+    ("/", []),
+    (None, []),
+])
+def test_the_pages_a_report_names_are_kept_only_as_paths_of_the_app(given, kept):
+    got = evidence.report({"scenarios": [RAN], "pages": given})
+    assert got.get("pages", []) == kept
+
+
+def test_pages_alone_are_no_report_and_a_text_change_has_none():
+    assert evidence.report({"pages": ["/"]}) is None
+    assert evidence.report({"no_runtime_change": "docs", "pages": ["/"]}) == {"no_runtime_change": "docs"}

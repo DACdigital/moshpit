@@ -1,10 +1,10 @@
-import { useCallback, useRef, useState } from 'react'
+import { useCallback, useRef, useState, type ReactNode } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { api, type FeedbackNote } from '../api'
 import { useAsync } from '../hooks'
 import { useProject } from '../Shell'
 import { useStore } from '../store'
-import { ErrorBox, Loading, Modal, PageHead, Time, useAction } from '../ui'
+import { Confirm, ErrorBox, Loading, Modal, PageHead, Time, useAction } from '../ui'
 
 const PAGES: Record<string, string> = {
   '': 'Home', approvals: 'Approvals', 'spec-review': 'Spec review', roadmap: 'Roadmap', outcomes: 'Outcomes', inbox: 'PO inbox',
@@ -68,27 +68,40 @@ export function NoteDialog({ pid, page, count, onClose, onSaved }: { pid?: strin
 
 export default function Notes() {
   const { pid } = useParams()
-  const { notesSaved } = useProject()
+  const { notesSaved, notesChanged } = useProject()
   const q = useAsync(api.notes, [], notesSaved)
+  const run = useAction()
+  const [asked, setAsked] = useState<FeedbackNote | null>(null)  // the note to delete, waiting for a yes
+  const closeAsk = useCallback(() => setAsked(null), [])
   const all = q.data?.items ?? []
   const mine = (n: FeedbackNote) => (n.project_id === pid ? 0 : 1)
   const items = [...all].sort((a, b) => mine(a) - mine(b))  // stable: newest first within each part
+  // the list is read again after a refusal too: it says what the note is now
+  const change = (fn: () => Promise<unknown>) => run.run(async () => { try { await fn() } finally { notesChanged() } })
+  const part = (title: string, rows: FeedbackNote[], action: (n: FeedbackNote) => ReactNode) => rows.length > 0 && (
+    <section aria-label={title}>
+      <h2>{title}</h2>
+      <ul className="notes">{rows.map((n) => (
+        <li key={n.id} className="panel">
+          <div>
+            <div className="txt">{n.text}</div>
+            <div className="meta">{n.project}, {pageName(n.page)} page. {n.author}, <Time ts={n.created_at} />{n.taken_at && <>. Taken into planning <Time ts={n.taken_at} /></>}</div>
+          </div>
+          {action(n)}
+        </li>))}
+      </ul>
+    </section>
+  )
   return (
     <>
       <PageHead title="Notes" sub="All projects" />
       {q.error && <ErrorBox error={q.error} />}
+      {run.error && <ErrorBox error={run.error} />}
       {q.loading && !q.data && <Loading />}
       {q.data && !items.length && <p>No notes yet. Write one from any page.</p>}
-      {items.length > 0 && (
-        <section aria-label="Open notes">
-          <ul className="notes">{items.map((n) => (
-            <li key={n.id} className="panel">
-              <div className="txt">{n.text}</div>
-              <div className="meta">{n.project}, {pageName(n.page)} page. {n.author}, <Time ts={n.created_at} /></div>
-            </li>))}
-          </ul>
-        </section>
-      )}
+      {part('Open notes', items.filter((n) => !n.taken_at), (n) => <button className="btn btn-line btn-sm" disabled={run.busy} onClick={() => setAsked(n)}>Delete</button>)}
+      {part('Taken into a plan', items.filter((n) => n.taken_at), (n) => <button className="btn btn-line btn-sm" disabled={run.busy} onClick={() => change(() => api.putNoteBack(n.id))}>Put back</button>)}
+      {asked && <Confirm title="Delete note?" text={<span className="lines">{asked.text}</span>} ok="Delete" danger onCancel={closeAsk} onOk={() => { closeAsk(); change(() => api.deleteNote(asked.id)) }} />}
     </>
   )
 }

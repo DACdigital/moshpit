@@ -24,6 +24,7 @@ CRITERION_RE = re.compile(r"^\s*(\d+)[.)]\s+\S", re.M)
 DEFAULT_ROLE = "backend-dev"
 NOT_BUILDERS = ("lead", "planner", "analyst", "designer", "reviewer", "po-agent", "test-agent", "appraiser")
 MAX_ITEMS = 100
+NAME_MAX = 30  # a criterion's short name: a label of one box
 ROADMAP_HEADER = "# Generated file: every write replaces roadmap.yaml in full; comments and hand edits are lost.\n"
 
 
@@ -58,6 +59,40 @@ def criteria_numbers(spec: str) -> list[int]:
     return [int(m.group(1)) for m in CRITERION_RE.finditer(spec or "")]
 
 
+def criteria_texts(spec: str) -> dict[int, str]:
+    """Number -> text of each numbered acceptance criterion, with the indented lines that continue it."""
+    out: dict[int, str] = {}
+    current = None
+    for line in (spec or "").splitlines():
+        if m := re.match(r"\s*(\d+)[.)]\s+(\S.*)", line):
+            current = int(m.group(1)) if int(m.group(1)) not in out else None
+            if current is not None:
+                out[current] = m.group(2).strip()
+        elif current is not None and line[:1].isspace() and line.strip():
+            out[current] += " " + line.strip()
+        else:
+            current = None
+    return out
+
+
+def _criteria_names(iid: str, spec: str, names) -> dict[int, str]:
+    """The optional short names of an item's acceptance criteria, by criterion number."""
+    if names is None:
+        return {}
+    if not isinstance(names, dict):
+        raise GateError(422, "BAD_PLAN", f"criteria_names of {iid} must be an object from criterion number to name")
+    known = {str(n): n for n in criteria_numbers(spec)}
+    out = {}
+    for key, name in names.items():
+        if str(key) not in known:
+            raise GateError(422, "BAD_PLAN", f"criteria_names of {iid} names criterion '{key}', which its spec does not have")
+        short = " ".join(name.split()) if isinstance(name, str) else ""
+        if not 0 < len(short) <= NAME_MAX:
+            raise GateError(422, "BAD_PLAN", f"the name of criterion {key} of {iid} must be 1 to {NAME_MAX} characters")
+        out[known[str(key)]] = short
+    return out
+
+
 def _blank(covers) -> bool:
     """No covers given: missing, empty text or an empty list. (The number 0 is a value, and a wrong one.)"""
     return covers is None or covers == [] or (isinstance(covers, str) and not covers.strip())
@@ -84,6 +119,16 @@ def parse_covers(covers, limit: int | None = None) -> list[int]:
             raise GateError(422, "COVER_UNKNOWN", f"covers '{part}' goes past the last criterion of the spec ({limit})")
         out.extend(range(lo, hi + 1))
     return out
+
+
+def _task_covers(spec: str, item_tasks: list[dict]) -> dict[str, list[int]]:
+    """Title -> criterion numbers of each task of a checked item. An only task with no covers has them all."""
+    if len(item_tasks) == 1 and _blank(item_tasks[0].get("covers")):
+        return {item_tasks[0]["title"].strip(): criteria_numbers(spec)}
+    out: dict[str, set[int]] = {}  # two entries with one title are one task
+    for t in item_tasks:
+        out.setdefault(t["title"].strip(), set()).update([] if _blank(t.get("covers")) else parse_covers(t["covers"]))
+    return {title: sorted(nums) for title, nums in out.items()}
 
 
 def _check_cover(iid: str, spec: str, item_tasks: list[dict]) -> None:
@@ -118,9 +163,9 @@ def _check_cover(iid: str, spec: str, item_tasks: list[dict]) -> None:
                         "criterion must be in the covers of exactly one task (like covers: \"1-3\")")
 
 
-def _check(plan: dict, roles: dict[str, str], kept: set[str], closed: set[str]) -> None:
+def _check(plan: dict, roles: dict[str, str], kept: set[str], closed: set[str], stored: dict[str, set[str]]) -> None:
     """`kept` items are not written again, so only their ids and `after` are read. The limit counts the items of
-    unfinished milestones."""
+    unfinished milestones. `stored` is what each item waits for now."""
     ms = plan.get("milestones")
     if not isinstance(ms, list) or not ms:
         raise GateError(422, "BAD_PLAN", "plan.milestones must be a non-empty list")
@@ -148,6 +193,7 @@ def _check(plan: dict, roles: dict[str, str], kept: set[str], closed: set[str]) 
             if not it.get("tasks"):
                 raise GateError(422, "BAD_PLAN", f"item {iid} needs at least one task")
             _check_cover(iid, str(it["spec"]), it["tasks"])
+            it["criteria_names"] = _criteria_names(iid, str(it["spec"]), it.get("criteria_names"))
             for t in it["tasks"]:
                 role = t.get("role") or DEFAULT_ROLE
                 if not str(t.get("title", "")).strip():
@@ -168,6 +214,9 @@ def _check(plan: dict, roles: dict[str, str], kept: set[str], closed: set[str]) 
         _check_after(m.get("after"), seen_i, own, f"milestone {m['id']}")
         for it in m.get("items") or []:
             _check_after(it.get("after"), seen_i, {str(it["id"])}, f"item {it['id']}")
+    direct = _direct_waits(ms)  # a loop stored already, among kept items only, must not block every later plan
+    _refuse_loop(direct, [(i, x) for i, waits in direct.items() for x in sorted(waits)
+                          if i not in kept or x not in stored.get(i, ())])
     _check_owners(ms, kept)
 
 
@@ -190,10 +239,43 @@ def overlaps(a: list[str], b: list[str]) -> list[str]:
     return sorted(set(out))
 
 
+def _direct_waits(ms: list[dict]) -> dict[str, set[str]]:
+    """Item -> the items its own and its milestone's after name."""
+    return {str(it["id"]): set(it.get("after") or []) | set(m.get("after") or [])
+            for m in ms for it in m.get("items") or []}
+
+
+def _refuse_loop(direct: dict[str, set[str]], links: list[tuple[str, str]]) -> None:
+    """Refuse when one of the `links` (item, item it waits for) is part of a loop: nothing in a loop can start."""
+    for item, first in links:
+        came_from, todo = {first: item}, [first]
+        for x in todo:  # breadth first, so the message shows a shortest loop
+            for y in sorted(direct.get(x, ())):
+                if y not in came_from:
+                    came_from[y] = x
+                    todo.append(y)
+        if item in came_from:
+            path = [item]
+            x = came_from[item]
+            while x != item:
+                path.append(x)
+                x = came_from[x]
+            path = [item, *reversed(path[1:]), item]
+            raise GateError(422, "AFTER_LOOP", f"after would make a loop: {path[0]} waits for "
+                            f"{', which waits for '.join(path[1:])}. None of them could ever start: remove one of these links")
+
+
+def _stored_waits(conn: sqlite3.Connection, pid: str) -> dict[str, set[str]]:
+    return _direct_waits([
+        {"after": json.loads(m["after_items"] or "[]"), "items": [
+            {"id": i["id"], "after": json.loads(i["after_items"] or "[]")} for i in conn.execute(
+                "SELECT id, after_items FROM roadmap_item WHERE project_id = ? AND milestone_id = ?", (pid, m["id"]))]}
+        for m in conn.execute("SELECT id, after_items FROM milestone WHERE project_id = ?", (pid,)).fetchall()])
+
+
 def _waits_for(ms: list[dict]) -> dict[str, set[str]]:
     """Item -> every item it waits for, through its own and its milestone's after, followed to the end."""
-    direct = {str(it["id"]): set(it.get("after") or []) | set(m.get("after") or [])
-              for m in ms for it in m.get("items") or []}
+    direct = _direct_waits(ms)
     out = {}
     for i in direct:
         seen, todo = set(), list(direct[i])
@@ -304,7 +386,7 @@ def write_plan(conn: sqlite3.Connection, bus, project: dict, plan: dict, *, agen
              if r["status"] == "active"}
     db.begin_write(conn)  # from here the checks, the cancels and the writes are one step (then REPO_LOCK, in restoring)
     plan, kept, closed = plan_scope.merge(conn, pid, plan, scope, item_done=item_done, norm=_norm)
-    _check(plan, roles, kept, closed)
+    _check(plan, roles, kept, closed, _stored_waits(conn, pid))
     phase = conn.execute("SELECT current_phase FROM project WHERE id = ?", (pid,)).fetchone()[0]
     if phase != "build":  # a design approval a person reversed: the plan would be for a design they refused
         raise GateError(409, "WRONG_PHASE", f"the project is in phase '{phase}', not 'build': the plan is not written")
@@ -326,16 +408,18 @@ def write_plan(conn: sqlite3.Connection, bus, project: dict, plan: dict, *, agen
         for ii, it in enumerate(m.get("items") or []):
             spec_rel = f"specs/{it['id']}.md"
             conn.execute("INSERT INTO roadmap_item (project_id, id, milestone_id, title, position, spec_path, after_items,"
-                         " human_done) VALUES (?,?,?,?,?,?,?,?)",
+                         " human_done, criteria_names) VALUES (?,?,?,?,?,?,?,?,?)",
                          (pid, it["id"], m["id"], it["title"].strip(), ii, spec_rel,
-                          json.dumps(it["after"]) if it.get("after") else None, 1 if it.get("human_done") else 0))
-            entry = {"id": it["id"], "title": it["title"].strip(), "spec": spec_rel,
-                     **({"after": it["after"]} if it.get("after") else {}),
-                     **({"human_done": True} if it.get("human_done") else {}),
-                     "tasks": [{"title": t["title"].strip(), "owns": [_norm(x) for x in t["owns"]]}
-                               for t in it["tasks"] if t.get("status") != "cancelled" or it["id"] not in kept]}
-            items.append(entry)
+                          json.dumps(it["after"]) if it.get("after") else None, 1 if it.get("human_done") else 0,
+                          json.dumps(it["criteria_names"]) if it.get("criteria_names") else None))
             if it["id"] in kept:  # its spec and tasks stay as they are
+                items.append({"id": it["id"], "title": it["title"].strip(), "spec": spec_rel,
+                              **({"after": it["after"]} if it.get("after") else {}),
+                              **({"human_done": True} if it.get("human_done") else {}),
+                              **({"criteria_names": it["criteria_names"]} if it.get("criteria_names") else {}),
+                              "tasks": [{"title": t["title"].strip(), "owns": [_norm(x) for x in t["owns"]],
+                                         **({"covers": t["covers"]} if t.get("covers") else {})}
+                                        for t in it["tasks"] if t.get("status") != "cancelled"]})
                 continue
             body = scrub_paths(it["spec"].strip()) + "\n"
             files[f".moshpit/{spec_rel}"] = body  # written below, with the roadmap and their commit
@@ -352,22 +436,33 @@ def write_plan(conn: sqlite3.Connection, bus, project: dict, plan: dict, *, agen
                              " ON CONFLICT(project_id, item_id) DO UPDATE SET body = excluded.body, status = 'draft',"
                              " approved_commit = NULL", (pid, it["id"], body))
                 specs_changed.append(it["id"])
+                # the numbers now mean other criteria, also for a task this plan leaves out
+                conn.execute("UPDATE task SET covers = NULL WHERE project_id = ? AND item_id = ?", (pid, it["id"]))
+            covers = _task_covers(str(it["spec"]), it["tasks"])
+            items.append({"id": it["id"], "title": it["title"].strip(), "spec": spec_rel,
+                          **({"after": it["after"]} if it.get("after") else {}),
+                          **({"human_done": True} if it.get("human_done") else {}),
+                          **({"criteria_names": it["criteria_names"]} if it["criteria_names"] else {}),
+                          "tasks": [{"title": t["title"].strip(), "owns": [_norm(x) for x in t["owns"]],
+                                     **({"covers": c} if (c := covers[t["title"].strip()]) else {})}
+                                    for t in it["tasks"]]})
             for t in it["tasks"]:
                 role = t.get("role") or DEFAULT_ROLE
                 title = t["title"].strip()
                 owns = json.dumps([_norm(x) for x in t["owns"]])
+                built = json.dumps(covers[title])
                 if conn.execute("SELECT 1 FROM task WHERE project_id = ? AND item_id = ? AND title = ?",
                                 (pid, it["id"], title)).fetchone():
-                    conn.execute("UPDATE task SET owns = ? WHERE project_id = ? AND item_id = ? AND title = ?",
-                                 (owns, pid, it["id"], title))
+                    conn.execute("UPDATE task SET owns = ?, covers = ? WHERE project_id = ? AND item_id = ? AND title = ?",
+                                 (owns, built, pid, it["id"], title))
                     continue
                 tid = f"T-{db.next_id(conn, pid, 'task')}"
                 desc = (t.get("description") or "").strip() + f"\n\nSpec: .moshpit/{spec_rel}"
                 conn.execute(
                     "INSERT INTO task (project_id, id, uid, item_id, phase_id, title, description, role_id, branch,"
-                    " created_by, created_at, owns) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                    " created_by, created_at, owns, covers) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (pid, tid, db.new_uid(), it["id"], "build", title, desc.strip(), role,
-                     WorktreeManager.branch_for(tid), agent_id or actor_id, db.now(), owns))
+                     WorktreeManager.branch_for(tid), agent_id or actor_id, db.now(), owns, built))
                 audit.record(conn, pid, "created task", "task", tid, {"title": title, "item": it["id"], "role": role},
                              actor_type=actor_type, actor_id=agent_id or actor_id)
                 tasks.apply_transition(conn, pid, tid, "spec", actor_type=actor_type, actor_id=agent_id or actor_id,
@@ -497,7 +592,8 @@ def get_roadmap(conn: sqlite3.Connection, pid: str) -> dict:
     tasks_by_item: dict[str, list[dict]] = {}
     for t in conn.execute("SELECT * FROM task WHERE project_id = ? AND item_id IS NOT NULL ORDER BY rowid", (pid,)):
         tasks_by_item.setdefault(t["item_id"], []).append(
-            {k: t[k] for k in ("id", "title", "status", "role_id", "agent_id", "branch")})
+            {**{k: t[k] for k in ("id", "title", "status", "role_id", "agent_id", "branch")},
+             "covers": json.loads(t["covers"]) if t["covers"] else None})
     specs = {s["item_id"]: s for s in conn.execute("SELECT * FROM spec WHERE project_id = ?", (pid,))}
     out = []
     for m in conn.execute("SELECT * FROM milestone WHERE project_id = ? ORDER BY position", (pid,)):
@@ -517,7 +613,8 @@ def get_roadmap(conn: sqlite3.Connection, pid: str) -> dict:
             items.append({"id": it["id"], "title": it["title"], "status": status, "spec_path": it["spec_path"],
                           "spec_status": sp["status"] if sp else None, "tasks": ts,
                           "after": json.loads(it["after_items"] or "[]"), "held_by": item_hold(conn, pid, it["id"]),
-                          "human_done": bool(it["human_done"]), "mark": mark})
+                          "human_done": bool(it["human_done"]), "mark": mark,
+                          "criteria_names": json.loads(it["criteria_names"] or "{}")})
         done = items and all(i["status"] == "done" for i in items)
         later = {"goal": m["goal"], "features": json.loads(m["features"])} if m["goal"] is not None else {}
         out.append({"id": m["id"], "name": m["name"], "after": json.loads(m["after_items"] or "[]"), **later,
@@ -618,18 +715,34 @@ def read_roadmap(repo: Path) -> str | None:
         raise refused("roadmap.yaml", e, "ROADMAP_WRITE_FAILED") from None
 
 
+def _check_new_after(conn: sqlite3.Connection, pid: str, kind: str, target: str, after: list[str]) -> None:
+    """Refuse a loop through a link this change adds. A loop from before does not block other changes."""
+    ms = {r["id"]: {"after": json.loads(r["after_items"] or "[]"), "items": []}
+          for r in conn.execute("SELECT id, after_items FROM milestone WHERE project_id = ?", (pid,))}
+    nodes = {"milestone": ms, "item": {}}
+    for r in conn.execute("SELECT id, milestone_id, after_items FROM roadmap_item WHERE project_id = ? ORDER BY rowid", (pid,)):
+        node = {"id": r["id"], "after": json.loads(r["after_items"] or "[]")}
+        nodes["item"][r["id"]] = node
+        ms[r["milestone_id"]]["items"].append(node)
+    node = nodes[kind][target]
+    added = [x for x in after if x not in node["after"]]
+    node["after"] = after
+    items = [i["id"] for i in node["items"]] if kind == "milestone" else [target]
+    _refuse_loop(_direct_waits(list(ms.values())), [(i, x) for i in items for x in added])
+
+
 def set_after(conn: sqlite3.Connection, project: dict, kind: str, target: str, after: list[str], *, actor_id: str,
               guard: Callable[[sqlite3.Connection, set[str]], None] | None = None) -> dict:
     """The human sets what a milestone or an item waits for. Writes the DB and roadmap.yaml, and commits.
     `guard(conn, items)` runs inside the write transaction, before any write, with the items the change touches."""
     pid, repo = project["id"], Path(project["repo_path"])
     table = {"milestone": "milestone", "item": "roadmap_item"}[kind]
+    db.begin_write(conn)  # the database write lock first, then REPO_LOCK (lock order); the checks read under it
     if not conn.execute(f"SELECT 1 FROM {table} WHERE project_id = ? AND id = ?", (pid, target)).fetchone():
         raise GateError(404, "NOT_FOUND", f"no {kind} {target}")
     items = {r["id"]: r["milestone_id"] for r in conn.execute("SELECT id, milestone_id FROM roadmap_item WHERE project_id = ?", (pid,))}
     own = {i for i, m in items.items() if m == target} if kind == "milestone" else {target}
     _check_after(after, set(items), own, f"{kind} {target}")
-    db.begin_write(conn)  # the database write lock first, then REPO_LOCK (lock order)
     if after and kind == "milestone" and conn.execute(
             "SELECT 1 FROM milestone WHERE project_id = ? AND id = ? AND goal IS NOT NULL AND NOT EXISTS"
             " (SELECT 1 FROM roadmap_item WHERE project_id = ? AND milestone_id = ?)", (pid, target, pid, target)).fetchone():
@@ -638,6 +751,7 @@ def set_after(conn: sqlite3.Connection, project: dict, kind: str, target: str, a
     if guard:  # read under the write lock: a state that changes after this point waits for our commit
         guard(conn, {target} if kind == "item" else
               {r["id"] for r in conn.execute("SELECT id FROM roadmap_item WHERE project_id = ? AND milestone_id = ?", (pid, target))})
+    _check_new_after(conn, pid, kind, target, after)
     conn.execute(f"UPDATE {table} SET after_items = ? WHERE project_id = ? AND id = ?",
                  (json.dumps(after) if after else None, pid, target))
     with restoring(repo, [".moshpit/roadmap.yaml"]) as wrote:  # read, write, commit: one step; the database lock is held

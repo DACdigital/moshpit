@@ -105,8 +105,8 @@ FORGE_COLUMNS = {"pr_number": "INTEGER", "pr_url": "TEXT", "forge_state": "TEXT"
                  "forge_claimed_at": "TEXT"}
 
 
-def test_schema_version_is_47():
-    assert db.SCHEMA_VERSION == 47
+def test_schema_version_is_49():
+    assert db.SCHEMA_VERSION == 49
 
 
 def test_v39_database_gets_the_merge_way_and_its_tasks_merge_here(tmp_path):
@@ -341,13 +341,13 @@ def test_v26_database_gets_lead_at_and_keeps_its_open_question(tmp_path):
     c.close()
 
 
-def test_a_database_at_46_gets_the_scenario_changes(tmp_path):
-    path = tmp_path / "db" / "v46.db"
+def test_a_database_at_48_gets_the_scenario_changes(tmp_path):
+    path = tmp_path / "db" / "v48.db"
     db.init_db(path)
     c = db.connect(path)
-    c.execute("DROP TABLE scenario_change")  # main's 46 has no such table
+    c.execute("DROP TABLE scenario_change")  # main's 48 has no such table
     c.execute("DELETE FROM schema_version")
-    c.execute("INSERT INTO schema_version (version) VALUES (46)")
+    c.execute("INSERT INTO schema_version (version) VALUES (48)")
     c.commit()
     c.close()
     db.init_db(path)

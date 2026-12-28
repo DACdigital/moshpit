@@ -370,7 +370,8 @@ def test_no_runner_reads_a_command_from_the_repository_files():
              for name in command_reads(ast.parse(p.read_text(encoding="utf-8")))}
     assert found == {
         ("sync.py", "_as_committed"), ("sync.py", "_commands_of"),  # the offer to the operator
-        ("flow/testline.py", "_commit_line"),  # only so that an accept never writes over the file's own line
+        # only so that an accept never writes over the file's own line or block, and reads back what it wrote
+        ("flow/testline.py", "_commit_line"), ("flow/testline.py", "_commit_block"),
         ("db.py", "<module>"), ("db.py", "_add_columns"), ("db.py", "_old_commands"),  # migrations
         ("flow/acceptance.py", "settings"), ("flow/mobilecheck.py", "plan"),  # only whether there is one, see below
     }

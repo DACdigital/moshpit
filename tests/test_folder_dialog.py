@@ -499,8 +499,8 @@ def test_invalid_fs_roots_refuse_the_dialog_without_opening_it(tmp_path, home, m
 def test_a_rebound_host_is_refused_even_with_a_matching_origin(tmp_path, home, monkeypatch, host):
     """DNS rebinding: the page's Host and Origin agree and Sec-Fetch-Site says same-origin, but the Host is not loopback."""
     w = use(monkeypatch, World(path=str(home / "work")))
-    with TestClient(create_app(tmp_path / "db" / "r.db"), base_url=f"http://{host}") as c:
-        r = choose(c, {"Origin": f"http://{host}", "Sec-Fetch-Site": "same-origin"})
+    with TestClient(create_app(tmp_path / "db" / "r.db"), base_url=LOCAL) as c:
+        r = choose(c, {"Host": host, "Origin": f"http://{host}", "Sec-Fetch-Site": "same-origin"})
     assert r.status_code == 403 and r.json()["error"]["code"] == "FOREIGN_HOST", r.text
     assert w.procs == []
     assert slot_is_free()

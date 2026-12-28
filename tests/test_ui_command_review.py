@@ -3,6 +3,7 @@
 Skipped when playwright, a browser or ui/dist is missing (CI builds the UI and installs chromium)."""
 
 import os
+import re
 from pathlib import Path
 
 import pytest
@@ -119,6 +120,15 @@ def test_every_character_outside_printable_ascii_is_marked(server, open_home):
     line.wait_for()
     assert line.inner_text() == ascii_ + "".join(f"a{c}[U+{ord(c):04X}]" for c in seen) \
         + "".join(f"a[U+{ord(c):04X}]" for c in only_named)
+
+
+def test_an_accented_latin_letter_is_named_in_a_command_offer(server, open_home):
+    # Try it is the only place an accented Latin letter stays plain: a command offer names every character
+    change(server[1], propose=[("setup", "uv sync ząół")])
+    _, card = open_home()
+    line = card.locator(".cmd-line")
+    line.wait_for()
+    assert line.inner_text() == "uv sync zą[U+0105]ó[U+00F3]ł[U+0142]"
 
 
 def test_adopting_stores_the_command_and_clears_the_proposal(server, open_home):
@@ -687,3 +697,63 @@ def test_the_architects_command_can_be_retyped_and_is_committed(server, open_hom
     card.get_by_role("button", name="Adopt test").click()
     until(lambda: stored(path, "test") == ["python3", "-m", "unittest"], "the typed command in force", pump=pump(page))
     assert 'test_command: "python3 -m unittest"' in run_git(repo, "show", "main:.moshpit/project.yaml")
+
+
+@pytest.mark.parametrize("width", [390, 1280])
+def test_the_start_command_says_where_it_runs_before_and_after_the_yes(server, open_home, width):
+    change(server[1], propose=[("mobile_start", "npm run dev -- --port {port}"), ("setup", "uv sync")])
+    page, card = open_home(width)
+    offered = card.get_by_role("group", name="Proposed command mobile_start")
+    for said in ("checks the merge", "agent_browser", "without asking you", "can stop a merge"):
+        assert said in offered.inner_text()
+    assert "agent_browser" not in card.get_by_role("group", name="Proposed command setup").inner_text()
+    offered.get_by_role("button", name="Adopt mobile_start").click()
+    used = page.get_by_role("group", name="Accepted command mobile_start")
+    used.wait_for()  # an earlier yes counts too, so the accepted card says it as well
+    for said in ("checks the merge", "agent_browser", "without asking you", "can stop a merge"):
+        assert said in used.inner_text()
+    assert page.evaluate("document.documentElement.scrollWidth") <= width
+
+
+def drop_accepted_lines(repo: Path) -> None:
+    """The tests share one repository: take out what an earlier accept committed, so both names can be offered."""
+    file = repo / ".moshpit" / "project.yaml"
+    old = file.read_text()
+    new = re.sub(r"^(test_command:.*|mobile_check:(\n  .*)*)\n?", "", old, flags=re.MULTILINE)
+    if new != old:
+        file.write_text(new)
+        run_git(repo, "commit", "-q", "-m", "test: without the accepted lines", "--", ".moshpit/project.yaml")
+
+
+@pytest.mark.parametrize("width", [390, 1280], ids=["phone", "desktop"])
+def test_the_start_command_stands_beside_the_test_command_and_each_is_accepted(server, open_home, width, tmp_path):
+    base, path, app = server
+    change(path)
+    conn = db.connect(path)
+    repo = Path(conn.execute("SELECT repo_path FROM project WHERE id = ?", (DEMO_ID,)).fetchone()[0])
+    drop_accepted_lines(repo)
+    testline.name_it(conn, DEMO_ID, "A-01", "python3 -m pytest")
+    testline.name_start(conn, DEMO_ID, "A-01", "npm run dev -- --port {port}")
+    conn.close()
+    page, card = open_home(width=width)
+    field = card.get_by_label("Or type the start command yourself")
+    assert field.input_value() == "npm run dev -- --port {port}"
+    assert "mobile_check" in card.get_by_role("group", name="Proposed command mobile_start").inner_text()
+    field.fill("python3 app.py {port}")
+    assert card.get_by_label("Or type the test command yourself").input_value() == "python3 -m pytest"  # each its own
+    shot(page, f"named-start-{width}", tmp_path)
+    card.get_by_role("button", name="Adopt test").click()
+    until(lambda: stored(path, "test") == ["python3", "-m", "pytest"], "the test command in force", pump=pump(page))
+    card.get_by_role("button", name="Adopt mobile_start").click()
+    until(lambda: stored(path, "mobile_start") == ["python3", "app.py", "{port}"], "the start command in force",
+          pump=pump(page))
+    assert 'start_command: "python3 app.py {port}"' in run_git(repo, "show", "main:.moshpit/project.yaml")
+
+
+@pytest.mark.parametrize("width", [390, 1280])
+def test_the_card_of_a_setup_command_says_what_it_can_reach_before_a_review(server, open_home, width):
+    change(server[1], propose=[("setup", "uv sync"), ("test", "make check")])
+    _, card = open_home(width)
+    setup = card.get_by_role("group", name="Proposed command setup").inner_text()
+    assert "before anyone has reviewed them, with internet access" in setup and "code and its history" in setup
+    assert "internet" not in card.get_by_role("group", name="Proposed command test").inner_text()

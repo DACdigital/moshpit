@@ -15,6 +15,7 @@ from moshpit.flow.earlier import overlay
 from moshpit.flow.discovery import publish
 from moshpit.gates.errors import GateError
 from moshpit.safe_read import ReadError, rmtree_under, write_bytes_under
+from moshpit.worktree import SETUP_TIMEOUT_S, SetupFailed, WorktreeManager
 
 log = logging.getLogger(__name__)
 
@@ -69,8 +70,9 @@ def merge_commands(conn, project: dict, task: dict, acceptance_spec: dict | None
     if mobile and mobile["config"]:
         start = accepted("mobile_start", mobile)
         mobile = {**mobile, "start": start} if start else mobilecheck.NOT_CONFIGURED
+    setup = runnable(conn, pid, "setup")
     return {"test": test, "acceptance_spec": acceptance_spec, "mobile_spec": mobile,
-            **({"earlier": earlier} if earlier else {})}
+            **({"setup": setup} if setup else {}), **({"earlier": earlier} if earlier else {})}
 
 
 def require_worktree(project: dict, task: dict, what: str) -> Path:
@@ -95,6 +97,7 @@ def run_checks(conn, bus, project: dict, task: dict, data_dir: Path, *, timeout:
         cmds = [c for c in cmds if c[0] != "tests"]  # no code yet: the merge check of the code runs the tests
     if not cmds:
         return []
+    setup = runnable(conn, pid, "setup")
     repo = project["repo_path"]
     new = scenario_change.new_tests(conn, project, task["id"])
     # The commit is resolved from the main repo before the run, and the run sees exactly it, in a scratch checkout.
@@ -106,12 +109,33 @@ def run_checks(conn, bus, project: dict, task: dict, data_dir: Path, *, timeout:
     if r.returncode != 0:
         raise GateError(409, "GIT_FAILED", f"git worktree add failed: {(r.stderr or r.stdout).strip()[:300]}")
     try:
+        try:
+            run_setup(project, scratch, setup)
+        except SetupFailed as e:  # not a test result: nothing of the branch was tested
+            raise setup_refused(data_dir, task, e) from None
         overlay(lambda *a: gitsafe.run(repo, *a, cwd=scratch), new)
         return _run_cmds(conn, bus, project, task, data_dir, cmds, scratch, commit, timeout)
     finally:
         with _repo_lock(repo):
             gitsafe.run(repo, "worktree", "remove", "--force", str(scratch))
         _remove_scratch(repo, scratch)
+
+
+def run_setup(project: dict, checkout: Path, setup: list[str] | None) -> None:
+    """The accepted setup command in a fresh checkout of a check, as in a task folder: it has the network, the commands
+    after it have none. Raises SetupFailed."""
+    WorktreeManager(project["repo_path"], setup=setup).run_setup(checkout)
+
+
+def setup_refused(data_dir: Path, task: dict, e: SetupFailed) -> GateError:
+    """The refusal of a check whose setup failed. The output goes to a log in the data folder only: agents read the
+    refusal, and they read no output of a setup command."""
+    try:
+        name = write_log(data_dir, task["id"], "setup", f"{e.said}\n{e.output}").name
+        where = f"the log is tests/{task['id']}/{name} in moshpit's data folder"
+    except ReadError:
+        where = "its log could not be saved"
+    return GateError(409, "SETUP_FAILED", f"the setup failed before the tests, so nothing was tested: {e.said}; {where}")
 
 
 def _remove_scratch(repo: Path | str, path: Path) -> None:
@@ -126,14 +150,20 @@ def _remove_scratch(repo: Path | str, path: Path) -> None:
         log.warning("scratch checkout cleanup skipped: it is outside the repo")
 
 
+def write_log(data_dir: Path, tid: str, kind: str, text: str) -> Path:
+    """A check's log in the data folder. ReadError when a link or a file is in place of its folder."""
+    log = Path(data_dir) / "tests" / tid / f"{db.now().replace(':', '')}-{kind}.log"
+    Path(data_dir).mkdir(parents=True, exist_ok=True)  # the operator's folder, the root of the write
+    write_bytes_under(data_dir, ("tests", tid), log.name, text.encode())
+    return log
+
+
 def store_result(conn, bus, project: dict, task: dict, data_dir: Path, *, kind: str, cmd: list[str], commit: str,
                  outcome: str, exit_code: int | None, text: str) -> str:
     """One row of test_result with its log and audit row. Returns the row's uid."""
     pid = project["id"]
-    log = Path(data_dir) / "tests" / task["id"] / f"{db.now().replace(':', '')}-{kind}.log"
-    Path(data_dir).mkdir(parents=True, exist_ok=True)  # the operator's folder, the root of the write
     try:
-        write_bytes_under(data_dir, ("tests", task["id"]), log.name, text.encode())
+        log = write_log(data_dir, task["id"], kind, text)
     except ReadError:
         raise GateError(409, "LOG_NOT_SAVED", "the check log could not be saved: there is a link or a file in place "
                         "of its folder in the data folder") from None
@@ -168,9 +198,9 @@ def _run_cmds(conn, bus, project: dict, task: dict, data_dir: Path, cmds: list, 
 
 def merged_with_main(project: dict, task: dict, *, test: list[str] | None, timeout: int = TIMEOUT_S,
                      acceptance_spec: dict | None = None, data_dir: Path | None = None, mobile_spec: dict | None = None,
-                     main_sha: str | None = None, head_sha: str | None = None, earlier: list[dict] | None = None,
-                     earlier_limit: float = earlier_runs.LIMIT_S, waived: dict | None = None,
-                     new_tests: list[tuple[str, str]] | None = None) -> dict:
+                     main_sha: str | None = None, head_sha: str | None = None, setup: list[str] | None = None,
+                     earlier: list[dict] | None = None, earlier_limit: float = earlier_runs.LIMIT_S,
+                     waived: dict | None = None, new_tests: list[tuple[str, str]] | None = None) -> dict:
     """Merge the task branch into the current main in a scratch worktree and run the tests there.
     Each branch can pass alone and still clash with what main got since it started. Blocking: call it from a thread.
     `test` is the accepted test command; None checks only the merge.
@@ -184,6 +214,8 @@ def merged_with_main(project: dict, task: dict, *, test: list[str] | None, timeo
     "earlier_not_run" (`not_run`) or "main_red" (`red`: main does not pass it either), see earlier.run; with reason
     "acceptance_fail" when the task's own item fails too. `waived` (see waiver.waived): scenarios of earlier items a
     person let go for this commit; they refuse nothing and come back in `waived`.
+    with `setup` (the accepted setup command) the merged checkout is set up first, with the network; a failure gives
+    reason "setup_fail" with `message` (no output) and the output in `log_tail`: nothing of the branch was tested.
     with `mobile_spec` (see mobilecheck.plan) the mobile check runs after the tests; findings give reason
     "mobile_fail" and `findings`. Warnings (not configured, no browser) come back in `warnings` and do not fail.
     `new_tests` (see scenario_change.new_tests): the project tests run with these in place of main's."""
@@ -221,6 +253,10 @@ def merged_with_main(project: dict, task: dict, *, test: list[str] | None, timeo
                 return {"ok": False, "reason": "conflict", "files": files, "log_tail": (r.stdout + r.stderr)[-LOG_TAIL:],
                         **({"tests_conflict": True} if tests and extra == tests["commit"] else {})}
         merged = git("rev-parse", "HEAD", cwd=wt).stdout.strip()  # now, before any project command runs in `wt`
+        try:
+            run_setup(project, wt, setup)
+        except SetupFailed as e:
+            return {"ok": False, "reason": "setup_fail", "message": e.said, "log_tail": e.output}
         text = ""
         if test:
             overlay(lambda *a: git(*a, cwd=wt), new_tests or [])
@@ -253,19 +289,19 @@ def merged_with_main(project: dict, task: dict, *, test: list[str] | None, timeo
                 failed = {"ok": False, "reason": "acceptance_fail", "item": acceptance_spec["item"],
                           "scenarios": own["scenarios"], "log_tail": own["log_tail"][-LOG_TAIL:], **extra}
         if earlier and data_dir:
-            e = earlier_runs.run(project, earlier, wt, data_dir, git, alone=alone, main=main, task_id=task["id"],
+            ran = earlier_runs.run(project, earlier, wt, data_dir, git, alone=alone, main=main, task_id=task["id"],
                                  timeout=timeout, limit=earlier_limit)
-            if "error" in e:
-                return {"ok": False, "reason": "error", "log_tail": e["error"][-LOG_TAIL:]}
-            found = {k: e[k] for k in waiver.NAMED}
+            if "error" in ran:
+                return {"ok": False, "reason": "error", "log_tail": ran["error"][-LOG_TAIL:]}
+            found = {k: ran[k] for k in waiver.NAMED}
             if taken := waiver.apply(found, waived or {}):
                 extra["waived"] = taken
-            e |= found
-            extra["earlier_runs"] = {"seconds": e["seconds"], "on_main": e["on_main"]}
-            lists = {k: e[k] for k in ("broke", "red", "not_run") if e[k]}
-            reason = "earlier_fail" if e["broke"] else "earlier_not_run" if e["not_run"] else "main_red" if lists else None
+            ran |= found
+            extra["earlier_runs"] = {"seconds": ran["seconds"], "on_main": ran["on_main"]}
+            lists = {k: ran[k] for k in ("broke", "red", "not_run") if ran[k]}
+            reason = "earlier_fail" if ran["broke"] else "earlier_not_run" if ran["not_run"] else "main_red" if lists else None
             if reason and not failed:
-                return {"ok": False, "reason": reason, **lists, "log_tail": e["log_tail"][-LOG_TAIL:], **extra}
+                return {"ok": False, "reason": reason, **lists, "log_tail": ran["log_tail"][-LOG_TAIL:], **extra}
             if failed:
                 return failed | lists | extra
         if failed:
@@ -279,6 +315,7 @@ def merged_with_main(project: dict, task: dict, *, test: list[str] | None, timeo
     finally:
         with _repo_lock(repo):
             git("worktree", "remove", "--force", str(wt))
+        _remove_scratch(repo, wt)
 
 
 _repo_locks: dict[str, threading.Lock] = {}
@@ -296,8 +333,8 @@ def _remove_stale(repo: Path | str, base: Path, tid: str, max_age_s: float, git)
     """Delete scratch worktrees of this task (merge checks and test runs) left by a crash. A running check is younger
     than the timeout, so it stays. A test run holds up to two commands (tests, then eval): its age limit is double."""
     now = time.time()
-    olds = [(p, max_age_s) for p in [base / f"_merge-{tid}", *base.glob(f"_merge-{tid}-*")]]
-    olds += [(p, 2 * max_age_s) for p in base.glob(f"_test-{tid}-*")]
+    olds = [(p, max_age_s + SETUP_TIMEOUT_S) for p in [base / f"_merge-{tid}", *base.glob(f"_merge-{tid}-*")]]
+    olds += [(p, 2 * max_age_s + SETUP_TIMEOUT_S) for p in base.glob(f"_test-{tid}-*")]
     for old, age in olds:
         try:
             if old.is_dir() and old.stat().st_mtime < now - age:

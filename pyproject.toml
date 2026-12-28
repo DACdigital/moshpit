@@ -14,11 +14,13 @@ dependencies = [
     "claude-agent-sdk==0.2.190",
     "mcp>=2.3.0",
     "fastapi>=0.165.2",
+    "playwright>=1.66.0",
     "pydantic>=2.14.4",
     "starlette>=1.10.0",
     "anyio>=4.16.0",
     "pyyaml>=6.0.4",
     "uvicorn>=0.56.0",
+    "segno>=1.6.6",
 ]
 
 [project.scripts]
@@ -51,7 +53,6 @@ dev = [
     "httpx>=0.29.0",
     "import-linter>=2.18",
     "mypy>=2.4.1",
-    "playwright>=1.66.0",
     "pre-commit>=4.7.0",
     "pytest>=9.2.0",
     "pytest-timeout>=2.4.0",
@@ -106,10 +107,6 @@ ignore = [
 
 [tool.deptry]
 known_first_party = ["tools", "tests"]
-
-[tool.deptry.per_rule_ignores]
-# playwright is an optional import, guarded by try/except in the mobile check
-DEP004 = ["playwright"]
 
 [tool.importlinter]
 root_package = "moshpit"

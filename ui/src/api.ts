@@ -16,11 +16,29 @@ export class ApiError extends Error {
 /** An approval was saved while the person's stop holds; the detail is the line to show. */
 export const STOPPED_EVENT = 'moshpit:stopped'
 
+/** False on a phone. On the computer itself moshpit is opened by a loopback address and needs no sign-in. */
+export const ON_COMPUTER = ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname)
+
+/** The server does not know this phone (any more): the page asks for a new sign-in. */
+export const SIGNED_OUT_EVENT = 'moshpit:signed-out'
+const NOT_SIGNED_IN = 'PHONE_NOT_SIGNED_IN'
+
+/** The second secret of a signed-in phone, sent with each write. Not a cookie: a browser sends cookies to every port
+ *  of a computer, and this storage belongs to moshpit's port alone. Without storage it lasts as long as the page. */
+const KEY = 'moshpit-phone-key'
+let keyInPage: string | null = null
+export const phoneKey = (): string | null => { try { return localStorage.getItem(KEY) } catch { return keyInPage } }
+export function keepPhoneKey(key: string | null) {
+  keyInPage = key
+  try { if (key) localStorage.setItem(KEY, key); else localStorage.removeItem(KEY) } catch { /* kept in the page */ }
+}
+
 export const isMissing = (e: unknown): boolean =>
   e instanceof ApiError && (e.status === 404 || e.status === 405) && (e.code === 'HTTP_404' || e.code === 'HTTP_405')
 
 async function req<T>(method: string, path: string, body?: unknown, raw?: BodyInit, headers?: Record<string, string>): Promise<T> {
-  const init: RequestInit = { method, headers: { ...(headers || {}) } }
+  const key = method === 'GET' ? null : phoneKey()
+  const init: RequestInit = { method, headers: { ...(headers || {}), ...(key ? { 'X-Moshpit-Phone-Key': key } : {}) } }
   if (raw !== undefined) init.body = raw
   else if (body !== undefined) {
     init.body = JSON.stringify(body)
@@ -41,6 +59,7 @@ async function req<T>(method: string, path: string, body?: unknown, raw?: BodyIn
   }
   if (!res.ok) {
     const err = data?.error
+    if (err?.code === NOT_SIGNED_IN) window.dispatchEvent(new Event(SIGNED_OUT_EVENT))
     if (err) throw new ApiError(res.status, err.code || `HTTP_${res.status}`, err.message || res.statusText, err.details || [])
     throw new ApiError(res.status, `HTTP_${res.status}`, data?.detail ? String(data.detail) : res.statusText)
   }
@@ -95,7 +114,6 @@ export interface Next {
   not_pushed?: { id: string; title: string; text: string }[]  // the last push of the task branch did not happen
   pr_note?: string | null  // supervised, and autonomous mode would open pull requests
   unchecked?: Unchecked[]  // merges without an acceptance check
-  command_waits?: boolean  // a command or setting from the repository waits for the operator
   github_main?: { ahead: number | null; looked?: boolean } | null  // null: the project is not on GitHub
 }
 export interface OverviewProject {
@@ -125,7 +143,7 @@ export interface Agent {
   status: string; silent?: string | null; step?: string | null; task_id?: string | null; started_at?: string | null; ended_at?: string | null; model?: string | null; runs_on?: string; worker?: string | null
 }
 export interface AgentDetail {
-  id: string; stage_name: string; status: string; role: { id: string; name: string; purpose: string }
+  id: string; stage_name: string; status: string; step: string | null; role: { id: string; name: string; purpose: string }
   model: string; seat: string; mode: string; tools: { allow: string[]; deny: string[]; added: string[] }
   mcp_servers: string[]; limits: Record<string, number>
   worktree: { task_id: string; branch: string; path: string | null } | null
@@ -147,10 +165,10 @@ export interface ReviewProposal {
 export type ReviewSection = 'great' | 'problems'
 export interface ReviewItem { agent: string; title: string; text?: string; why?: string; evidence: string[]; proposal: ReviewProposal | null }
 export interface ReviewFigures {
-  tasks_done: number; first_pass: number | null; review_rounds: number | null; test_fail_rate: number | null; stuck: number
+  tasks_done: number; first_pass: number | null; review_rounds: number | null; test_fail_rate: number | null; stuck: number; merge_fails?: number; stopped?: number  // not in older reviews
 }
 export type Review = ReviewHead & {
-  numbers: { now: { agents: Record<string, ReviewFigures> }; before: { agents: Record<string, ReviewFigures> } | null }
+  numbers: { now: { agents: Record<string, ReviewFigures>; questions?: { to_person: number; waited_seconds: number } }; before: { agents: Record<string, ReviewFigures> } | null }
   report: { summary: string; mvp: Mvp | null; great: ReviewItem[]; problems: ReviewItem[] } | null
   evidence: { id: string; text: string; link: string }[]
 }
@@ -216,6 +234,11 @@ export type RoadmapBlocker = { kind: 'item' | 'human' | 'stuck' | 'question'; re
 export type RoadmapItem = {
   id: string; title: string; priority: number; status: string; after: string[]; human_step: boolean
   blocked_by: RoadmapBlocker[]; tasks_done: number; tasks_total: number; scenarios: { pass: number; fail: number; not_run: number }
+  in_loop: boolean; criteria: RoadmapCriterion[]; tasks: RoadmapTask[]
+}
+export type RoadmapCriterion = { n: number; name: string | null; text: string; scenarios: { pass: number; fail: number; not_run: number } }
+export type RoadmapTask = {
+  id: string; title: string; status: string; covers: number[] | null; waits_for: string[]; started_at: string | null; ended_at: string | null
 }
 export type RoadmapPhase = {
   id: string; name: string; position: number; lane: 'now' | 'next' | 'later' | 'done'; after: string[]; blocked_by: RoadmapBlocker[]
@@ -224,6 +247,7 @@ export type RoadmapPhase = {
   /** Kept for later: no items and no tasks yet. */
   future: boolean; goal?: string | null; features?: string[]
 }
+export type ReorderBody = { kind: 'milestone' | 'item'; id: string; position: number; reason: string }
 export type FutureBody = { name: string; goal: string; features: string[] }
 /** The architect's draft from discovery, as plain-text blocks. Only present while the planner has no roadmap. */
 export type RoadmapDraft = { blocks: { kind: 'heading' | 'bullet' | 'paragraph'; text: string }[] }
@@ -236,9 +260,8 @@ export type RoadmapDraftPhase = {
 }
 export type RoadmapDraftStructured = { phases: RoadmapDraftPhase[] }
 export type RoadmapView = {
-  phases: RoadmapPhase[]; draft?: RoadmapDraft | null; draft_structured?: RoadmapDraftStructured | null
+  acceptance_on?: boolean; phases: RoadmapPhase[]; draft?: RoadmapDraft | null; draft_structured?: RoadmapDraftStructured | null
 }
-export type ReorderBody = { kind: 'milestone' | 'item'; id: string; position: number; reason: string }
 
 export interface OrderRow {
   id: string; title: string; place: number; functionality: string; milestone: string
@@ -338,14 +361,29 @@ export type Finding = {
   state: 'active' | 'not merged' | 'stale' | 'not checked' | 'dropped'; reason: string | null; dropped_by: string | null
 }
 
-export interface FeedbackNote { id: string; project_id: string; project: string; text: string; page: string; author: string; created_at: string }
+/** Times are seconds since 1970. */
+export interface Phone { id: string; name: string; signed_in_at: number; last_used_at: number; ends_at: number }
+/** `address` is where phones connect; null when the server was not started for phones. */
+export interface Phones { address: string | null; items: Phone[] }
+/** `qr` is the picture of the link, as an image address. */
+export interface PhoneCode { link: string; qr: string; ends_at: number }
+export interface FeedbackNote { id: string; project_id: string; project: string; text: string; page: string; author: string; created_at: string; taken_at: string | null }
 
 export const api = {
+  thisPhone: () => get<{ phone: Phone | null }>('/v1/phone'),
+  signInPhone: (code: string, name: string) => post<{ key: string; name: string }>('/v1/phone/sign-in', { code, name }),
+  signOutPhone: () => post<{ phone: null }>('/v1/phone/sign-out'),
+  phones: () => get<Phones>('/v1/phones'),
+  newPhoneCode: () => post<PhoneCode>('/v1/phones/code'),
+  endPhone: (id: string) => post<Phones>(`/v1/phones/${encodeURIComponent(id)}/end`),
+  endAllPhones: () => post<Phones>('/v1/phones/end-all'),
   findings: (pid: string, ids: string[] = []) => get<{ on: boolean; findings: Finding[]; total: number }>(`${P(pid)}/findings?${ids.map((id) => `id=${encodeURIComponent(id)}`).join('&')}`),
   dropFinding: (pid: string, id: string, reason: string) => post<{ id: string }>(`${P(pid)}/findings/${id}/drop`, { reason }),
   health: () => get<{ status: string; sandbox?: SandboxStatus }>('/v1/health'),
   overview: () => get<Overview>('/v1/overview'),
   notes: () => get<{ items: FeedbackNote[] }>('/v1/notes'),
+  deleteNote: (id: string) => req<unknown>('DELETE', `/v1/notes/${id}`),
+  putNoteBack: (id: string) => post<unknown>(`/v1/notes/${id}/put-back`),
   writeNote: (pid: string, text: string, page: string) => post<FeedbackNote>(`${P(pid)}/notes`, { text, page }),
   projects: () => get<{ items: ProjectRow[] }>('/v1/projects'),
   project: (pid: string) => get<ProjectDetail>(P(pid)),
@@ -468,7 +506,8 @@ export const api = {
   designRequestChanges: (pid: string, note?: string) => post<unknown>(`${P(pid)}/design/request-changes`, { note }),
   designApprove: (pid: string, version?: number) => post<unknown>(`${P(pid)}/design/approve`, { version }),
 
-  planningStart: (pid: string, note?: string) => post<{ id: string; status?: string; state?: string; exit_reason?: string | null }>(`${P(pid)}/planning/start`, note ? { note } : undefined),
+  planningStart: (pid: string, note?: string, noteIds: string[] = []) => post<{ id: string; status?: string; state?: string; exit_reason?: string | null }>(`${P(pid)}/planning/start`,
+    note || noteIds.length ? { note: note || undefined, note_ids: noteIds.length ? noteIds : undefined } : undefined),
   dispatch: (pid: string) => post<{ started: unknown[]; waiting: { task_id: string; code: string; reason: string }[] }>(`${P(pid)}/build/dispatch`),
   syncProject: (pid: string) => post<unknown>(`${P(pid)}/sync`),
   askForSpec: (pid: string, item: string) => post<{ outcome: 'pending' | 'approved' | 'denied' }>(`${P(pid)}/specs/${encodeURIComponent(item)}/ask`),
@@ -502,3 +541,10 @@ export type Dispatcher = {
 /** Plain text for an error, with detail lines. */
 export const errText = (e: unknown): string =>
   e instanceof ApiError ? [e.message, ...e.details].join(' ') : e instanceof Error ? e.message : String(e)
+
+/** A planner start that failed, said in words: the two codes the backend leaves in exit_reason are not for a person.
+ * Any other reason is shown as it is; with no reason, the Runs page holds the detail. */
+export const startFailText = (exitReason?: string | null): string =>
+  exitReason === 'auth' ? 'The planner did not start: the seat login failed'
+    : exitReason === 'start' ? 'The planner did not start'
+      : `The planner did not start: ${exitReason ?? 'see Runs'}`
