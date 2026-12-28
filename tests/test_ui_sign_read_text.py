@@ -118,9 +118,9 @@ def test_no_second_try_before_the_refused_page_has_loaded_again(browser, base_ur
         approve.click()
         page.get_by_text("The text changed since you opened it. Read it again.").wait_for()
         assert approve.is_disabled()
-        page.unroute(url)
         for route in held:
             route.continue_()
+        page.unroute(url)
         approve.click()  # waits until the button is ready again
         page.get_by_role("region", name="Signed").wait_for()
     finally:
