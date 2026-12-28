@@ -22,7 +22,7 @@ import anyio
 from moshpit import audit, commands, db, prompt_edit, role_edit, stops
 from moshpit.events import append_run_event
 from moshpit.flow.dispatcher import Dispatcher
-from moshpit.flow import acceptance, advisor, attach, autopilot, buildstart, chat_delivery, checks, codemap, deps, design, discovery, discovery_next, forge_flow, github_main, hygiene, lead_chat, merge, merge_guard, mobilecheck, order, plan, plan_scope, po, replan, retry, reviewed, sources, stall, start_queue, takeover, testline
+from moshpit.flow import acceptance, advisor, attach, autopilot, buildstart, chat_apply, chat_delivery, checks, codemap, deps, design, discovery, discovery_next, forge_flow, github_main, hygiene, lead_chat, merge, merge_guard, mobilecheck, order, plan, plan_scope, po, replan, retry, reviewed, sources, stall, start_queue, takeover, testline
 from moshpit.flow import evidence as task_evidence
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import FileKept, branch_sha, clean_error, git, restore_file, snapshot
@@ -263,6 +263,7 @@ class FlowService:
         self._push_locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
         self._post_locks: dict[tuple[str, str], list] = {}  # (project, task) -> [post lock, users]; pruned when the last user leaves
         self._po_restarts: dict[tuple[str, str], int] = {}
+        self.cards_lock = asyncio.Lock()  # see chat_apply
         self._notes_lock = asyncio.Lock()  # one delivery at a time: a note reaches one planner
         self._note_starts: dict[str, int] = {}
         self._build_notices: set[tuple[str, str]] = set()  # (project, words) of a Build-start notice being sent
@@ -1790,12 +1791,18 @@ class FlowService:
             raise GateError(409, "REPLAN_RUNNING", f"{what}: {', '.join(sorted(items & set(st['items']))) if items else 'the plan'}"
                             f" is being replanned for {st['proposal']}; wait until the replan is done")
 
-    async def plan_write(self, pid: str, agent_id: str, plan_doc: dict) -> str:
+    async def plan_write(self, pid: str, agent_id: str, plan_doc: dict, run_id: str | None = None) -> str:
         with self.conn() as c:
             st = self.replan_state(c, pid)
             if st and st["agent_id"] != agent_id:  # only the planner of the replan writes the plan
                 self.refuse_during_replan(c, pid, "plan_write")
-            res = plan.write_plan(c, self.bus, self.project(c, pid), plan_doc, agent_id=agent_id)
+            card = chat_apply.card_of_run(c, pid, agent_id, run_id)
+            res = plan.write_plan(c, self.bus, self.project(c, pid), plan_doc, agent_id=agent_id,
+                                  scope=chat_apply.scope(card[1]) if card else None)
+            if card:
+                audit.record(c, pid, chat_apply.WRITTEN, "approval", card[0], {"run_id": run_id}, actor_type="agent",
+                             actor_id=agent_id)
+                c.commit()
         return (f"ok. Created {len(res['tasks'])} task(s): " + ", ".join(t["task_id"] for t in res["tasks"]) +
                 ". Each has a spec gate; the human approves the specs."
                 + (f" Cancelled the replaced task(s): {', '.join(res['cancelled'])}." if res["cancelled"] else ""))
@@ -2563,6 +2570,7 @@ class FlowService:
         """The run manager calls this after every run end: drain the start queue; when that was the last live run, one
         stalled pass. (An agent or role added calls kick_start_queue: only the queue.)"""
         self._later(self._after_run_end)
+        self._later(self._apply_all_cards)  # a plan writer ended: an accepted card may go on
         self._later(self.go_on)
 
     def pick_up_left_work(self) -> None:
@@ -2612,6 +2620,7 @@ class FlowService:
 
     async def start_queue_at_boot(self) -> None:
         self._later(self._after_boot)
+        self._later(self._apply_all_cards)
         self._later(self._look_at_every_main)
         self._later(self.go_on)
         self._later(self.retry_posts)
@@ -4427,9 +4436,20 @@ class FlowService:
             self._later(self._tell_lead_proposal, p["id"], a["id"],
                         f"The person turned down your card {a['id']}: {pl.get('title')}. "
                         f"Reason: {a['decision_note'] or 'none given'}. Nothing was changed.")
-        elif ok and not card:  # an accepted card is moshpit's to apply, not the lead's
+        elif card:  # an accepted card is moshpit's to apply, not the lead's
+            self._later(self.apply_cards, p["id"])
+        elif ok:
             self._later(self._tell_lead_proposal, p["id"], a["id"], self.apply_message(a))
         return {**({"decision": did} if did else failed), "lead": ok}
+
+    async def apply_cards(self, pid: str) -> None:
+        await chat_apply.apply(self, pid)
+
+    async def _apply_all_cards(self) -> None:
+        with self.conn() as c:
+            pids = chat_apply.projects(c)
+        for pid in pids:
+            self._later(self.apply_cards, pid)
 
     async def _tell_lead_proposal(self, pid: str, approval_id: str, text: str) -> None:
         """Give the lead an accepted proposal. A stop's refusal goes through, so the step is kept and run later."""
@@ -4549,6 +4569,9 @@ class FlowService:
             if not aid:
                 raise GateError(409, "NO_REPLAN", "tasks are cancelled only during a replan for an accepted proposal")
             t = tasks.get(c, pid, tid)
+            card = approvals.get(c, pid, aid)["payload"].get("card")
+            if card and t["item_id"] not in chat_apply.scope(card).items:
+                raise GateError(409, "OUT_OF_SCOPE", f"{tid} is a task of an item outside what was accepted")
             if t["status"] in ("building", "review"):
                 raise GateError(409, "TASK_ACTIVE", f"{tid} is {t['status']}; ask the lead to stop it first")
             out = tasks.apply_transition(c, pid, tid, "cancelled", actor_type="agent", actor_id=agent_id,

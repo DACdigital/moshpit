@@ -4307,7 +4307,7 @@ class _Tools:
         return await self._flow().design_write(self.lv.project_id, self.lv.agent_id, screen, html, title)
 
     async def plan_write(self, plan: dict) -> str:
-        out = await self._flow().plan_write(self.lv.project_id, self.lv.agent_id, plan)
+        out = await self._flow().plan_write(self.lv.project_id, self.lv.agent_id, plan, self.lv.run_id)
         self.lv.wrote_plan = self.lv.planned = True
         return out
 

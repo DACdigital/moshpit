@@ -41,11 +41,12 @@ def mid(conn):
 
 @pytest.fixture
 def put(api, conn, mid):
-    def make(*changes, message_id=None, brief=None, **over):
+    def make(*changes, message_id=None, brief=None, changes_override=None, **over):
         project = dict(conn.execute("SELECT id, repo_path FROM project WHERE id = 'demo'").fetchone())
         try:
             return chat_card.propose(conn, api.c.app.state.flow.bus, project, agent_id="A-01", run_id=None,
-                                     message_id=message_id or mid, changes=list(changes or [new()]), brief=brief or {},
+                                     message_id=message_id or mid, brief=brief or {},
+                                     changes=list(changes or [new()]) if changes_override is None else changes_override,
                                      **{**WHY, **over})
         except GateError:
             conn.rollback()  # as the closing of the caller's connection does
