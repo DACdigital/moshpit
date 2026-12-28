@@ -75,7 +75,7 @@ if [ -L /etc/apparmor.d/disable/bwrap-userns-restrict ]; then sudo rm /etc/appar
 
 Your phone can do everything that the page on the computer does: approve, answer, chat, stop. It signs in once.
 
-1. Start moshpit with `uv run moshpit serve --phone`. It then listens on 127.0.0.1 and on one more address: the one this computer has on your home network. To choose the address, name it: `--phone 192.168.1.20`. It must be a home network address (10.x.x.x, 172.16.x.x to 172.31.x.x or 192.168.x.x).
+1. Start moshpit with `uv run moshpit serve --phone`. It then listens on 127.0.0.1 and on one more address: the one this computer has on your home network. To choose the address, name it: `--phone 192.168.1.20`. It must be a home network address (10.x.x.x, 172.16.x.x to 172.31.x.x or 192.168.x.x). With a VPN on, moshpit can pick the VPN's address: look at the address it prints at the start, and name your home one if it is another.
 2. On the computer, choose **Phones** and press **New code**. Or run `uv run moshpit phone` in a terminal.
 3. Connect the phone to the same Wi-Fi, point its camera at the code, open the link and tap **Sign in this phone**. A code works once, for 5 minutes.
 

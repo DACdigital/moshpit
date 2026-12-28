@@ -6,6 +6,7 @@ One server on two sockets: 127.0.0.1 for the computer, and one address of the ho
 import http.client
 import ipaddress
 import json
+import re
 import socket
 import sys
 import time
@@ -21,6 +22,7 @@ from moshpit import db, netguard, phones
 COMPUTER = "127.0.0.1"
 START = "start moshpit with `moshpit serve --phone`"
 _HOME_NETWORKS = [ipaddress.IPv4Network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")]
+_LINK = re.compile(r"http://(?P<host>[0-9.]{7,15}):(?P<port>[0-9]{1,5})/#/phone/[A-Za-z0-9_-]{22}")  # as phones.link makes it
 _ELSEWHERE = ("192.0.2.1", 9)  # an address for examples: nothing is sent there, the kernel only picks our own
 
 
@@ -92,8 +94,19 @@ def serve(app: FastAPI, port: int, address: str) -> None:
             sock.close()
 
 
-def _ask_server(port: int) -> dict:
-    """A new code from the moshpit that runs on this computer. The server makes it, so the link names the address where
+def _host(link: object, port: int) -> str | None:
+    """The address in a link of moshpit on this port; None for any other text, which a terminal must not get."""
+    m = _LINK.fullmatch(link) if isinstance(link, str) else None
+    if m is None or m["port"] != str(port):
+        return None
+    try:
+        return str(ipaddress.IPv4Address(m["host"]))
+    except ValueError:
+        return None
+
+
+def _ask_server(port: int) -> tuple[str, str, int]:
+    """(link, its address, end time) of a new code from the moshpit that runs on this computer. The server makes it, so the link names the address where
     it listens now; the saved one can be of an earlier start."""
     own = f"http://{COMPUTER}:{port}"
     server = http.client.HTTPConnection(COMPUTER, port, timeout=20)  # it uses no proxy setting
@@ -113,9 +126,12 @@ def _ask_server(port: int) -> dict:
         made = json.loads(body)
     except ValueError:
         made = None
-    if not isinstance(made, dict) or not isinstance(made.get("link"), str) or not isinstance(made.get("ends_at"), int):
+    link, ends_at = (made.get("link"), made.get("ends_at")) if isinstance(made, dict) else (None, None)
+    host = _host(link, port)
+    now = int(time.time())
+    if host is None or not isinstance(ends_at, int) or not now < ends_at <= now + 3600:
         raise PhoneServeError(f"another program answers at {own}. {START.capitalize()}")
-    return made
+    return str(link), host, ends_at
 
 
 def show_link(db_path: Path) -> None:
@@ -133,11 +149,10 @@ def show_link(db_path: Path) -> None:
     port = urlsplit(saved).port if saved else None
     if port is None:
         raise PhoneServeError(f"phones cannot connect: {START}")
-    made = _ask_server(port)
-    host = urlsplit(made["link"]).hostname or ""
+    link, host, ends_at = _ask_server(port)
     if not netguard.written_as_own(host):  # it can belong to another device now, and the link would send the phone there
         raise PhoneServeError(f"this computer no longer has the address {host}. Stop moshpit, then {START}")
-    segno.make(made["link"], error="m", micro=False).terminal(compact=True)
-    print(f"\n{made['link']}\n\nPoint the phone's camera at the code, or open the link on the phone. "
-          f"Works once, until {time.strftime('%H:%M', time.localtime(made['ends_at']))}.\n"
+    segno.make(link, error="m", micro=False).terminal(compact=True)
+    print(f"\n{link}\n\nPoint the phone's camera at the code, or open the link on the phone. "
+          f"Works once, until {time.strftime('%H:%M', time.localtime(ends_at))}.\n"
           "Only on a network you trust: the connection is not encrypted.")
