@@ -54,7 +54,7 @@ def env(tmp_path):
     db.init_db(path)
     c = db.connect(path)
     c.execute("INSERT INTO project (id, uid, name, repo_path, created_at) VALUES ('mock', 'u', 'Mock', '/r', 't')")
-    c.execute("INSERT INTO milestone VALUES ('mock', 'M1', 'Core', 0, NULL)")
+    c.execute("INSERT INTO milestone (project_id, id, name, position) VALUES ('mock', 'M1', 'Core', 0)")
     for i, (iid, title) in enumerate([("R-1", "Add"), ("R-2", "Sub")]):
         c.execute("INSERT INTO roadmap_item VALUES ('mock', ?, 'M1', ?, ?, 'specs/x.md', NULL, 0)", (iid, title, i))
         c.execute("INSERT INTO spec (project_id, item_id, body, status) VALUES ('mock', ?, '1. works', 'draft')", (iid,))
@@ -331,3 +331,23 @@ def test_a_rate_limit_inside_an_exception_group_is_named_and_waited_out(env):
     res = run(env.sync.sync_project("mock"))
     assert res["status"] == "failed" and "429" in res["error"]
     assert waits and all(w >= env.sync.rate_limit_s for w in waits)
+
+
+@pytest.mark.parametrize("mode", ["module", "parent_item"])
+def test_a_milestone_kept_for_later_is_not_sent_to_plane(env, mode):
+    cfg = yaml.safe_load((env.dir / "db" / "integrations.yaml").read_text())
+    cfg["mock"]["plane"]["milestones"] = mode
+    (env.dir / "db" / "integrations.yaml").write_text(yaml.safe_dump(cfg))
+    env.conn.execute("INSERT INTO milestone (project_id, id, name, position, goal, features)"
+                     " VALUES ('mock', 'M2', 'Export', 1, 'Take data out.', '[]')")
+    env.conn.commit()
+    assert run(env.sync.sync_project("mock"))["status"] == "ok"
+    sent = [a["name"] for _, a in env.sess.calls if a["action"] in ("create", "update") and "name" in a]
+    assert any("Core" in n for n in sent) and not any("Export" in n for n in sent)
+
+
+def test_a_milestone_kept_for_later_and_since_filled_is_sent_to_plane(env):
+    env.conn.execute("UPDATE milestone SET goal = 'Do sums.', features = '[]' WHERE id = 'M1'")
+    env.conn.commit()
+    assert run(env.sync.sync_project("mock"))["status"] == "ok"
+    assert [a["name"] for a in env.sess.of("module", "create")] == ["Core"]
