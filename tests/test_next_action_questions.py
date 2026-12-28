@@ -95,10 +95,24 @@ def test_numbered_questions_say_the_crew_goes_on_with_its_suggestion(conn, pid, 
     assert next_action.compute(conn, pid)["action"]["detail"] == GOES_ON[n]
 
 
-@pytest.mark.parametrize("holding", ["unnumbered", "list"])
+def ask_po(conn, blocking):
+    made = approvals.raise_gate(conn, EventBus(), "demo", "question", "Which name?", agent_id=agent_of(conn, "analyst"),
+                                payload={"question": "Which name?", "blocking": blocking}).approval
+    assert made["mode"] == "human"
+
+
+def test_a_po_question_that_blocks_nothing_leaves_the_crew_going_on(conn, pid):
+    ask(conn, "backend-dev", 2)
+    ask_po(conn, False)
+    assert next_action.compute(conn, pid)["action"]["detail"] == GOES_ON[2]
+
+
+@pytest.mark.parametrize("holding", ["unnumbered", "list", "blocking_po"])
 def test_a_question_an_agent_waits_for_keeps_the_waiting_line(conn, pid, holding):
     ask(conn, "analyst", 2)
-    if holding == "list":
+    if holding == "blocking_po":
+        ask_po(conn, True)
+    elif holding == "list":
         ask_list(conn, "backend-dev")
     else:
         ask(conn, "backend-dev", 1, numbered=False)
