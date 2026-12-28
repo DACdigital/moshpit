@@ -99,6 +99,17 @@ def _replaced(conn: sqlite3.Connection, pid: str, aid: str, asked: list[str]) ->
     return [x["decision"] for x in answers(conn, project, a)] != asked
 
 
+def replaced_note(conn: sqlite3.Connection, pid: str, text: str) -> bool:
+    """`text` is a planner note about a person's answer, and a newer answer replaced that one."""
+    head = re.match(r"A person's answer to (\S+) \((D-\d+)\) changes the plan\.", text)
+    if not head:
+        return False
+    aid, did = head.groups()
+    row = conn.execute("SELECT detail FROM audit_event WHERE project_id = ? AND action = ? AND object_id = ? AND"
+                       " json_extract(detail, '$.decision') = ? ORDER BY id DESC LIMIT 1", (pid, ASKED, aid, did)).fetchone()
+    return _replaced(conn, pid, aid, json.loads(row["detail"])["decisions"])
+
+
 def answer_hold(conn: sqlite3.Connection, pid: str, item_id: str | None) -> str | None:
     """Why no task of this item starts: a replan for a person's answer has no new plan yet."""
     for x in for_answers(conn, pid):
@@ -118,10 +129,11 @@ def for_answers(conn: sqlite3.Connection, pid: str) -> list[dict]:
         d = json.loads(r["detail"])
         out.pop(d["decision"], None)  # the newest ask counts
         head = answer_head(r["object_id"], d["decision"])
-        state = AT_WORK
+        state, given = AT_WORK, None
         # a note that waits for a build (`planner_item_note`) holds its item itself and is not on its way yet
-        if not conn.execute("SELECT 1 FROM held_step WHERE project_id = ? AND step = 'planner_note' AND"
-                            " substr(json_extract(args, '$[1]'), 1, ?) = ?", (pid, len(head), head)).fetchone():
+        waiting = conn.execute("SELECT 1 FROM held_step WHERE project_id = ? AND step = 'planner_note' AND"
+                               " substr(json_extract(args, '$[1]'), 1, ?) = ?", (pid, len(head), head)).fetchone()
+        if not waiting:
             given = conn.execute(
                 "SELECT (SELECT status FROM run WHERE project_id = e.project_id AND id = e.object_id) status, EXISTS (SELECT 1"
                 " FROM audit_event w WHERE w.project_id = e.project_id AND w.action = 'wrote plan' AND w.id >"
@@ -132,7 +144,8 @@ def for_answers(conn: sqlite3.Connection, pid: str) -> list[dict]:
                 continue
             if given and given["status"] != "running":
                 state = ENDED
-        if state == ENDED and _replaced(conn, pid, r["object_id"], d["decisions"]):
+        # also when its note was dropped before a planner had it: nothing else would end the hold
+        if (state == ENDED or not (waiting or given)) and _replaced(conn, pid, r["object_id"], d["decisions"]):
             continue  # the note is out of date; the lead can replan for the newer answer
         out[d["decision"]] = {"approval": r["object_id"], "decision": d["decision"], "note": d["note"], "items": d["items"],
                               "state": state, "again": asks(conn, pid, d["decision"]) > 1}

@@ -3749,6 +3749,22 @@ class FlowService:
         if running:
             self._later(self.deliver_planner_notes, pid)  # the build may have ended meanwhile
 
+    def _drop_replaced_notes(self, pid: str) -> None:
+        """A note about an answer the person has replaced since is not given, and no item waits for it. An item whose
+        planner already has the note stays held until that planner is done."""
+        with self.conn() as c:
+            rows = [(r["step"], json.loads(r["args"])) for r in c.execute(
+                "SELECT step, args FROM held_step WHERE project_id = ? AND step IN (?,?)", (pid, PLANNER_NOTE, ITEM_NOTE))]
+            unsent = {a[1] for step, a in rows if step == PLANNER_NOTE and len(a) == 2}
+            waiting = {a[1] for step, a in rows if step == ITEM_NOTE and len(a) == 3}
+            old = {text for text in unsent | waiting if replan.replaced_note(c, pid, text)}
+            for step, args in rows:
+                if args[1] in old:
+                    stops.done(c, {"project_id": pid, "step": step, "args": db.dumps(args)})
+            c.commit()
+        if old:
+            self.dispatcher.wake(pid)
+
     def _release_item_notes(self, pid: str) -> None:
         """A note whose item has no work running goes to the planner's notes. Its item stays marked, so no further task
         of it starts, until no planner is at work and the note has left the planner's notes."""
@@ -3786,6 +3802,7 @@ class FlowService:
         async with self._notes_lock:
             mgr = self.get_mgr()
             self._waiting_notes(pid)  # drops the ones a planner has
+            self._drop_replaced_notes(pid)
             self._release_item_notes(pid)
             waiting = self._waiting_notes(pid)
             if not waiting:
