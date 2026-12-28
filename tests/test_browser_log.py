@@ -62,10 +62,15 @@ def test_secrets_are_hidden_in_what_is_kept(tmp_path):
 
 
 def test_a_secret_at_the_cut_is_hidden_before_the_cut(tmp_path):
-    key = "ghp_" + "FAKE1234" * 5
-    given, said = logged(tmp_path, {"action": "click", "target": "t" * 190 + " " + key}, "x" * 490 + " " + key)
-    assert "FAKE" not in json.dumps(given) and "FAKE" not in said
+    jwt = "eyJFAKE.eyJFAKE.FAKEsig"  # cut in the middle it no longer looks like one
+    given, said = logged(tmp_path, {"action": "click", "target": "t" * 190 + " " + jwt}, "x" * 490 + " " + jwt)
+    assert "eyJ" not in json.dumps(given) and "eyJ" not in said
     assert len(given["target"]) <= 200 and len(said) <= 500
+
+
+def test_a_short_key_with_dashes_is_hidden(tmp_path):
+    _, said = logged(tmp_path, {"action": "read"}, "sk-FAKE-aaaa-bbbb")
+    assert said == "<secret>"
 
 
 def test_a_refused_call_keeps_nothing_it_may_have_quoted(tmp_path):
