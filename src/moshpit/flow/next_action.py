@@ -414,7 +414,8 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
                      f"{_plural(held, 'ready task', 'ready tasks')} cannot start: the setup command cannot run")
             others = f" {_plural(ready - held, 'other ready task', 'other ready tasks')} can start now." if ready > held else ""
             return act("accept_command", title, f"{no_setup}{others}", "home", "Open", held)
-        if ready:
+        by_itself = flow.dispatcher.sends(conn, pid) if ready and flow else []  # not the person's move
+        if ready and not by_itself:
             return act("dispatch", f"Send {_plural(ready, 'ready task', 'ready tasks')} to the crew",
                        "Ready tasks have no agent yet.", "home", "Send", ready, do="dispatch")
         human = plan.waiting_for_human(conn, pid)
@@ -459,6 +460,10 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
             return act("lead_waits", f"{_plural(waiting, 'approval waits', 'approvals wait')} for the lead",
                        "The lead is not working on it now. Take a pass over in Approvals to decide it yourself.", "approvals",
                        "Open", waiting)
+        if by_itself and not busy:  # about to start, or waiting for something that ends without a person
+            return act("wait", f"moshpit sends {_plural(len(by_itself), 'ready task', 'ready tasks')} to the crew",
+                       by_itself[0]["reason"] or "You will see a card here when the crew needs you.", "home", "Open",
+                       len(by_itself), "agents")
         if busy and not running + queued:
             return act("wait", "Nothing for you. moshpit is running " + ", ".join(f"the {k} for {t}" for t, k in checking)
                        + ".", "You will see a card here when the crew needs you.", "home", "Open", busy, "agents")

@@ -94,7 +94,7 @@ export default function ProjectHome() {
   const { overview, overviewLoading } = useStore()
   const fonts = useCardFonts()
   const [anyway, setAnyway] = useState<string>()  // the project whose passes the person asked for at once
-  const [listed, setListed] = useState(false)  // the command cards below are on the page
+  const [listed, setListed] = useState<boolean | null>(false)  // the command cards below are on the page
   // what the card's button did. `left`: how many more cards it is read under, as the card it was on can be gone
   const [said, setSaid] = useState({ pid: '', text: '', card: '', left: 0 })
   const nextQ = useAsync(() => api.next(pid!), [pid], tick)
@@ -224,7 +224,7 @@ export default function ProjectHome() {
         </Guard>
       </>}
 
-      <CommandsCard pid={pid} tick={tick} onListed={setListed} fold={!!next?.done}>
+      <CommandsCard pid={pid} tick={tick} waits={!!next?.command_waits} onListed={setListed} fold={!!next?.done}>
         <h2 className="sec">The crew <small>{detail.agents.length} agents</small><span className="grow" style={{ flex: 1 }} /><CrewLink pid={pid} /></h2>
         <div className="crewgrid">{crewSorted(detail).map((a) => <CrewCard key={a.id} a={a} d={detail} />)}</div>
         {detail.agents.length === 0 && <Empty icon="users" title="No crew yet">Agents appear here with a stage name and their job label. Sync the project to load the default crew.</Empty>}
