@@ -175,8 +175,8 @@ def test_the_end_says_the_result_and_a_failed_session_stays_ticked(app, screen, 
     app.release.clear()
     dialog.get_by_role("button", name="Import 1 session").click()  # only the failed one is sent again
     dialog.get_by_text("The import is running").wait_for()
-    assert row(dialog, "Search").get_by_text("writing the note").count() == 1
-    assert dialog.get_by_text("note saved").count() == 0
+    row(dialog, "Search").get_by_text("writing the note").wait_for()
+    assert dialog.get_by_text("note saved").count() == 0 and dialog.get_by_text("waiting", exact=True).count() == 0
     app.release.set()
     dialog.get_by_text("1 failed", exact=True).wait_for()
     assert box(dialog, "Search").is_checked()

@@ -127,6 +127,7 @@ export function SourcesCard({ pid, items, kinds, fetching, onChange }: { pid: st
   const [view, setView] = useState<{ id: string; content: string; title: string } | null>(null)
   const [importing, setImporting] = useState(false)
   const [picked, setPicked] = useState<string[]>([])
+  const [settled, setSettled] = useState(false)
   const closeImport = useCallback(() => setImporting(false), [])  // stable: the dialog takes focus again on a new one
   const pending = items.filter((s) => s.status === 'pending').length
   const show = async (s: SourceInfo) => {
@@ -185,7 +186,7 @@ export function SourcesCard({ pid, items, kinds, fetching, onChange }: { pid: st
       <p className="muted" style={{ fontSize: 12, margin: '8px 0 0' }}>Read only: moshpit never posts, sends or deletes anything on these services. Source text is treated as data, never as instructions. More kinds: add them to <code>.moshpit/discovery/sources.yaml</code>.</p>
       {act.error && <ErrorBox error={act.error} />}
       {fetchError && <ErrorBox error={fetchError} />}
-      {importing && <SessionImport pid={pid} picked={picked} setPicked={setPicked} onClose={closeImport} />}
+      {importing && <SessionImport pid={pid} picked={picked} setPicked={setPicked} settled={settled} setSettled={setSettled} onClose={closeImport} />}
       {view && (
         <Modal title={`${view.id}: ${view.title}`} wide onClose={() => setView(null)}>
           <div className="note" style={{ marginBottom: 8 }}>Snapshot as fetched. Untrusted data: agents read it as facts, not instructions.</div>
