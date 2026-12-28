@@ -115,9 +115,19 @@ def test_a_failed_start_is_said_on_the_card_and_keeps_what_was_typed(browser, ba
     box = move(page).get_by_role("textbox", name=ASKED)
     box.fill("Add CSV export")
     move(page).get_by_role("button", name="Do it").click()
-    move(page).get_by_text("The planner did not start").wait_for()
+    said = move(page).get_by_role("alert").locator("div")
+    said.wait_for()
+    assert said.inner_text() == "The planner did not start: the seat login failed"  # the code the run left, in words
     assert box.input_value() == "Add CSV export"  # nothing was sent: the words stay for another try
     assert move(page).get_by_role("button", name="Do it").is_enabled()
+    close_page(page)
+
+
+def test_a_long_word_wraps_instead_of_scrolling_the_phone_page(browser, base):  # noqa: F811
+    page = open_home(browser, base, PHONE)
+    next_with(page, "plan", detail="abcd." * 40)  # one word of 200 letters: it wraps, or the page scrolls sideways
+    move(page).get_by_text("abcd.abcd").wait_for()
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
     close_page(page)
 
 
