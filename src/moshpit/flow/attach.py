@@ -264,9 +264,12 @@ def _has_files(repo: Path | str) -> bool:
     if not (repo / ".git").exists():
         return False
     for root, dirs, files in os.walk(repo):
-        dirs[:] = [d for d in dirs if d != ".git"]  # the git folder is not the working tree
+        is_top = os.path.relpath(root, repo) == "."
+        # `.git` is a folder or a file of a worktree and is never a working-tree file; `.moshpit` at the top is a
+        # paper by the same rule and is not walked, as this runs in the server's event loop
+        dirs[:] = [d for d in dirs if d != ".git" and not (is_top and d == ".moshpit")]
         for name in files:
-            if not _NOT_CODE.fullmatch(os.path.relpath(os.path.join(root, name), repo)):
+            if name != ".git" and not _NOT_CODE.fullmatch(os.path.relpath(os.path.join(root, name), repo)):
                 return True
     return False
 
