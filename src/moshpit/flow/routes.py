@@ -12,7 +12,8 @@ from pydantic import BaseModel, Field
 from starlette.types import Receive, Scope, Send
 
 from moshpit import audit, db, notes, stops
-from moshpit.flow import acceptance, autopilot, design, discovery, github_main, lead_chat, plan, session_import, sources
+from moshpit.flow import (acceptance, autopilot, design, discovery, future, github_main, lead_chat, plan,
+                          session_import, sources)
 from moshpit.flow import evidence as task_evidence
 from moshpit.flow import next_action as next_mod
 from moshpit.flow.gitio import REPO_LOCK, commit_paths, restore_file
@@ -21,6 +22,7 @@ from moshpit.flow.service import FlowService
 from moshpit.fs_routes import refuse_unless_moshpit_page, refuse_unless_operator_ui
 from moshpit.gates import tasks
 from moshpit.gates.errors import GateError
+from moshpit.privacy import scrub_paths
 
 router = APIRouter(prefix="/v1/projects/{pid}")
 PERSON = [Depends(stops.person_request)]  # the routes where a person starts, sends or assigns work
@@ -31,6 +33,10 @@ class ChatMessage(BaseModel):
     text: str = Field(min_length=1, max_length=20_000)
     to: Literal["analyst", "architect", "both"] | None = None
     replaces: str | None = Field(None, max_length=200)  # the chat item this one is sent again for
+
+
+class ImportSessions(BaseModel):
+    ids: list[str] = Field(min_length=1, max_length=session_import.MAX_IDS)
 
 
 class LeadMessage(BaseModel):
@@ -174,6 +180,26 @@ def list_sessions(pid: str, request: Request, c: sqlite3.Connection = Conn):
     return {"items": [asdict(s) for s in session_import.listed_sessions(c, p)]}
 
 
+@router.post("/discovery/sessions/import", status_code=202, dependencies=PERSON)
+async def import_sessions(pid: str, body: ImportSessions, request: Request):
+    """Import the picked sessions, one note each, in the background.
+    Errors: FOREIGN_HOST, FOREIGN_ORIGIN, SESSION_NOT_FOUND, SESSION_OTHER_PROJECT, ANALYST_BUSY, IMPORT_RUNNING."""
+    refused = refuse_unless_operator_ui(request)
+    if refused:
+        return refused
+    return {"items": await session_import.start(_flow(request), pid, body.ids)}
+
+
+@router.get("/discovery/sessions/import")
+def import_progress(pid: str, request: Request, c: sqlite3.Connection = Conn):
+    """How far the last import is: per session waiting, running, done or failed with the reason."""
+    refused = refuse_unless_operator_ui(request)
+    if refused:
+        return refused
+    _proj(request, c, pid)
+    return {"items": session_import.progress(_flow(request), pid)}
+
+
 @router.get("/discovery/sources")
 def list_sources(pid: str, request: Request, c: sqlite3.Connection = Conn):
     """Sources with status (pending, fetched, failed), who added them and when they were fetched."""
@@ -235,8 +261,13 @@ async def retry_source(pid: str, sid: str, request: Request):
 def edit_section(pid: str, key: str, body: SectionEdit, request: Request, c: sqlite3.Connection = Conn):
     """The human edits a section of the brief or the architecture, or overrides its completeness flag."""
     p = _proj(request, c, pid)
-    return discovery.update_section(c, request.app.state.bus, p, key, body.text, body.complete,
-                                    actor_type="human", actor_id=request.app.state.actor)
+    db.begin_write(c)  # not between a signer's check of the text and the signature
+    doc = discovery.update_section(c, request.app.state.bus, p, key, body.text, body.complete,
+                                   actor_type="human", actor_id=request.app.state.actor)
+    # the page adds it to what the person will sign. From the text they sent, not from the file: another writer's text
+    # that lands right after this save is not theirs
+    typed = {key: scrub_paths(body.text.strip())} if body.text else {}
+    return doc | {"fingerprint": discovery.print_of(typed)}
 
 
 @router.post("/discovery/material", status_code=201, dependencies=PERSON)
@@ -452,6 +483,22 @@ def set_after(pid: str, kind: Literal["milestone", "item"], target: str, body: S
     def guard(conn: sqlite3.Connection, items: set[str]) -> None:  # runs under the write lock, so no replan slips in
         flow.refuse_during_replan(conn, pid, f"set after of {kind} {target}", items)
     return plan.set_after(c, _proj(request, c, pid), kind, target, body.after, actor_id=request.app.state.actor, guard=guard)
+
+
+@router.post("/roadmap/future", status_code=201, dependencies=PERSON)
+def add_future(pid: str, body: future.Future, request: Request, c: sqlite3.Connection = Conn):
+    """Keep a milestone for later: a name, a goal and rough features. Not an MCP tool."""
+    return future.add(c, _flow(request).bus, _proj(request, c, pid), body, actor_id=request.app.state.actor)
+
+
+@router.put("/roadmap/future/{mid}", dependencies=PERSON)
+def edit_future(pid: str, mid: str, body: future.Future, request: Request, c: sqlite3.Connection = Conn):
+    return future.edit(c, _flow(request).bus, _proj(request, c, pid), mid, body, actor_id=request.app.state.actor)
+
+
+@router.delete("/roadmap/future/{mid}", dependencies=PERSON)
+def remove_future(pid: str, mid: str, request: Request, c: sqlite3.Connection = Conn):
+    return future.remove(c, _flow(request).bus, _proj(request, c, pid), mid, actor_id=request.app.state.actor)
 
 
 @router.post("/roadmap/item/{item}/done", status_code=201)

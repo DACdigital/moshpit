@@ -81,7 +81,7 @@ def test_a_project_past_discovery_shows_the_signed_state_and_no_buttons_that_wou
 
     base_url, _ = app_url
     conn = db.connect(tmp_path / "m.db")
-    gate = approvals.raise_gate(conn, EventBus(), DEMO_ID, "phase", "Sign the brief and architecture",
+    gate = approvals.raise_gate(conn, EventBus(), DEMO_ID, "phase", "Sign the brief, architecture and estimate",
                                 payload={"phase_id": "discovery"}).approval
     conn.execute("UPDATE approval SET status = 'approved', decided_by = 'Pat Owner', decider_kind = 'human',"
                  " decided_at = '2026-12-01T10:30:00+00:00' WHERE project_id = ? AND id = ?", (DEMO_ID, gate["id"]))
