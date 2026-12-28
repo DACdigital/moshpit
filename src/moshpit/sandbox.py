@@ -33,7 +33,7 @@ from pathlib import Path
 from moshpit import gitsafe, neutral, setup_guard
 from moshpit.integrations import config as integrations_config
 from moshpit.privacy import short_reason
-from moshpit.safe_read import read_text_safe
+from moshpit.safe_read import ReadError, make_dirs_under, read_text_safe
 
 log = logging.getLogger(__name__)
 BIND_REFUSED = "a bind source was refused (see the server log)"  # the detail can hold a path: it stays in the log
@@ -680,7 +680,7 @@ def _project_repos() -> list[tuple[str, str]]:
 def build_bwrap(inner: Sequence[str], *, cwd: Path, kind: str, env: Mapping[str, str] | None = None,
                 data_dir: Path | None = None, hide: Sequence[Path | str] = (), ro: Sequence[Path | str] = (),
                 rw: Sequence[Path | str] = (), cwd_rw: bool = True, fds: list[int],
-                repo: Path | str | None = None, own_network: bool = True) -> list[str]:
+                repo: Path | str | None = None, own_network: bool = True, keep_ro: Sequence[str] = ()) -> list[str]:
     """The bwrap command line. Read-only system dirs, the worktree read-write, a private /tmp, HOME and /proc, and
     nothing else: the hidden paths are masked even when they sit inside a bound tree. `repo` is the project's main
     checkout: a worktree's `.git` file is accepted only when it names the git dir `repo` records for it (else
@@ -690,11 +690,13 @@ def build_bwrap(inner: Sequence[str], *, cwd: Path, kind: str, env: Mapping[str,
     in its path, checked on that open fd, and bound by the fd (--bind-fd, --ro-bind-fd): an agent that swaps a source
     for a symlink after the check still gets the dir that was checked. The fds are appended to `fds`: the caller
     passes them to bwrap and closes them after the spawn (on an error here they are closed already).
-    `own_network=False`: the sandbox stays in the network of the process that starts it (see run_beside)."""
+    `own_network=False`: the sandbox stays in the network of the process that starts it (see run_beside).
+    `keep_ro`: folders of the working dir that stay read-only in it, made when missing."""
     start = len(fds)
     try:
         return _build_bwrap(inner, cwd=cwd, kind=kind, env=env, data_dir=data_dir, hide=hide, ro=ro, rw=rw,
-                            cwd_rw=cwd_rw, fds=fds, repo=repo, own_network=own_network)
+                            cwd_rw=cwd_rw, fds=fds, repo=repo, own_network=own_network,
+                            keep_ro=keep_ro)
     except BaseException:
         for fd in fds[start:]:
             os.close(fd)
@@ -704,7 +706,7 @@ def build_bwrap(inner: Sequence[str], *, cwd: Path, kind: str, env: Mapping[str,
 
 # Every source build_bwrap binds by an open fd. Each `bind_fd` call there names one, and tests/test_bind_sources.py has
 # a row per source: a new bind source without a row fails that test.
-BIND_SOURCES = ("cwd", ".git", "git common dir", "ro", "rw", "PATH dir", "toolchain")
+BIND_SOURCES = ("cwd", ".git", "git common dir", "ro", "rw", "PATH dir", "toolchain", ".claude")
 _SYSTEM_SOURCES = (*SYSTEM_RO, "/etc", *SYSTEM_LINKS, "/dev/null")
 
 
@@ -729,7 +731,7 @@ def _ids(paths: Sequence[Path]) -> set[tuple[int, int]]:
 def _build_bwrap(inner: Sequence[str], *, cwd: Path, kind: str, env: Mapping[str, str] | None,
                  data_dir: Path | None, hide: Sequence[Path | str], ro: Sequence[Path | str],
                  rw: Sequence[Path | str], cwd_rw: bool, fds: list[int], repo: Path | str | None,
-                 own_network: bool) -> list[str]:
+                 own_network: bool, keep_ro: Sequence[str] = ()) -> list[str]:
     exe = os.path.abspath(found) if (found := shutil.which("bwrap")) else "bwrap"  # as `available` asks it
     home = Path.home()
     config_paths = hidden_config_paths(_seat_config_dirs())  # one database read per command
@@ -882,6 +884,12 @@ def _build_bwrap(inner: Sequence[str], *, cwd: Path, kind: str, env: Mapping[str
     # dir and config of every later git call on this worktree. Bound from the fd it was read from.
     if dot_git_fd is not None:
         bind_fd(dot_git, source=".git", writable=False, refuse=True, opened=dot_git_fd)
+    for name in keep_ro:
+        try:
+            make_dirs_under(cwd_s, (name,))  # follows no link; a link or a file in the way raises
+        except (ReadError, OSError):
+            raise BindRefused(f"{os.path.join(cwd_s, name)}: not a folder that can be kept read-only") from None
+        bind_fd(os.path.join(cwd_s, name), source=".claude", writable=False, refuse=True)
     for s in secrets:  # a hidden path inside a bound tree is covered; one outside is not mounted at all
         if Path(os.path.realpath(s)) != s:
             continue  # bwrap cannot mount on or through a link; the resolved path is in `secrets` too and is masked
@@ -1134,12 +1142,12 @@ class BesideError(Exception):
 def _two_boxes(app: list[str], check: list[str], *, kind: str, app_cwd: Path, check_cwd: Path,
                app_ro: Sequence[Path | str], app_hide: Sequence[Path | str], check_ro: Sequence[Path | str],
                check_hide: Sequence[Path | str], repo: Path | str | None, check_repo: Path | str | None,
-               app_fds: list[int], check_fds: list[int]) -> dict:
+               app_fds: list[int], check_fds: list[int], app_keep_ro: Sequence[str] = ()) -> dict:
     """The bwrap command lines of two sandboxes in the network of whoever starts them. Each has its own read-only
     trees and hidden paths. The second gets its working folder read-only."""
     try:
         return {"app": build_bwrap(app, cwd=app_cwd, kind=kind, ro=app_ro, hide=app_hide, fds=app_fds, repo=repo,
-                                   own_network=False),
+                                   own_network=False, keep_ro=app_keep_ro),
                 "check": build_bwrap(check, cwd=check_cwd, kind=kind, ro=check_ro, hide=check_hide, cwd_rw=False,
                                      fds=check_fds, repo=check_repo, own_network=False),
                 "app_fds": app_fds, "check_fds": check_fds}
@@ -1225,6 +1233,7 @@ class Pair:
         self.ended = False
         self._folder = folder
         self._said = bytearray()
+        self._io = threading.RLock()  # held while a pipe is used, and to close them
         self._tail = bytearray()
         info, info_w = os.pipe()
         started = threading.Event()
@@ -1287,6 +1296,10 @@ class Pair:
 
     def send(self, data: bytes, *, timeout: float) -> None:
         """Write `data` to the second box. BesideError, with the pair closed, when it does not take it in time."""
+        with self._io:
+            self._send(data, timeout)
+
+    def _send(self, data: bytes, timeout: float) -> None:
         if self.ended:
             raise BesideError("the sandboxes have ended")
         deadline, left = time.monotonic() + timeout, memoryview(data)
@@ -1304,6 +1317,10 @@ class Pair:
     def read_line(self, max_bytes: int, *, timeout: float) -> bytes:
         """The next line of the second box, without its end. BesideError, with the pair closed, when none comes in time,
         when it is longer than `max_bytes`, or when the box has ended: a late line is never taken for a later one."""
+        with self._io:
+            return self._read_line(max_bytes, timeout)
+
+    def _read_line(self, max_bytes: int, timeout: float) -> bytes:
         if self.ended:
             raise BesideError("the sandboxes have ended")
         deadline = time.monotonic() + timeout
@@ -1345,9 +1362,10 @@ class Pair:
         except subprocess.TimeoutExpired:
             return False
         self._logger.join(2)
-        for pipe in (self._proc.stdin, self._proc.stdout, self._proc.stderr):
-            with contextlib.suppress(OSError):
-                pipe.close()  # type: ignore[union-attr]
+        with self._io:  # a send or a read of another thread ends first: the boxes are dead, so it does
+            for pipe in (self._proc.stdin, self._proc.stdout, self._proc.stderr):
+                with contextlib.suppress(OSError):
+                    pipe.close()  # type: ignore[union-attr]
         with contextlib.suppress(OSError):
             os.rmdir(self._folder)  # empty: the box had it read-only
         self.ended = True
@@ -1360,7 +1378,7 @@ def start_beside(app: Sequence[str], browser: Sequence[str], *, cwd: Path | str,
                  repo: Path | str | None = None) -> Pair:
     """Start a project command and moshpit's browser in two sandboxes that stay until Pair.close, moshpit's end, or the
     end of the second one. They share only a private loopback. The app runs in `cwd` and never gets the browser folders
-    of the toolchain. The browser runs in an empty folder of its own, and `cwd` and `repo` are hidden from it.
+    of the toolchain, and cannot write in `cwd/.claude`. The browser runs in an empty folder of its own, and `cwd` and `repo` are hidden from it.
     A tree of `app_ro` or `browser_ro` that is inside or holds a hidden path of its box is refused. BesideError when
     they do not start."""
     app, browser = _argv(app), _argv(browser)
@@ -1377,7 +1395,8 @@ def start_beside(app: Sequence[str], browser: Sequence[str], *, cwd: Path | str,
         job = _two_boxes(app, browser, kind=kind, app_cwd=Path(cwd), check_cwd=Path(folder), app_ro=app_ro,
                          app_hide=[*app_hide, *(Path.home() / f for f in BROWSER_FOLDERS)], check_ro=browser_ro,
                          check_hide=[*browser_hide, cwd, *([repo] if repo else [])], repo=repo, check_repo=None,
-                         app_fds=app_fds, check_fds=browser_fds)
+                         app_fds=app_fds, check_fds=browser_fds,
+                         app_keep_ro=(".claude",))
         try:
             here = neutral.folder()
         except neutral.Refused as e:
