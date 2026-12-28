@@ -445,3 +445,34 @@ def test_the_buttons_wait_while_a_decision_is_on_its_way(page, server):
     for route in reads:
         route.continue_()
     page.get_by_role("link", name="gate AP-").wait_for()
+
+
+def test_the_numbers_show_the_stops_and_the_wait_and_a_problem_may_be_the_crews(page, server):
+    url, path = server
+    report = {**REPORT, "problems": [{**REPORT["problems"][0], "agent": "crew", "title": "Stopped twice"}]}
+    aid = add(path, "done", report=report)
+    c = db.connect(path)
+    numbers = {"now": {"agents": {"A-05": {**FIGURES, "merge_fails": 3, "stopped": 1}}, "roles": {},
+                       "questions": {"to_person": 2, "waited_seconds": 3900}}, "before": None}
+    c.execute("UPDATE appraisal SET numbers = ? WHERE id = ?", (json.dumps(numbers), aid))
+    c.execute("DELETE FROM appraisal_proposal WHERE appraisal_id = ?", (aid,))
+    c.commit()
+    c.close()
+    page.goto(f"{url}/reviews/{aid}")
+    table = page.locator("table[aria-label='Numbers']")
+    table.wait_for()
+    heads = [h.lower() for h in table.locator("th").all_inner_texts()]
+    cells = table.locator("tbody tr td").all_inner_texts()
+    assert (cells[heads.index("merge fails")], cells[heads.index("stopped")]) == ("3", "1")
+    assert page.get_by_text("Questions to a person: 2, the project waited 65 min").is_visible()
+    assert "whole crew" in page.locator(".card", has=page.get_by_role("heading", name="Stopped twice")).inner_text()
+    assert fits(page)
+
+
+def test_an_older_review_without_these_numbers_still_shows(page, server):
+    url, path = server
+    aid = add(path, "done", report=REPORT)
+    page.goto(f"{url}/reviews/{aid}")
+    table = page.locator("table[aria-label='Numbers']")
+    table.wait_for()
+    assert "n/a" in table.inner_text() and page.get_by_text("Questions to a person").count() == 0

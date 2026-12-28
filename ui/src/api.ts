@@ -139,10 +139,10 @@ export interface ReviewProposal {
 export type ReviewSection = 'great' | 'problems'
 export interface ReviewItem { agent: string; title: string; text?: string; why?: string; evidence: string[]; proposal: ReviewProposal | null }
 export interface ReviewFigures {
-  tasks_done: number; first_pass: number | null; review_rounds: number | null; test_fail_rate: number | null; stuck: number
+  tasks_done: number; first_pass: number | null; review_rounds: number | null; test_fail_rate: number | null; stuck: number; merge_fails?: number; stopped?: number  // not in older reviews
 }
 export type Review = ReviewHead & {
-  numbers: { now: { agents: Record<string, ReviewFigures> }; before: { agents: Record<string, ReviewFigures> } | null }
+  numbers: { now: { agents: Record<string, ReviewFigures>; questions?: { to_person: number; waited_seconds: number } }; before: { agents: Record<string, ReviewFigures> } | null }
   report: { summary: string; mvp: Mvp | null; great: ReviewItem[]; problems: ReviewItem[] } | null
   evidence: { id: string; text: string; link: string }[]
 }
