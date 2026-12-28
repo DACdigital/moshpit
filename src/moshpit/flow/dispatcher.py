@@ -15,7 +15,7 @@ import time
 from dataclasses import dataclass, field
 
 from moshpit import audit, commands, db, models, seat, stops
-from moshpit.flow import order, plan, replan, stall
+from moshpit.flow import order, plan, replan, retry, stall
 from moshpit.gates.errors import GateError
 from moshpit.runs.manager import RunError, local_target, resolve_setup
 
@@ -188,6 +188,9 @@ class Dispatcher:
                 continue
             if no_setup and not t["worktree_path"]:  # a new worktree needs the setup command
                 row["reason"] = no_setup
+                continue
+            if not t["worktree_path"] and (said := retry.start_refused(c, pid, t["id"])):  # the same would fail again
+                row["reason"] = f"its start was refused: {said}. Send it yourself to try again, or accept another setup command"
                 continue
             if t["item_id"] in noted:  # built now, it would be built without the note
                 row["reason"] = NOTE_WAITS

@@ -18,6 +18,7 @@ RED_VIA = "tests on merged code"  # the acceptance tests fail on the merged code
 WAITS = "waits for the test command"  # the audit action of `stuck_for_no_command`
 NO_COMMAND = ("NO_TEST_COMMAND", "COMMAND_NOT_ACCEPTED")
 RESTARTED = "task restarted"  # audit action
+START_REFUSED = "task start refused"  # audit action: the setup command of a new task folder failed
 # what set a task stuck when the lead may start it again: an escalation, a failed or silent start, a merge conflict,
 # a builder that could not be restarted
 LEAD_VIAS = ("gate", "moshpit", "merge", "builder restart")
@@ -61,6 +62,16 @@ def setup_failed(c: sqlite3.Connection, pid: str, tid: str) -> str | None:
                   (pid, tid)).fetchone()
     d = json.loads(r["detail"]) if r else {}
     return d.get("message") if d.get("code") == "SETUP_FAILED" else None
+
+
+def start_refused(c: sqlite3.Connection, pid: str, tid: str) -> str | None:
+    """Why the newest start of the task was refused by its setup command, while no setup command was accepted since."""
+    r = c.execute("SELECT id, detail FROM audit_event WHERE project_id = ? AND object_type = 'task' AND object_id = ?"
+                  " AND action = ? ORDER BY id DESC LIMIT 1", (pid, tid, START_REFUSED)).fetchone()
+    if not r or c.execute("SELECT 1 FROM audit_event WHERE project_id = ? AND object_id = 'setup' AND id > ? AND action"
+                          " IN ('command.adopted', 'command.set')", (pid, r["id"])).fetchone():
+        return None
+    return json.loads(r["detail"])["message"]
 
 
 def tests_red(c: sqlite3.Connection, pid: str, tid: str) -> bool:

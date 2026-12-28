@@ -44,7 +44,7 @@ from moshpit.safe_read import ReadError, read_text_safe, write_bytes_under
 from moshpit.run_time import OPEN_CALL_S, SILENT_STOP_S
 from moshpit.servergap import server_gap
 from moshpit.template import give_identity
-from moshpit.worktree import WORKTREE_DIR_LINK, WorktreeError, WorktreeManager, review_key
+from moshpit.worktree import WORKTREE_DIR_LINK, SetupFailed, WorktreeError, WorktreeManager, review_key
 from moshpit.workers.base import (
     Budget,
     Decision,
@@ -1498,6 +1498,10 @@ class RunManager:
         try:
             wt = mgr.create(task["id"])
         except WorktreeError as e:
+            if isinstance(e, SetupFailed):  # shown on the task; without its output, which agents would read
+                audit.record(c, project["id"], retry.START_REFUSED, "task", task["id"], {"message": e.said},
+                             actor_type="moshpit", actor_id=actor_id)
+                c.commit()
             raise RunError(409, "WORKTREE_FAILED", str(e))
         c.execute("UPDATE task SET worktree_path = ?, base_commit = ? WHERE project_id = ? AND id = ?",
                   (str(wt.path), wt.head, project["id"], task["id"]))
