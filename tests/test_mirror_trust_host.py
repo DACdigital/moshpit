@@ -24,7 +24,7 @@ import pytest
 
 from moshpit import cli, db, gitsafe, mirror, mirror_remote
 from moshpit.api import create_app
-from moshpit.workers.mcp import tool_names
+from tests.tool_helpers import tool_names
 
 PID = "toy"
 HOST = "forge.example"

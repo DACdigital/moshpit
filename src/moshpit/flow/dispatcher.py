@@ -15,7 +15,7 @@ import time
 from dataclasses import dataclass, field
 
 from moshpit import audit, commands, db, models, seat, stops
-from moshpit.flow import order, plan
+from moshpit.flow import order, plan, stall
 from moshpit.gates.errors import GateError
 from moshpit.runs.manager import RunError, local_target, resolve_setup
 
@@ -23,6 +23,7 @@ log = logging.getLogger("moshpit.dispatcher")
 
 ACTOR = "dispatcher"
 HISTORY = 20
+NOTE_WAITS = "a note for its item waits for the planner"
 
 
 @dataclass
@@ -154,6 +155,7 @@ class Dispatcher:
         no_setup = commands.refusal(c, pid, "setup")
         if commands.waiting(c, pid, "setup"):
             no_setup = "waiting for you to accept the setup command"
+        noted = stall.noted_items(c, pid)
         taken: set[str] = set()
         out = []
         for t in [dict(r) for r in c.execute(
@@ -172,6 +174,9 @@ class Dispatcher:
                 continue
             if no_setup and not t["worktree_path"]:  # a new worktree needs the setup command
                 row["reason"] = no_setup
+                continue
+            if t["item_id"] in noted:  # built now, it would be built without the note
+                row["reason"] = NOTE_WAITS
                 continue
             held = plan.task_hold(c, pid, t)
             if held:
@@ -327,6 +332,9 @@ class Dispatcher:
         started, waiting = [], [r for r in plan_ if r["reason"]]
         with self.flow.conn() as c:  # once per pass: the state covers every item
             replanning = self.flow.replan_state(c, pid)
+        for row in waiting:  # a replan holds its items too, and says more than the note it was started with
+            if replanning and row["item_id"] in replanning["items"] and row["reason"] == NOTE_WAITS:
+                row["reason"] = f"its item is being replanned for {replanning['proposal']}"
         mgr = self.flow.get_mgr()
         decided, waits = {r["task_id"]: r for r in plan_}, mgr.folder_waits
         for row in plan_:

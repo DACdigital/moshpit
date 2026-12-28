@@ -6,12 +6,12 @@ import pytest
 from fastapi.testclient import TestClient
 
 from moshpit.api import create_app
-from moshpit.gates import tasks as gate_tasks
 from moshpit.runs.manager import _env_cap
 from moshpit.sync import sync_project
 from moshpit.template import write_template
 from tests.conftest import run_git
 from tests.run_env import Env
+from tests.task_helpers import create_task
 from tests.test_runs import hang_behavior, run
 
 
@@ -34,7 +34,7 @@ def add_project(env, tmp_path, pid="other"):
 
 
 def task(env, pid):
-    tid = gate_tasks.create_task(env.conn, pid, "work", actor_id="t")
+    tid = create_task(env.conn, pid, "work", actor_id="t")
     env.conn.execute("UPDATE task SET status='ready', description='tiny' WHERE project_id=? AND id=?", (pid, tid))
     env.conn.commit()
     return tid

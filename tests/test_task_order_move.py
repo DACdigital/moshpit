@@ -8,6 +8,7 @@ import pytest
 from moshpit import db
 from moshpit.flow import order_move
 from moshpit.gates.errors import GateError
+from tests.waiting import WAIT_S
 
 # "add" waits for "runbook" (its item does), "hint" waits for "add" (its phase does), "page" and "index" share a file.
 PLAN = {"milestones": [
@@ -166,7 +167,7 @@ def test_a_move_waits_for_the_write_lock_before_it_reads_the_order(planned):
     thread.start()
     assert waiting.wait(10)
     other.commit()
-    thread.join(10)
+    thread.join(WAIT_S)  # the usual wait (tests/waiting.py)
     other.close()
     mine.close()
     assert got == ["ORDER_CHANGED"]
