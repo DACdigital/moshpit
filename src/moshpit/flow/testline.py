@@ -17,7 +17,6 @@ from moshpit.safe_read import ReadError, read_text_safe, write_bytes_under
 from moshpit.sync import PROJECT_FILE
 
 _LINE = re.compile(r"^test_command:.*$", re.MULTILINE)
-_BLOCK = re.compile(r"^mobile_check\s*:", re.MULTILINE)
 NAMES = {"test": "test command", "mobile_start": "start command"}  # what the architect can name
 ADDRESS = "http://127.0.0.1:{port}/"  # where the started app answers: moshpit's, never the architect's
 
@@ -48,7 +47,7 @@ def name_start(conn: sqlite3.Connection, pid: str, agent_id: str, text: str) -> 
     if commands.get(conn, pid, "mobile_start") is not None:
         return "The project has an accepted start command already, so yours was not offered."
     repo = conn.execute("SELECT repo_path FROM project WHERE id = ?", (pid,)).fetchone()["repo_path"]
-    if _BLOCK.search(_read(Path(repo))):
+    if _has_check(_read(Path(repo))):
         return "project.yaml has a mobile_check already, so yours was not offered. A change goes into that block."
     return _offer(conn, pid, "mobile_start", agent_id, text)
 
@@ -110,6 +109,11 @@ def _parsed(text: str) -> ProjectDef:
         raise commands.CommandError("PROJECT_FILE_UNREADABLE", "project.yaml cannot be read") from None
 
 
+def _has_check(text: str) -> bool:
+    """Does the file set mobile_check, also to nothing: asked of what is read from it, as a key has many spellings."""
+    return "mobile_check" in _parsed(text).model_fields_set
+
+
 def _commit_line(repo: Path, text: str) -> None:
     """Set the test_command line of project.yaml and commit that file. On a failure the file is as it was."""
     old = _read(repo)
@@ -137,7 +141,7 @@ def _commit_block(repo: Path, text: str) -> None:
     check = _parsed(old).mobile_check
     if check and check.start_command == text and check.url == ADDRESS:
         return
-    if _BLOCK.search(old):  # a person's or a merge's block is never written into
+    if _has_check(old):  # a person's or a merge's block is never written into
         raise commands.CommandError("PROJECT_HAS_COMMAND", "project.yaml has a mobile_check already",
                                     "set start_command there yourself, commit it, and sync the project")
     new = (old.rstrip("\n") + f"\nmobile_check:\n  start_command: {json.dumps(text)}\n  url: {json.dumps(ADDRESS)}\n")
