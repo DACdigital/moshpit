@@ -4088,13 +4088,7 @@ class FlowService:
         written to the decisions file, and in Discovery the other role hears it too."""
         p, pl = self.project(c, a["project_id"]), a["payload"]
         role = approvals._agent_role(c, p["id"], a["agent_id"])
-        if pl.get("questions"):
-            qs = [q.get("question") or q.get("text") or "" for q in pl["questions"]]
-            given = a["answer"] if isinstance(a["answer"], dict) else {}
-            pairs = [(q, str(given.get(q, ""))) for q in qs if given.get(q) not in (None, "")] or \
-                [("; ".join(qs), po.answer_text(a["answer"]))]
-        else:  # a batch question keeps its number, so a run that starts later can tell which question it is
-            pairs = [((f"Q-{pl['number']}: " if pl.get("number") else "") + pl["question"], po.answer_text(a["answer"]))]
+        pairs = po.answer_pairs(pl, a["title"], a["answer"])
         by = po.answered_by(a)
         asked = (a["agent_id"] or "moshpit") + (f" ({role})" if role else "")
         row = ({"by": by}, "agent" if a["decider_kind"] == "lead" else "human", a["decided_by"] or self.actor)
@@ -4197,7 +4191,8 @@ class FlowService:
                 d = self._add_decision(c, p, *args, approval_id=a["id"], **kw)
                 if row:
                     audit.record(c, p["id"], "recorded decision", "decision", d["id"],
-                                 {"approval": a["id"], **row[0]}, actor_type=row[1], actor_id=row[2])
+                                 {"approval": a["id"], "question": args[0], **row[0]}, actor_type=row[1],
+                                 actor_id=row[2])
                 c.commit()
         except StepFailed as e:
             return None, {"decision_error": e.message}

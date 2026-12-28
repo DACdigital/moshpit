@@ -248,6 +248,17 @@ def check_question(question: str, context: str, options: list[str]) -> tuple[str
     return q, (context or "").strip()[:MAX_CONTEXT], opts
 
 
+def answer_pairs(payload: dict, title: str, answer) -> list[tuple[str, str]]:
+    """[(question, its answer)] of an answered question approval: one decision is written for each."""
+    if payload.get("questions"):
+        qs = [q.get("question") or q.get("text") or "" for q in payload["questions"]]
+        given = answer if isinstance(answer, dict) else {}
+        return [(q, str(given.get(q, ""))) for q in qs if given.get(q) not in (None, "")] or \
+            [("; ".join(qs), answer_text(answer))]
+    number = f"Q-{payload['number']}: " if payload.get("number") else ""  # a batch question keeps its number
+    return [(number + (payload.get("question") or title), answer_text(answer))]
+
+
 def answer_text(answer) -> str:
     """An approval answer is a string, a list (several picks) or a dict (question text to answer)."""
     if isinstance(answer, list):
