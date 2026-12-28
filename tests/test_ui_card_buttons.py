@@ -16,7 +16,7 @@ from tests.ui_routes import close_page
 
 LATE = {"project": re.compile(rf"/v1/projects/{DEMO_ID}$"), "overview": re.compile(r"/v1/overview$"),
         "meter": re.compile(r"/v1/usage/meter$")}
-DRAWN = {"project": "header.top a.chip", "overview": ".sandbox-warn"}
+DRAWN = {"project": "header.top .mode-chip", "overview": ".sandbox-warn"}
 SIZES = {"phone": {"width": 390, "height": 844}, "tablet": {"width": 768, "height": 1024},
          "laptop": {"width": 1041, "height": 800}, "desktop": {"width": 1280, "height": 800}}
 NORMAL = {"seat": "default", "five_hour": 0.91, "seven_day": 0.4, "age_s": 30}

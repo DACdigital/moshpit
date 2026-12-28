@@ -30,10 +30,12 @@ def pressed(button):
 @pytest.fixture(params=SIZES)
 def page(request, browser, app_url):  # noqa: F811
     page = browser.new_page(viewport=SIZES[request.param])
-    page.goto(f"{app_url[0]}/#/p/{DEMO_ID}")
-    page.locator(CHIP).wait_for()
-    yield page
-    close_page(page)
+    try:
+        page.goto(f"{app_url[0]}/#/p/{DEMO_ID}")
+        page.locator(CHIP).wait_for()
+        yield page
+    finally:
+        close_page(page)
 
 
 def test_the_menu_shows_both_modes_and_marks_the_current_one(page):
@@ -84,6 +86,9 @@ def test_a_failed_change_says_so_and_keeps_the_old_mode(page):
     page.locator(CHIP).click()
     option(page, "Let it rip").click()
     page.get_by_role("status").get_by_text("The mode was not changed: the database is locked").wait_for()
+    # solid: the page under it must not print through the message
+    colour = page.locator(".toast .errbox").evaluate("e => getComputedStyle(e).backgroundColor")
+    assert colour.startswith("rgb("), colour
     page.get_by_role("group", name="Mode").wait_for(state="detached")
     chip = page.locator(CHIP)
     assert chip.inner_text().strip().lower() == "crowd control"

@@ -7,6 +7,7 @@ import { useStore, PHASE_FUN } from './store'
 import { Confirm, Loading, Time, Toast } from './ui'
 import { agentWords } from './lib/counts'
 import { NoteDialog } from './screens/Notes'
+import { ModeChip } from './ModeChip'
 
 interface ProjectCtx { pid?: string; detail: ProjectDetail | null; detailError: unknown; reload: () => void; tick: number; addNote: () => void; notesSaved: number; notesChanged: () => void }
 const PC = createContext<ProjectCtx>({ detail: null, detailError: null, reload: () => {}, tick: 0, addNote: () => {}, notesSaved: 0, notesChanged: () => {} })
@@ -265,11 +266,7 @@ export default function Shell() {
               <span className="hc seats" role="tooltip"><b>Project seats</b>
                 {SEAT_ORDER.map((s) => <span key={s} className="seat-row" data-seat={s}><span>{SEAT_LABEL[s]}</span> {holderText(d.seats![s])}</span>)}</span></span>}
             {d?.seats && !d.config_error && !d.seats.label.kind && <span className="chip" title={`Nobody is set as the project owner yet. Nothing is blocked. To set one, add this to integrations.yaml in the moshpit data folder, under ${pid}: seats: {label: {kind: human, name: Your name}}`}><Icon name="user" />Project owner not set</span>}
-            {d && (
-              <Link to={`/p/${pid}/gates`} className={`chip ${d.autonomy === 'autonomous' ? 'gold' : ''}`} title={d.autonomy === 'autonomous' ? 'Let it rip: autonomous. The lead agent decides most gates.' : 'Crowd control: supervised. You decide the gates.'}>
-                <Icon name={d.autonomy === 'autonomous' ? 'flame' : 'lock'} />{d.autonomy === 'autonomous' ? 'Let it rip' : 'Crowd control'}
-              </Link>
-            )}
+            {d && <ModeChip key={pid} pid={pid!} autonomy={d.autonomy} onChanged={() => { detail.reload(); refresh() }} onError={(text) => setToast({ kind: 'err', text })} />}
             <span className={`chip ${running ? 'live' : ''}`} title="Agents now. Idle: never ran, or its run waits for a message."><Icon name="zap" />{agentWords(counted)}</span>
             <span className="grow" />
             {canNote && <button className="btn btn-line btn-sm nbtn" onClick={addNote}><Icon name="pen" />Add note</button>}
