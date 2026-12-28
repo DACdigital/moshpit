@@ -10,10 +10,11 @@ from mcp.types import CallToolRequestParams
 
 from moshpit.runs.manager import RunError
 from moshpit.sync import sync_project
-from moshpit.workers.mcp import build_server, build_tools, tool_names
+from moshpit.workers.mcp import build_server, build_tools
 from tests.fakes import init_msg, text_msg, tool_msg, tool_result_msg
 from tests.test_appraisal_writer import OTHER_TOOLS
 from tests.test_worker_mcp import Recorder
+from tests.tool_helpers import tool_names
 
 DONE = "mcp__moshpit__moshpit_done"
 TEXT = "OLD-SESSION-LINE @README.md"

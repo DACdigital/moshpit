@@ -7,10 +7,11 @@ import pytest
 
 from moshpit.events import EventBus
 from moshpit.flow import next_action, po
-from moshpit.gates import approvals, tasks
+from moshpit.gates import approvals
 from moshpit.sync import sync_project
 from moshpit.template import write_template
 from tests.command_store import set_command
+from tests import task_helpers as tasks
 
 
 @pytest.fixture

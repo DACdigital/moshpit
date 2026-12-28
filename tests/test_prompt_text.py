@@ -12,10 +12,11 @@ import pytest
 from moshpit.runs.manager import build_prompt
 from moshpit.workers.base import RunSpec, Seat, SessionRef
 from moshpit.workers.claude import ClaudeAdapter, ClaudeSDKClient, stage_wrapper
-from moshpit.workers.mcp import build_server, tool_names
+from moshpit.workers.mcp import build_server
 from tests.fake_claude_api import Call, serve
 from tests.test_worker_mcp import Recorder
 from tests.sandbox_seam import without_bash_sandbox
+from tests.tool_helpers import tool_names
 
 BUNDLED_CLI = Path(claude_agent_sdk.__file__).parent / "_bundled" / "claude"
 TURNS = ("first", "later", "resumed")
