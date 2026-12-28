@@ -2250,13 +2250,16 @@ class FlowService:
             if not stopped and not (load_policy(c, pid)[1] == "autonomous" and retry.lead_may_restart(c, pid, tid)
                                     and tid not in self.get_mgr().active_task_ids(pid)):
                 raise GateError(409, "NOT_SET_ASIDE", f"{tid} is not a task you may start again")
+            if at := stops.work_stopped_at(c, pid, tid):  # its worker was stopped too: the dispatcher would refuse it
+                raise GateError(409, stops.STOPPED, f"{stops.note(at)}: only the person can start {tid} again")
             out = self._ready_again(c, pid, tid, "agent", actor_id, "started again by the lead")
             c.commit()
         tasks.publish_task(self.bus, pid, out)
         self.dispatcher.wake(pid)
 
     async def restart_stuck(self, pid: str, tid: str, *, actor_id: str) -> dict:
-        """A person starts again a stuck task that nothing else takes on (retry.restartable)."""
+        """A person starts again a stuck task that nothing else takes on (retry.restartable). Their start passes a stop
+        of its work and lifts it once the run is up."""
         with self.conn() as c:
             db.begin_write(c)
             tasks.get(c, pid, tid)
@@ -2273,8 +2276,6 @@ class FlowService:
 
     @staticmethod
     def _ready_again(c, pid: str, tid: str, actor_type: str, actor_id: str, note: str) -> dict:
-        if at := stops.work_stopped_at(c, pid, tid):  # its worker was stopped too: the dispatcher would refuse it
-            raise GateError(409, stops.STOPPED, f"{stops.note(at)}: only the person can start {tid} again")
         out = tasks.apply_transition(c, pid, tid, "ready", actor_type=actor_type, actor_id=actor_id,
                                      note=note, via="task restart")
         audit.record(c, pid, retry.RESTARTED, "task", tid, {}, actor_type=actor_type, actor_id=actor_id)

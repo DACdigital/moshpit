@@ -767,16 +767,20 @@ def _unpark(conn, a: dict, actor_type: str, actor_id: str) -> dict | None:
     while another escalated question of it is open, and while its work is stopped. No commit; returns the task when it
     moved."""
     pid, tid = a["project_id"], a["task_id"]
-    if not tid or not parked_by_escalation(conn, pid, tid) or stops.work_stopped_at(conn, pid, tid):
-        return None
-    if conn.execute("SELECT 1 FROM approval WHERE project_id = ? AND task_id = ? AND status = 'open' AND escalated = 1",
-                    (pid, tid)).fetchone():
+    if not tid or not answered_but_parked(conn, pid, tid) or stops.work_stopped_at(conn, pid, tid):
         return None
     before = tasks.get(conn, pid, tid)["status_before_stuck"]
     for to in ("building", "review") if before == "review" else ("building",):
         out = tasks.apply_transition(conn, pid, tid, to, actor_type=actor_type, actor_id=actor_id,
                                      note=f"answered {a['id']}", via=UNPARKED_VIA)
     return out
+
+
+def answered_but_parked(conn, pid: str, tid: str) -> bool:
+    """An escalation parked the task and no escalated question of it is open any more."""
+    return parked_by_escalation(conn, pid, tid) and not conn.execute(
+        "SELECT 1 FROM approval WHERE project_id = ? AND task_id = ? AND status = 'open' AND escalated = 1",
+        (pid, tid)).fetchone()
 
 
 def parked_by_escalation(conn, pid: str, tid: str) -> bool:

@@ -18,6 +18,9 @@ RED_VIA = "tests on merged code"  # the acceptance tests fail on the merged code
 WAITS = "waits for the test command"  # the audit action of `stuck_for_no_command`
 NO_COMMAND = ("NO_TEST_COMMAND", "COMMAND_NOT_ACCEPTED")
 RESTARTED = "task restarted"  # audit action
+# what set a task stuck when the lead may start it again: an escalation, a failed or silent start, a merge conflict,
+# a builder that could not be restarted
+LEAD_VIAS = ("gate", "moshpit", "merge", "builder restart")
 LEAD_CAP = 2  # lead retries per task since a person last acted on it
 CHECKS_CAP = 3  # merge checks of a code task that fail with the same acceptance tests, at which it stops
 TESTS_CAP = 3  # times the test task goes back; the next one is a person's call
@@ -68,9 +71,10 @@ def restartable(c: sqlite3.Connection, pid: str, tid: str) -> bool:
 
 
 def lead_may_restart(c: sqlite3.Connection, pid: str, tid: str) -> bool:
-    """A `restartable` task the lead may start again in an autonomous project: not one with a credential in a commit,
-    and at most LEAD_CAP times since a person acted on it."""
-    return (restartable(c, pid, tid) and stuck_via(c, pid, tid) != "credential"
+    """A `restartable` task the lead may start again in an autonomous project: one that the crew or moshpit set stuck
+    (LEAD_VIAS, so none that a person set aside), whose work no person stopped, at most LEAD_CAP times since a person
+    acted on it."""
+    return (restartable(c, pid, tid) and stuck_via(c, pid, tid) in LEAD_VIAS and not stops.work_stopped_at(c, pid, tid)
             and sum(r["action"] == RESTARTED and r["actor_type"] == "agent" for r in _since_a_person(c, pid, tid)) < LEAD_CAP)
 
 
