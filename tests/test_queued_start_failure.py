@@ -20,6 +20,7 @@ from moshpit.gates import tasks as gate_tasks
 from moshpit.runs.manager import RunError
 from tests.fakes import init_msg, result_msg, text_msg
 from tests.run_env import Env
+from tests.waiting import WAIT_S
 
 
 def run(coro):
@@ -362,7 +363,7 @@ def test_fail_start_takes_the_write_lock_before_it_reads(env):
     assert task_row(env, tid)["status"] == "building"
     other.commit()
     other.close()
-    th.join(10)
+    th.join(WAIT_S)  # the usual wait (tests/waiting.py)
     assert not th.is_alive() and not errors, errors
     rows = env.q("SELECT status, exit_reason FROM run WHERE project_id='demo' AND id='A-05.1'")
     assert rows == [{"status": "failed", "exit_reason": "start"}]
