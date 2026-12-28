@@ -48,7 +48,7 @@ from moshpit.safe_read import ReadError, make_dirs_under, read_text_safe, write_
 from moshpit.shellwords import (MAX_COMMAND, CommandTooLong, covered_parts, is_compound,
                                 simple_commands)
 from moshpit.workers.mcp import ALL_NAMES
-from moshpit.workers import connectors, runspace
+from moshpit.workers import browser_log, connectors, runspace
 from moshpit.worktree import review_key
 from moshpit.workers.readonly import (HOME_MARK, OUTSIDE_DENY, PATH_UNCHECKABLE, TOO_MANY_PATHS, build_classes,
                                       command_shape, listed_only, read_only_bash, resolved_denied, rule_allows,
@@ -862,6 +862,7 @@ class _Session:
         self.closed = False
         self.last_result: Any = None
         self.calls: dict[str, tuple[int, int, int, int]] = {}  # model call id -> input, output, cache read, write
+        self.browser_calls: set[str] = set()  # tool call ids: their results are cleaned too (browser_log)
 
 
 def _kill_group(start: "asyncio.Future[asyncio.subprocess.Process]") -> None:
@@ -1377,12 +1378,18 @@ class ClaudeAdapter:
                     failed = {"error": True} if getattr(msg, "error", None) else {}  # the API's error, not a reply
                     self._emit(sess, "assistant_text", text=b.text, **failed)
                 elif isinstance(b, ToolUseBlock):
-                    self._emit(sess, "tool_call", id=b.id, name=b.name, input=b.input)
+                    given = b.input
+                    if b.name == browser_log.TOOL:
+                        sess.browser_calls.add(b.id)
+                        given = browser_log.logged_input(given)
+                    self._emit(sess, "tool_call", id=b.id, name=b.name, input=given)
         elif isinstance(msg, UserMessage) and isinstance(msg.content, list):
             for b in msg.content:
                 if isinstance(b, ToolResultBlock):
-                    self._emit(sess, "tool_result", id=b.tool_use_id, ok=not b.is_error,
-                               summary=_summary(b.content))
+                    said = _result_text(b.content)
+                    if b.tool_use_id in sess.browser_calls:
+                        said = browser_log.logged_result(said, bool(b.is_error))
+                    self._emit(sess, "tool_result", id=b.tool_use_id, ok=not b.is_error, summary=said[:SUMMARY_LIMIT])
                     if b.is_error and _SANDBOX_DOWN.match(_summary(b.content)):  # ends the run, see _run_turn
                         raise SandboxUnavailable("the Bash sandbox did not start, so the run was stopped: check that "
                                                  "bubblewrap and socat work on this machine")
@@ -1500,7 +1507,11 @@ def _questions(tool_input: dict) -> list[dict]:
     return out
 
 
-def _summary(content: Any) -> str:
+def _result_text(content: Any) -> str:
     if isinstance(content, list):
         content = " ".join(c.get("text", "") for c in content if isinstance(c, dict))
-    return str(content or "")[:SUMMARY_LIMIT]
+    return str(content or "")
+
+
+def _summary(content: Any) -> str:
+    return _result_text(content)[:SUMMARY_LIMIT]
