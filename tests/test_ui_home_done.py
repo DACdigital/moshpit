@@ -7,12 +7,12 @@ import pytest
 
 from moshpit import commands
 from moshpit.flow import po
-from moshpit.gates import tasks
 from tests.command_store import set_command
 from tests.test_stuck_review import _task
 from tests.test_ui_resume import DESKTOP, PHONE, browser  # noqa: F401  (browser is a fixture)
 from tests.test_ui_start_planning import base, move, open_home, served  # noqa: F401  (fixtures)
 from tests.ui_routes import close_page
+from tests import task_helpers as tasks
 
 LONG = ("Which file encoding and amount format: UTF-8 with or without a byte order mark, a dot as the decimal"
         " separator and no thousands separator at all?")

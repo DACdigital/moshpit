@@ -17,13 +17,14 @@ from moshpit.flow.service import FlowService
 from moshpit.gates.errors import GateError
 from moshpit.runs.manager import HANDOFF_PROMPT, RunError
 from moshpit.workers.base import AuthStatus
-from moshpit.workers.mcp import build_tools, tool_names
+from moshpit.workers.mcp import build_tools
 from tests.command_store import set_command
 from tests.fakes import init_msg, result_msg
 from tests.run_env import Env
 from tests.test_control_mcp import mc  # noqa: F401  (mc is a fixture)
 from tests.test_lead import env, tools_of  # noqa: F401  (env is a fixture)
 from tests.test_stop_means_stop import LEAD_RUN, audited, crash_then_hang, hang, lead_runs_in_db, wire
+from tests.tool_helpers import tool_names
 
 pytestmark = pytest.mark.usefixtures("short_stop_grace")
 

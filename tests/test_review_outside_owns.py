@@ -6,12 +6,13 @@ import pytest
 from moshpit import audit, db, digest
 from moshpit.events import EventBus
 from moshpit.flow import po
-from moshpit.gates import approvals, tasks
+from moshpit.gates import approvals
 from moshpit.sync import sync_project
 from moshpit.template import write_template
 from tests.flow_env import GOOD_ADD, builder, commit_in
 from tests.test_flow import build_one
 from tests.waiting import until
+from tests import task_helpers as tasks
 
 BELONGS = "belongs in this task: nit, the lead decides it at the merge gate"
 DOES_NOT = "does not belong: blocking"
