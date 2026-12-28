@@ -245,9 +245,9 @@ def test_a_list_that_cannot_be_loaded_is_said_not_hidden(server, open_home):
     change(server[1], propose=[("setup", "uv sync")])
     page, _ = open_home()
     page.route("**/commands", lambda route: route.fulfill(
-        status=403, json={"error": {"code": "FOREIGN_HOST", "message": "loopback only", "details": []}}))
+        status=403, json={"error": {"code": "FOREIGN_ORIGIN", "message": "not this page", "details": []}}))
     page.reload()
-    page.get_by_role("alert").filter(has_text="Could not load the commands to review. loopback only").wait_for()
+    page.get_by_role("alert").filter(has_text="Could not load the commands to review. not this page").wait_for()
 
 
 def test_with_nothing_to_review_there_is_no_card(server, open_home):
@@ -343,7 +343,7 @@ def test_the_button_to_the_commands_is_off_until_the_list_has_loaded(server, ope
 
     def the_list(route):
         if answer == "is refused":
-            route.fulfill(status=403, json={"error": {"code": "FOREIGN_HOST", "message": "loopback only", "details": []}})
+            route.fulfill(status=403, json={"error": {"code": "FOREIGN_ORIGIN", "message": "not this page", "details": []}})
         elif released:
             route.continue_()
         else:
