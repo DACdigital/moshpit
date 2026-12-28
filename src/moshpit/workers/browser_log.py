@@ -1,7 +1,8 @@
 """What of a moshpit_browser call (workers/mcp.py) is written down: the run's events, and so all that reads them.
 
-Typed text is never kept: whether it went into a password field is known only after the call is logged. Of the rest only
-what the tool takes is kept, cut and cleaned of secrets."""
+The text given to `fill` is not kept: whether it went into a password field is known only after the call is logged. A
+page that shows it, or a target that holds it, is kept like any other text. Of the rest only what the tool takes is kept,
+cut and cleaned of secrets."""
 
 from typing import Any
 
