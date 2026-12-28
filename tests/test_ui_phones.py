@@ -141,6 +141,16 @@ def test_a_refused_name_keeps_the_form_and_the_code(world):
     phone.get_by_text("This phone is signed in.").wait_for()
 
 
+def test_the_name_of_a_phone_is_shown_as_text(world):
+    computer, link = new_link(world)
+    phone, name = world.open(link, 390), "<img src=x onerror=alert(1)>"
+    phone.get_by_label("Name of this phone").fill(name)
+    phone.get_by_role("button", name="Sign in this phone").click()
+    computer.get_by_text(f"{name} is signed in.").wait_for()
+    assert computer.locator(".phone-list .n").inner_text() == name
+    assert computer.locator("img[src=x]").count() == 0
+
+
 def test_a_phone_that_lost_its_write_key_signs_in_again(world):
     phone = signed_in(world)
     phone.evaluate("localStorage.removeItem('moshpit-phone-key')")
