@@ -2,6 +2,7 @@
 The app tells what it saw by the address it sends the page to."""
 
 import os
+import shutil
 import struct
 from pathlib import Path
 
@@ -188,3 +189,32 @@ def test_a_folder_that_is_no_project_checkout_gives_a_reason(project):
     repo, base, builder = project
     taken = take(builder, base, base)
     assert taken.shots == [] and taken.reason == "the pictures could not be taken"
+
+
+class Stuck:
+    """A session that fails on its first page and is not seen to end."""
+
+    def open(self, path):
+        raise browser.BrowserError("the browser session ended")
+
+    def close(self):
+        return False
+
+
+@pytest.mark.parametrize("fails", ["at the start", "on a page"])
+def test_a_session_that_is_not_seen_to_end_keeps_its_folder_and_no_other_starts(project, fails):
+    repo, base, _ = project
+    folders = []
+
+    def start(command, url, *, cwd, **kw):
+        folders.append(Path(cwd))
+        if fails == "on a page":
+            return Stuck()
+        error = browser.BrowserError("the app did not start")
+        error.still_running = Stuck()
+        raise error
+
+    taken = take(repo, base, base, ["/", "/b"], start=start)
+    assert taken.shots == [] and len(folders) == 1
+    assert folders[0].is_dir()  # something may still write there
+    shutil.rmtree(folders[0].parent)

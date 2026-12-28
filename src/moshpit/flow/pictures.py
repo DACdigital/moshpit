@@ -15,7 +15,7 @@ import logging
 import re
 import shutil
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -44,7 +44,8 @@ class Taken:
 
 
 def take(repo: Path | str, *, base: str | None, commit: str, pages: Sequence[str], setup: list[str] | None,
-         command: list[str], url: str, app_hide: Sequence[Path | str], chrome: str | None = None) -> Taken:
+         command: list[str], url: str, app_hide: Sequence[Path | str], chrome: str | None = None,
+         start: Callable[..., browser.Browser] = browser.Browser.start) -> Taken:
     """Pictures of `pages` of the app of `commit`. `setup` and `command` must be the accepted ones (commands.runnable),
     `base` the one moshpit wrote on the task before its builder started, `app_hide` what the app must not read besides
     the project. Never raises for what the commit or a command does: the reason is in the result. Blocking."""
@@ -83,7 +84,7 @@ def take(repo: Path | str, *, base: str | None, commit: str, pages: Sequence[str
             taken.reason = "the commit could not be checked out"
             return taken
         taken.old_packages = bool(hygiene.dependency_files(str(repo), str(base), commit))
-        ended = _draw(taken, repo, checkout, pages, command, url, app_hide, chrome)
+        ended = _draw(taken, repo, checkout, pages, command, url, app_hide, chrome, start)
     except (OSError, ValueError) as e:  # git, the folder or the sandbox
         log.warning("pictures: %s", e)
         taken.reason = "the pictures could not be taken"
@@ -94,7 +95,7 @@ def take(repo: Path | str, *, base: str | None, commit: str, pages: Sequence[str
 
 
 def _draw(taken: Taken, repo: Path, checkout: Path, pages: Sequence[str], command: list[str], url: str,
-          app_hide: Sequence[Path | str], chrome: str | None) -> bool:
+          app_hide: Sequence[Path | str], chrome: str | None, start: Callable[..., browser.Browser]) -> bool:
     """A new session for the pages; after a page that failed, another one: the app or the browser may be broken then.
     True once every session has ended."""
     session, failed = None, []
@@ -102,7 +103,7 @@ def _draw(taken: Taken, repo: Path, checkout: Path, pages: Sequence[str], comman
         for page in pages:
             if session is None:
                 try:
-                    session = browser.Browser.start(command, url, cwd=checkout, app_hide=[*app_hide, repo],
+                    session = start(command, url, cwd=checkout, app_hide=[*app_hide, repo],
                                                     repo=repo, chrome=chrome)
                 except browser.BrowserError as e:  # no app or no browser: the other pages would fail the same way
                     failed.append(e.reason)
