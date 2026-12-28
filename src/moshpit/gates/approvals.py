@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from datetime import datetime, UTC
 from typing import Any, Callable
 
-from moshpit import audit, db, gitsafe, prompt_edit, role_edit
+from moshpit import audit, db, gitsafe, prompt_edit, role_edit, stops
 from moshpit.flow import autopilot
 from moshpit.digest import cut_words
 from moshpit.gates import phases, tasks
@@ -31,6 +31,7 @@ log = logging.getLogger(__name__)
 
 GATES = ("phase", "spec", "risky", "merge", "budget", "stuck", "role", "question", "proposal", "dependency")
 ANSWERABLE = ("stuck", "question")
+UNPARKED_VIA = "answered"  # on the transition that takes a parked task back
 OUTCOMES = {"approve": "approved", "reject": "rejected", "answer": "answered", "withdraw": "withdrawn"}
 
 
@@ -775,6 +776,7 @@ def decide(conn: sqlite3.Connection, bus, project_id: str, approval_id: str, out
                   **({"inside_scope": inside_scope} if a["gate"] == "proposal" and inside_scope is not None else {}),
                   **({"reason": reason} if decider_kind == "mcp" else {})}, **actor)
     a = get(conn, project_id, approval_id)
+    unparked = _unpark(conn, a, **actor)  # first: what the decision does expects the task where it was
     with audit.approved(decider_kind, decider_id):
         if status == "approved":
             _side_effects_approved(conn, bus, a, **actor)
@@ -782,10 +784,45 @@ def decide(conn: sqlite3.Connection, bus, project_id: str, approval_id: str, out
             _side_effects_rejected(conn, bus, a, **actor)
         after = _side_effects_withdrawn(conn, bus, a, **actor) if status == "withdrawn" else None
     conn.commit()
+    if unparked:
+        tasks.publish_task(bus, project_id, unparked)
     if after:
         after()
     _announce_decided(conn, bus, a, effects)
     return a
+
+
+def _unpark(conn, a: dict, actor_type: str, actor_id: str) -> dict | None:
+    """The question of a task that an escalation parked is decided: the task goes back to what it was. It stays stuck
+    while another escalated question of it is open, and while its work is stopped. No commit; returns the task when it
+    moved."""
+    pid, tid = a["project_id"], a["task_id"]
+    if not tid or not answered_but_parked(conn, pid, tid) or stops.work_stopped_at(conn, pid, tid):
+        return None
+    before = tasks.get(conn, pid, tid)["status_before_stuck"]
+    for to in ("building", "review") if before == "review" else ("building",):
+        out = tasks.apply_transition(conn, pid, tid, to, actor_type=actor_type, actor_id=actor_id,
+                                     note=f"answered {a['id']}", via=UNPARKED_VIA)
+    return out
+
+
+def answered_but_parked(conn, pid: str, tid: str) -> bool:
+    """An escalation parked the task and no escalated question of it is open any more."""
+    return parked_by_escalation(conn, pid, tid) and not conn.execute(
+        "SELECT 1 FROM approval WHERE project_id = ? AND task_id = ? AND status = 'open' AND escalated = 1",
+        (pid, tid)).fetchone()
+
+
+def parked_by_escalation(conn, pid: str, tid: str) -> bool:
+    """The task is stuck because the lead's escalation parked it."""
+    if tasks.get(conn, pid, tid)["status"] != "stuck":
+        return False
+    for r in conn.execute("SELECT detail FROM audit_event WHERE project_id = ? AND object_type = 'task' AND"
+                          " object_id = ? AND action = 'changed task status' ORDER BY id DESC", (pid, tid)):
+        d = json.loads(r["detail"] or "{}")
+        if d.get("to") == "stuck":
+            return d.get("via") == "gate"  # only an escalation makes a task stuck through a gate
+    return False
 
 
 def _check_design_screens(conn, pid: str, version: int | None) -> None:

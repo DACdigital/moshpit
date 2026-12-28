@@ -462,7 +462,9 @@ async def start_planning(pid: str, request: Request, body: PlanNote | None = Non
     """Start the planner. A replan passes the PO's note; the planner gets the full context either way."""
     flow = _flow(request)
     async with autopilot.lock(flow, pid):
-        run = await flow.start_planning(pid, note=body.note if body else None, to_open=True)
+        note = body.note if body else None
+        async with flow.noted(pid, note):
+            run = await flow.start_planning(pid, note=note, to_open=True)
         with flow.conn() as c:
             autopilot.clear(c, pid, "planning")  # a person took the step again
             c.commit()
@@ -536,6 +538,13 @@ async def retry_review(pid: str, tid: str, request: Request):
     ignored, and the command that runs is the project's test_command."""
     f = _flow(request)
     return await f.retry_review(pid, tid, by="human", actor_id=f.actor)
+
+
+@router.post("/tasks/{tid}/restart", dependencies=PERSON)
+async def restart_task(pid: str, tid: str, request: Request):
+    """Start again a stuck task that no approval, review retry or resume takes on."""
+    f = _flow(request)
+    return await f.restart_stuck(pid, tid, actor_id=f.actor)
 
 
 class Reason(BaseModel):
