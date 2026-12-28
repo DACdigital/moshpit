@@ -256,6 +256,21 @@ def test_the_card_stays_when_planning_did_not_start(site, page, answer, said):
     assert names(f) == ["Search"]
 
 
+@pytest.mark.parametrize("code, said", [("auth", "The planner did not start: the seat login failed"),
+                                        ("start", "The planner did not start"),
+                                        (None, "The planner did not start: see Runs")],
+                     ids=["auth-code", "start-code", "no-code"])
+def test_a_failed_start_says_its_code_in_words(site, page, code, said):
+    f, url = site
+    dialog = all_built(f, url, page, (201, {"id": "A-1.1", "status": "failed", "exit_reason": code}), [])
+    button(dialog, "Plan more work").click()
+    err = dialog.get_by_role("alert").locator("div")
+    err.wait_for()
+    assert err.inner_text() == said  # the code the run left is said in words; nothing of it shows through
+    card(page, "M3 Search").wait_for()
+    assert names(f) == ["Search"]
+
+
 def test_plan_this_now_waits_for_the_offer_to_plan_more(site, page):
     f, url = site
     keep(f, "Search")  # the plan's tasks are still open
