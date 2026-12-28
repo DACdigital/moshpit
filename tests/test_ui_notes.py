@@ -289,13 +289,14 @@ def test_ticked_notes_go_into_plan_more_work_and_can_be_put_back(browser, served
 
 def test_a_note_is_deleted_after_a_yes(browser, served):  # noqa: F811
     base, e, _app = served
-    note(e, "demo", "Wrong note", 1)
+    note(e, "demo", "Wrong note\nwith a second line", 1)
     page = open_at(browser, base, "/p/demo/notes")
     notes = page.get_by_role("region", name="Open notes")
     ask = page.get_by_role("dialog", name="Delete note?")
     notes.get_by_role("button", name="Delete").click()
+    assert ask.locator("p").inner_text() == "Wrong note\nwith a second line"  # its lines, as in the list
     ask.get_by_role("button", name="Cancel").click()
-    assert texts(page) == ["Wrong note"]
+    assert texts(page) == ["Wrong note\nwith a second line"]
     notes.get_by_role("button", name="Delete").click()
     ask.get_by_role("button", name="Delete").click()
     page.get_by_text("No notes yet").wait_for()

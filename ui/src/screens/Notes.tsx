@@ -101,7 +101,7 @@ export default function Notes() {
       {q.data && !items.length && <p>No notes yet. Write one from any page.</p>}
       {part('Open notes', items.filter((n) => !n.taken_at), (n) => <button className="btn btn-line btn-sm" disabled={run.busy} onClick={() => setAsked(n)}>Delete</button>)}
       {part('Taken into a plan', items.filter((n) => n.taken_at), (n) => <button className="btn btn-line btn-sm" disabled={run.busy} onClick={() => change(() => api.putNoteBack(n.id))}>Put back</button>)}
-      {asked && <Confirm title="Delete note?" text={asked.text} ok="Delete" danger onCancel={closeAsk} onOk={() => { closeAsk(); change(() => api.deleteNote(asked.id)) }} />}
+      {asked && <Confirm title="Delete note?" text={<span className="lines">{asked.text}</span>} ok="Delete" danger onCancel={closeAsk} onOk={() => { closeAsk(); change(() => api.deleteNote(asked.id)) }} />}
     </>
   )
 }

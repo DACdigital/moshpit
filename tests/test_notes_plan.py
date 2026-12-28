@@ -83,7 +83,24 @@ def test_notes_too_long_together_start_nothing(flow):  # noqa: F811
     ids = [note(flow, str(n) * 2000) for n in range(4)]
     r = plan(flow, note_ids=ids)
     assert r.status_code == 422 and r.json()["error"]["code"] == "NOTES_TOO_LONG"
+    assert "tick fewer notes or write less" in r.json()["error"]["message"]
     assert not prompts(flow) and not any(state(flow).values())
+
+
+def test_a_note_of_a_planner_that_failed_can_be_put_back_and_sent_again(flow):  # noqa: F811
+    async def crashes(client, text, tools):
+        raise RuntimeError("the worker fell over")
+
+    flow.script.on["planner"] = crashes
+    nid = note(flow, "send me again")
+    run = flow.ok(plan(flow, note_ids=[nid]), 201)
+    flow.until(lambda: flow.sql(f"SELECT 1 FROM run WHERE id = '{run['id']}' AND status = 'failed'"), "crashed")
+    assert state(flow) == {"send me again": True}
+    del flow.script.on["planner"]
+    flow.ok(act(flow, nid, "put-back"))
+    flow.ok(plan(flow, note_ids=[nid]), 201)
+    flow.until(lambda: len(prompts(flow)) == 2, "the second planner's prompt")
+    assert "- send me again" in prompts(flow)[1]
 
 
 def test_one_start_takes_at_most_100_notes(flow):  # noqa: F811

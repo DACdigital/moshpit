@@ -36,7 +36,7 @@ def planning_text(conn: sqlite3.Connection, pid: str, ids: list[str], typed: str
         lines.append("- " + "\n  ".join(row["text"].splitlines()))
     text = "\n\n".join(part for part in (typed.strip(), "The person's notes:\n" + "\n".join(lines)) if part)
     if len(text) > MAX_PLAN:
-        raise GateError(422, "NOTES_TOO_LONG", "that is too much for one plan: tick fewer notes")
+        raise GateError(422, "NOTES_TOO_LONG", "that is too much for one plan: tick fewer notes or write less")
     return text
 
 
