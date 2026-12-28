@@ -180,7 +180,7 @@ def test_when_the_change_of_a_scenario_is_offered(f, log, item_status, said):
     with f.c.app.state.flow.conn() as c:
         c.execute("UPDATE scenario_set SET status = ? WHERE item_id = 'R-0'", (item_status,))
         c.commit()
-        text = scenario_change.hint(c, "demo", {"id": "T-1", "item_id": "R-1"}, f"FAIL {log}")
+        text = scenario_change.hint(c, "demo", {"id": "T-1", "item_id": "R-1"}, f"FAILED {log}::T::test_s1")
     assert (HINT in text) is said
 
 
