@@ -169,6 +169,18 @@ h2.sec small { font: 700 12px/1 var(--cond); letter-spacing: .14em; text-transfo
 .m .ln { font-size: 13px; color: var(--text-2); margin-top: 4px; }
 .m .open { font: inherit; letter-spacing: inherit; text-transform: inherit; color: inherit; background: none; border: 0; padding: 0; text-align: left; cursor: pointer; }
 .m .open::after { content: ''; position: absolute; inset: 0; }  /* the whole card is the target */
+/* One height for every crew card: a row does not jump when a state or a step text changes. The reserved height holds
+   a two-line name, the sub lines and a two-line step, and the Resume button of a paused card; long texts are clamped
+   to two lines instead of growing the card. A card whose content needs more than that - a failed Resume showing its
+   error, for one - grows instead of cutting: the whole step and the whole name are readable in the agent's dialog,
+   and the card keeps every line it shows. The name is a button on the crew page and a button is one atomic box: its
+   clamp sits on the button itself, and on the name where the project home shows plain text. */
+.crewgrid .m { min-height: 200px; }
+.crewgrid .m .nm, .crewgrid .m .open, .crewgrid .m .ln { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+/* A clamped name button is two lines, under 44 px: on phones and coarse pointers it reserves the touch height.
+   A one-line name button then grows by up to 25 px, which a paused card's content feels: the card reserve grows to
+   210 there so every card still keeps one height. */
+@media (max-width: 900px), (pointer: coarse) { .crewgrid .m { min-height: 210px; } .crewgrid .m .open { min-height: 44px; } }
 .agentview dl { display: grid; grid-template-columns: minmax(96px, max-content) minmax(0, 1fr); gap: 6px 14px; margin: 12px 0 16px; font-size: 14px; }
 .agentview dt { color: var(--card-text-2); }
 .agentview dd { margin: 0; overflow-wrap: anywhere; }
