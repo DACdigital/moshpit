@@ -7,6 +7,8 @@ Definitions, for a period [since, until) in seconds since 1970; no `since`: ever
 - review_rounds and first_pass: the tasks whose first review is in the period (see time_api).
 - test_runs and test_fail_rate: results of the period, skipped ones left out. stuck: stuck gates raised in the period,
   without questions.
+- merge_fails and stopped: failed merge checks and moves to stuck of the builder's tasks in the period. questions:
+  those to a person raised in the period, and the seconds the project waited for them, up to its end.
 - Task size is the number of paths a task owns; a task without any has none. The agents of one role are compared per
   size over the done tasks of the period, only those with MIN_PER_SIDE of them, and only when two or more have that.
 
@@ -47,6 +49,30 @@ def _per_task(c: sqlite3.Connection, pid: str, tids: list[str], seconds: dict[st
             **time_api._reviews(c, pid, set(tids), since, until)}
 
 
+def _moves(c: sqlite3.Connection, pid: str, tasks: dict[str, sqlite3.Row]) -> list[tuple]:
+    """(merge, uid, task id, at, detail) of each failed merge check and each time a task became stuck."""
+    found = []
+    for r in c.execute("SELECT uid, action, object_id, detail, created_at FROM audit_event WHERE project_id = ? AND"
+                       " object_type = 'task' AND action IN ('changed task status', 'merge check failed')"
+                       " ORDER BY created_at, id", (pid,)):
+        merge, detail = r["action"] == "merge check failed", json.loads(r["detail"] or "{}")
+        if r["object_id"] in tasks and (merge or detail.get("to") == "stuck"):
+            found.append((merge, r["uid"], r["object_id"], run_time.seconds(r["created_at"]), detail))
+    return found
+
+
+def _questions(c: sqlite3.Connection, pid: str) -> list[sqlite3.Row]:
+    """The questions of agents that a person decided, or that wait for one."""
+    return c.execute("SELECT id, task_id, agent_id, title, created_at, decided_at FROM approval WHERE project_id = ?"
+                     f" AND (gate = 'question' OR gate = 'stuck' AND NOT ({compare.STUCK}))"
+                     " AND (mode = 'human' OR decider_kind = 'human') ORDER BY created_at, id", (pid,)).fetchall()
+
+
+def _waited(row: sqlite3.Row, until: int) -> int:
+    end = run_time.seconds(row["decided_at"]) if row["decided_at"] else until
+    return min(end, until) - run_time.seconds(row["created_at"])
+
+
 def _period(c: sqlite3.Connection, pid: str, pieces: list[time_api.Piece], since: int, until: int) -> dict:
     tasks = _tasks(c, pid)
     finished = time_api._done_tasks(c, pid)
@@ -60,6 +86,8 @@ def _period(c: sqlite3.Connection, pid: str, pieces: list[time_api.Piece], since
     stuck = [r["agent_id"] for r in c.execute(
         f"SELECT agent_id, created_at FROM approval WHERE project_id = ? AND {compare.STUCK}", (pid,))
         if _within(r["created_at"], since, until)]
+    moves = [(merge, tasks[t]["agent_id"]) for merge, _, t, ts, _ in _moves(c, pid, tasks) if since <= ts < until]
+    asked = [_waited(q, until) for q in _questions(c, pid) if since <= run_time.seconds(q["created_at"]) < until]
     agents = {}
     roles: dict[str, list[str]] = {}
     for a in c.execute("SELECT id, role_id FROM agent WHERE project_id = ? AND role_id != ? ORDER BY id",
@@ -73,8 +101,9 @@ def _period(c: sqlite3.Connection, pid: str, pieces: list[time_api.Piece], since
             **time_api._reviews(c, pid, mine, since, until),
             "test_runs": len(tested),
             "test_fail_rate": sum(o != "pass" for o in tested) / len(tested) if tested else None,
-            "stuck": stuck.count(aid), **time_api._tokens(c, pid, ran)}
-        if figures["tasks_done"] or figures["reviewed_tasks"] or tested or figures["stuck"] or ran:
+            "stuck": stuck.count(aid), "merge_fails": moves.count((True, aid)), "stopped": moves.count((False, aid)),
+            **time_api._tokens(c, pid, ran)}
+        if figures["tasks_done"] or figures["reviewed_tasks"] or tested or figures["stuck"] or figures["merge_fails"] or figures["stopped"] or ran:
             agents[aid] = figures
             roles.setdefault(a["role_id"], []).append(aid)
     sized: dict[str, dict] = {}
@@ -86,7 +115,7 @@ def _period(c: sqlite3.Connection, pid: str, pieces: list[time_api.Piece], since
             enough = {a: _per_task(c, pid, tids, seconds, 0, until)
                       for a, tids in sides.items() if len(tids) >= MIN_PER_SIDE}
             sized[role][size] = enough if len(enough) > 1 else None
-    return {"agents": agents, "roles": sized}
+    return {"agents": agents, "roles": sized, "questions": {"to_person": len(asked), "waited_seconds": sum(asked)}}
 
 
 def numbers(c: sqlite3.Connection, pid: str, since: int | None, until: int) -> dict:
@@ -107,38 +136,28 @@ def _findings(stored: str) -> list[dict]:
     return [f for f in found if isinstance(f, dict)] if isinstance(found, list) else []
 
 
-def _stops(c: sqlite3.Connection, pid: str, tasks: dict[str, sqlite3.Row], root: str, since: int, until: int,
-           out: list[dict]) -> set[str]:
-    """Adds to `out` what held the project up in the period: a task that became stuck, a failed merge check, a question
-    to a person. Returns every task whose merge check ever failed: "every check green" is not said of it."""
+def _stops(c: sqlite3.Connection, pid: str, tasks: dict[str, sqlite3.Row], root: str, since: int,
+           until: int) -> list[dict]:
+    """What held the project up in the period: a task that became stuck, a failed merge check, a question to a person.
+    `stop` marks them: they may be the process's or the lead's doing, not the builder's."""
+    out: list[dict] = []
 
     def add(eid: str, agent: str | None, tid: str | None, ts: int, text: str, link: str) -> None:
         if since <= ts < until:
-            out.append({"id": eid, "good": False, "agent_id": agent, "task_id": tid, "at": ts, "text": text, "link": link})
+            out.append({"id": eid, "good": False, "stop": True, "agent_id": agent, "task_id": tid, "at": ts,
+                        "text": text, "link": link})
 
-    refused = set()
-    for r in c.execute("SELECT uid, action, object_id, detail, created_at FROM audit_event WHERE project_id = ? AND"
-                       " object_type = 'task' AND action IN ('changed task status', 'merge check failed')", (pid,)):
-        tid, detail, ts = r["object_id"], json.loads(r["detail"] or "{}"), run_time.seconds(r["created_at"])
-        merge = r["action"] == "merge check failed"
-        if merge:
-            refused.add(tid)
-        if tid in tasks and (merge or detail.get("to") == "stuck"):
-            text = (f"merge check failed: {detail.get('reason')}" if merge
-                    else f"the task became stuck: {detail.get('note') or 'no reason recorded'}")
-            add(f"{'merge' if merge else 'blocked'}:{r['uid']}", tasks[tid]["agent_id"], tid, ts, text,
-                f"{root}/outcomes?task={quote(tid, safe='')}")
-
-    for r in c.execute("SELECT id, task_id, agent_id, title, created_at, decided_at FROM approval WHERE project_id = ?"
-                       f" AND (gate = 'question' OR gate = 'stuck' AND NOT ({compare.STUCK}))"
-                       " AND (mode = 'human' OR decider_kind = 'human')", (pid,)):
-        ts = run_time.seconds(r["created_at"])
-        waited = (f"the project waited {(run_time.seconds(r['decided_at']) - ts) // 60} min" if r["decided_at"]
-                  else "still waiting")
+    for merge, uid, tid, ts, detail in _moves(c, pid, tasks):
+        text = (f"merge check failed: {detail.get('reason')}" if merge
+                else f"the task became stuck: {detail.get('note') or 'no reason recorded'}")
+        add(f"{'merge' if merge else 'blocked'}:{uid}", tasks[tid]["agent_id"], tid, ts, text,
+            f"{root}/outcomes?task={quote(tid, safe='')}")
+    for r in _questions(c, pid):
+        waited = f"the project waited {_waited(r, until) // 60} min" if r["decided_at"] else "still waiting"
         builder = tasks[r["task_id"]]["agent_id"] if r["task_id"] in tasks else None
-        add(f"question:{r['id']}", r["agent_id"] or builder, r["task_id"], ts,
+        add(f"question:{r['id']}", r["agent_id"] or builder, r["task_id"], run_time.seconds(r["created_at"]),
             f"question to a person, {waited}: {r['title']}", f"{root}/approvals")
-    return refused
+    return out
 
 
 def evidence(c: sqlite3.Connection, pid: str, since: int | None, until: int) -> list[dict]:
@@ -190,7 +209,8 @@ def evidence(c: sqlite3.Connection, pid: str, since: int | None, until: int) -> 
             out.append({"id": f"stuck:{r['id']}", "good": False, "agent_id": r["agent_id"], "task_id": r["task_id"],
                         "at": ts, "text": r["title"], "link": f"{root}/approvals"})
 
-    refused = _stops(c, pid, tasks, root, since, until, out)
+    out += _stops(c, pid, tasks, root, since, until)
+    refused = {t for merge, _, t, _, _ in _moves(c, pid, tasks) if merge}  # never "every check green" of these
     finished = time_api._done_tasks(c, pid)
     for tid, rows in results.items():
         if tid in finished and tid not in refused and all(r["outcome"] == "pass" for r in rows):

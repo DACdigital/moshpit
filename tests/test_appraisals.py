@@ -7,7 +7,7 @@ import pytest
 
 from moshpit import appraisal_store, db, run_time
 from moshpit.runs.manager import RunError
-from tests.test_appraisal_numbers import check, done
+from tests.test_appraisal_numbers import asked, check, done, merge_failed, moved
 from tests.test_appraisal_writer import add_writer, build, start_writer  # noqa: F401
 from tests.test_time_api import at
 
@@ -298,3 +298,23 @@ def test_a_review_that_was_running_when_the_server_stopped_is_failed(build):  # 
     with f.c.app.state.flow.conn() as c:
         appraisal_store.sweep(c)
     assert read(f, aid)["state"] == "failed"
+
+
+def test_a_review_of_a_run_that_stopped_twice_gets_both_stops_and_may_name_the_crew(build):  # noqa: F811
+    f = build
+    work(f)
+    since = run_time.seconds(db.now()) - T0 - 1800
+    with f.c.app.state.flow.conn() as c:
+        here = SimpleNamespace(db=c)
+        asked(here, "AP-90", "A-05", "T-1", since, answered=since + 600)
+        merge_failed(here, "m1", "T-2", since)
+        moved(here, "s1", "T-2", since + 5, "stuck", "the acceptance tests failed 3 times")
+        c.commit()
+    problem = {"agent": "crew", "title": "Stopped twice", "text": "An old test.",
+               "evidence": ["question:AP-90", "blocked:s1"], "proposal": {"kind": "none", "reason": "The process."}}
+    said = writer(f, report(problems=[problem]))
+    got = settled(f, start(f)["id"])
+    assert got["state"] == "done", said
+    assert got["report"]["problems"][0]["agent"] == "crew"
+    assert {"question:AP-90", "merge:m1", "blocked:s1"} <= {e["id"] for e in got["evidence"]}
+    assert got["numbers"]["now"]["questions"] == {"to_person": 1, "waited_seconds": 600}

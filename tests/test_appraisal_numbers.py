@@ -65,13 +65,16 @@ def test_an_agents_figures_are_those_of_the_period_and_the_period_before_stands_
     assert out["now"]["agents"]["A-05"] == {
         "role_id": role, "tasks_done": 2, "median_task_seconds": 40,
         "reviewed_tasks": 1, "review_rounds": 2, "first_pass": 0, "test_runs": 2, "test_fail_rate": 0.5,
-        "stuck": 1, "tokens_in": 7, "tokens_out": 3}
+        "stuck": 1, "merge_fails": 0, "stopped": 0, "tokens_in": 7, "tokens_out": 3}
     assert sorted(out["now"]["agents"]) == ["A-05", "A-07"]  # agents with nothing in the period are left out
     assert out["before"] == {
         "agents": {"A-05": {
             "role_id": role, "tasks_done": 1, "median_task_seconds": 40, "reviewed_tasks": 1, "review_rounds": 1,
-            "first_pass": 1, "test_runs": 0, "test_fail_rate": None, "stuck": 1, "tokens_in": 100, "tokens_out": 1}},
-        "roles": {role: {"1": None, "2-3": None, "4+": None}}}
+            "first_pass": 1, "test_runs": 0, "test_fail_rate": None, "stuck": 1, "merge_fails": 0, "stopped": 0,
+            "tokens_in": 100, "tokens_out": 1}},
+        "roles": {role: {"1": None, "2-3": None, "4+": None}},
+        "questions": {"to_person": 0, "waited_seconds": 0}}
+    assert out["now"]["questions"] == {"to_person": 1, "waited_seconds": 2 * DAY - (DAY + 50)}
 
 
 def test_the_whole_history_has_no_period_before(client):  # noqa: F811
@@ -229,3 +232,17 @@ def test_stops_before_the_period_are_left_out_and_old_merge_failures_still_deny_
     asked(client, "AP-1", "A-05", "T-1", 100)
     check(client, "r1", "T-1", "pass", DAY + 400)
     assert appraisal_numbers.evidence(client.db, "demo", T + DAY, T + 2 * DAY) == []
+
+
+def test_the_numbers_count_the_stops_and_how_long_the_project_waited(client):  # noqa: F811
+    task(client, "T-1")
+    client.db.execute("UPDATE task SET agent_id = 'A-05' WHERE id = 'T-1'")
+    merge_failed(client, "m1", "T-1", DAY + 100)
+    merge_failed(client, "m2", "T-1", DAY + 200)
+    moved(client, "s1", "T-1", DAY + 300, "stuck", "why")
+    merge_failed(client, "m0", "T-1", 100)  # the period before
+    asked(client, "AP-1", "A-05", "T-1", DAY + 100, answered=DAY + 700)
+    asked(client, "AP-2", "A-05", "T-1", DAY + 1000)  # still open: waits until the end of the period
+    out = numbers(client, until=DAY + 1060)
+    assert (out["now"]["agents"]["A-05"]["merge_fails"], out["now"]["agents"]["A-05"]["stopped"]) == (2, 1)
+    assert out["now"]["questions"] == {"to_person": 2, "waited_seconds": 660}
