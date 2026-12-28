@@ -2,16 +2,23 @@
 
 import asyncio
 import base64
+import secrets
+from pathlib import Path
 
 import pytest
 
 from moshpit.flow import browser
+from moshpit.flow.render import find_chrome
 from moshpit.runs import browsers
 from moshpit.workers.mcp import build_tools
+from tests import command_store
 from tests.run_env import Env
 from tests.test_browser_runs import Fake, hang, with_browser
+from tests.test_browser_sandboxes import _running
+from tests.test_browsers import URL
 
 TOOL = "moshpit_browser"
+pytestmark = pytest.mark.usefixtures("real_home")
 PNG = b"\x89PNG fake"
 
 
@@ -177,3 +184,50 @@ def test_what_did_not_work_is_said(env, fail, expected):
         assert said(out) == expected
 
     with_run(env, check)
+
+
+# a whole run with a real app and a real browser --------------------------------------------------------
+
+# It ignores SIGTERM, and so does a child in a session of its own. Each names MARK in its command line.
+STUBBORN = r"""
+import http.server, signal, subprocess, sys
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+subprocess.Popen([sys.executable, "-c",
+    "import signal, threading; signal.signal(signal.SIGTERM, signal.SIG_IGN); threading.Event().wait()  # " + sys.argv[2]],
+    start_new_session=True)
+class Page(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain")
+        self.end_headers()
+        self.wfile.write(b"up")
+    def log_message(self, *args):
+        pass
+http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), Page).serve_forever()
+"""
+
+
+@pytest.mark.skipif(not find_chrome(), reason="no browser")
+def test_nothing_of_an_app_that_ignores_sigterm_is_left_when_its_run_has_ended(env, tmp_path):
+    mark = f"left-behind-{tmp_path.name}-{secrets.token_hex(4)}"
+    env.sdk.behavior = hang()
+    command_store.set_command(env.conn, "mobile_start", f"python3 app.py {{port}} {mark}")
+    path = env.repo / ".moshpit" / "project.yaml"
+    path.write_text(path.read_text() + f"\nmobile_check:\n  url: '{URL}'\nagent_browser: true\n")
+
+    async def go():
+        tid = env.task()
+        env.conn.execute("UPDATE task SET owns = ? WHERE id = ?", ('["ui/"]', tid))
+        env.conn.commit()
+        r = await env.mgr.start_run("demo", "A-05", tid)
+        key = ("demo", r["id"])
+        await env.until(lambda: key in env.mgr.live and env.mgr.live[key].handle)
+        live = env.mgr.live[key]
+        (Path(live.spec.workdir) / "app.py").write_text(STUBBORN)
+        assert said(await use(env, live, action="open", path="/")).startswith("at http://127.0.0.1:")
+        assert len(_running(mark)) >= 2  # the app and its child
+        await env.mgr.stop(*key)
+        await env.until(lambda: env.run(r["id"])["status"] != "running", timeout=60)
+        assert _running(mark) == []  # at once: the run is not finished while one of them lives
+
+    asyncio.run(go())
