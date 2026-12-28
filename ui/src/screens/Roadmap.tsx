@@ -1,6 +1,6 @@
-import { useCallback, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { Navigate } from 'react-router-dom'
-import { api, type ReorderBody, type RoadmapDraft, type RoadmapItem, type RoadmapPhase } from '../api'
+import { api, type ReorderBody, type RoadmapDraft, type RoadmapPhase } from '../api'
 import { useAsync } from '../hooks'
 import { Icon } from '../lib/avatar'
 import { useProject } from '../Shell'
@@ -8,17 +8,19 @@ import '../roadmap.css'
 import { FutureCard, FutureForm, PlanBox } from './FutureMilestone'
 import { RoadmapViews } from './OrderView'
 import StructuredDraft from './RoadmapDraft'
+import TaskTimeline from './TaskTimeline'
 import { Empty, ErrorBox, Guard, PageHead } from '../ui'
-
-const LANE: Record<RoadmapPhase['lane'], string> = { now: 'Now', next: 'Next', later: 'Later', done: 'Done' }
 
 type Move = ReorderBody & { label: string }
 
-/** The roadmap: phases in order (Now, Next, Later), priority inside each, what waits for what. No calendar.
- * Progress is tasks done plus scenarios passed. The PO reorders; each move is recorded as a decision. */
+/** The roadmap. While the planner has no plan: the architect's draft. Then the timeline, the tasks of each
+ * functionality in one shared sequence, and the milestones kept for later as cards after it. No calendar. The order of the
+ * open tasks is the Order view's; a move of a card is recorded as a decision. */
 export default function Roadmap() {
   const { pid, tick, detail } = useProject()
   const [rev, setRev] = useState(0)
+  // Only for why a task cannot start: the timeline is shown without it too.
+  const order = useAsync(() => (pid ? api.taskOrder(pid) : Promise.resolve({ version: 0, tasks: [] })), [pid], tick)
   const [form, setForm] = useState<{ m: RoadmapPhase | null } | null>(null)
   const closeForm = useCallback(() => setForm(null), [])
   const [planning, setPlanning] = useState<RoadmapPhase | null>(null)
@@ -32,6 +34,8 @@ export default function Roadmap() {
   const [done, setDone] = useState<string | null>(null)
   const [warn, setWarn] = useState<string[]>([])
   const q = useAsync(() => (pid ? api.roadmapView(pid) : Promise.resolve({ phases: [] })), [pid, rev], tick)
+  // the timeline draws planned work only; a milestone kept for later is a card after it
+  const timeline = useMemo(() => q.data && { ...q.data, phases: q.data.phases.filter((p) => !p.future) }, [q.data])
   if (!pid) return <Navigate to="/" replace />
   const phases = q.data?.phases ?? []
   const draft = q.data?.draft ?? null
@@ -53,22 +57,17 @@ export default function Roadmap() {
       setRev((n) => n + 1)
     } catch (e) { setErr(e) } finally { setBusy(false) }
   }
-  const onDrop = (kind: 'milestone' | 'item', id: string, position: number, e: React.DragEvent, phase = '') => {
+  const onDrop = (id: string, position: number, e: React.DragEvent) => {
     e.preventDefault()
-    const from = e.dataTransfer.getData('text/plain')
-    if (from === `${kind}:${id}`) return
-    const [k, fid, fromPhase] = from.split(':')
-    if (k !== kind || !fid || (kind === 'item' && fromPhase !== phase)) return
-    const dragged = kind === 'item' ? phases.flatMap((p) => p.items).find((i) => i.id === fid) : phases.find((p) => p.id === fid)
-    if (!dragged) return
-    // planned milestones and cards are two lists: a move across them would be recorded and seen nowhere
-    if ('future' in dragged && dragged.future !== phases.find((p) => p.id === id)?.future) return
-    ask({ kind, id: fid, position, reason: '', label: 'name' in dragged ? dragged.name : dragged.title })
+    const [, from] = e.dataTransfer.getData('text/plain').split(':')
+    const dragged = kept.find((m) => m.id === from) // anything else dropped here, a task's link too, moves nothing
+    if (!dragged || from === id) return
+    ask({ kind: 'milestone', id: dragged.id, position, reason: '', label: dragged.name })
   }
 
   return (
     <>
-      <PageHead title="Roadmap" sub="Phases and priority. No dates." />
+      <PageHead title="Roadmap" sub="Order, not dates" />
       <div className="roadmap-bar">
         <RoadmapViews pid={pid} on="timeline" />
         {canKeep && <button type="button" className="btn btn-line btn-sm" onClick={() => setForm({ m: null })}><Icon name="plus" />Add a milestone</button>}
@@ -84,17 +83,15 @@ export default function Roadmap() {
             : draft
             ? <Draft draft={draft} />
             : <Empty icon="list" title="No roadmap yet">When the planner has written the plan, its phases and their order show up here.</Empty>)
-          : <div className="stack roadmap">
-            {planned.map((p, i) => (
-              <PhaseCard key={p.id} p={p} before={planned[i - 1]} after={planned[i + 1]} move={move} reason={reason} busy={busy} err={err}
-                setReason={setReason} ask={ask} cancel={() => setMove(null)} save={save} onDrop={onDrop} />
-            ))}
+          : <>
+            <TaskTimeline key={pid} pid={pid} view={timeline!} order={order.data} />
+            <div className="stack roadmap">
             {kept.length > 0 && <section className="later" aria-labelledby="later-h">
               <h2 id="later-h">Not planned yet</h2>
               <div className="later-grid">{kept.map((m, i) => (
                 <FutureCard key={m.id} m={m} next={i === 0 && !planned.some((p) => p.lane === 'next')} onEdit={() => setForm({ m })}
                   onPlan={planMore ? () => { setDone(null); setPlanning(m) } : undefined}
-                  onDrop={(e) => onDrop('milestone', m.id, m.position, e)}
+                  onDrop={(e) => onDrop(m.id, m.position, e)}
                   movers={kept.length > 1 && <Mover label={m.name} first={i === 0} last={i === kept.length - 1}
                     up={() => ask({ kind: 'milestone', id: m.id, position: kept[i - 1].position, reason: '', label: m.name })}
                     down={() => ask({ kind: 'milestone', id: m.id, position: kept[i + 1].position, reason: '', label: m.name })} />}>
@@ -103,7 +100,8 @@ export default function Roadmap() {
                 </FutureCard>
               ))}</div>
             </section>}
-          </div>}
+            </div>
+          </>}
       </Guard>
     </>
   )
@@ -126,72 +124,6 @@ function Draft({ draft }: { draft: RoadmapDraft }) {
         : g[0].kind === 'heading' ? <h3 key={i}>{g[0].text}</h3> : <p key={i}>{g[0].text}</p>)}
     </section>
   )
-}
-
-type CardProps = {
-  p: RoadmapPhase; before?: RoadmapPhase; after?: RoadmapPhase; move: Move | null; reason: string; busy: boolean; err: unknown
-  setReason: (s: string) => void; ask: (m: Move) => void; cancel: () => void; save: () => void
-  onDrop: (kind: 'milestone' | 'item', id: string, position: number, e: React.DragEvent, phase?: string) => void
-}
-
-function PhaseCard({ p, before, after, move, reason, busy, err, setReason, ask, cancel, save, onDrop }: CardProps) {
-  const pr = p.progress
-  const mine = move?.kind === 'milestone' && move.id === p.id
-  return (
-    <section className={`card phase lane-${p.lane}`} aria-label={`${LANE[p.lane]}: ${p.name}`}
-      onDragOver={(e) => e.preventDefault()} onDrop={(e) => onDrop('milestone', p.id, p.position, e)}>
-      <div className="phase-h" draggable onDragStart={(e) => e.dataTransfer.setData('text/plain', `milestone:${p.id}`)}>
-        <span className="pill cyan">{LANE[p.lane]}</span>
-        <h2 className="t">{p.name}</h2>
-        <span className="grow" />
-        <Mover label={p.name} first={!before} last={!after}
-          up={() => before && ask({ kind: 'milestone', id: p.id, position: before.position, reason: '', label: p.name })}
-          down={() => after && ask({ kind: 'milestone', id: p.id, position: after.position, reason: '', label: p.name })} />
-      </div>
-      <div className="rbar" role="progressbar" aria-valuenow={pr.pct} aria-valuemin={0} aria-valuemax={100}
-        aria-label={`${p.name} progress`}><i style={{ width: `${pr.pct}%` }} /></div>
-      <p className="detail">{pr.pct}% - {pr.tasks_done} of {pr.tasks_total} tasks done, {pr.scenarios_pass} of {pr.scenarios_total} scenarios passed</p>
-      {p.blocked_by.length > 0 && <Chips list={p.blocked_by} />}
-      {mine && <ReasonForm move={move} reason={reason} busy={busy} err={err} setReason={setReason} cancel={cancel} save={save} />}
-      <ol className="items">
-        {p.items.map((it, n) => (
-          <ItemRow key={it.id} it={it} first={n === 0} last={n === p.items.length - 1} move={move} reason={reason} busy={busy} err={err}
-            setReason={setReason} cancel={cancel} save={save}
-            up={() => ask({ kind: 'item', id: it.id, position: n, reason: '', label: it.title })}
-            down={() => ask({ kind: 'item', id: it.id, position: n + 2, reason: '', label: it.title })}
-            onDrop={(e) => onDrop('item', it.id, n + 1, e, p.id)} phase={p.id} />
-        ))}
-      </ol>
-    </section>
-  )
-}
-
-function ItemRow({ phase, it, first, last, move, reason, busy, err, setReason, cancel, save, up, down, onDrop }: {
-  phase: string; it: RoadmapItem; first: boolean; last: boolean; move: Move | null; reason: string; busy: boolean; err: unknown
-  setReason: (s: string) => void; cancel: () => void; save: () => void; up: () => void; down: () => void; onDrop: (e: React.DragEvent) => void
-}) {
-  const sc = it.scenarios
-  const mine = move?.kind === 'item' && move.id === it.id
-  return (
-    <li className="item"
-      onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.stopPropagation(); onDrop(e) }}>
-      <div className="item-h" draggable onDragStart={(e) => { e.stopPropagation(); e.dataTransfer.setData('text/plain', `item:${it.id}:${phase}`) }}>
-        <span className="prio" aria-label={`Priority ${it.priority}`}>{it.priority}</span>
-        <span className="item-t"><b>{it.id}</b> {it.title}</span>
-        <Mover label={it.title} first={first} last={last} up={up} down={down} />
-      </div>
-      <p className="detail">
-        {it.status.replace(/_/g, ' ')} - {it.tasks_done}/{it.tasks_total} tasks - {sc.pass} pass, {sc.fail} fail, {sc.not_run} not run
-        {it.human_step && ' - human step'}
-      </p>
-      {it.blocked_by.length > 0 && <Chips list={it.blocked_by} />}
-      {mine && <ReasonForm move={move} reason={reason} busy={busy} err={err} setReason={setReason} cancel={cancel} save={save} />}
-    </li>
-  )
-}
-
-function Chips({ list }: { list: { kind: string; text: string }[] }) {
-  return <div className="chips">{list.map((b, i) => <span key={i} className={`chip ${b.kind === 'stuck' ? 'danger' : b.kind === 'human' ? 'gold' : ''}`}>{b.text}</span>)}</div>
 }
 
 function Mover({ label, first, last, up, down }: { label: string; first: boolean; last: boolean; up: () => void; down: () => void }) {

@@ -330,8 +330,9 @@ def test_a_failed_time_request_is_shown_and_can_be_tried_again(browser, base_url
         page.goto(f"{base_url}#/p/{DEMO_ID}/compare")
         alert = page.get_by_role("alert")
         alert.get_by_text("Could not load the time figures.").wait_for()
-        # the screen loads once more by itself right after it opens: after that one, only the button loads again
-        until(lambda: len(failed) == 2, "the second load by itself", pump=pump(page))
+        # the screen loads once more by itself right after it opens, and a live event can load it again: wait for at
+        # least two failed loads (the count can skip), after that one only the button loads again
+        until(lambda: len(failed) >= 2, "the second load by itself", pump=pump(page))
         wait_for_frame(page)  # the header that lands late pushes the button down
         page.get_by_role("button", name="Try again").click()
         alert.wait_for(state="detached")
