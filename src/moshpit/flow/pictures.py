@@ -13,14 +13,14 @@ text). Out of scope: a page that draws something false about itself."""
 
 import logging
 import re
-import subprocess
 import tempfile
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from moshpit import gitsafe
-from moshpit.flow import browser, hygiene
+from moshpit.flow import browser
+from moshpit.flow.deps import is_dep_file
 from moshpit.gates.errors import GateError
 from moshpit.safe_read import rmtree_under
 from moshpit.worktree import WorktreeError, WorktreeManager
@@ -86,9 +86,14 @@ def take(repo: Path | str, *, base: str | None, commit: str, pages: Sequence[str
         if not git(*gitsafe.NO_LFS_FILTER, "checkout", "-q", "--detach", "--force", commit):
             taken.reason = "the commit could not be checked out"
             return taken
-        taken.old_packages = bool(hygiene.dependency_files(str(repo), str(base), commit))
+        changed = gitsafe.run_new(folder / "git", "diff", "--name-only", "--no-renames", "-z", f"{base}...{commit}",
+                                  work_tree=checkout)
+        if changed.returncode != 0:  # no history in common
+            taken.reason = "the pictures could not be taken"
+            return taken
+        taken.old_packages = any(is_dep_file(f) for f in changed.stdout.split("\0") if f)
         ended = _draw(taken, repo, checkout, pages, command, url, app_hide, chrome, start)
-    except (OSError, ValueError, subprocess.SubprocessError, GateError) as e:  # git, the folder or the sandbox
+    except (OSError, ValueError, GateError) as e:  # git, the folder or the sandbox
         log.warning("pictures: %s", e)
         taken.reason = "the pictures could not be taken"
     finally:
