@@ -200,6 +200,34 @@ def test_the_persons_answer_and_a_newer_answer_of_the_lead_still_hold(flow, by, 
     assert asked_again(flow)["known"]["answer"] == "No, out of scope"
 
 
+def live(f):
+    """The answers in force: (who answered, answer), newest first, as each start prompt lists them."""
+    block = po.prompt_block(f.repo)
+    return [(d["lead"], d["answer"]) for d in po.list_decisions(f.repo) if f"- {d['id']} (" in block]
+
+
+@pytest.mark.parametrize("old", [1, 2], ids=["one-old-answer", "two-old-answers"])
+def test_a_new_answer_to_the_question_replaces_the_old_ones_of_the_lead(flow, old):  # noqa: F811
+    for _ in range(old):
+        answered(flow, "lead (autonomous)")
+    saved(flow, 1, at=moment(5))
+    aid = asked_again(flow)["approval"]["id"]
+    flow.ok(flow.decide(aid, "answer", answer="Yes, in scope"))
+    assert live(flow) == [(False, "Yes, in scope")]
+    assert {d["replaced_by"] for d in po.list_decisions(flow.repo)[1:]} == {po.list_decisions(flow.repo)[0]["id"]}
+
+
+def test_a_new_answer_leaves_other_questions_and_the_persons_own_answers(flow):  # noqa: F811
+    app = flow.c.app.state.flow
+    with app.conn() as c:
+        po.add(c, app.project(c, "demo"), "Is a phone app in scope?", "No phone app", by="lead (autonomous)")
+        c.commit()
+    aid = asked_again(flow)["approval"]["id"]
+    answered(flow, "human")  # said while the question was open
+    flow.ok(flow.decide(aid, "answer", answer="Yes, in scope"))
+    assert live(flow) == [(False, "Yes, in scope"), (False, "No, out of scope"), (True, "No phone app")]
+
+
 # a source for the brief ---------------------------------------------------------------------------------
 
 def amend(f, source):

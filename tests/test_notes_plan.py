@@ -84,10 +84,19 @@ def test_a_note_that_is_not_open_here_starts_nothing(flow, why):  # noqa: F811
 
 def test_notes_too_long_together_start_nothing(flow):  # noqa: F811
     ids = [note(flow, str(n) * 2000) for n in range(4)]
-    r = plan(flow, note_ids=ids)
+    r = plan(flow, note="x", note_ids=ids)
     assert r.status_code == 422 and r.json()["error"]["code"] == "NOTES_TOO_LONG"
     assert "tick fewer notes or write less" in r.json()["error"]["message"]
     assert not prompts(flow) and not any(state(flow).values())
+
+
+def test_only_the_persons_words_count_for_the_length(flow):  # noqa: F811
+    run = flow.ok(plan(flow, note="x" * 8000), 201)
+    [typed] = listed(flow)
+    flow.ok(act(flow, typed["id"], "put-back"))
+    assert plan(flow, note="y", note_ids=[typed["id"]]).status_code == 422
+    flow.until(lambda: prompts(flow) and not flow.c.app.state.runs.turn_active("demo", run["id"]), "the planner's turn is over")
+    flow.ok(plan(flow, note_ids=[typed["id"]]), 201)
 
 
 def test_a_note_of_a_planner_that_failed_can_be_put_back_and_sent_again(flow):  # noqa: F811
