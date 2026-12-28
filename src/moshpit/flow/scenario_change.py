@@ -286,11 +286,13 @@ def new_tests(conn: sqlite3.Connection, project: dict, tid: str) -> list[tuple[s
 
 
 def pins(conn: sqlite3.Connection, project: dict, tid: str) -> list[dict]:
-    """[{id, item, commit}]: what a merge of this task carries, pinned by its gate. Raises PENDING as new_tests does."""
+    """[{id, item, commit, changes, reason, quote}]: what a merge of this task carries, pinned and shown by its gate.
+    Raises PENDING as new_tests does."""
     commits = dict(new_tests(conn, project, tid))
-    rows = conn.execute(f"SELECT id, item_id FROM scenario_change WHERE project_id = ? AND code_task = ? AND {OPEN}"
-                        " ORDER BY rowid", (project["id"], tid)).fetchall()
-    return [{"id": r["id"], "item": r["item_id"], "commit": commits[r["item_id"]]} for r in rows]
+    rows = conn.execute(f"SELECT id, item_id, scenarios, reason, quote FROM scenario_change WHERE project_id = ? AND"
+                        f" code_task = ? AND {OPEN} ORDER BY rowid", (project["id"], tid)).fetchall()
+    return [{"id": r["id"], "item": r["item_id"], "commit": commits[r["item_id"]], "changes": json.loads(r["scenarios"]),
+             "reason": r["reason"], "quote": r["quote"]} for r in rows]
 
 
 def _applied(scenarios: list[dict], changes: list[dict]) -> list[dict]:
@@ -299,15 +301,13 @@ def _applied(scenarios: list[dict], changes: list[dict]) -> list[dict]:
     return [s | (new.get(s["id"]) or {}) for s in scenarios if s["id"] not in new or new[s["id"]]]
 
 
-def judged(conn: sqlite3.Connection, pid: str, specs: list[dict], pinned: list[dict]) -> None:
+def judged(specs: list[dict], pinned: list[dict]) -> None:
     """Tell the runs of the earlier items (flow/earlier.py) which of them have a wanted change, in place."""
     for spec in specs:
         for p in pinned:
             if p["item"] == spec["item"]:
-                changes = json.loads(conn.execute("SELECT scenarios FROM scenario_change WHERE project_id = ? AND id = ?",
-                                                  (pid, p["id"])).fetchone()["scenarios"])
-                spec |= {"named": [c["id"] for c in changes], "new": p["commit"],
-                         "new_scenarios": _applied(spec["scenarios"], changes)}
+                spec |= {"named": [c["id"] for c in p["changes"]], "new": p["commit"],
+                         "new_scenarios": _applied(spec["scenarios"], p["changes"])}
 
 
 def unpinned(conn: sqlite3.Connection, project: dict, tid: str, pinned: list[dict] | None) -> str | None:

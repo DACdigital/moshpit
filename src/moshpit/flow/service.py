@@ -261,7 +261,7 @@ class FlowService:
         self.auto_review, self.max_test_failures, self.check_timeout = auto_review, max_test_failures, check_timeout
         self.earlier_limit_s: float = earlier.LIMIT_S  # for the earlier items of one merge check together
         self.wait_run_s, self.poll_s, self.max_tries = wait_run_s, poll_s, max_tries
-        self.scenario_changes = False  # on once an ordered change can be carried out: a test task and one merge
+        self.scenario_changes = True  # a wanted change of an earlier scenario can be ordered (flow/scenario_change.py)
         self.feasibility_delay_s = feasibility_delay_s  # wait after the last saved screen before the architect checks it
         self.fetch_wait_s = fetch_wait_s  # Discovery waits this long at most for the source fetcher
         self._feas: dict[tuple[str, int], asyncio.Task] = {}
@@ -3238,7 +3238,7 @@ class FlowService:
             others = acceptance.earlier_items(c, p, t, main_sha, acc_spec)
             run = checks.merge_commands(c, p, t, acc_spec, others)
             pinned = scenario_change.pins(c, p, tid)
-            scenario_change.judged(c, pid, run.get("earlier") or [], pinned)
+            scenario_change.judged(run.get("earlier") or [], pinned)
             new_tests = [(x["item"], x["commit"]) for x in pinned]
             merged = checks.merged_with_main(p, t, **run, new_tests=new_tests, timeout=self.check_timeout, data_dir=self.get_mgr().data_dir,
                                              main_sha=main_sha, head_sha=head_sha,  # the pinned commits
