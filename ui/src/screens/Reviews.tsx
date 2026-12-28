@@ -17,6 +17,7 @@ const pct = (v: number) => `${Math.round(v * 100)}%`
 const NUMBERS: [keyof ReviewFigures, string, (v: number) => string][] = [
   ['tasks_done', 'Done', String], ['first_pass', 'First pass', pct], ['review_rounds', 'Review rounds', (v) => v.toFixed(1)],
   ['test_fail_rate', 'Test fails', pct], ['stuck', 'Stuck', String],
+  ['merge_fails', 'Merge fails', String], ['stopped', 'Stopped', String],
 ]
 
 const mvpText = (m: Mvp, name: Name) => ('none' in m ? `No MVP: ${m.none}` : `MVP: ${name(m.agent)}`)
@@ -117,6 +118,7 @@ function One({ pid, rid, name }: { pid: string; rid: string; name: Name }) {
   const q = useAsync(() => api.review(pid, rid), [pid, rid], tick)
   const d = q.data
   const r = d?.report
+  const asked = d?.numbers.now.questions
   const items = (section: ReviewSection, empty: string) => (r![section].length
     ? r![section].map((i, n) => <Item key={n} item={i} review={d!} where={{ pid, rid, section, item: n, reload: q.reload }} name={name} />)
     : <p>{empty}</p>)
@@ -152,6 +154,7 @@ function One({ pid, rid, name }: { pid: string; rid: string; name: Name }) {
               </>
             )}
             <h2>Numbers</h2>
+            {asked && <p>Questions to a person: {asked.to_person}, the project waited {Math.floor(asked.waited_seconds / 60)} min</p>}
             {d.numbers.before && <p className="sub">In brackets: the period before.</p>}
             <div className="box">
               <table className="t" aria-label="Numbers">

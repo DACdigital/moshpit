@@ -2,6 +2,7 @@
 the database (the replan's planner run and its proposal), so it ends by itself and survives a restart."""
 
 import asyncio
+import threading
 from pathlib import Path
 
 import pytest
@@ -525,3 +526,21 @@ def test_one_dispatcher_pass_reads_the_replan_state_once(build):
     assert len(out["started"]) + len(out["waiting"]) >= 2
     assert len(calls) == 1
     r.release()
+
+
+def test_a_resumed_replan_planner_blocks_its_item_again(build):
+    f = build
+    r = begin(f)
+    _release_and_wait_for_the_run_end(f, r)
+    assert probe(f).status_code == 200
+    run_id = f.sql("SELECT id FROM run WHERE project_id = 'demo' AND agent_id = ? ORDER BY rowid DESC", _planner_agent(f))[0]["id"]
+    release = threading.Event()
+
+    async def planner(client, text, tools):
+        await waiting.hold_open(release)
+        await tools.done("replanned", [])
+    f.script.on["planner"] = planner
+    f.c.portal.call(lambda: f.c.app.state.flow.get_mgr().resume_run("demo", run_id, manual=True))
+
+    assert_blocked(probe(f), r.aid)
+    release.set()
