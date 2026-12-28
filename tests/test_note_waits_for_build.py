@@ -5,10 +5,11 @@ import threading
 
 import pytest
 
-from moshpit.flow import replan
+from moshpit.flow import replan, stall
 from tests.flow_env import noop
 from tests.test_advisor import proposing
 from tests.test_flow import build_flow  # noqa: F401  (build_flow is a fixture)
+from tests.test_replan_for_answer import override
 from tests.waiting import hold_open
 
 TITLES = ("A", "B", "C")
@@ -243,14 +244,14 @@ def test_the_dispatcher_panel_says_a_note_holds_the_task_and_does_not_pick_it(ru
     assert (seen["next"] or {}).get("task_id") != running.ids["C"]
 
 
-def answer_replan(running):
-    """The person answers a question of the lead, and the lead asks for a replan of R-1."""
+def answer_replan(running, note="R-1 follows the answer."):
+    """The person answers a question of the lead, and the lead asks for a replan (of R-1 by default)."""
     f = running.f
     gate = f.c.app.state.flow.ask_po("demo", "A-01", "A-01.1", None, "lead", "Which format?", "", [], "text", False,
                                      "legal")
     aid = gate["approval"]["id"]
     f.ok(f.decide(aid, "answer", answer="JSON"))
-    f.c.portal.call(f.c.app.state.flow.replan, "demo", "A-01", aid, "R-1 follows the answer.")
+    f.c.portal.call(f.c.app.state.flow.replan, "demo", "A-01", aid, note)
     return aid
 
 
@@ -343,3 +344,92 @@ def test_a_note_that_is_done_does_not_release_the_hold_of_an_answer(running):
     planner_over(f)
     f.c.portal.call(f.c.app.state.flow.deliver_planner_notes, "demo")
     assert "replanned" in assign_refusal(running)
+
+
+def nothing_waits(f):
+    return not f.sql("SELECT 1 FROM held_step")
+
+
+def item_free(running):
+    """C was not held by anything: it starts."""
+    running.f.ok(running.f.post(f"/tasks/{running.ids['C']}/assign"), 201)
+
+
+@pytest.mark.parametrize("again", [False, True], ids=["no new replan", "replanned"])
+def test_an_answer_replaced_during_the_build_is_not_given_after_it(running, again):
+    f = running.f
+    answer_planner(running)
+    aid = answer_replan(running)
+    f.until(lambda: running.errors, "the planner is refused")
+    planner_over(f)
+    override(f, "XML")
+    if again:
+        f.c.portal.call(f.c.app.state.flow.replan, "demo", "A-01", aid, "R-1 follows the newer answer.")
+        planner_over(f)
+    running.prompts.clear()
+    running.end_build()
+    f.until(lambda: nothing_waits(f), "nothing waits")
+    planner_over(f)
+    assert not [p for p in running.prompts if "Answer: JSON" in p]
+    if again:
+        assert any("Answer: XML" in p for p in running.prompts)
+    else:
+        assert not given(running)
+        item_free(running)
+
+
+def test_an_answer_replaced_while_the_planner_is_busy_is_not_given_and_holds_nothing(running):
+    f, go = running.f, threading.Event()
+    running.end_build()
+
+    async def busy(client, text, tools):
+        running.prompts.append(text)
+        if "look again" in text:
+            await hold_open(go)
+        await tools.plan_write(doc())
+        await tools.done("done", [])
+
+    f.script.on["planner"] = busy
+    running.prompts.clear()
+    f.ok(f.post("/planning/start", {"note": "R-1: look again."}), 201)
+    f.until(lambda: running.prompts, "the planner is busy")
+    answer_replan(running)
+    override(f, "XML")
+    go.set()
+    f.until(lambda: nothing_waits(f), "nothing waits")
+    planner_over(f)
+    assert not given(running) and open_answers(f) == []
+    item_free(running)
+
+
+OTHER = {"id": "R-2", "title": "Other", "spec": "1. d works.",
+         "tasks": [{"title": "D", "owns": ["D.py"], "covers": "1", "role": "backend-dev"}]}
+
+
+@pytest.mark.parametrize("named,held", [("R-1 and R-2 follow the answer.", {"R-1"}), ("R-2 follows the answer.", set())],
+                         ids=["one of the named is built", "the built one is not named"])
+def test_an_answer_waits_only_for_a_named_item_that_is_built(running, named, held):
+    f = running.f
+
+    async def adds(client, text, tools):
+        both = doc()
+        both["milestones"][0]["items"].append(OTHER)
+        await tools.plan_write(both)
+        await tools.done("done", [])
+
+    f.script.on["planner"] = adds
+    f.ok(f.post("/planning/start"), 201)
+    planner_over(f)
+
+    async def nothing(client, text, tools):
+        running.prompts.append(text)
+        await tools.done("nothing", [])
+
+    f.script.on["planner"] = nothing
+    with f.c.app.state.flow.conn() as c:  # nothing waits before the answer
+        assert stall.noted_items(c, "demo") == set()
+    answer_replan(running, named)
+    planner_over(f)
+    with f.c.app.state.flow.conn() as c:
+        assert stall.noted_items(c, "demo") == held
+    assert not [t for t in running.prompts if "While R-2 was being built" in t]
