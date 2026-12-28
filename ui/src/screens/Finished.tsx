@@ -39,7 +39,8 @@ function Try({ command, address, folder }: TryIt) {
       <h2>Try it</h2>
       <p className="how">Run it in <span className="mono">{folder}</span></p>
       <div className="try">
-        <code>{command.split('\n').map((line, i) => <Fragment key={i}>{i > 0 && '\n'}<Exact text={line} /></Fragment>)}</code>
+        {/* Only an accented Latin letter, or one of a short list, stays plain; every other character outside printable ASCII is named, look-alikes included. */}
+        <code>{command.split('\n').map((line, i) => <Fragment key={i}>{i > 0 && '\n'}<Exact text={line} accentsPlain /></Fragment>)}</code>
         <button className="btn btn-line btn-sm" onClick={() => run.run(async () => { await copy(command); setCopied(true) })}>{copied ? 'Copied' : 'Copy'}</button>
       </div>
       {address && <p className="how">Then open <a href={address} target="_blank" rel="noreferrer">{address}</a></p>}

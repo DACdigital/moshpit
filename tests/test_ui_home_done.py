@@ -233,6 +233,34 @@ def test_a_character_that_does_not_show_is_marked_in_the_command(browser, served
     close_page(page)
 
 
+@pytest.mark.parametrize("word,marked", [
+    ("ząół", False),  # Polish: accented Latin letters stay plain
+    ("a\u0430", True),  # Cyrillic a, a look-alike of the ASCII a
+    ("a\u0440", True),  # Cyrillic r
+    ("a\u2044", True),  # fraction slash
+    ("a\uff1b", True),  # fullwidth semicolon
+    ("a\u2013", True),  # en dash
+    ("a\u2800", True),  # Braille blank
+    ("a\u05d0", True),  # Hebrew alef, a letter that turns the text around
+    ("a\u0131", True),  # Turkish dotless i, which passes for i
+    ("a\u200b", True),  # zero-width space, which does not show
+], ids=["polish", "cyrillic-a", "cyrillic-r", "fraction-slash", "fullwidth-semicolon",
+        "en-dash", "braille-blank", "hebrew-alef", "dotless-i", "zero-width-space"])
+def test_only_accented_letters_stay_unmarked_in_the_command(browser, served, word, marked):  # noqa: F811
+    base, e, _app = served  # noqa: F811
+    finish(e)
+    set_command(e.conn, "mobile_start", word)
+    page = open_home(browser, base)
+    code = page.get_by_role("region", name="Try it").locator("code")
+    code.wait_for()
+    text = code.inner_text()
+    if marked:
+        assert f"[U+{ord(word[-1]):04X}]" in text  # the look-alike and hidden characters are named
+    else:
+        assert text == "'ząół'"  # the accented Latin letters stay plain, and none of them is dropped
+    close_page(page)
+
+
 def test_the_closed_line_is_closed_again_on_another_project(browser, served):  # noqa: F811
     base, e, _app = served  # noqa: F811
     finish(e)

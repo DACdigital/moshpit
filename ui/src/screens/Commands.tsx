@@ -8,13 +8,20 @@ import { ErrorBox, useAction } from '../ui'
 const ODD = /([^\x20-\x7E])/gu
 // Of those, only a character that shows on its own is also printed: not a blank, a control or a combining mark.
 const SHOWN = /^(?!\p{Default_Ignorable_Code_Point})[\p{L}\p{N}\p{P}\p{S}]$/u
+// An ASCII letter with an accent, or one of a few Latin letters that do not split into a letter and an accent.
+const ACCENTED = (c: string) => c === c.normalize('NFC') && /^[a-z]\p{M}+$/iu.test(c.normalize('NFD'))
+  || /^[łŁđĐøØßæÆœŒþÞðÐ]$/.test(c)
 
 /** Repository text exactly as it is: each character outside printable ASCII carries its code point, and nothing is
- *  reordered. */
-export function Exact({ text }: { text: string }) {
-  const parts: ReactNode[] = text.split(ODD).map((part, i) => i % 2
-    ? <Fragment key={i}>{SHOWN.test(part) && part}<mark>[U+{part.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}]</mark></Fragment>
-    : part)
+ *  reordered. With `accentsPlain` only an accented Latin letter, or one of a short list, stays plain; every other
+ *  character outside printable ASCII carries its code point, look-alikes and right-to-left letters included. */
+export function Exact({ text, accentsPlain = false }: { text: string; accentsPlain?: boolean }) {
+  const parts: ReactNode[] = text.split(ODD).map((part, i) => {
+    if (i % 2 === 0) return part
+    const shown = SHOWN.test(part)
+    return <Fragment key={i}>{shown && part}{!(accentsPlain && ACCENTED(part)) &&
+      <mark>[U+{part.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}]</mark>}</Fragment>
+  })
   return <>{parts}</>
 }
 
