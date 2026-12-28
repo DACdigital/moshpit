@@ -136,3 +136,19 @@ def test_the_tool_passes_the_start_command_on():
     tool = {t.name: t for t in build_tools(Tools(), role_id="architect")}["moshpit_architecture_update"]
     asyncio.run(tool.handler({"section": "decisions", "app_start_command": START}))
     assert seen == [("decisions", None, None, None, START)]
+
+
+def test_a_project_file_that_cannot_be_read_gets_no_offer(app):
+    (app.repo / PROJECT).write_bytes((app.repo / PROJECT).read_bytes() + b"# \xff\n")
+    with pytest.raises(commands.CommandError) as refused:
+        start(app, START)
+    assert refused.value.code == "PROJECT_FILE_UNREADABLE" and pending(app) == {}
+
+
+def test_a_project_file_the_block_cannot_be_added_to_is_left_alone(app):
+    add(app, "...\n")  # the end of the document: nothing may follow it
+    start(app, START)
+    before = state(app)
+    r = click(app, pending(app)["mobile_start"]["sha256"])
+    assert r.json()["error"]["code"] == "PROJECT_FILE_UNREADABLE", r.text
+    assert accepted(app) is None and state(app) == before
