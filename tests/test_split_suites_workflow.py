@@ -25,11 +25,6 @@ GATES = {"pytest": ("pytest", "pytest-part"), "git matrix (2.43)": ("git-matrix"
          "git matrix (latest)": ("git-matrix", "git-matrix-part")}
 
 
-def expr_in_text(text, context):
-    """A string with `${{ }}` expressions inside it."""
-    return re.sub(r"\$\{\{.*?\}\}", lambda m: str(expr(m.group(), context)), " ".join(text.split()))
-
-
 def expr(text, context):
     """A `${{ }}` expression of this workflow with the given context values. GitHub's && and || return an operand, as
     Python's `and` and `or` do."""
@@ -40,22 +35,17 @@ def expr(text, context):
     for ref in sorted(context, key=len, reverse=True):
         words[ref] = repr(context[ref])
     body = re.sub("|".join(map(re.escape, words)), lambda m: words[m.group()], body)
-    body = re.sub(r"!(?!=)", " not ", body)
     return eval(body, {"fromJSON": json.loads, "format": lambda f, *a: f.format(*a)})  # noqa: S307  (our own file)
 
 
 def context(event, leg, results=None, one_job=None, docs_only=""):
     """What the jobs' expressions read. The event "stacked" is a pull request whose base is not main, and "small" one
-    into main whose choice of tests fits one job. Off "small" the pick job gave no such answer. "retargeted" is the edit
-    that moves a pull request to main, and "edited" one that changes its title or body alone."""
+    into main whose choice of tests fits one job. Off "small" the pick job gave no such answer."""
     base = {"push": "", "merge_group": "", "stacked": "develop/a-parent"}.get(event, "main")
-    action = "edited" if event in ("retargeted", "edited") else "synchronize"
-    changed = {"ref": {"from": "develop/a-parent"}} if event == "retargeted" else None
     one_job = ("true" if event == "small" else "") if one_job is None else one_job
     event = event if event in ("push", "merge_group") else "pull_request"
     results = {"pytest-part": "success", "git-matrix-part": "success", **(results or {})}
     return {"github.event_name": event, "github.base_ref": base, "matrix.git": leg,
-            "github.event.action": action, "github.event.changes.base": changed,
             "needs.pick-tests.outputs.one_job": one_job, "needs.pick-tests.outputs.files": "",
             "needs.pick-tests.outputs.picked": "", "needs.pick-tests.outputs.docs_only": docs_only,
             "needs.queue-run.outputs.green": "",
@@ -111,7 +101,7 @@ def test_the_merge_queue_starts_the_tests_workflow_alone_and_is_never_cancelled(
                  for path in (ROOT / ".github" / "workflows").glob("*.yml")}
     # YAML reads a bare `on` as the boolean True. The other workflows are review input and do not run for the queue.
     assert [name for name, wf in workflows.items() if "merge_group" in wf.get("on", wf.get(True))] == ["tests.yml"]
-    assert WF["concurrency"]["group"].startswith("tests-${{ github.ref }}")  # each queue entry has its own ref
+    assert WF["concurrency"]["group"] == "tests-${{ github.ref }}"  # each queue entry has its own ref
     for event, cancels in (("merge_group", False), ("push", False), ("pull_request", True)):
         assert expr(WF["concurrency"]["cancel-in-progress"], context(event, None)) is cancels
 
@@ -138,37 +128,20 @@ def test_a_part_job_has_a_name_that_needs_no_evaluation(job_id, name):
     assert JOBS[job_id]["name"] == name
 
 
-@pytest.mark.parametrize("event", ["stacked", "edited"])
-def test_a_run_that_tests_nothing_has_none_of_the_required_check_names(event):
-    # a skipped check counts as passed, so it must not carry a required name: GitHub may or may not evaluate its name
-    every = [name for job_id in JOBS for name in names_of(job_id, event)]
+def test_a_stacked_pull_request_has_none_of_the_required_check_names_and_runs_no_test():
+    # moved to main, it then waits for a run of its own: a skipped or missing check must not count as passed
+    every = [name for job_id in JOBS for name in names_of(job_id, "stacked")]
     assert not set(every) & set(GATES)
     for job_id in JOBS:  # the schema check alone follows a stacked pull request
-        assert job_runs(job_id, context(event, "2.43")) is (event == "stacked" and job_id == "schema-versions"), job_id
-    assert names_of("schema-versions", "stacked") == ["schema-versions"]  # it runs there, so its name must not say not
-    if event == "edited":
-        assert not set(names_of("schema-versions", event)) & set(names_of("schema-versions", "pull_request"))
-
-
-def test_a_pull_request_moved_to_main_runs_what_one_into_main_runs():
-    assert "edited" in WF[True]["pull_request"]["types"]  # the default types have no event for a new base
-    assert {"opened", "synchronize", "reopened"} <= set(WF[True]["pull_request"]["types"])
-    for job_id in JOBS:
-        assert job_runs(job_id, context("retargeted", "2.43")) is job_runs(job_id, context("pull_request", "2.43"))
-        assert names_of(job_id, "retargeted") == names_of(job_id, "pull_request")
+        assert job_runs(job_id, context("stacked", "2.43")) is (job_id == "schema-versions"), job_id
 
 
 @pytest.mark.parametrize("workflow", ["tests.yml", "guard-mutation.yml"])
-def test_an_edit_of_the_text_cancels_no_run(workflow):
-    text = (ROOT / ".github" / "workflows" / workflow).read_text(encoding="utf-8")
-    concurrency = yaml.safe_load(text)["concurrency"]
-
-    def group(event, run):
-        ctx = {**context(event, None), "github.ref": "R", "github.run_id": run}
-        return expr_in_text(concurrency["group"], ctx)
-
-    assert group("edited", 7) != group("pull_request", 8) and group("edited", 7) != group("edited", 9)
-    assert group("retargeted", 7) == group("pull_request", 8) == group("stacked", 9)
+def test_a_text_edit_starts_no_run(workflow):
+    # required checks count only from the newest run of a workflow, so a run that tests nothing would hide the real one.
+    # The default types are opened, synchronize and reopened; `edited` cannot be limited to a new base.
+    wf = yaml.safe_load((ROOT / ".github" / "workflows" / workflow).read_text(encoding="utf-8"))
+    assert wf[True]["pull_request"] is None  # YAML reads a bare `on` as the boolean True
 
 
 @pytest.mark.parametrize(("event", "one_job", "parts"), [

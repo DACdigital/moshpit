@@ -20,14 +20,10 @@ PICK, PART, RESULT = JOBS["pick"], JOBS["part"], JOBS["guard-mutation"]
 
 
 def test_the_jobs_read_only_and_run_for_pull_requests_alone():
-    # YAML reads a bare `on` as the boolean True; `edited` is the event of a new base
-    assert WF[True] == {"pull_request": {"types": ["opened", "synchronize", "reopened", "edited"]}}
-    for job in (PICK, RESULT):  # into main only; an edit counts when it moves the base. The parts follow the pick job
-        assert "github.base_ref == 'main' && (github.event.action != 'edited' || github.event.changes.base)" in job["if"]
+    assert WF[True] == {"pull_request": None}  # YAML reads a bare `on` as the boolean True
+    for job in (PICK, RESULT):  # into main only. The parts follow the pick job
+        assert "github.base_ref == 'main'" in job["if"]
     assert PART["needs"] == "pick" and "always()" not in PART["if"]
-    # the skipped result of a run that checks nothing has not the name of a real one
-    off = "(github.base_ref != 'main' || github.event.action == 'edited' && !github.event.changes.base)"
-    assert off + " && 'guard-mutation (not run)' || 'guard-mutation'" in " ".join(RESULT["name"].split())
     assert WF["permissions"] == {"contents": "read", "pull-requests": "read"}
     assert list(JOBS) == ["pick", "part", "guard-mutation"] and "secrets" not in str(WF)
     assert all("permissions" not in job for job in JOBS.values())

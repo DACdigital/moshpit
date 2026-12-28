@@ -5,14 +5,9 @@ name: guard-mutation
 
 on:
   pull_request:
-    # Into main only. `edited` is the event of a new base.
-    types: [opened, synchronize, reopened, edited]
 
 concurrency:
-  # an edit of the title or body runs no job, and has a group of its own so that it cancels no run
-  group: >-
-    guard-mutation-${{ github.ref }}${{ github.event.action == 'edited' && !github.event.changes.base
-    && format('-edit-{0}', github.run_id) || '' }}
+  group: guard-mutation-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -23,8 +18,7 @@ jobs:
   pick:
     # Counts the guards, so that nothing is installed without one, and says into how many parts they are split.
     name: guard-mutation pick
-    if: >-
-      github.base_ref == 'main' && (github.event.action != 'edited' || github.event.changes.base)
+    if: github.base_ref == 'main'
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     outputs:
@@ -144,12 +138,8 @@ jobs:
 
   guard-mutation:
     # Red for a survived or not-checked guard in any part, and for a part or a pick that did not run to its end.
-    name: >-
-      ${{ (github.base_ref != 'main' || github.event.action == 'edited' && !github.event.changes.base)
-      && 'guard-mutation (not run)' || 'guard-mutation' }}
     needs: [pick, part]
-    if: >-
-      always() && github.base_ref == 'main' && (github.event.action != 'edited' || github.event.changes.base)
+    if: always() && github.base_ref == 'main'
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
