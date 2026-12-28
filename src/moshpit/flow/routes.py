@@ -462,7 +462,9 @@ async def start_planning(pid: str, request: Request, body: PlanNote | None = Non
     """Start the planner. A replan passes the PO's note; the planner gets the full context either way."""
     flow = _flow(request)
     async with autopilot.lock(flow, pid):
-        run = await flow.start_planning(pid, note=body.note if body else None, to_open=True)
+        note = body.note if body else None
+        async with flow.noted(pid, note):
+            run = await flow.start_planning(pid, note=note, to_open=True)
         with flow.conn() as c:
             autopilot.clear(c, pid, "planning")  # a person took the step again
             c.commit()
@@ -753,6 +755,7 @@ def install(app: FastAPI, dispatch_auto: bool = False, **flow_kw) -> FlowService
     app.router.on_startup.append(flow.start_watch)
     app.router.on_startup.append(flow.start_queue_at_boot)  # starts a stopped server left in the queue
     app.router.on_startup.append(flow.tell_lead_of_boot_stuck)  # tasks the restart marked stuck
+    app.router.on_startup.append(flow.tell_lead_late_answers)
     app.router.on_shutdown.append(flow.stop_watch)
     app.router.on_shutdown.append(flow.stop_pushes)
     if dispatch_auto:  # moshpit starts ready tasks by itself

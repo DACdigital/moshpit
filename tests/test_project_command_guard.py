@@ -29,7 +29,7 @@ FIXED_TOOL_CALLS = {  # (file, the one enclosing function): why it is not a proj
 FIXED_PROGRAMS = {"git"}
 # The runner's own low-level starters: only the mobile check and render drivers may use one (the render driver runs
 # inside the sandbox, the mobile check driver starts two).
-RUNNER_INTERNALS = {"moshpit.sandbox.run_beside", "moshpit.sandbox.spawn_group", "moshpit.sandbox._run_group", "moshpit.sandbox.run_host_group",
+RUNNER_INTERNALS = {"moshpit.sandbox.run_beside", "moshpit.sandbox.start_beside", "moshpit.sandbox.spawn_group", "moshpit.sandbox._run_group", "moshpit.sandbox.run_host_group",
                     # git with the caller's own options and env, and no allow list: as free as the starters above
                     "moshpit.gitsafe.run_as_person"}
 RUNNER_INTERNAL_ALLOWED = {("flow/mobilecheck.py", "run_project", "moshpit.sandbox.run_beside"),
@@ -334,7 +334,7 @@ def test_only_run_beside_and_a_setup_command_leave_a_sandbox_in_the_network_it_w
         found += [(p.relative_to(SRC).as_posix(), _enclosing(n, parents)) for n in ast.walk(tree)
                   if isinstance(n, ast.keyword) and n.arg == "own_network"]
     # build_bwrap only hands it on; run_project_command does it for network="user", which it refuses but for setup
-    assert set(found) == {(RUNNER, "run_beside"), (RUNNER, "build_bwrap"), (RUNNER, "run_project_command")}
+    assert set(found) == {(RUNNER, "_two_boxes"), (RUNNER, "build_bwrap"), (RUNNER, "run_project_command")}
     tree = ast.parse((SRC / RUNNER).read_text())
     run = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "run_project_command")
     assert [ast.unparse(n.value) for n in ast.walk(run)

@@ -1,5 +1,7 @@
 import { Fragment, useState } from 'react'
 import { type Done, type TryIt } from '../api'
+import { Icon } from '../lib/avatar'
+import { useProject } from '../Shell'
 import { ErrorBox, useAction } from '../ui'
 import { Exact } from './Commands'
 import { copy } from './Discovery'
@@ -8,8 +10,10 @@ const NEWEST = 3
 
 /** What the home page shows under the card when all tasks are done. */
 export function Finished({ done }: { done: Done }) {
+  const { addNote } = useProject()
   return (
     <>
+      <p><button className="btn btn-line" onClick={addNote}><Icon name="pen" />Give feedback</button></p>
       {done.try_it && <Try {...done.try_it} />}
       <section aria-label="What was built">
         <h2>What was built</h2>

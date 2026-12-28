@@ -36,7 +36,7 @@ export function useSessionImport(pid: string) {
     if (settled || running || !progress?.length) return
     const failed = progress.filter((i) => i.state === 'failed').map((i) => i.id)
     const rest = picked.filter((id) => !progress.some((i) => i.id === id))
-    setPicked([...rest, ...failed])
+    setPicked([...rest, ...failed].slice(0, MAX))
     setSettled(true)
   }, [progress, running, settled, picked])
 
@@ -68,7 +68,7 @@ export function SessionImport({ pid, sources, imp, onClose }:
     else reread()  // a refusal can mean the list or the progress on screen is old
   }
   // The server names a session by its id, which no row shows.
-  const refusal = act.error && sessions.reduce((t, s) => t.replace(s.id, `"${s.title || UNTITLED}"`), act.error)
+  const refusal = act.error && sessions.reduce((t, s) => t.replace(s.id, () => `"${s.title || UNTITLED}"`), act.error)
   // The result of the last import stands where the count does, until the person changes a tick.
   const saved = count(progress ?? [], 'done'), failed = count(progress ?? [], 'failed')
   const retry = sessions.filter((s) => progress?.some((i) => i.id === s.id && i.state === 'failed'))
@@ -94,7 +94,8 @@ export function SessionImport({ pid, sources, imp, onClose }:
               <span className="what">
                 <b>{s.title || UNTITLED}</b>
                 <span className="meta">{(s.ended || s.started) && <><Time ts={s.ended || s.started} /> · </>}{s.branch ? `${s.branch} · ` : ''}{size(s.bytes)}{s.live ? ' · in use now' : ''}</span>
-                {item ? <State item={item} /> : noted.has(s.id) && <span className="st ok">has a note</span>}
+                {act.error?.includes(s.id) ? <span className="st bad">refused, see the message below</span>
+                  : item ? <State item={item} /> : noted.has(s.id) && <span className="st ok">has a note</span>}
               </span>
             </label>
           )

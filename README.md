@@ -12,6 +12,8 @@ https://github.com/user-attachments/assets/085ecb60-b979-4f6c-b10a-32c5f4d47dc4
 
 ## Install and run
 
+moshpit has no login of its own: run it only where you trust every person and program that can reach it.
+
 You need:
 
 - Python 3.12 and [uv](https://docs.astral.sh/uv/).
@@ -460,7 +462,7 @@ All endpoints are under `/v1`. Errors use `{"error": {"code", "message", "detail
 | `GET /projects/{id}/approvals`, `POST .../approvals/{aid}/decide` | Open gates; approve, reject, answer or withdraw (a gate raised by mistake; refused where it cannot be undone cleanly) |
 | `GET /projects/{id}/roadmap`, `GET .../specs/{item}` | Roadmap with status; one spec |
 | `GET /projects/{id}/roadmap/view` | What the Roadmap page shows: phases, functionalities, tasks, criteria and waits |
-| `PUT /projects/{id}/roadmap/order` | Move a phase, or a functionality inside its phase. No button in the UI. See below |
+| `PUT /projects/{id}/roadmap/order` | Move a phase, or a functionality inside its phase. In the UI only milestones kept for later have move buttons. See below |
 | `POST /projects/{id}/planning/start` | Start the planner (with a note, a replan) |
 | `POST /projects/{id}/build/dispatch` | Start ready tasks |
 | `GET /projects/{id}/build/dispatcher` | Dispatcher state, the next task and why the others wait |
@@ -540,7 +542,7 @@ Rules to paste into every worker brief: [docs/worker-brief-template.md](docs/wor
 
 ### Reordering the roadmap
 
-`PUT /projects/{id}/roadmap/order` moves a phase, or an item inside its phase. Each move is recorded as a `reorder` decision with the PO's reason. The UI has no button for it: the order of the tasks is changed in Order.
+`PUT /projects/{id}/roadmap/order` moves a phase, or an item inside its phase. Each move is recorded as a `reorder` decision with the PO's reason. The UI uses it only on the cards of milestones kept for later: the order of the tasks is changed in Order.
 
 - **One commit.** `roadmap.yaml` and `decisions.md` change in one git commit. If any step fails, the files, the git history and the database are put back as they were. The audit row is written last; if it fails, the move still stands.
 - **One move at a time per project.** The same move sent twice is refused the second time (409 `NO_CHANGE`) and records no second decision.

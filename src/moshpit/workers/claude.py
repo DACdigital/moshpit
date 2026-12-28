@@ -43,19 +43,17 @@ from moshpit import gitsafe, netguard, neutral, setup_guard
 from moshpit import sandbox as project_sandbox
 from moshpit.db import default_db_path, now
 from moshpit.gates.engine import match_action
-from moshpit.privacy import minimal_env, short_reason
+from moshpit.privacy import minimal_env, safe_text, short_reason, unseen
 from moshpit.safe_read import ReadError, make_dirs_under, read_text_safe, write_new_under
 from moshpit.shellwords import (MAX_COMMAND, CommandTooLong, covered_parts, is_compound,
                                 simple_commands)
 from moshpit.workers.mcp import ALL_NAMES
 from moshpit.workers import connectors, runspace
 from moshpit.worktree import review_key
-from moshpit.workers.readonly import (HOME_MARK, OUTSIDE_DENY, PATH_UNCHECKABLE, TOO_MANY_PATHS, build_classes,
-                                      command_shape, listed_only, read_only_bash, resolved_denied, rule_allows,
-                                      rule_pattern_match, uses_cd)
+from moshpit.workers.readonly import (HOME_MARK, OUTSIDE_DENY, build_classes, command_shape, listed_only,
+                                      read_only_bash, resolved_denied, rule_allows, rule_pattern_match, uses_cd)
 from moshpit.workers.base import (
     AuthStatus,
-    Capabilities,
     Decision,
     RunHandle,
     RunSpec,
@@ -388,6 +386,27 @@ def cli_launch(env: Mapping[str, str]) -> tuple[str, dict[str, str]]:
     return cli_wrapper(), {**env, "MOSHPIT_CHILD_CLI": cli, "MOSHPIT_CHILD_KEEP": " ".join(names)}
 
 
+CLI_SAYS_LINES = 100  # of one process, in the log
+CLI_SAYS_CHARS = 500  # of one line
+
+
+def cli_says() -> Callable[[str], None]:
+    """Takes the error output of one CLI process, a line at a time, to the log. Without it the SDK gives the CLI the
+    server's own error output, which can be a terminal: the CLI could then switch Ctrl-C off there."""
+    count = 0
+
+    def say(line: str) -> None:
+        nonlocal count
+        count += 1
+        if count <= CLI_SAYS_LINES:
+            plain = "".join(c for c in line[:4 * CLI_SAYS_CHARS] if c == "\t" or not unseen(c)).replace("\t", " ")
+            log.warning("claude CLI: %s", safe_text(plain, long_tokens=True, secrets=True)[:CLI_SAYS_CHARS])
+        elif count == CLI_SAYS_LINES + 1:
+            log.warning("claude CLI: the rest of what it says is not shown")
+
+    return say
+
+
 # Allow list ----------------------------------------------------------------------------------
 
 def tool_allowed(patterns: list[str], tool: str, tool_input: dict) -> bool:
@@ -687,9 +706,6 @@ def _remote_git_args(args: list[str]) -> bool:
 
 COMMAND_TOO_LONG_DENY = (f"Command is longer than {MAX_COMMAND} characters (the limit). "
                          "Write the script to a file and run the file.")
-# Every reason `bash_reads_denied` can return. The hook passes it to the agent unchanged.
-READ_DENY_REASONS = (OUTSIDE_DENY, TOO_MANY_PATHS, PATH_UNCHECKABLE, CONTROL_CHAR_DENY, NEEDS_PARSER_DENY,
-                     COMMAND_TOO_LONG_DENY)
 
 
 def bash_uses_remote(command: str) -> bool:
@@ -894,10 +910,6 @@ class ClaudeAdapter:
         self._held: dict[str, runspace.Space] = {}  # by folder: a run whose processes could not be ended
         self.version = cli_version
 
-    def capabilities(self) -> Capabilities:
-        return Capabilities(plan_mode=True, permission_requests=True, questions=True, resume=True,
-                            interrupt=True, usage_cost=True, rate_limit_events=True, seats=True)
-
     async def check(self, seat: Seat | None) -> AuthStatus:
         """`auth status` of the CLI that the runs use, with the seat's config dir. Never reads the token."""
         forget_cli()  # an update can have replaced it, and the run that follows starts the one found here
@@ -946,7 +958,7 @@ class ClaudeAdapter:
             log.warning("no usage probe: %s", e)
             return None
         opts = ClaudeAgentOptions(cwd=here, model="haiku", strict_mcp_config=True,
-                                  setting_sources=[], cli_path=cli_path, env=cli_env, max_turns=1)
+                                  setting_sources=[], cli_path=cli_path, env=cli_env, max_turns=1, stderr=cli_says())
         client = self._factory(opts)
         try:
             await asyncio.wait_for(client.connect(), timeout_s)
@@ -1134,6 +1146,7 @@ class ClaudeAdapter:
                                                   *(p for p in closed if os.path.exists(p))]
         kw["sandbox"] = sandbox
         kw["cli_path"], kw["env"] = cli_launch(run_env)
+        kw["stderr"] = cli_says()
         edits = {"allow": [], "deny": []} if _read_only(spec) else edit_rules(spec.workdir, spec.allowed_tools)
         allow = edits["allow"]
         if spec.scratch:  # the one place outside the workdir that the read tools may read
