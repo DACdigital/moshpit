@@ -278,3 +278,12 @@ def test_an_escalated_question_that_parks_its_task_is_one_stop(client):  # noqa:
     moved(client, "s2", "T-1", DAY + 300, "stuck", "escalated AP-2")
     assert sorted(stops(client)) == ["blocked:s2", "question:AP-1"]
     assert numbers(client)["now"]["agents"]["A-05"]["stopped"] == 1
+
+
+def test_a_short_wait_inside_a_long_one_adds_nothing_to_the_ones_after_it(client):  # noqa: F811
+    task(client, "T-1")
+    client.db.execute("UPDATE task SET agent_id = 'A-05' WHERE id = 'T-1'")
+    asked(client, "AP-1", "A-05", "T-1", DAY + 100, answered=DAY + 1000)
+    asked(client, "AP-2", "A-05", "T-1", DAY + 200, answered=DAY + 300)
+    asked(client, "AP-3", "A-05", "T-1", DAY + 500, answered=DAY + 700)
+    assert numbers(client)["now"]["questions"]["waited_seconds"] == 900
