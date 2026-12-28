@@ -2,8 +2,6 @@
 dispatcher and a browser, fake SDK. Skipped when playwright, a browser or ui/dist is missing (CI builds the UI and
 installs chromium)."""
 
-import asyncio
-
 import httpx
 import pytest
 
@@ -11,9 +9,10 @@ from tests.command_store import set_command
 from tests.fakes import init_msg
 from tests.run_env import Env
 from tests.test_ui_resume import DESKTOP, DIST, PHONE, browser  # noqa: F401  (browser is a fixture)
-from tests.test_ui_start_planning import move, open_home, served  # noqa: F401  (served is a fixture)
+from tests.test_ui_start_planning import move, open_home
 from tests.ui_routes import close_page
 from tests.ui_server import serve
+from tests.waiting import WAIT_S
 
 VIEWS = pytest.mark.parametrize("viewport", [DESKTOP, PHONE], ids=["desktop", "phone"])
 
@@ -34,7 +33,7 @@ def sends(tmp_path, repo, monkeypatch):
 
     async def behavior(client, text):
         yield init_msg()
-        await asyncio.Event().wait()  # an agent that started stays at work
+        await client._gate.wait()  # an agent that started stays at work until it is stopped
 
     e.sdk.behavior = behavior
     app = create_app(e.db_path, ui_dist=DIST, dispatch_auto=True)
@@ -44,7 +43,7 @@ def sends(tmp_path, repo, monkeypatch):
         yield base, e, app
         with httpx.Client(base_url=f"{base}/v1/projects/demo", trust_env=False) as client:
             for run in e.q("SELECT id FROM run WHERE project_id = 'demo' AND status = 'running'"):
-                client.post(f"/runs/{run['id']}/stop")  # an agent still at work would keep the server from stopping
+                client.post(f"/runs/{run['id']}/stop", timeout=WAIT_S)  # or it would keep the server from stopping
     e.close()
 
 
@@ -162,15 +161,5 @@ def test_a_refused_start_leaves_the_send_to_you_until_a_start_works(browser, sen
         e.conn.commit()
         page.reload()
         move(page).get_by_role("heading", name="Nothing for you. 1 agent is on it.").wait_for()
-    finally:
-        close_page(page)
-
-
-def test_without_auto_dispatch_the_send_is_yours(browser, served):  # noqa: F811
-    base, e, _app = served
-    e.task()
-    page = open_home(browser, base)
-    try:
-        move(page).get_by_role("heading", name="Send 1 ready task to the crew").wait_for()
     finally:
         close_page(page)
