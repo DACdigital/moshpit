@@ -20,17 +20,24 @@ const FALLBACK_TYPES: ProjectType[] = [
 const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
 
 const CREATE_WAIT_MS = 60_000  // a create request that never answers is a lost answer after this long
-const LOOK_EVERY_MS = 5_000    // how often the wizard looks for a project whose answer was lost
-const LOOK_WAIT_MS = 10_000    // a lookup that takes longer than this is abandoned; the next one tries again
-const LOST_TEXT = 'The answer did not come. The project may have been created anyway. moshpit keeps looking and opens it if it exists.'
-const OFFLINE_TEXT = 'The request did not go through: this device is offline. Nothing was created.'
+const LOOK_WAIT_MS = 10_000    // a lookup that takes longer than this is abandoned
+const LOST_TEXT = 'The answer did not come. The project may have been created anyway.'
 
 const sameFolder = (a: string, b: string) => a.replace(/\/+$/, '') === b.replace(/\/+$/, '')
 
-/** What went wrong with the last press: the answer was lost (the project may exist — `repo` is the typed folder,
- * `pid` the id the server gives the project by its name), or the server answered with a message (`to`: where a link
- * can lead, when there is one). */
-type Fail = { kind: 'lost'; repo: string; pid: string; first: boolean } | { kind: 'say'; text: string; to?: string }
+/** What went wrong with the last press. `token` ties a late lookup to the press that started it, so a slow answer
+ * never links a later press's message. A lost answer (`lost`) may still have created the project: `repo` is the typed
+ * folder, `pid` the id the name makes, `first` whether the press carried a first message. When a lookup finds the
+ * project it adds `to` (where the link leads) and names it: `name` and `folder`. */
+type Fail = { text: string; token: number; lost: boolean; repo?: string; pid?: string; first?: boolean; to?: string; name?: string; folder?: string }
+
+/** The project of a press, on the server's terms: the one whose stored folder is the folder that was typed, else the
+ * one whose id the name makes. The server stores the real path, so a typed link never equals it — the id match is
+ * what finds it, and the line names the folder it was found on. */
+const findProject = async (signal: AbortSignal, repo: string, pid: string) => {
+  const items = (await api.projects(signal)).items
+  return items.find((x) => sameFolder(x.repo_path, repo)) || items.find((x) => x.id === pid)
+}
 
 export default function Wizard() {
   const nav = useNavigate()
@@ -88,22 +95,14 @@ export default function Wizard() {
   }
 
   const alive = useRef(true)  // false once the wizard is gone: a late answer must not navigate anywhere
-  useEffect(() => () => { alive.current = false }, [])
-  // The form as the watcher knows it: any change to it — a field or the step — ends the auto-open of a lost answer.
-  const formKey = JSON.stringify([step, name, repo, create, picked, share, maxAgents, msg, srcs])
-  const seenForm = useRef(formKey)
-  useEffect(() => {
-    if (seenForm.current !== formKey) { seenForm.current = formKey; setFail(null) }
-  }, [formKey])
+  useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
+  const pressRef = useRef(0)  // one more per press: a lookup that answers late belongs to the press whose number it carries
 
   const ok1 = name.trim().length > 0 && repo.trim().length > 0
   const ok2 = picked.length > 0 && Number.isInteger(agents) && agents >= 1 && agents <= 200
   const submit = async () => {
-    if (!navigator.onLine) {  // no request can go out: say that plainly, not "may have been created anyway"
-      setFail({ kind: 'say', text: OFFLINE_TEXT })
-      return
-    }
     const body = { name: name.trim(), repo_path: repo.trim(), create_repo: create, project_type: picked, max_parallel_agents: agents, share, first_message: msg.trim() || undefined, sources: srcs.length ? srcs : undefined }
+    const token = ++pressRef.current  // this press: a lookup that answers late belongs to it, not to a later press
     const ac = new AbortController()
     const timer = window.setTimeout(() => ac.abort(), CREATE_WAIT_MS)  // a connection that drops without an answer
     const offline = () => ac.abort()
@@ -114,16 +113,18 @@ export default function Wizard() {
       const p = await api.createProject(body, ac.signal)
       if (alive.current) { refresh(); nav(msg.trim() ? `/p/${p.id}/discovery` : `/p/${p.id}`) }
     } catch (e) {
-      if (e instanceof ApiError && e.status > 0) {  // the server answered: say what it said
-        setFail({ kind: 'say', text: errText(e) })
+      if (e instanceof ApiError && e.status > 0) {  // the server answered: say what it said, at once
+        setFail({ text: errText(e), token, lost: false })
         if (e.code === 'PROJECT_EXISTS') {  // the link comes when the lookup answers; the message does not wait for it
-          const pid = slug(body.name)
-          api.projects()
-            .then((r) => { if (r.items.some((x) => x.id === pid)) setFail((f) => (f && f.kind === 'say' ? { ...f, to: `/p/${pid}` } : f)) })
+          const lac = new AbortController()
+          const give = window.setTimeout(() => lac.abort(), LOOK_WAIT_MS)
+          findProject(lac.signal, body.repo_path, slug(body.name))
+            .then((found) => { if (found) setFail((f) => (f && f.token === token ? { ...f, to: `/p/${found.id}`, name: found.name, folder: found.repo_path } : f)) })
             .catch(() => { /* the lookup did not come either: the message stays, without a link */ })
+            .finally(() => window.clearTimeout(give))
         }
       } else {  // no answer came (network, drop, or the wait ran out): the project may exist anyway
-        setFail({ kind: 'lost', repo: body.repo_path, pid: slug(body.name), first: !!body.first_message })
+        setFail({ text: LOST_TEXT, token, lost: true, repo: body.repo_path, pid: slug(body.name), first: !!body.first_message })
       }
     } finally {
       window.clearTimeout(timer)
@@ -132,34 +133,26 @@ export default function Wizard() {
     }
   }
 
-  // The answer was lost: the project may have been created before the connection dropped. Look for it — now, every
-  // few seconds, and as soon as the connection is back — and open it when it exists for the folder of the press.
+  // The answer was lost: the project may have been created before the connection dropped. Look for it once, and again
+  // as soon as the connection is back; when it is found, offer it as a link in the message — never open it by itself.
   useEffect(() => {
-    if (!fail || fail.kind !== 'lost') return
+    if (!fail || !fail.lost) return
+    const { token, repo, pid, first } = fail
     let stopped = false
-    let busy = false
     const look = async () => {
-      if (busy) return  // a lookup already under way: a half-dead connection must not pile them up
-      busy = true
       const ac = new AbortController()
       const give = window.setTimeout(() => ac.abort(), LOOK_WAIT_MS)  // a lookup that never answers is abandoned
       try {
-        const items = (await api.projects(ac.signal)).items
-        // the server stores the real path of the folder and the id its name makes: match on either — the typed text
-        // may be a link, and the stored path is then the target's, which never equals the typed one
-        const found = items.find((x) => x.id === fail.pid) || items.find((x) => sameFolder(x.repo_path, fail.repo))
-        if (found && !stopped) {
-          refresh()
-          nav(fail.first ? `/p/${found.id}/discovery` : `/p/${found.id}`)
-        }
-      } catch { /* the lookup did not come: keep looking */ }
-      finally { window.clearTimeout(give); busy = false }
+        const found = await findProject(ac.signal, repo!, pid!)
+        if (found && !stopped) setFail((f) => (f && f.token === token ? { ...f, to: first ? `/p/${found.id}/discovery` : `/p/${found.id}`, name: found.name, folder: found.repo_path } : f))
+      } catch { /* the lookup did not come: the message stays, without a link */ }
+      finally { window.clearTimeout(give) }
     }
     look()
-    const iv = window.setInterval(look, LOOK_EVERY_MS)
     window.addEventListener('online', look)
-    return () => { stopped = true; window.clearInterval(iv); window.removeEventListener('online', look) }
-  }, [fail, refresh, nav])
+    return () => { stopped = true; window.removeEventListener('online', look) }
+    // The deps are the press, not the whole fail: a lookup that adds the link keeps them, so this does not restart.
+  }, [fail?.token, fail?.lost])
 
   return (
     <div className="wiz">
@@ -246,9 +239,14 @@ export default function Wizard() {
             <SourceForm kinds={kinds.data ?? []} have={srcs.map((x) => x.ref)} onAdd={(ds) => setSrcs([...srcs, ...ds])} />
           </div>
         </>)}
-        {fail && (fail.kind === 'lost'
-          ? <ErrorBox error={LOST_TEXT} />
-          : <ErrorBox error={fail.text} action={fail.to ? <Link to={fail.to} className="btn btn-line btn-sm">Open the project</Link> : undefined} />)}
+        {fail && (
+          <ErrorBox error={fail.text} action={fail.to ? (
+            <div style={{ display: 'flex', gap: 8, alignItems: 'baseline', flexWrap: 'wrap' }}>
+              <Link to={fail.to} className="btn btn-line btn-sm">Open the project {fail.name}</Link>
+              <span className="help">{fail.folder}</span>
+            </div>
+          ) : undefined} />
+        )}
         <div className="row" style={{ marginTop: 16 }}>
           {step > 1 ? <button className="btn btn-line" onClick={() => setStep(step - 1)}>Back</button> : <Link to="/" className="btn btn-line">Cancel</Link>}
           <span className="grow" />
