@@ -25,6 +25,7 @@ NOTE_ROOM = 160  # room kept for the two lines that say what was left out
 LINE_CHARS = 300
 MAX_MANIFEST = 200_000  # bytes of a manifest or CI file that is parsed
 COMMITS = 30
+UNLISTED = "The existing code could not be listed."  # one plain line when the repository has files but cannot be read
 
 _ENV_PATTERN = (r"""(os\.environ(\.get\(|\[)|getenv\(|ENV\[)["'][A-Z][A-Z0-9_]*["']"""
                 r"""|(process\.env|import\.meta\.env|secrets|vars)\.[A-Z][A-Z0-9_]*""")
@@ -255,9 +256,25 @@ def _fit(lines: list[str], room: int) -> tuple[list[str], int]:
     return out, 0
 
 
+def _has_files(repo: Path | str) -> bool:
+    """The folder is a repository and holds something besides its `.git`: files are there to look at, even when no
+    inventory can be made of them. A bare repository has no working folder and a folder that is not a repository has
+    nothing git could list, so both stay silent."""
+    repo = Path(repo)
+    if not (repo / ".git").exists():
+        return False
+    try:
+        with os.scandir(repo) as entries:
+            return any(e.name != ".git" for e in entries)
+    except OSError:
+        return False
+
+
 def existing_code(repo: Path | str) -> str | None:
-    """The inventory of the last commit when it holds code, else None; also None for a repository that cannot be read
-    this way, so that Discovery still starts.
+    """The inventory of the last commit when it holds code, else None when there is no code to say anything of. A
+    repository that has files but cannot be read this way (an orphan branch with no commit, a git call that fails)
+    gets one plain line saying the existing code could not be listed, with no path and no git output, so that
+    Discovery still starts and knows there is something to look at.
 
     One part holds all of it and the file list is always there: the names keep the room they need and at most FILE_SHARE
     of it, so an inventory that fits one part drops nothing, and the last lines say plainly what was left out."""
@@ -267,7 +284,7 @@ def existing_code(repo: Path | str) -> str | None:
             return None
         front, files = _sections(repo, commit)
     except GateError:
-        return None
+        return UNLISTED if _has_files(repo) else None
     # The names keep only the room they need, and never more than FILE_SHARE: a repository whose file list is short must
     # not lose a section of the front to reserve a share the names do not use.
     room = PART_CHARS - NOTE_ROOM - min(FILE_SHARE, sum(min(len(line), LINE_CHARS) + 1 for line in files))
