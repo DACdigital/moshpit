@@ -7,7 +7,8 @@ from fastapi.testclient import TestClient
 
 from moshpit.api import create_app
 
-LAN = "http://192.168.1.20:8797"
+HOST = "192.168.1.20:8797"
+LAN = f"http://{HOST}"
 
 
 @pytest.fixture
@@ -21,7 +22,7 @@ def lan(tmp_path):
 
     app.add_api_websocket_route("/v1/lan-test-ws", socket)
     app.router.routes.insert(0, app.router.routes.pop())  # before the UI mount, which would claim the path
-    with TestClient(app, base_url=LAN) as c:
+    with TestClient(app, headers={"Host": HOST}) as c:  # the forward connects from this computer
         yield c
 
 
@@ -47,7 +48,7 @@ def test_the_health_probe_answers_a_lan_host(lan):
 
 def test_a_websocket_from_a_lan_host_is_accepted(lan):
     # the full URL: the test client's websocket ignores base_url
-    with lan.websocket_connect("ws://192.168.1.20:8797/v1/lan-test-ws", headers={"Origin": LAN}) as ws:
+    with lan.websocket_connect("ws://127.0.0.1:8797/v1/lan-test-ws", headers={"Host": HOST, "Origin": LAN}) as ws:
         assert ws.receive_text() == "hello"
 
 

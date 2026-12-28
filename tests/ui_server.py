@@ -52,8 +52,10 @@ def _drop_connections(server: uvicorn.Server) -> None:
 
 
 @contextlib.contextmanager
-def serve(app, *, join_timeout: float = 5, sock: socket.socket | None = None) -> Iterator[str]:
-    """Run `app` in a thread and give its base URL; on exit stop it. `sock` is a socket from `bound_socket`.
+def serve(app, *, join_timeout: float = 5, sock: socket.socket | None = None,
+          more: tuple[socket.socket, ...] = ()) -> Iterator[str]:
+    """Run `app` in a thread and give its base URL; on exit stop it. `sock` is a socket from `bound_socket`,
+    `more` are bound sockets it also listens on.
 
     A server that a connection keeps from stopping is forced to end and fails whoever owns it: a test, or the fixture
     that keeps it for a module. So does one that the forced stop does not end. A server that is only slow is a warning."""
@@ -66,7 +68,7 @@ def serve(app, *, join_timeout: float = 5, sock: socket.socket | None = None) ->
 
     def run() -> None:
         try:
-            server.run(sockets=[sock])
+            server.run(sockets=[sock, *more])
         except BaseException as e:  # uvicorn ends a failed startup with SystemExit
             raised.append(e)
 
@@ -93,7 +95,8 @@ def serve(app, *, join_timeout: float = 5, sock: socket.socket | None = None) ->
             _drop_connections(server)  # force_exit alone leaves the server waiting for its clients to leave
             thread.join(join_timeout)
         if not thread.is_alive():
-            sock.close()
+            for each in (sock, *more):
+                each.close()
         if left:
             stuck = thread.is_alive()
             end = "and did not stop when forced either" if stuck else "and was then forced to"
