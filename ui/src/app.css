@@ -392,7 +392,7 @@ a.btn { text-decoration: none; }
 a.chip { text-decoration: none; }
 .page { display: contents; }
 .page-held { visibility: hidden; height: 0; overflow: hidden; }
-.top > .chiprow { display: contents; }  /* on a phone the chip row dissolves: the chips are the bar's own items and wrap by their content, as before the row existed */
+.top > .chiprow { display: contents; }  /* on a phone the chip row dissolves: the chips are the bar's own items and wrap by their content */
 .top { gap: 10px; flex-wrap: nowrap; }
 .top .chip { flex-shrink: 1; min-width: 0; overflow: hidden; white-space: nowrap; }
 .top .meter, .top .btn, .top .seg2 { flex-shrink: 0; }
