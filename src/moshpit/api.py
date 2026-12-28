@@ -211,6 +211,8 @@ def project_detail(conn: sqlite3.Connection, pid: str, data_dir: Path | str | No
     p["model_note"] = _model_note(data_dir, pid)
     p["seats"] = seats.view(conn, data_dir, pid)  # the four project seats, always present
     p["agents"] = [_with_model(_row(r, ("setup", "avatar")), p["roles"]) for r in q("agent", "id")]
+    for a in p["agents"]:  # the card shows the step: it leaves through the same cleaner as the dialog's
+        a["step"] = agent_view._clean(a["step"]) if a["step"] else None
     if runs is not None:
         stale = runs.stale_agents(conn, pid)
         for a in p["agents"]:

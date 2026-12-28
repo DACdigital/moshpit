@@ -11,7 +11,7 @@ from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 from starlette.types import Receive, Scope, Send
 
-from moshpit import audit, db, stops
+from moshpit import audit, db, notes, stops
 from moshpit.flow import (acceptance, autopilot, chat_delivery, design, discovery, future, github_main, lead_chat, plan,
                           session_import, sources)
 from moshpit.flow import evidence as task_evidence
@@ -19,7 +19,7 @@ from moshpit.flow import next_action as next_mod
 from moshpit.flow.gitio import REPO_LOCK, commit_paths, restore_file
 from moshpit.flow.mockup_server import PAGE_CSP
 from moshpit.flow.service import FlowService
-from moshpit.fs_routes import refuse_unless_operator_ui
+from moshpit.fs_routes import refuse_unless_moshpit_page, refuse_unless_operator_ui
 from moshpit.gates import tasks
 from moshpit.gates.errors import GateError
 from moshpit.privacy import scrub_paths
@@ -455,17 +455,25 @@ def approve_design(pid: str, request: Request, body: ApproveDesign | None = None
 
 class PlanNote(BaseModel):
     note: str | None = Field(default=None, max_length=8000)
+    note_ids: list[str] = Field(default=[], max_length=100)  # feedback notes to take in
 
 
 @router.post("/planning/start", status_code=201, dependencies=PERSON)
 async def start_planning(pid: str, request: Request, body: PlanNote | None = None):
-    """Start the planner. A replan passes the PO's note; the planner gets the full context either way."""
+    """Start the planner. A replan passes the PO's note; the planner gets the full context either way. Feedback notes
+    in `note_ids` go with it and are marked taken once it started; only moshpit's own page may send them."""
     flow = _flow(request)
+    note, ids = (body.note, list(dict.fromkeys(body.note_ids))) if body else (None, [])
+    if ids and (refused := refuse_unless_moshpit_page(request)):
+        return refused
     async with autopilot.lock(flow, pid):
-        note = body.note if body else None
+        if ids:
+            with flow.conn() as c:
+                note = notes.planning_text(c, pid, ids, note or "")
         async with flow.noted(pid, note):
             run = await flow.start_planning(pid, note=note, to_open=True)
         with flow.conn() as c:
+            notes.take(c, pid, ids, run["id"], flow.actor)
             autopilot.clear(c, pid, "planning")  # a person took the step again
             c.commit()
         return run
