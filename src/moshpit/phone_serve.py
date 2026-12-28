@@ -20,7 +20,7 @@ from fastapi import FastAPI
 from moshpit import db, netguard, phones
 
 COMPUTER = "127.0.0.1"
-START = "start it with `moshpit serve --phone`"
+START = "start moshpit with `moshpit serve --phone`"
 _HOME_NETWORKS = [ipaddress.IPv4Network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")]
 _ELSEWHERE = ("192.0.2.1", 9)  # an address for examples: nothing is sent there, the kernel only picks our own
 
@@ -80,13 +80,10 @@ def serve(app: FastAPI, port: int, address: str) -> None:
         print(f"moshpit is at http://{COMPUTER}:{port}. Phones connect to {origin}: choose Phones in moshpit, or run "
               "`moshpit phone`. Only on a network you trust: the connection is not encrypted.", flush=True)
         # proxy_headers: X-Forwarded-* would let a caller change its address and the scheme
-        server = uvicorn.Server(uvicorn.Config(app, proxy_headers=False))
         try:
-            server.run(sockets=sockets)
+            uvicorn.Server(uvicorn.Config(app, proxy_headers=False)).run(sockets=sockets)
         except KeyboardInterrupt:  # uvicorn has stopped cleanly and passes Ctrl-C on
             pass
-        if not server.started:
-            raise PhoneServeError("moshpit did not start")
     finally:
         for sock in sockets:
             sock.close()
@@ -128,7 +125,7 @@ def show_link(db_path: Path) -> None:
     made = _ask_server(port)
     host = urlsplit(made["link"]).hostname or ""
     if not netguard.written_as_own(host):  # it can belong to another device now, and the link would send the phone there
-        raise PhoneServeError(f"this computer no longer has the address {host}. Stop moshpit and {START}")
+        raise PhoneServeError(f"this computer no longer has the address {host}. Stop moshpit, then {START}")
     segno.make(made["link"], error="m", micro=False).terminal(compact=True)
     print(f"\n{made['link']}\n\nPoint the phone's camera at the code, or open the link on the phone. "
           f"Works once, until {time.strftime('%H:%M', time.localtime(made['ends_at']))}.\n"
