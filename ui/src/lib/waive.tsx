@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { api, type Waivable } from '../api'
+import { api, WAIVE_REASON, type Waivable } from '../api'
 import { Icon } from './avatar'
 import { ErrorBox, useAction } from '../ui'
 
@@ -21,7 +21,7 @@ export function WaiveAcceptance({ pid, item, onDone }: { pid: string; item: stri
 export function WaiveScenarios({ pid, task, offered, onDone }: { pid: string; task: string; offered: Waivable[]; onDone: () => void }) {
   const [note, setNote] = useState('')
   const run = useAction()
-  const what = offered.map((o) => `${o.item} ${o.scenarios.join(', ')}`).join('; ')
+  const what = offered.map((o) => `${o.item} ${o.scenarios.join(', ')} (${WAIVE_REASON[o.reason]})`).join('; ')
   const go = () => run.run(async () => {
     for (const o of offered) await api.waiveScenarios(pid, task, o, note.trim())
     await api.retryReview(pid, task)
@@ -34,7 +34,7 @@ export function WaiveScenarios({ pid, task, offered, onDone }: { pid: string; ta
       <textarea id="waive-scenarios" rows={2} maxLength={2000} value={note} onChange={(e) => setNote(e.target.value)} />
       {run.error && <ErrorBox error={run.error} />}
       <button className="btn btn-line" disabled={run.busy || !note.trim()} onClick={go}>Ask to merge anyway<Icon name="check" /></button>
-      <p className="detail">Only for the commit that was checked. The merge approval still waits for a person and lists them.</p>
+      <p className="detail">Only for the commit that was checked. It does not cover failures of the task's own item. The merge approval still waits for a person and lists them.</p>
     </section>
   )
 }

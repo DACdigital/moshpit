@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { api, type Approval, type ProjectDetail } from '../api'
+import { api, type Approval, type ProjectDetail, WAIVE_REASON, type WaiveReason } from '../api'
 import { Avatar, Icon, RoleTag, specFor, stateOf } from '../lib/avatar'
 import { UncheckedNotes } from '../lib/unchecked'
 import { Diff, ErrorBox, NoteDialog, Time, useAction } from '../ui'
@@ -59,7 +59,7 @@ function summary(a: Approval): string {
       Array.isArray(p.outside_owns) && p.outside_owns.length ? `Changes files outside its owns: ${p.outside_owns.join(', ')}` : '',
       p.tests_with ? `Checked with the acceptance tests of ${p.tests_with.task}, which were not on main yet.` : '',
       Array.isArray(p.tests_outside) && p.tests_outside.length ? `The tests also change files outside tests/acceptance, which this merge does not bring: ${plainNames(p.tests_outside).join(', ')}` : '',
-      Array.isArray(p.waived) && p.waived.length ? `A person let these scenarios of earlier items fail: ${p.waived.map((w: { item: string; scenarios: string[]; note: string }) => `${w.item} ${w.scenarios.join(', ')} (${w.note})`).join('; ')}` : '',
+      Array.isArray(p.waived) && p.waived.length ? `A person let these scenarios of earlier items fail: ${p.waived.map((w: { item: string; scenarios: string[]; note: string; reason: WaiveReason }) => `${w.item} ${w.scenarios.join(', ')}, ${WAIVE_REASON[w.reason]} (${w.note})`).join('; ')}` : '',
       Array.isArray(p.test_setup) && p.test_setup.length ? `Changes files that steer the test run: ${plainNames(p.test_setup).join(', ')}` : '',
     ].filter(Boolean)
     if (parts.length) return parts.join(' ')
