@@ -887,3 +887,10 @@ def test_every_option_is_checked_wherever_it_stands(cmd):
     "cat -- a", "uniq -- a", "uniq -c -- a", "ls -- -l"])
 def test_plain_words_after_a_double_dash_stay_a_read(cmd):
     assert read_only_bash(cmd), cmd
+
+
+def test_the_operand_limit_holds_around_a_double_dash():
+    for cmd in ("uniq -- -- out", "uniq a -- --", "uniq -c -- -- out", "uniq -- -c out"):
+        assert not read_only_bash(cmd), cmd
+        assert not _ro.listed_only(cmd, _ro.DEFAULT_PROGRAMS), cmd
+        assert not _ro.rule_allows(["Bash"], cmd, _WD["path"]), cmd
