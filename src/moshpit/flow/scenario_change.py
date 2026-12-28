@@ -33,7 +33,8 @@ def _quotes(quote: str, text: str) -> bool:
     return any(t[i:i + len(q)] == q for i in range(len(t) - len(q) + 1))
 
 
-Source = tuple[str | None, list[tuple[str, str]]]  # (why it is no source, [(question or section, a person's words)])
+# (why it is no source, [(question or section, a person's words, the same with their notes)])
+Source = tuple[str | None, list[tuple[str, str, str]]]
 
 
 def _signed_brief(conn: sqlite3.Connection, pid: str) -> Source:
@@ -44,31 +45,39 @@ def _signed_brief(conn: sqlite3.Connection, pid: str) -> Source:
     d = json.loads(row["detail"])
     if d["kind"] != "human":
         return "the brief was not signed by a person", []
-    return None, list(d["brief"].items())
+    return None, [(name, text, text) for name, text in d["brief"].items()]
 
 
 def _answer(conn: sqlite3.Connection, pid: str, aid: str) -> Source:
-    """The words of a person in answer to a question: the last of the overrides, else the answer a person gave."""
-    a = conn.execute("SELECT gate, status, decider_kind, answer, title, payload FROM approval WHERE project_id = ?"
-                     " AND id = ?", (pid, aid)).fetchone()
+    """What a person said in answer to each question of an approval: the last of the overrides, else the answer a person
+    gave. With their notes, which are no source but may hold a condition."""
+    a = conn.execute("SELECT gate, status, decider_kind, answer, title, payload, decision_note FROM approval WHERE"
+                     " project_id = ? AND id = ?", (pid, aid)).fetchone()
     if not a or a["gate"] not in ("question", "stuck"):
         return f"{aid} is not a question", []
-    question = str(json.loads(a["payload"] or "{}").get("question") or a["title"])
-    row = conn.execute("SELECT object_id FROM audit_event WHERE project_id = ? AND action = 'recorded decision' AND"
-                       " json_extract(detail, '$.approval') = ? ORDER BY id LIMIT 1", (pid, aid)).fetchone()
-    did, last = row["object_id"] if row else None, None
-    while did and (o := conn.execute("SELECT detail FROM audit_event WHERE project_id = ? AND action ="
-                                     " 'overrode decision' AND object_id = ?", (pid, did)).fetchone()):
-        last = json.loads(o["detail"])  # an override replaces a decision, and can itself be overridden
-        did = last["new"]
-    if last:
+    pairs = po.answer_pairs(json.loads(a["payload"] or "{}"), a["title"], json.loads(a["answer"])) \
+        if a["status"] == "answered" else []
+    noted = a["decision_note"] or ""
+    said = {q: (text, [("note", noted)]) for q, text in pairs} if a["decider_kind"] == "human" else {}
+    for row in conn.execute("SELECT object_id, detail FROM audit_event WHERE project_id = ? AND action = 'recorded"
+                            " decision' AND json_extract(detail, '$.approval') = ? ORDER BY id", (pid, aid)).fetchall():
+        did, last = row["object_id"], None
+        while o := conn.execute("SELECT detail FROM audit_event WHERE project_id = ? AND action = 'overrode decision'"
+                                " AND object_id = ?", (pid, did)).fetchone():
+            last = json.loads(o["detail"])  # an override replaces a decision, and can itself be overridden
+            did = last["new"]
+        if not last:
+            continue
         if not last.get("answer"):
             return f"the answer of {aid} was replaced, and the new words are not kept", []
-        return None, [(question, last["answer"])]
-    if a["status"] != "answered" or a["decider_kind"] != "human":
+        question = json.loads(row["detail"]).get("question") or (pairs[0][0] if len(pairs) == 1 else None)
+        if question is None:
+            return f"an answer of {aid} was replaced, and which question it answered is not kept", []
+        said[question] = (last["answer"], [("note", last.get("note") or ""), ("note on the replaced answer", noted)])
+    if not said:
         return f"a person did not answer {aid}", []
-    given = json.loads(a["answer"])
-    return None, [(question, po.answer_text(x)) for x in (given.values() if isinstance(given, dict) else [given])]
+    return None, [(q, text, text + "".join(f"\n({label}: {note})" for label, note in notes if note))
+                  for q, (text, notes) in said.items()]
 
 
 def check_source(conn: sqlite3.Connection, pid: str, source: str | None, quote: str) -> tuple[str | None, str | None,
@@ -80,12 +89,12 @@ def check_source(conn: sqlite3.Connection, pid: str, source: str | None, quote: 
     why, texts = _signed_brief(conn, pid) if source == "brief" else _answer(conn, pid, source)
     if why:
         return why, None, None
-    for about, said in texts:
-        if _quotes(quote, said):
+    for about, words, said in texts:
+        if _quotes(quote, words):
             return None, about, said
     if source == "brief":
         return f"the quoted words are not in {source}", None, None
-    answers = "; ".join(words for _, words in texts)  # who is asked to decide reads what did not hold the quote
+    answers = "; ".join(said for _, _, said in texts)  # who is asked to decide reads what did not hold the quote
     return f"the quoted words are not in {source}", texts[0][0], answers
 
 

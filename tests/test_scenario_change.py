@@ -416,3 +416,76 @@ def test_a_brief_that_cannot_be_read_does_not_stop_the_steps_after_signing(flow,
     assert not flow.sql("SELECT 1 FROM audit_event WHERE action = ?", scenario_change.SIGNED)
     assert flow.sql("SELECT 1 FROM audit_event WHERE action = 'recorded decision' AND"
                     " json_extract(detail, '$.approval') = ?", aid)  # the signing note: the steps after it ran
+
+
+TWO = ["What must add do?", "What must sub do?"]
+ADD, SUB = "add must multiply now", "sub must divide now too"
+
+
+def two_answers(f, note=None):
+    flow = f.c.app.state.flow
+    with flow.conn() as c:
+        aid = flow._raise_gate(c, "demo", "stuck", "two questions", agent_id="A-05",
+                               payload={"questions": [{"question": q} for q in TWO]})["approval"]["id"]
+        c.commit()
+    f.ok(f.decide(aid, "answer", answer=dict(zip(TWO, (ADD, SUB), strict=True)), note=note))
+    return aid
+
+
+def replace_one(f, aid, n, text, note=""):
+    """The person replaces the answer of the n-th question of the approval."""
+    did = f.sql("SELECT object_id FROM audit_event WHERE action = 'recorded decision' AND"
+                " json_extract(detail, '$.approval') = ? ORDER BY id", aid)[n]["object_id"]
+    with f.c.app.state.flow.conn() as c:
+        f.c.app.state.flow.override_decision(c, "demo", did, text, note)
+
+
+@pytest.mark.parametrize("n", [0, 1])
+def test_a_replaced_answer_of_one_of_several_questions_stops_counting(f, n):
+    aid = two_answers(f)
+    new = "No, that stays as it is."
+    replace_one(f, aid, n, new)
+    old, untouched = (ADD, SUB)[n], (ADD, SUB)[1 - n]
+    assert problem(f, aid, quote=old) == f"the quoted words are not in {aid}"
+    assert problem(f, aid, quote=new) is None
+    assert problem(f, aid, quote=untouched) is None
+
+
+@pytest.mark.parametrize("n", [0, 1])
+def test_the_kept_question_is_the_one_that_was_answered(f, n):
+    out = order(f, source=two_answers(f), quote=(ADD, SUB)[n])
+    payload = approval(f, out["approval_id"])["payload"]
+    assert (payload["question"], payload["said"]) == (TWO[n], (ADD, SUB)[n])
+
+
+def kept(f, out):
+    [row] = f.sql("SELECT said FROM scenario_change")
+    [entry] = f.sql("SELECT detail FROM audit_event WHERE action = 'ordered scenario change'")
+    return [row["said"], approval(f, out["approval_id"])["payload"]["said"], json.loads(entry["detail"])["said"]]
+
+
+def test_the_note_on_an_answer_stays_with_the_order(f):
+    out = order(f, source=two_answers(f, note="Only after I say so."), quote=ADD)
+    assert kept(f, out) == [f"{ADD}\n(note: Only after I say so.)"] * 3
+
+
+def test_the_notes_of_a_replaced_answer_stay_with_the_order_and_are_no_source(f):
+    aid = two_answers(f, note="Only after I say so.")
+    replace_one(f, aid, 0, "add must add from now", "Not before the release is out.")
+    assert problem(f, aid, quote="Not before the release is out") == f"the quoted words are not in {aid}"
+    out = order(f, source=aid, quote="add must add from now")
+    want = ("add must add from now\n(note: Not before the release is out.)\n"
+            "(note on the replaced answer: Only after I say so.)")
+    assert kept(f, out) == [want] * 3
+
+
+@pytest.mark.parametrize("questions", [1, 2])
+def test_a_replaced_answer_from_before_the_question_was_kept(f, questions):
+    aid = question(f, ADD) if questions == 1 else two_answers(f)
+    new = "No, that stays as it is."
+    replace_one(f, aid, 0, new)
+    with f.c.app.state.flow.conn() as c:  # an older record of the decision names no question
+        c.execute("UPDATE audit_event SET detail = json_remove(detail, '$.question') WHERE action = 'recorded decision'")
+        c.commit()
+    why = problem(f, aid, quote=new)
+    assert why is None if questions == 1 else "which question" in why
