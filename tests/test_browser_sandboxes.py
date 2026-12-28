@@ -39,6 +39,24 @@ def ask(pair, code: str):
     return json.loads(pair.read_line(100_000, timeout=20))
 
 
+def ends(call):
+    """`call()` on a thread of its own: one that never comes back fails the test, not the whole run's time limit."""
+    done = []
+
+    def run():
+        try:
+            done.append((call(), None))
+        except BaseException as e:  # given to the test below
+            done.append((None, e))
+
+    threading.Thread(target=run, daemon=True).start()
+    until(lambda: done, "the call to come back")
+    value, error = done[0]
+    if error:
+        raise error
+    return value
+
+
 def ask_box(pair, expression: str):
     """`expression` where `os` is imported."""
     return ask(pair, f"(lambda os: {expression})(__import__('os'))")
@@ -300,8 +318,16 @@ def test_close_waits_until_the_first_process_is_seen_to_have_ended(start, monkey
     pair = start()
     with monkeypatch.context() as m:
         m.setattr(sandbox, "_started_at", lambda pid: pair._since)
-        assert pair.close(wait=0.3) is False and not pair.ended
+        assert ends(lambda: pair.close(wait=0.3)) is False and not pair.ended
     assert pair.close() is True
+
+
+def test_a_closed_pair_is_not_looked_at_again(start, monkeypatch):
+    """Its numbers may belong to other processes by then."""
+    pair = start()
+    assert pair.close() is True
+    monkeypatch.setattr(sandbox, "_started_at", lambda pid: pair._since)  # as if its first process's number lived again
+    assert ends(lambda: pair.close(wait=0.3)) is True
 
 
 def test_close_signals_no_group_of_a_launcher_that_was_reaped(start, monkeypatch):
@@ -370,7 +396,7 @@ def test_a_pair_outlives_the_thread_that_started_it(start):
 def test_a_bad_reply_closes_the_pair(start, wt, browser, limit, why):
     pair = start(["sh", "-c", STUBBORN], browser)
     with pytest.raises(sandbox.BesideError) as e:
-        pair.read_line(limit, timeout=2 if why == "no reply" else 20)
+        ends(lambda: pair.read_line(limit, timeout=2 if why == "no reply" else 20))
     assert why in e.value.reason
     assert pair.ended and _working_in(wt.resolve()) == []
 
@@ -383,15 +409,14 @@ def test_the_replies_are_lines_also_when_several_come_at_once(start):
 def test_a_box_that_does_not_read_closes_the_pair(start):
     pair = start(browser=SLEEPS)
     with pytest.raises(sandbox.BesideError):
-        pair.send(b"x" * 4_000_000, timeout=2)
+        ends(lambda: pair.send(b"x" * 4_000_000, timeout=2))
     assert pair.ended
 
 
 def test_a_write_to_a_box_that_has_ended_says_so(start):
     pair = start(browser=["true"])
     with pytest.raises(sandbox.BesideError, match="have ended"):
-        for _ in range(1000):
-            pair.send(b"x" * 65536, timeout=20)
+        ends(lambda: [pair.send(b"x" * 65536, timeout=20) for _ in range(1000)])
     assert pair.ended
 
 
