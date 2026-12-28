@@ -6,7 +6,8 @@ a reply must carry the random id of its request, content counts only from the ap
 a PNG of the asked size (moshpit does not decode it). A reply that breaks this closes the session.
 
 The text of a page, a target and a filled value are written by the project and by agents: whoever stores or shows them
-cleans them first. `fill` says when the field was a password field: a filled value is kept only when it said False."""
+cleans them first. An address comes without the values of its query and without its fragment's text: a form sent with
+GET would put a typed password there. `fill` says when the field was a password field: a filled value is kept only when it said False."""
 
 import base64
 import binascii
@@ -20,7 +21,7 @@ import time
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 
 from moshpit import commands, sandbox
 from moshpit.flow import mobilecheck
@@ -29,8 +30,10 @@ from moshpit.flow.render import DESKTOP, PHONE, find_chrome
 PORT = 4173  # of the app, on the private loopback of the pair: every port is free there
 SIZES = {"phone": PHONE, "desktop": DESKTOP}
 APP_WAIT_S = 60
-ACTION_S = 30  # for moshpit; the box gives up on an element or a page well before
-BOX_WAIT_MS, FIND_WAIT_MS = 15_000, 5_000
+ACTION_S = 30  # moshpit's limit for one action
+# The box's own, so that it says "failed" first: to find the element, to act on it, and for the page that follows.
+FIND_WAIT_MS, BOX_WAIT_MS = 5_000, 10_000
+LOAD_WAIT_MS = 3_000  # for the pictures and frames of a page that is there; one that never comes does not fail `open`
 MAX_TARGET, MAX_FILL, MAX_URL, MAX_TEXT = 500, 5_000, 2_000, 20_000
 MAX_PNG_BYTES = 8 * 1024 * 1024
 MAX_LINE = 256 * 1024  # a reply without a picture: the text, escaped, and its frame
@@ -48,11 +51,13 @@ START_FAILED = {"app": "the app did not start", "chrome": "the browser did not s
 
 
 class BrowserError(Exception):
-    """There is no session: it did not start, or it is closed now. `reason` is moshpit's own text."""
+    """There is no session: it did not start, or it is closed now. `reason` is moshpit's own text. `still_running` is
+    set by a failed start whose end was not seen: call its `close` again, the app may still write in its folder."""
 
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
         self.reason = reason
+        self.still_running: Browser | None = None
 
 
 class Refused(Exception):
@@ -71,11 +76,12 @@ class Browser:
         self._base = url
 
     @classmethod
-    def start(cls, command: list[str], url: str, *, cwd: Path | str, chrome: str | None = None,
-              app_hide: Sequence[Path | str] = (), browser_hide: Sequence[Path | str] = (),
-              repo: Path | str | None = None) -> "Browser":
+    def start(cls, command: list[str], url: str, *, cwd: Path | str, app_hide: Sequence[Path | str],
+              repo: Path | str | None, chrome: str | None = None,
+              browser_hide: Sequence[Path | str] = ()) -> "Browser":
         """Start the app of `cwd` with `command` and a browser beside it. `command` must be the accepted one
-        (commands.runnable); it and `url` hold {port}. BrowserError when there is no session."""
+        (commands.runnable); it and `url` hold {port}. `app_hide` are the paths the app must not read, `repo` the project's
+        repository, hidden from the browser. BrowserError when there is no session."""
         chrome = chrome or find_chrome()
         if not chrome:
             raise BrowserError("no browser")
@@ -95,11 +101,15 @@ class Browser:
             raise BrowserError(e.reason) from None
         session = cls(pair, base)
         rid = secrets.token_hex(16)
-        res = session._exchange({"id": rid, "base": base, "chrome": chrome, "wait": APP_WAIT_S},
-                                APP_WAIT_S + ACTION_S, MAX_LINE)
-        if res.get("ok") is not True:
-            session.close()
-            raise BrowserError(START_FAILED.get(str(res.get("why")), START_FAILED["chrome"]))
+        try:
+            res = session._exchange({"id": rid, "base": base, "chrome": chrome, "wait": APP_WAIT_S},
+                                    APP_WAIT_S + ACTION_S, MAX_LINE)
+            if res.get("ok") is not True:
+                raise BrowserError(START_FAILED.get(str(res.get("why")), START_FAILED["chrome"]))
+        except BrowserError as e:
+            if not session.close():
+                e.still_running = session
+            raise
         return session
 
     def close(self) -> bool:
@@ -131,7 +141,8 @@ class Browser:
     def read(self) -> tuple[str, str]:
         """The address of the page and its visible text."""
         res = self._do("read", {"text": str})
-        return res["url"], res["text"][:MAX_TEXT]
+        # half a character (a page can make one) cannot be stored
+        return res["url"], res["text"][:MAX_TEXT].encode("utf-8", "replace").decode()
 
     def picture(self, size: str) -> bytes:
         """The visible screen at "phone" or "desktop" size, as PNG bytes."""
@@ -154,6 +165,13 @@ class Browser:
         except ValueError:  # a port that is no number
             return False
 
+    def _shown(self, url: str) -> str:
+        """An address of the app, without what was typed into it."""
+        got = urlsplit(url)
+        query = "&".join(f"{name}=..." if sign else name and "..."
+                         for name, sign, _ in (part.partition("=") for part in got.query.split("&")))
+        return urlunsplit((got.scheme, urlsplit(self._base).netloc, got.path, query, got.fragment and "..."))
+
     def _do(self, action: str, fields: dict[str, type] | None = None, *, max_line: int = MAX_LINE,
             **args: Any) -> dict:
         res = self._exchange({"id": secrets.token_hex(16), "action": action, **args}, ACTION_S, max_line)
@@ -164,9 +182,12 @@ class Browser:
             raise Refused(why)
         if any(not isinstance(res.get(k), t) for k, t in {"url": str, **(fields or {})}.items()):
             raise self._wrong()
-        if not self._of_the_app(res["url"]):  # whatever came with it is from somewhere else
+        url = res["url"]
+        if not (url.isascii() and url.isprintable()):  # a browser escapes the rest
+            raise self._wrong()
+        if not self._of_the_app(url):  # whatever came with it is from somewhere else
             raise Refused("left_app")
-        res["url"] = res["url"][:MAX_URL]
+        res["url"] = self._shown(url)[:MAX_URL]
         return res
 
     def _exchange(self, request: dict, timeout: float, max_line: int) -> dict:
@@ -250,7 +271,7 @@ def _one(page: Any, target: str) -> Any:
 def _act(page: Any, job: dict) -> dict:
     action = job["action"]
     if action == "open":
-        page.goto(job["url"], wait_until="load")
+        page.goto(job["url"], wait_until="domcontentloaded")
     elif action == "click":
         _one(page, job["target"]).click()
     elif action == "fill":
@@ -276,7 +297,7 @@ def _settle(page: Any) -> None:
 
     try:
         page.wait_for_timeout(200)
-        page.wait_for_load_state("load")
+        page.wait_for_load_state("load", timeout=LOAD_WAIT_MS)
     except Error:
         pass
 
