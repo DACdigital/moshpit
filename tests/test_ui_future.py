@@ -12,6 +12,7 @@ if not (DIST / "index.html").exists():
 
 from tests.test_task_order_move import planned  # noqa: E402,F401  (fixture)
 from tests.test_ui_next_actor import browser  # noqa: E402,F401  (the browser fixture)
+from tests.ui_routes import close_page  # noqa: E402
 from tests.ui_server import serve  # noqa: E402
 
 GOAL = "The desk understands a German ticket."
@@ -32,7 +33,7 @@ def site(planned):  # noqa: F811
 def page(browser):  # noqa: F811
     p = browser.new_page()
     yield p
-    p.close()
+    close_page(p)  # the page loads again on live events: a route handler can be in flight here
 
 
 def keep(f, name, **more):
