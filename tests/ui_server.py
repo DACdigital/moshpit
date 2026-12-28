@@ -3,6 +3,7 @@
 The port is bound once and the open socket goes to uvicorn, so no other process can take it in between.
 """
 
+import asyncio
 import contextlib
 import logging
 import os
@@ -39,6 +40,26 @@ class _Errors(logging.Handler):
         self.messages.append(record.getMessage())
 
 
+class _Server(uvicorn.Server):
+    """uvicorn tells its connections to close once, when the stop begins. One that the loop has accepted but not yet
+    set up is not among them, and with no request on it, it has no time limit either: it keeps the server until the
+    client leaves. A browser opens such spare connections when a page closes. So tell them again for as long as the
+    stop takes: an idle one closes, a busy one finishes its answer first, as before."""
+
+    async def shutdown(self, sockets: list[socket.socket] | None = None) -> None:
+        telling = asyncio.create_task(self._tell_again())
+        try:
+            await super().shutdown(sockets)
+        finally:
+            telling.cancel()
+
+    async def _tell_again(self) -> None:
+        while True:
+            await asyncio.sleep(0.05)  # first: uvicorn has just told the ones it knows
+            for connection in list(self.server_state.connections):
+                connection.shutdown()
+
+
 def _drop_connections(server: uvicorn.Server) -> None:
     """Close every connection of a running server, on the server's own loop."""
 
@@ -59,7 +80,7 @@ def serve(app, *, join_timeout: float = 5, sock: socket.socket | None = None) ->
     that keeps it for a module. So does one that the forced stop does not end. A server that is only slow is a warning."""
     sock = sock or bound_socket()
     base = f"http://127.0.0.1:{sock.getsockname()[1]}"
-    server = uvicorn.Server(uvicorn.Config(app, log_level="warning"))
+    server = _Server(uvicorn.Config(app, log_level="warning"))
     errors, raised = _Errors(), []
     log = logging.getLogger("uvicorn.error")
     log.addHandler(errors)  # after Config, which sets up logging anew
