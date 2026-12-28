@@ -81,6 +81,11 @@ def test_no_link_is_shown_for_an_address_that_another_device_can_have_now(seen):
     assert code == 1 and f"no longer has the address {ADDRESS}" in said and "#/phone/" not in said
 
 
+def test_a_database_that_cannot_be_read_is_an_error_without_its_text(seen):
+    code, said = seen["no database"]
+    assert code == 1 and "database cannot be read" in said and "Traceback" not in said
+
+
 def test_a_restart_keeps_the_phone_signed_in(seen):
     assert seen["signed in after a restart"] == 200
 

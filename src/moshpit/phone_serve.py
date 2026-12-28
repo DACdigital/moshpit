@@ -26,7 +26,11 @@ _ELSEWHERE = ("192.0.2.1", 9)  # an address for examples: nothing is sent there,
 
 
 class PhoneServeError(Exception):
-    """Its text is for the person who typed the command."""
+    """`message` is for the person who typed the command: our own sentence, never the text of another error."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        self.message = message
 
 
 def _own_address() -> str:

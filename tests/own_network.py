@@ -158,6 +158,9 @@ def with_a_network(s: Script) -> dict:
     seen["phone command after a crash"] = s.phone_command()
     seen["another program"] = [s.phone_command_beside(200, b"[]"), s.phone_command_beside(200, b"<p>hello"),
                                s.phone_command_beside(500, b"")]
+    real, s.db = s.db, s.folder / "broken.db"
+    s.db.write_text("this is no database, only some text")
+    seen["no database"], s.db = s.phone_command(), real
     server = s.started()
     seen["plain, phone side"] = _http(s.phone + "/v1/health")[0]
     seen["plain, forwarded headers"] = _http(s.computer + "/v1/projects", **own, X_Forwarded_Proto="https")[0]

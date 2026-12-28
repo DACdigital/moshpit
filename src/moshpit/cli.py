@@ -251,8 +251,10 @@ def main(argv: list[str] | None = None) -> int:
 
         try:
             phone_serve.show_link(args.db or db.default_db_path())
-        except (phone_serve.PhoneServeError, sqlite3.Error) as e:
-            return _no(str(e) if isinstance(e, phone_serve.PhoneServeError) else "the moshpit database cannot be read")
+        except phone_serve.PhoneServeError as e:
+            return _no(e.message)
+        except sqlite3.Error:  # its text can name the file
+            return _no("the moshpit database cannot be read")
         return 0
     if args.cmd == "serve":
         import os
@@ -269,7 +271,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             address = None if args.phone is None else phone_serve.choose(args.phone)
         except phone_serve.PhoneServeError as e:
-            return _no(str(e))
+            return _no(e.message)
 
         app = create_app(args.db, lead_auto=True, meter_poll_s=_env_poll_s(), dispatch_auto=True)
         if not ((dist := default_ui_dist()) / "index.html").is_file():  # the same look as create_app's: no page is served
@@ -282,7 +284,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             phone_serve.serve(app, args.port, address)
         except phone_serve.PhoneServeError as e:
-            return _no(str(e))
+            return _no(e.message)
         return 0
     repo = args.repo.expanduser().resolve()
     path = args.db or db.default_db_path()
