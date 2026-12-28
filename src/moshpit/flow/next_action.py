@@ -152,6 +152,23 @@ def _design_is_moshpits(conn: sqlite3.Connection, pid: str, version: int | None)
     return not g or (g["status"], g["decider_kind"]) == ("rejected", "lead")
 
 
+def _failed_planning(conn: sqlite3.Connection, pid: str) -> str | None:
+    """The last planner run failed and no plan came of it: one short line for the card that offers the start again.
+    The reason is the run's last error event (scrubbed where it was written), else its exit reason."""
+    row = conn.execute("SELECT r.id, r.status, r.exit_reason FROM run r JOIN agent a ON a.id = r.agent_id"
+                       " WHERE r.project_id = ? AND a.role_id = 'planner' ORDER BY r.rowid DESC LIMIT 1",
+                       (pid,)).fetchone()
+    if not row or row["status"] != "failed":
+        return None
+    reason = row["exit_reason"]
+    last = conn.execute("SELECT payload FROM run_event WHERE project_id = ? AND run_id = ? AND kind = 'error'"
+                        " ORDER BY seq DESC LIMIT 1", (pid, row["id"])).fetchone()
+    if last:
+        reason = json.loads(last["payload"]).get("message") or reason
+    return f"Planning failed: {reason.rstrip('.')}. Start planning to try again." if reason \
+        else "Planning failed. Start planning to try again."
+
+
 def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
     p = dict(conn.execute("SELECT * FROM project WHERE id = ?", (project_id,)).fetchone())
     pid, phase = project_id, p["current_phase"]
@@ -365,8 +382,9 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
         if phase == "build" and not busy and not planned():
             if auto:
                 return moshpits("planning", "planner", "home")
-            return act("plan", "Start planning", "The planner turns the brief and the design into a roadmap.", "home",
-                       "Start planning", do="plan")
+            return act("plan", "Start planning",
+                       _failed_planning(conn, pid) or "The planner turns the brief and the design into a roadmap.",
+                       "home", "Start planning", do="plan")
         if planner == "note" and phase == "build" and not busy:
             return act("stuck", "The planner has not taken your note",
                        "A note or a rejected spec waits for the planner. Start it and it gets the note.", "home",
