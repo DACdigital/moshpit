@@ -18,7 +18,7 @@ from tests.fakes import (FakeSDK, init_msg, rate_limit_msg, result_msg, text_msg
                          tool_result_msg)
 from tests.sandbox_seam import without_bash_sandbox
 from tests.test_tmpfolder import _alive
-from tests.waiting import until_async
+from tests.waiting import WAIT_S, until_async
 
 
 # What the hook answers for a Bash call it does not deny in a read-only run: on to the permission callback.
@@ -1117,10 +1117,9 @@ def test_a_login_check_given_up_while_claude_is_still_starting_leaves_nothing(tm
             await asyncio.sleep(0.1)  # the cancel is taken
         collect.set()
         asyncio.get_running_loop().call_later(0.5, pipes.set)
-        done, _ = await asyncio.wait({check}, timeout=10)
+        done, _ = await asyncio.wait({check}, timeout=WAIT_S)  # the usual wait (tests/waiting.py)
         assert done and check.cancelled()
-        await until_async(lambda: not any(_alive(int(p)) for p in pids.read_text().split()), what="nothing is left",
-                          wait_s=10)
+        await until_async(lambda: not any(_alive(int(p)) for p in pids.read_text().split()), what="nothing is left")
 
     try:
         asyncio.run(go())
@@ -1145,7 +1144,7 @@ def test_a_login_check_given_up_does_not_wait_for_ever_for_a_child_that_left_its
         check = asyncio.create_task(ClaudeAdapter(FakeSDK()).check(None))
         await until_async(pids.exists, what="the check is waiting")
         check.cancel()
-        done, _ = await asyncio.wait({check}, timeout=10)
+        done, _ = await asyncio.wait({check}, timeout=WAIT_S)  # the usual wait (tests/waiting.py)
         assert done and check.cancelled()
 
     try:

@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 
 from moshpit import db, seat as seat_rule
 from moshpit.api import create_app
+from tests.waiting import WAIT_S
 
 P = "/v1/projects/demo"
 
@@ -289,7 +290,7 @@ def test_a_writer_between_the_select_and_the_update_is_not_overwritten(started, 
             return real()
         monkeypatch.setattr(db, "now", now)
         c.app.state.runs.recover()
-        t.join(10)
+        t.join(WAIT_S)  # the usual wait (tests/waiting.py)
         assert not t.is_alive()
         assert [(s, e) for _, s, e in run_states(conn)] == [("finished", "completed")] * 2
 
