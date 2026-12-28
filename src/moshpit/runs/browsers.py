@@ -90,6 +90,8 @@ class Browsers:
                 self._close(key, run)  # when its end is not seen, `_start` says so
             if run.session is None or run.broken:
                 self._start(key, run, task)
+                if key in self._over:  # it ended while the session started
+                    raise NoBrowser("the run has ended")
             run.used = self._clock()
             if action == "restart":
                 return None
@@ -169,6 +171,9 @@ class Browsers:
             run.session = self._start_browser(command, url, cwd=task.folder, app_hide=task.hide, repo=task.repo)
         except browser.BrowserError as e:
             run.session, run.broken = e.still_running, e.still_running is not None
+            if run.session is not None:  # it holds a place: the watch tries to end it
+                run.started = self._clock()
+                self._watch()
             raise NoBrowser(e.reason) from None
         finally:
             if run.session is None:
@@ -178,9 +183,9 @@ class Browsers:
         self._watch()
 
     def _set_up(self, task: Task) -> tuple[list[str], str]:
-        hidden = [Path(h).resolve() for h in task.hide]
+        hidden = [Path(h).resolve() for h in (task.repo, task.folder)]
         if any(Path(t).resolve().is_relative_to(h) for t in sandbox.python_runtime() for h in hidden):
-            # moshpit works on its own checkout: the browser box would need what the run must not read
+            # moshpit works on its own checkout: the browser box hides these two and needs moshpit's code
             raise NoBrowser("moshpit cannot run a browser on its own checkout")
         with self._db() as conn:
             try:

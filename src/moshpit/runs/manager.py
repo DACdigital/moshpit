@@ -1981,6 +1981,10 @@ class RunManager:
                         c.commit()
                 self._fail_start(e, "auth", f"seat login failed: {st.detail.strip() or 'the check gave no reason'}")
                 return
+        folder = task.get("worktree_path") if task else None
+        # before the take-over: an app that may still run can write there
+        if folder and await asyncio.to_thread(self.browsers.held, folder, review_key(folder)):
+            raise RunError(409, "RUN_NOT_ENDED", runspace.NOT_ENDED)
         if task and self.flow is not None:  # first: the filter check and the run read the task branch
             await asyncio.to_thread(self._take_over, project, task)
         await asyncio.to_thread(self._refuse_filters, project, task)  # every start and resume, also a queued one
@@ -1990,8 +1994,6 @@ class RunManager:
         workdir = task["worktree_path"] if task else project["repo_path"]
         if task and role["id"] == "reviewer":  # after the take-over: its folder is made at the task branch
             workdir = await asyncio.to_thread(self._reviewer_workdir, project, task)
-        if await asyncio.to_thread(self.browsers.held, workdir):
-            raise RunError(409, "RUN_NOT_ENDED", runspace.NOT_ENDED)
         extra = self._named_servers(setup["mcp_servers"])
         live = _Live(e, role["id"], task["id"] if task else None, setup, None, e.seat_key,  # type: ignore[arg-type]
                      e.lead, local=target[0].name if target else None, t0=self._clock())
