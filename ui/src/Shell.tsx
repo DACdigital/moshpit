@@ -257,18 +257,25 @@ export default function Shell() {
           <header ref={bar} className={`top${overview?.sandbox && !overview.sandbox.ok && overview.sandbox.message ? ' warn' : ''}`}>
             <button ref={menuBtn} className="menu-btn" onClick={() => setMenu((v) => !v)} aria-label="Menu" aria-expanded={menu} aria-controls="side"><Icon name="menu" /></button>
             <span className="ttl">{d?.name ?? ov?.name ?? (loc.pathname === '/new' ? 'New project' : 'All projects')}</span>
-            {d && <span className="chip" tabIndex={0} title={`${PHASE_FUN[d.current_phase] ?? ''} (${phaseName})`}><Icon name="map" />{phaseName}
-              <span className="hc" role="tooltip"><b>{PHASE_FUN[d.current_phase] ?? phaseName}</b><br />Current phase: {phaseName}.</span></span>}
-            {d?.seat_waiting && <span className="chip" title={d.seat_waiting}><Icon name="user" />Claude seat: not accepted yet</span>}
-            {d?.seat_owner && !d.seat_waiting && <span className="chip" title="Every agent of this project runs on this person's Claude seat"><Icon name="user" />Claude seat: {d.seat_owner.name}</span>}
-            {d?.seats && !d.config_error && <span className="chip" tabIndex={0} aria-label="Project seats"><Icon name="users" />Seats
-              <span className="hc seats" role="tooltip"><b>Project seats</b>
-                {SEAT_ORDER.map((s) => <span key={s} className="seat-row" data-seat={s}><span>{SEAT_LABEL[s]}</span> {holderText(d.seats![s])}</span>)}</span></span>}
-            {d?.seats && !d.config_error && !d.seats.label.kind && <span className="chip" title={`Nobody is set as the project owner yet. Nothing is blocked. To set one, add this to integrations.yaml in the moshpit data folder, under ${pid}: seats: {label: {kind: human, name: Your name}}`}><Icon name="user" />Project owner not set</span>}
-            {d && (
-              <Link to={`/p/${pid}/gates`} className={`chip ${d.autonomy === 'autonomous' ? 'gold' : ''}`} title={d.autonomy === 'autonomous' ? 'Let it rip: autonomous. The lead agent decides most gates.' : 'Crowd control: supervised. You decide the gates.'}>
-                <Icon name={d.autonomy === 'autonomous' ? 'flame' : 'lock'} />{d.autonomy === 'autonomous' ? 'Let it rip' : 'Crowd control'}
-              </Link>
+            {/* the project's chips keep their own row at a fixed height — before the detail arrives, after it and
+                after a failed load — so a late answer grows nothing under a pointer already aimed at a row below:
+                see .chiprow in app.css and tests/test_ui_header_shift.py */}
+            {pid && (
+              <span className="chiprow">
+                {d && <span className="chip" tabIndex={0} title={`${PHASE_FUN[d.current_phase] ?? ''} (${phaseName})`}><Icon name="map" />{phaseName}
+                  <span className="hc" role="tooltip"><b>{PHASE_FUN[d.current_phase] ?? phaseName}</b><br />Current phase: {phaseName}.</span></span>}
+                {d?.seat_waiting && <span className="chip" title={d.seat_waiting}><Icon name="user" />Claude seat: not accepted yet</span>}
+                {d?.seat_owner && !d.seat_waiting && <span className="chip" title="Every agent of this project runs on this person's Claude seat"><Icon name="user" />Claude seat: {d.seat_owner.name}</span>}
+                {d?.seats && !d.config_error && <span className="chip" tabIndex={0} aria-label="Project seats"><Icon name="users" />Seats
+                  <span className="hc seats" role="tooltip"><b>Project seats</b>
+                    {SEAT_ORDER.map((s) => <span key={s} className="seat-row" data-seat={s}><span>{SEAT_LABEL[s]}</span> {holderText(d.seats![s])}</span>)}</span></span>}
+                {d?.seats && !d.config_error && !d.seats.label.kind && <span className="chip" title={`Nobody is set as the project owner yet. Nothing is blocked. To set one, add this to integrations.yaml in the moshpit data folder, under ${pid}: seats: {label: {kind: human, name: Your name}}`}><Icon name="user" />Project owner not set</span>}
+                {d && (
+                  <Link to={`/p/${pid}/gates`} className={`chip ${d.autonomy === 'autonomous' ? 'gold' : ''}`} title={d.autonomy === 'autonomous' ? 'Let it rip: autonomous. The lead agent decides most gates.' : 'Crowd control: supervised. You decide the gates.'}>
+                    <Icon name={d.autonomy === 'autonomous' ? 'flame' : 'lock'} />{d.autonomy === 'autonomous' ? 'Let it rip' : 'Crowd control'}
+                  </Link>
+                )}
+              </span>
             )}
             <span className={`chip ${running ? 'live' : ''}`} title="Agents now. Idle: never ran, or its run waits for a message."><Icon name="zap" />{agentWords(counted)}</span>
             <span className="grow" />
@@ -286,9 +293,6 @@ export default function Shell() {
             {overview?.sandbox && !overview.sandbox.ok && overview.sandbox.message && (
               <div className="sandbox-warn" role="alert"><Icon name="lock" />{overview.sandbox.message}</div>
             )}
-            {/* the chips' room stands reserved while the detail is on its way, so a late project answer grows
-                nothing under a pointer already aimed at a row below: see .top-reserve in app.css */}
-            {pid && !d && failed !== visit && <span className="top-reserve" aria-hidden="true" />}
           </header>
           {d?.stopped && (
             <div className="note" role="status" style={{ margin: '12px 16px 0', display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 12 }}>

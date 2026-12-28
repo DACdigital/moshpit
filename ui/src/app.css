@@ -392,9 +392,9 @@ a.btn { text-decoration: none; }
 a.chip { text-decoration: none; }
 .page { display: contents; }
 .page-held { visibility: hidden; height: 0; overflow: hidden; }
-.top-reserve { display: none; }  /* the reserved chip row is a desktop rule: on a phone the chips wrap by their content and one row does not hold them */
+.top > .chiprow { display: contents; }  /* on a phone the chip row dissolves: the chips are the bar's own items and wrap by their content, as before the row existed */
 .top { gap: 10px; flex-wrap: nowrap; }
-.top > .chip { flex-shrink: 1; min-width: 0; overflow: hidden; white-space: nowrap; }
+.top .chip { flex-shrink: 1; min-width: 0; overflow: hidden; white-space: nowrap; }
 .top .meter, .top .btn, .top .seg2 { flex-shrink: 0; }
 /* the meter, the emergency stop and the theme stay together at the right edge, whatever wraps before them */
 .top > .tools { display: flex; align-items: center; justify-content: flex-end; gap: inherit; margin-left: auto; }
@@ -402,13 +402,14 @@ a.chip { text-decoration: none; }
 /* beside the sidebar every chip does not always fit in one row: wrap rather than cut */
 @media (min-width: 901px) {
   .top { flex-wrap: wrap; }
-  .top > .chip { flex-shrink: 0; overflow: visible; }
+  .top .chip { flex-shrink: 0; overflow: visible; }
   .top > .ttl { flex-shrink: 0; }
   /* the meter keeps the room of its widest reading, so a late one rewraps nothing */
   .top .meter { width: 360px; justify-content: flex-end; }
-  /* the same for the chips' row while the project's detail is on its way: it arrives, fills the row it was
-     given, and the bar grows nothing under a drag that is already aimed (a phone's chips wrap by content) */
-  .top > .top-reserve { display: block; flex-basis: 100%; height: 28px; }
+  /* the project's chips stand on their own row at a fixed height — empty while the detail is on its way, filled
+     when it arrives, empty again when the load fails: the bar's height never depends on the answer, so nothing
+     below moves under a drag that is already aimed (a phone's chips wrap by content, see .chiprow above) */
+  .top > .chiprow { display: flex; flex-basis: 100%; flex-wrap: wrap; align-items: center; gap: inherit; min-height: 28px; }
   /* the bar is as high as its rows, 60px is one: the chat takes what is left, so its box for writing stays on screen */
   .chat { height: calc(100vh - 130px - var(--top-h, 60px)); }
 }
