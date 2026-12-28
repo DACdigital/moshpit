@@ -53,13 +53,17 @@ export default function Roadmap() {
       setRev((n) => n + 1)
     } catch (e) { setErr(e) } finally { setBusy(false) }
   }
-  const onDrop = (kind: 'milestone' | 'item', id: string, label: string, position: number, e: React.DragEvent, phase = '') => {
+  const onDrop = (kind: 'milestone' | 'item', id: string, position: number, e: React.DragEvent, phase = '') => {
     e.preventDefault()
     const from = e.dataTransfer.getData('text/plain')
     if (from === `${kind}:${id}`) return
     const [k, fid, fromPhase] = from.split(':')
     if (k !== kind || !fid || (kind === 'item' && fromPhase !== phase)) return
-    ask({ kind, id: fid, position, reason: '', label })
+    const dragged = kind === 'item' ? phases.flatMap((p) => p.items).find((i) => i.id === fid) : phases.find((p) => p.id === fid)
+    if (!dragged) return
+    // planned milestones and cards are two lists: a move across them would be recorded and seen nowhere
+    if ('future' in dragged && dragged.future !== phases.find((p) => p.id === id)?.future) return
+    ask({ kind, id: fid, position, reason: '', label: 'name' in dragged ? dragged.name : dragged.title })
   }
 
   return (
@@ -90,7 +94,7 @@ export default function Roadmap() {
               <div className="later-grid">{kept.map((m, i) => (
                 <FutureCard key={m.id} m={m} next={i === 0 && !planned.some((p) => p.lane === 'next')} onEdit={() => setForm({ m })}
                   onPlan={planMore ? () => { setDone(null); setPlanning(m) } : undefined}
-                  onDrop={(e) => onDrop('milestone', m.id, m.name, m.position, e)}
+                  onDrop={(e) => onDrop('milestone', m.id, m.position, e)}
                   movers={kept.length > 1 && <Mover label={m.name} first={i === 0} last={i === kept.length - 1}
                     up={() => ask({ kind: 'milestone', id: m.id, position: kept[i - 1].position, reason: '', label: m.name })}
                     down={() => ask({ kind: 'milestone', id: m.id, position: kept[i + 1].position, reason: '', label: m.name })} />}>
@@ -127,7 +131,7 @@ function Draft({ draft }: { draft: RoadmapDraft }) {
 type CardProps = {
   p: RoadmapPhase; before?: RoadmapPhase; after?: RoadmapPhase; move: Move | null; reason: string; busy: boolean; err: unknown
   setReason: (s: string) => void; ask: (m: Move) => void; cancel: () => void; save: () => void
-  onDrop: (kind: 'milestone' | 'item', id: string, label: string, position: number, e: React.DragEvent, phase?: string) => void
+  onDrop: (kind: 'milestone' | 'item', id: string, position: number, e: React.DragEvent, phase?: string) => void
 }
 
 function PhaseCard({ p, before, after, move, reason, busy, err, setReason, ask, cancel, save, onDrop }: CardProps) {
@@ -135,7 +139,7 @@ function PhaseCard({ p, before, after, move, reason, busy, err, setReason, ask, 
   const mine = move?.kind === 'milestone' && move.id === p.id
   return (
     <section className={`card phase lane-${p.lane}`} aria-label={`${LANE[p.lane]}: ${p.name}`}
-      onDragOver={(e) => e.preventDefault()} onDrop={(e) => onDrop('milestone', p.id, p.name, p.position, e)}>
+      onDragOver={(e) => e.preventDefault()} onDrop={(e) => onDrop('milestone', p.id, p.position, e)}>
       <div className="phase-h" draggable onDragStart={(e) => e.dataTransfer.setData('text/plain', `milestone:${p.id}`)}>
         <span className="pill cyan">{LANE[p.lane]}</span>
         <h2 className="t">{p.name}</h2>
@@ -155,7 +159,7 @@ function PhaseCard({ p, before, after, move, reason, busy, err, setReason, ask, 
             setReason={setReason} cancel={cancel} save={save}
             up={() => ask({ kind: 'item', id: it.id, position: n, reason: '', label: it.title })}
             down={() => ask({ kind: 'item', id: it.id, position: n + 2, reason: '', label: it.title })}
-            onDrop={(e) => onDrop('item', it.id, it.title, n + 1, e, p.id)} phase={p.id} />
+            onDrop={(e) => onDrop('item', it.id, n + 1, e, p.id)} phase={p.id} />
         ))}
       </ol>
     </section>

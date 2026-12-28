@@ -1,9 +1,21 @@
-import { useState, type DragEvent, type ReactNode } from 'react'
-import { api, errText, type FutureBody, type RoadmapPhase } from '../api'
-import { Confirm, ErrorBox, Modal } from '../ui'
+import { useCallback, useRef, useState, type DragEvent, type ReactNode } from 'react'
+import { Link } from 'react-router-dom'
+import { api, ApiError, errText, type FutureBody, type RoadmapPhase } from '../api'
+import { Confirm, ErrorBox, Modal, screenPath } from '../ui'
 
 const MAX_FEATURES = 10
 const MAX_FEATURE = 200
+const ASKS: Record<string, string> = { PLANNER_ASKS_PO: 'inbox', PLANNER_ASKS: 'approvals' }
+
+/** `busy` of a box that sends something. While it is set the box does not close: its answer is said in it. `close` stays
+ * the same between renders, as the dialog would take the focus again. */
+function useBusyClose(onClose: () => void) {
+  const [busy, set] = useState(false)
+  const held = useRef(false)
+  const setBusy = useCallback((b: boolean) => { held.current = b; set(b) }, [])
+  const close = useCallback(() => { if (!held.current) onClose() }, [onClose])
+  return { busy, setBusy, close }
+}
 
 /** A milestone kept for later: a name, a goal and rough features. `movers` and `children` are the page's reorder controls. */
 export function FutureCard({ m, next, onEdit, onPlan, movers, children, onDrop }: {
@@ -33,8 +45,9 @@ export function FutureCard({ m, next, onEdit, onPlan, movers, children, onDrop }
  * queued start keeps it. `onClose` must not change between renders. */
 export function PlanBox({ pid, m, onClose, onStarted }: { pid: string; m: RoadmapPhase; onClose: () => void; onStarted: (said: string) => void }) {
   const [note, setNote] = useState(() => [m.name, m.goal, ...(m.features ?? []).map((f) => `- ${f}`)].join('\n'))
-  const [busy, setBusy] = useState(false)
+  const { busy, setBusy, close } = useBusyClose(onClose)
   const [err, setErr] = useState<unknown>(null)
+  const asks = err instanceof ApiError ? ASKS[err.code] : undefined
   const send = async () => {
     setBusy(true); setErr(null)
     try {
@@ -51,15 +64,16 @@ export function PlanBox({ pid, m, onClose, onStarted }: { pid: string; m: Roadma
     } catch (e) { onStarted(`The planner started on ${m.name}, but its card could not be removed: ${errText(e)}`) }
   }
   return (
-    <Modal title={`Plan ${m.id} now`} onClose={onClose}>
+    <Modal title={`Plan ${m.id} now`} onClose={close}>
       <form onSubmit={(e) => { e.preventDefault(); void send() }}>
         <div className="field">
           <label htmlFor="fm-plan">What do you want planned?</label>
           <textarea id="fm-plan" rows={8} maxLength={8000} value={note} disabled={busy} onChange={(e) => setNote(e.target.value)} />
         </div>
         {err ? <ErrorBox error={err} /> : null}
+        {asks && <p><Link to={screenPath(pid, asks)}>See what it asks</Link></p>}
         <div className="row">
-          <button type="button" className="btn btn-line" onClick={onClose}>Cancel</button>
+          <button type="button" className="btn btn-line" disabled={busy} onClick={close}>Cancel</button>
           <button type="submit" className="btn btn-go" disabled={busy || !note.trim()}>Plan more work</button>
         </div>
       </form>
@@ -74,15 +88,15 @@ export function FutureForm({ pid, m, onClose, onSaved }: { pid: string; m: Roadm
   const [goal, setGoal] = useState(m?.goal ?? '')
   const [features, setFeatures] = useState((m?.features ?? []).join('\n'))
   const [removing, setRemoving] = useState(false)
-  const [busy, setBusy] = useState(false)
-  const [err, setErr] = useState<unknown>(null)
+  const { busy, setBusy, close } = useBusyClose(onClose)
+  const [err, setErr] = useState<{ error: unknown; what: string } | null>(null)
   const lines = features.split('\n').map((l) => l.trim()).filter(Boolean)
   const tooMany = lines.length > MAX_FEATURES || lines.some((l) => l.length > MAX_FEATURE)
   const ready = !busy && !tooMany && !!name.trim() && !!goal.trim()
 
-  const send = async (call: () => Promise<unknown>) => {
+  const send = async (call: () => Promise<unknown>, what = 'Not saved.') => {
     setBusy(true); setErr(null); setRemoving(false)
-    try { await call(); onSaved() } catch (e) { setErr(e); setBusy(false) }
+    try { await call(); onSaved() } catch (error) { setErr({ error, what }); setBusy(false) }
   }
   const save = () => {
     const body: FutureBody = { name: name.trim(), goal: goal.trim(), features: lines }
@@ -91,10 +105,10 @@ export function FutureForm({ pid, m, onClose, onSaved }: { pid: string; m: Roadm
 
   if (m && removing) {
     return <Confirm title={`Remove ${m.id}?`} text={`${m.name} leaves the roadmap. No work is lost: it was not planned yet.`}
-      ok="Remove" danger onOk={() => void send(() => api.removeFuture(pid, m.id))} onCancel={() => setRemoving(false)} />
+      ok="Remove" danger onOk={() => void send(() => api.removeFuture(pid, m.id), 'Not removed.')} onCancel={() => setRemoving(false)} />
   }
   return (
-    <Modal title={m ? `Change ${m.id}` : 'What do you want next?'} onClose={onClose}>
+    <Modal title={m ? `Change ${m.id}` : 'What do you want next?'} onClose={close}>
       {!m && <p>A few words are enough. When the milestone starts, the analyst asks you the rest.</p>}
       <form onSubmit={(e) => { e.preventDefault(); if (ready) save() }}>
         <div className="field">
@@ -110,11 +124,11 @@ export function FutureForm({ pid, m, onClose, onSaved }: { pid: string; m: Roadm
           <textarea id="fm-features" value={features} onChange={(e) => setFeatures(e.target.value)} />
         </div>
         {tooMany && <ErrorBox error={new Error(`At most ${MAX_FEATURES} features, ${MAX_FEATURE} characters each.`)} />}
-        {err ? <ErrorBox error={err} what="Not saved." /> : null}
+        {err ? <ErrorBox error={err.error} what={err.what} /> : null}
         {!m && <p className="meta">For later costs nothing: no agent works on it.</p>}
         <div className="row">
           {m && <button type="button" className="btn btn-line start" disabled={busy} onClick={() => setRemoving(true)}>Remove</button>}
-          <button type="button" className="btn btn-line" onClick={onClose}>Cancel</button>
+          <button type="button" className="btn btn-line" disabled={busy} onClick={close}>Cancel</button>
           <button type="submit" className="btn btn-go" disabled={!ready}>{m ? 'Save' : 'Keep for later'}</button>
         </div>
       </form>
