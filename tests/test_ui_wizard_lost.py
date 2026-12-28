@@ -131,6 +131,7 @@ def test_already_exists_links_to_that_project(browser, app, size):
         page.get_by_role("alert").filter(has_text="already exists").wait_for()
         link = page.get_by_role("link", name="Open the project")
         link.wait_for()
+        link.scroll_into_view_if_needed()  # the message and the link are below the fold on a phone
         page.screenshot(path=str(tmp_path / f"wizard-exists-link-{size}.png"))
         link.click()
         until(lambda: page.url.endswith(f"/p/{SLUG}"), "the project opened from the link",
