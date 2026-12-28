@@ -11,8 +11,8 @@ from moshpit.flow import po
 from moshpit.gates import approvals, questions
 from moshpit.sync import sync_project
 from moshpit.template import write_template
-from moshpit.workers.mcp import tool_names
 from tests.flow_env import GOOD_ADD, commit_in
+from tests.tool_helpers import tool_names
 
 DEV = "A-05"
 

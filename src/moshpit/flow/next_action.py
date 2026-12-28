@@ -379,9 +379,19 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
                        "spec-review", "Review spec", d["blocked"], do="spec_gate")
             a["item"] = d["item"]
             return a, w
+        at_work = mgr.active_task_ids(pid) if mgr is not None else set()
+        for s in stuck_or_stalled:  # before the ready tasks: nothing else takes this one on
+            if s["status"] == "stuck" and s["id"] not in at_work and retry.restartable(conn, pid, s["id"]):
+                more_stuck = len(stuck_or_stalled) - 1
+                a, w = act("stuck", f"{s['id']} {s['title']} is stuck",
+                           f"No question is open for it and nothing is working on it ({s['hint']})."
+                           + (f" {more_stuck} more task(s) are stalled." if more_stuck else ""), "runs", "Look", more_stuck + 1)
+                a["restart_task"] = s["id"]
+                return a, w
         ready_rows = [dict(r) for r in conn.execute("SELECT id, item_id, worktree_path FROM task WHERE project_id = ?"
                                                     " AND status = 'ready'", (pid,))]
-        free = [t for t in ready_rows if not plan.task_hold(conn, pid, t)]
+        noted = stall.noted_items(conn, pid)
+        free = [t for t in ready_rows if t["item_id"] not in noted and not plan.task_hold(conn, pid, t)]
         ready = len(free)
         no_setup = commands.refusal(conn, pid, "setup")
         held = sum(1 for t in free if not t["worktree_path"]) if no_setup else 0  # sending these would be refused

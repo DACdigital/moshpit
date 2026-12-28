@@ -6,9 +6,10 @@ from pathlib import Path
 
 from moshpit import db
 from moshpit.events import EventBus
-from moshpit.gates import approvals, tasks
+from moshpit.gates import approvals
 from moshpit.sync import sync_project
 from moshpit.template import write_template
+from tests.task_helpers import create_task
 
 DEMO_ID = "demo-shop"
 
@@ -33,7 +34,7 @@ def seed_demo(db_path: Path, repo: Path) -> str:
         bus = EventBus()
         for i, title in enumerate(["Checkout page with a long title that must wrap on a narrow phone screen",
                                    "Cart totals", "Product search", "Order confirmation email"]):
-            tid = tasks.create_task(conn, DEMO_ID, title, actor_id="A-01")
+            tid = create_task(conn, DEMO_ID, title, actor_id="A-01")
             status = ["building", "review", "done", "backlog"][i]
             conn.execute("UPDATE task SET status=? WHERE project_id=? AND id=?", (status, DEMO_ID, tid))
         conn.commit()
