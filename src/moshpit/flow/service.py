@@ -2246,20 +2246,69 @@ class FlowService:
         return {"task": tid, "status": "review"}
 
     async def restart_stopped(self, pid: str, tid: str, *, actor_id: str) -> None:
-        """The lead takes back a builder task a person's stop set aside: stuck -> ready, and the dispatcher starts it.
-        Any other stuck task is refused: a person or the review retry is for those."""
+        """The lead starts a stuck task again: stuck -> ready, and the dispatcher starts it. A builder task a person's
+        stop set aside, and in an autonomous project one that nothing else takes on (retry.lead_may_restart)."""
         with self.conn() as c:
             db.begin_write(c)
             t = tasks.get(c, pid, tid)
-            if t["status"] != "stuck" or t["status_before_stuck"] != "building" or retry.stuck_via(c, pid, tid) != stops.VIA:
-                raise GateError(409, "NOT_SET_ASIDE", f"{tid} is not a builder task the human stopped")
+            stopped = (t["status"] == "stuck" and t["status_before_stuck"] == "building"
+                       and retry.stuck_via(c, pid, tid) == stops.VIA)
+            if not stopped and not (load_policy(c, pid)[1] == "autonomous" and retry.lead_may_restart(c, pid, tid)
+                                    and tid not in self.get_mgr().active_task_ids(pid)):
+                raise GateError(409, "NOT_SET_ASIDE", f"{tid} is not a task you may start again")
             if at := stops.work_stopped_at(c, pid, tid):  # its worker was stopped too: the dispatcher would refuse it
                 raise GateError(409, stops.STOPPED, f"{stops.note(at)}: only the person can start {tid} again")
-            out = tasks.apply_transition(c, pid, tid, "ready", actor_type="agent", actor_id=actor_id,
-                                         note="started again by the lead", via="task restart")
+            out = self._ready_again(c, pid, tid, "agent", actor_id, "started again by the lead")
             c.commit()
         tasks.publish_task(self.bus, pid, out)
         self.dispatcher.wake(pid)
+
+    async def restart_stuck(self, pid: str, tid: str, *, actor_id: str) -> dict:
+        """A person starts again a stuck task that nothing else takes on (retry.restartable). Their start passes a stop
+        of its work and lifts it once the run is up."""
+        with self.conn() as c:
+            db.begin_write(c)
+            tasks.get(c, pid, tid)
+            if not retry.restartable(c, pid, tid) or tid in self.get_mgr().active_task_ids(pid):
+                raise GateError(409, "NOT_RESTARTABLE", f"{tid} is not a stuck task that waits for nothing")
+            out = self._ready_again(c, pid, tid, "human", actor_id, "started again")
+            c.commit()
+        tasks.publish_task(self.bus, pid, out)
+        try:
+            await self.assign(pid, tid)
+        except GateError:  # held, or no agent is free: the dispatcher or the person sends it later
+            self.dispatcher.wake(pid)
+        return {"task": tid}
+
+    @staticmethod
+    def _ready_again(c, pid: str, tid: str, actor_type: str, actor_id: str, note: str) -> dict:
+        out = tasks.apply_transition(c, pid, tid, "ready", actor_type=actor_type, actor_id=actor_id,
+                                     note=note, via="task restart")
+        audit.record(c, pid, retry.RESTARTED, "task", tid, {}, actor_type=actor_type, actor_id=actor_id)
+        return out
+
+    async def _resume_unparked(self, pid: str, a: dict) -> None:
+        """The task that `a` parked is back. A live run got the answer from its wait; when none works on the task, the
+        builder starts again with the answer. A review starts again through the stalled pass."""
+        tid = a["task_id"]
+        with self.conn() as c:
+            t = tasks.get(c, pid, tid)
+            last = c.execute("SELECT detail FROM audit_event WHERE project_id = ? AND object_type = 'task' AND"
+                             " object_id = ? AND action = 'changed task status' ORDER BY id DESC LIMIT 1",
+                             (pid, tid)).fetchone()
+            d = json.loads(last["detail"]) if last else {}
+            if (d.get("via"), d.get("note")) != (approvals.UNPARKED_VIA, f"answered {a['id']}"):
+                return
+        if t["status"] == "review":
+            await self.stalled_pass()
+        elif t["status"] == "building" and tid not in self.get_mgr().active_task_ids(pid):
+            said = po.answer_text(a["answer"]) if a["status"] == "answered" else \
+                f"{a['status']}. {a['decision_note'] or ''}".strip()
+            asked = a["payload"].get("question") or a["title"]
+            self.queue_start(pid, tid, "builder_restart", t["role_id"] or plan.DEFAULT_ROLE, {
+                "agent_id": t["agent_id"] or "", "prompt":
+                f"Task {tid} goes on: what it waited for is decided.\n{a['id']}: {asked}\nDecision: {said}\n"
+                "Look at the branch, finish the task, commit, and call moshpit_done."})
 
     async def _retry_step(self, pid: str, tid: str, *, person: bool) -> None:
         with stops.by_person() if person else contextlib.nullcontext(), self._working(pid, tid):  # as after a build: the task is in review and its step has not registered a run yet
@@ -4592,6 +4641,8 @@ class FlowService:
         its own. The autonomous flow goes on at once: its next step may wait for just this decision."""
         with audit.approved(*audit.decider_of(a)):
             fx = self._decision_effects(c, a)
+        if a.get("task_id"):
+            self._later(self._resume_unparked, a["project_id"], a)
         self._later(self.go_on)  # after the commit; `advance` holds the project's lock, so the tick starts nothing twice
         return fx
 
