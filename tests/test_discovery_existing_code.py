@@ -1,6 +1,8 @@
 """A project whose repository already has code: the first message of the analyst and the architect says so, gives them
 the inventory of the last commit, and asks what to change. An empty repository gets none of it."""
 
+import re
+
 import pytest
 
 from tests.conftest import run_git
@@ -57,13 +59,14 @@ def test_a_repository_without_code_gets_nothing_of_it(tmp_path, repo, monkeypatc
         assert "already has code" not in text and "What do you want to change?" not in text
 
 
-def test_a_long_inventory_gives_its_first_part_and_says_that_there_is_more(tmp_path, repo, monkeypatch):
+def test_a_long_inventory_keeps_its_file_names_and_says_how_many_were_left_out(tmp_path, repo, monkeypatch):
     commit(repo, {f"src/{'n' * 200}{i:03}.py": "x\n" for i in range(200)})
 
     said = first_messages(tmp_path, repo, monkeypatch)
 
-    assert "000.py (1)" in said["analyst"] and "199.py (1)" not in said["analyst"]
-    assert "Only the first part of the inventory is shown" in said["analyst"]
+    assert "## Files (lines)" in said["analyst"] and "000.py (1)" in said["analyst"]
+    assert "199.py (1)" not in said["analyst"]  # more names than one part holds
+    assert re.search(r"\.\.\. \d+ of \d+ file names not listed", said["analyst"])
 
 
 def test_a_repository_that_cannot_be_listed_still_starts_discovery(tmp_path, repo, monkeypatch):
