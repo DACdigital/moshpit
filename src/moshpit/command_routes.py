@@ -88,8 +88,8 @@ def adopt(pid: str, body: Adopt, request: Request) -> dict | JSONResponse:
     def change(conn: sqlite3.Connection) -> dict:
         by = request.app.state.actor
         sha256 = body.sha256
-        if body.name == "test" and testline.named(conn, pid, sha256) is not None:  # its line goes on main first
-            sha256 = testline.commit_it(conn, flow.project(conn, pid), sha256, body.line, by)
+        if body.name in testline.NAMES and testline.named(conn, pid, body.name, sha256) is not None:  # on main first
+            sha256 = testline.commit_it(conn, flow.project(conn, pid), body.name, sha256, body.line, by)
         value = commands.adopt(conn, pid, body.name, sha256, by=by, unasked=body.unasked)
         return {"name": body.name, "value" if body.name in commands.SETTINGS else "argv": value}
 
