@@ -5,6 +5,7 @@ import threading
 
 import pytest
 
+from moshpit.flow import replan
 from tests.flow_env import noop
 from tests.test_advisor import proposing
 from tests.test_flow import build_flow  # noqa: F401  (build_flow is a fixture)
@@ -240,3 +241,105 @@ def test_the_dispatcher_panel_says_a_note_holds_the_task_and_does_not_pick_it(ru
     assert next(w["reason"] for w in seen["waiting"] if w["task_id"] == running.ids["C"]) == \
         "a note for its item waits for the planner"
     assert (seen["next"] or {}).get("task_id") != running.ids["C"]
+
+
+def answer_replan(running):
+    """The person answers a question of the lead, and the lead asks for a replan of R-1."""
+    f = running.f
+    gate = f.c.app.state.flow.ask_po("demo", "A-01", "A-01.1", None, "lead", "Which format?", "", [], "text", False,
+                                     "legal")
+    aid = gate["approval"]["id"]
+    f.ok(f.decide(aid, "answer", answer="JSON"))
+    f.c.portal.call(f.c.app.state.flow.replan, "demo", "A-01", aid, "R-1 follows the answer.")
+    return aid
+
+
+def answer_planner(running, *, writes=True):
+    """A planner that applies the answer to R-1, and leaves R-1 as it was where moshpit refuses that."""
+    async def planner(client, text, tools):
+        running.prompts.append(text)
+        if not writes:
+            await tools.done("nothing", [])
+            return
+        try:
+            await tools.plan_write(doc(NEW_SPEC if "changes the plan" in text else ITEM["spec"]))
+        except Exception as e:  # the agent sees the refusal as text
+            running.errors.append(str(e))
+            await tools.plan_write(doc())
+
+    running.f.script.on["planner"] = planner
+
+
+def given(running):
+    return [p for p in running.prompts if "changes the plan" in p]
+
+
+def open_answers(f):
+    with f.c.app.state.flow.conn() as c:
+        return [x["state"] for x in replan.for_answers(c, "demo")]
+
+
+def planner_over(f):
+    f.until(lambda: not f.c.app.state.runs.role_busy("demo", "planner", or_idle=True), "planner over")
+    f.until(lambda: not f.c.app.state.flow.background, "background done")
+
+
+def assign_refusal(running):
+    r = running.f.post(f"/tasks/{running.ids['C']}/assign")
+    assert r.status_code == 409
+    return r.json()["error"]["message"]
+
+
+def test_an_answer_about_an_item_being_built_comes_again_after_the_build(running):
+    f = running.f
+    answer_planner(running)
+    answer_replan(running)
+    f.until(lambda: running.errors, "the planner is refused")
+    planner_over(f)
+    assert open_answers(f) == []  # its plan stands; only the item that is being built waits
+    assert "a note for its item waits" in assign_refusal(running)
+    running.end_build()
+    f.until(running.applied, "the answer is applied")
+    again = given(running)[1]
+    assert len(given(running)) == 2 and "While R-1 was being built" in again and "Answer: JSON" in again
+    assert "R-1 follows the answer." in again
+
+
+def test_an_answer_given_again_after_the_build_to_a_planner_that_writes_nothing_holds_the_item(running):
+    f = running.f
+    answer_planner(running)
+    answer_replan(running)
+    f.until(lambda: running.errors, "the planner is refused")
+    planner_over(f)
+    answer_planner(running, writes=False)
+    running.end_build()
+    f.until(lambda: len(given(running)) == 2, "the answer comes again")
+    planner_over(f)
+    f.c.portal.call(f.c.app.state.flow.deliver_planner_notes, "demo")
+    assert open_answers(f) == [replan.ENDED]
+    assert "replanned" in assign_refusal(running)
+
+
+def test_an_answers_plan_does_not_release_the_hold_of_a_note(running):
+    f = running.f
+    running.reject_b()
+    answer_planner(running)
+    answer_replan(running)
+    f.until(lambda: running.errors, "the planner is refused")
+    planner_over(f)
+    assert "a note for its item waits" in assign_refusal(running)
+
+
+def test_a_note_that_is_done_does_not_release_the_hold_of_an_answer(running):
+    f = running.f
+    answer_planner(running, writes=False)
+    answer_replan(running)
+    f.until(lambda: given(running), "the planner has the answer")
+    planner_over(f)
+    running.prompts.clear()
+    running.reject_b()
+    running.end_build()
+    f.until(running.told, "the note is given")
+    planner_over(f)
+    f.c.portal.call(f.c.app.state.flow.deliver_planner_notes, "demo")
+    assert "replanned" in assign_refusal(running)
