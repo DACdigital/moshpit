@@ -202,6 +202,7 @@ def test_a_folder_with_its_own_git_dir_left_in_the_tree_is_gone_too(two_items, l
                        "tests/acceptance/R-0/test_add.py": R0_WANTS_NO.format(left)},
               "a test that leaves a repository")
     f.ok(merge_r1(f, KEEPS), 201)
+    assert (Path(f.c.app.state.runs.data_dir) / "earlier" / "demo" / "R-0" / "S1").is_dir()  # it did run
 
 
 def test_a_scratch_tree_that_cannot_be_cleaned_is_a_failed_check_not_a_pass(two_items):
@@ -264,7 +265,8 @@ def test_tests_that_are_gone_from_main_refuse_the_merge_and_say_so(two_items):
 
 def test_the_note_about_unmerged_tests_is_not_put_on_an_earlier_items_failure():
     m = {"reason": "earlier_fail", "broke": [{"item": "R-0", "scenarios": []}]}
-    assert "task T-2" not in service.merge_check_message(m, "main", {"task": "T-2"})
+    message = service.merge_check_message(m, "main", {"task": "T-2"})
+    assert "R-0" in message and "task T-2" not in message
 
 
 @pytest.mark.parametrize("two_items", [{"auto_merge_request": True}], indirect=True)
