@@ -65,13 +65,16 @@ def test_an_agents_figures_are_those_of_the_period_and_the_period_before_stands_
     assert out["now"]["agents"]["A-05"] == {
         "role_id": role, "tasks_done": 2, "median_task_seconds": 40,
         "reviewed_tasks": 1, "review_rounds": 2, "first_pass": 0, "test_runs": 2, "test_fail_rate": 0.5,
-        "stuck": 1, "tokens_in": 7, "tokens_out": 3}
+        "stuck": 1, "merge_fails": 0, "stopped": 0, "tokens_in": 7, "tokens_out": 3}
     assert sorted(out["now"]["agents"]) == ["A-05", "A-07"]  # agents with nothing in the period are left out
     assert out["before"] == {
         "agents": {"A-05": {
             "role_id": role, "tasks_done": 1, "median_task_seconds": 40, "reviewed_tasks": 1, "review_rounds": 1,
-            "first_pass": 1, "test_runs": 0, "test_fail_rate": None, "stuck": 1, "tokens_in": 100, "tokens_out": 1}},
-        "roles": {role: {"1": None, "2-3": None, "4+": None}}}
+            "first_pass": 1, "test_runs": 0, "test_fail_rate": None, "stuck": 1, "merge_fails": 0, "stopped": 0,
+            "tokens_in": 100, "tokens_out": 1}},
+        "roles": {role: {"1": None, "2-3": None, "4+": None}},
+        "questions": {"to_person": 0, "waited_seconds": 0}}
+    assert out["now"]["questions"] == {"to_person": 1, "waited_seconds": 2 * DAY - (DAY + 50)}
 
 
 def test_the_whole_history_has_no_period_before(client):  # noqa: F811
@@ -164,3 +167,123 @@ def test_a_stored_findings_list_in_a_wrong_form_gives_the_summary(client, stored
         findings=stored, created_at=at(DAY + 100))
     found = appraisal_numbers.evidence(client.db, "demo", T + DAY, T + 2 * DAY)
     assert [e["text"] for e in found] == ["see above"]
+
+
+def moved(c, uid, tid, when, to, note=None):
+    add(c, "audit_event", uid=uid, ts=at(when), actor_type="moshpit", actor_id="moshpit", action="changed task status",
+        object_type="task", object_id=tid, detail=json.dumps({"to": to, "note": note}), created_at=at(when))
+
+
+def merge_failed(c, uid, tid, when, reason="acceptance_fail", action="merge check failed"):
+    add(c, "audit_event", uid=uid, ts=at(when), actor_type="moshpit", actor_id="moshpit", action=action,
+        object_type="task", object_id=tid, detail=json.dumps({"ok": False, "reason": reason}), created_at=at(when))
+
+
+def asked(c, aid, agent, tid, when, answered=None, gate="stuck", mode="human", by="human", **payload):
+    add(c, "approval", id=aid, uid=aid, gate=gate, title=f"which test is right {aid}", agent_id=agent, task_id=tid,
+        payload=json.dumps(payload or {"question": "which?"}), configured_mode=mode, mode=mode,
+        status="answered" if answered else "open", decider_kind=by if answered else None,
+        decided_at=None if answered is None else at(answered), created_at=at(when))
+
+
+def stops(c):
+    found = appraisal_numbers.evidence(c.db, "demo", T + DAY, T + 2 * DAY)
+    return {e["id"]: (e["agent_id"], e["task_id"], e["text"]) for e in found if not e["good"]}
+
+
+def test_the_evidence_holds_both_stops_of_a_run_that_two_things_stopped(client):  # noqa: F811
+    # one task parked for a question to a person, one stuck after failed merge checks
+    task(client, "T-1")
+    done(client, "T-2", "A-07", DAY + 900)
+    client.db.execute("UPDATE task SET agent_id = 'A-05' WHERE id = 'T-1'")
+    asked(client, "AP-1", "A-05", "T-1", DAY + 100, answered=DAY + 700)
+    for n in (1, 2, 3):
+        merge_failed(client, f"m{n}", "T-2", DAY + 200 + n)
+    moved(client, "s1", "T-2", DAY + 300, "stuck", "the acceptance tests failed 3 times")
+    moved(client, "s2", "T-2", DAY + 800, "building")
+    check(client, "r1", "T-2", "pass", DAY + 850)
+    found = stops(client)
+    assert found["question:AP-1"] == ("A-05", "T-1", "question to a person, the project waited 10 min: which test is right AP-1")
+    assert found["blocked:s1"] == ("A-07", "T-2", "the task became stuck: the acceptance tests failed 3 times")
+    assert [found[f"merge:m{n}"] for n in (1, 2, 3)] == [("A-07", "T-2", "merge check failed: acceptance_fail")] * 3
+    assert "blocked:s2" not in found
+    entries = appraisal_numbers.evidence(client.db, "demo", T + DAY, T + 2 * DAY)
+    assert "green:T-2" not in {e["id"] for e in entries}  # not said of a task whose merge check failed
+
+
+def test_only_a_question_that_went_to_a_person_is_a_stop(client):  # noqa: F811
+    task(client, "T-1")
+    client.db.execute("UPDATE task SET agent_id = 'A-05' WHERE id = 'T-1'")
+    asked(client, "AP-1", "A-05", "T-1", DAY + 100, gate="question", mode="lead", by="lead", answered=DAY + 160)
+    asked(client, "AP-2", "A-05", "T-1", DAY + 100, gate="question", mode="lead", by="human", answered=DAY + 160)
+    asked(client, "AP-3", None, "T-1", DAY + 200)  # still waiting; nobody named: the task's builder
+    asked(client, "AP-4", "A-05", "T-1", DAY + 300, gate="stuck", note="gave up")  # not a question
+    found = stops(client)
+    assert sorted(k for k in found if k.startswith("question:")) == ["question:AP-2", "question:AP-3"]
+    assert found["question:AP-3"] == ("A-05", "T-1", "question to a person, still waiting: which test is right AP-3")
+
+
+def test_stops_before_the_period_are_left_out_and_old_merge_failures_still_deny_green(client):  # noqa: F811
+    done(client, "T-1", "A-05", DAY + 500)
+    merge_failed(client, "m1", "T-1", 100)
+    merge_failed(client, "m2", "T-9", DAY + 100)  # a task nobody built: nobody's stop
+    asked(client, "AP-2", None, None, DAY + 100)
+    moved(client, "s1", "T-1", 100, "stuck", "old")
+    asked(client, "AP-1", "A-05", "T-1", 100)
+    check(client, "r1", "T-1", "pass", DAY + 400)
+    assert appraisal_numbers.evidence(client.db, "demo", T + DAY, T + 2 * DAY) == []
+
+
+def test_the_numbers_count_the_stops_and_how_long_the_project_waited(client):  # noqa: F811
+    task(client, "T-1")
+    client.db.execute("UPDATE task SET agent_id = 'A-05' WHERE id = 'T-1'")
+    merge_failed(client, "m1", "T-1", DAY + 100)
+    merge_failed(client, "m2", "T-1", DAY + 200)
+    moved(client, "s1", "T-1", DAY + 300, "stuck", "why")
+    merge_failed(client, "m0", "T-1", 100)  # the period before
+    asked(client, "AP-1", "A-05", "T-1", DAY + 100, answered=DAY + 700)
+    asked(client, "AP-2", "A-05", "T-1", DAY + 1000)  # still open: waits until the end of the period
+    out = numbers(client, until=DAY + 1060)
+    assert (out["now"]["agents"]["A-05"]["merge_fails"], out["now"]["agents"]["A-05"]["stopped"]) == (2, 1)
+    assert out["now"]["questions"] == {"to_person": 2, "waited_seconds": 660}
+
+
+def test_waits_that_overlap_count_once_and_end_with_the_period(client):  # noqa: F811
+    task(client, "T-1")
+    client.db.execute("UPDATE task SET agent_id = 'A-05' WHERE id = 'T-1'")
+    for n in (1, 2, 3):  # one batch, answered together
+        asked(client, f"AP-{n}", "A-05", "T-1", DAY + 100, answered=DAY + 700)
+    asked(client, "AP-4", "A-05", "T-1", DAY + 400, answered=DAY + 1000)  # overlaps the batch
+    asked(client, "AP-5", "A-05", "T-1", DAY + 2000, answered=DAY + 9000)  # answered after the period
+    out = numbers(client, until=DAY + 2600)
+    assert out["now"]["questions"] == {"to_person": 5, "waited_seconds": 900 + 600}
+
+
+def test_a_question_that_nobody_waits_for_has_no_wait(client):  # noqa: F811
+    task(client, "T-1")
+    client.db.execute("UPDATE task SET agent_id = 'A-05' WHERE id = 'T-1'")
+    asked(client, "AP-1", "A-05", "T-1", DAY + 100, answered=DAY + 700, gate="question", question="q", blocking=False)
+    asked(client, "AP-2", "A-05", "T-1", DAY + 100, answered=DAY + 160, gate="question", question="q", blocking=True)
+    assert numbers(client)["now"]["questions"] == {"to_person": 2, "waited_seconds": 60}
+    assert stops(client)["question:AP-1"][2] == "question to a person: which test is right AP-1"
+    assert "waited 1 min" in stops(client)["question:AP-2"][2]
+
+
+def test_an_escalated_question_that_parks_its_task_is_one_stop(client):  # noqa: F811
+    task(client, "T-1")
+    client.db.execute("UPDATE task SET agent_id = 'A-05' WHERE id = 'T-1'")
+    asked(client, "AP-1", "A-05", "T-1", DAY + 100)
+    moved(client, "s1", "T-1", DAY + 200, "stuck", "escalated AP-1")
+    asked(client, "AP-2", "A-05", "T-1", 100)  # asked before the period: the move is all this period sees of it
+    moved(client, "s2", "T-1", DAY + 300, "stuck", "escalated AP-2")
+    assert sorted(stops(client)) == ["blocked:s2", "question:AP-1"]
+    assert numbers(client)["now"]["agents"]["A-05"]["stopped"] == 1
+
+
+def test_a_short_wait_inside_a_long_one_adds_nothing_to_the_ones_after_it(client):  # noqa: F811
+    task(client, "T-1")
+    client.db.execute("UPDATE task SET agent_id = 'A-05' WHERE id = 'T-1'")
+    asked(client, "AP-1", "A-05", "T-1", DAY + 100, answered=DAY + 1000)
+    asked(client, "AP-2", "A-05", "T-1", DAY + 200, answered=DAY + 300)
+    asked(client, "AP-3", "A-05", "T-1", DAY + 500, answered=DAY + 700)
+    assert numbers(client)["now"]["questions"]["waited_seconds"] == 900

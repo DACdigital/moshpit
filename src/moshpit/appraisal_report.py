@@ -32,7 +32,9 @@ FORM = ('{"summary": "...", "problems": [{"agent": "A-01", "title": "...", "text
         'the named one among them; otherwise propose agent_text. For role_text and '
         'agent_text give only the lines to add: you cannot replace a line. The proposal of a great thing is for '
         'another agent than the one praised. A proposal of kind none has only kind and reason. A review of one agent '
-        'has no mvp.')
+        'has no mvp. A stop entry is something that held the project up. In a crew review the agent "crew" names a problem '
+        'of the whole crew or the process: it cites stop entries, one is enough, and its proposal is of kind none. A '
+        'problem of the lead may cite stop entries of others.')
 
 
 @dataclass(frozen=True)
@@ -43,6 +45,7 @@ class Handed:
     evidence: dict[str, dict]
     agents: frozenset[str]
     crew: bool
+    lead: str | None = None
 
 
 def excerpt(text: str) -> str:
@@ -68,7 +71,7 @@ def of(period: dict, agent: str) -> dict:
             "roles": {r: sizes for r, sizes in period["roles"].items() if r == role}}
 
 
-def data_block(numbers: dict, evidence: list[dict], subject: str) -> Handed:
+def data_block(numbers: dict, evidence: list[dict], subject: str, lead: str | None = None) -> Handed:
     """`numbers` and `evidence` as appraisal_numbers gives them; `subject` is "crew" or an agent id."""
     crew = subject == "crew"
     if not crew:
@@ -76,14 +79,15 @@ def data_block(numbers: dict, evidence: list[dict], subject: str) -> Handed:
         numbers = {k: None if p is None else of(p, subject) for k, p in numbers.items()}
     picked = _pick(evidence)
     agents = (frozenset(numbers["now"]["agents"]) | {e["agent_id"] for e in picked if e["agent_id"]}
+              | ({lead} if lead else frozenset())
               if crew else frozenset({subject}))
-    rows = [json.dumps({"id": e["id"], "kind": "good work" if e["good"] else "mistake", "agent": e["agent_id"],
+    rows = [json.dumps({"id": e["id"], "kind": "good work" if e["good"] else "stop" if e.get("stop") else "mistake", "agent": e["agent_id"],
                         "task": e["task_id"], "text": excerpt(e["text"])},
                        ensure_ascii=False).replace("<", "\\u003c")  # no text can close the block
             for e in picked]
     text = "\n".join(["## Numbers, counted by moshpit", json.dumps(numbers), "", "## Evidence", NOTICE,
                       "<evidence>", *rows, "</evidence>"])
-    return Handed(text, {e["id"]: e for e in picked}, agents, crew)
+    return Handed(text, {e["id"]: e for e in picked}, agents, crew, lead)
 
 
 class _Check:
@@ -139,10 +143,11 @@ class _Check:
             return []
         ids = list(dict.fromkeys(ids))
         found = [self.handed.evidence.get(i) for i in ids]
-        own = [e for e in found if e is not None and e["agent_id"] == owner]
+        stops = owner == "crew" or owner == self.handed.lead  # these may cite what held up the work of anyone
+        own = [e for e in found if e is not None and (e["agent_id"] == owner or stops and e.get("stop"))]
         roles = {e["role_id"] for e in own} - {None} if of_role else set()
         bad = [i[:60] for i, e in zip(ids, found, strict=True) if e is None or e["good"] != good
-               or (e["agent_id"] != owner and e["role_id"] not in roles)]
+               or (e not in own and e["role_id"] not in roles)]
         what = "good work" if good else "mistakes"
         if bad:
             self.wrong.append(f"{where}: not {what} of the list of that agent{' or its role' if of_role else ''}: "
@@ -191,10 +196,13 @@ class _Check:
 
     def problem(self, value: object, where: str) -> dict:
         o = self.obj(value, where, ("agent", "title", "text", "evidence", "proposal"))
-        agent, p = self.agent(o, where), o.get("proposal")
+        crew = self.handed.crew and o.get("agent") == "crew"
+        agent, p = "crew" if crew else self.agent(o, where), o.get("proposal")
+        if crew and not (isinstance(p, dict) and p.get("kind") == "none"):
+            self.wrong.append(f"{where}: a problem of the whole crew has a proposal of kind none")
         of_role = isinstance(p, dict) and p.get("kind") == "role_text"  # two agents of a role show one problem
         return {"agent": agent, "title": self.text(o, "title", where, 120), "text": self.text(o, "text", where, 600),
-                "evidence": self.cited(o, where, 2, good=False, owner=agent, of_role=of_role),
+                "evidence": self.cited(o, where, 1 if crew else 2, good=False, owner=agent, of_role=of_role),
                 "proposal": self.proposal(p, where)}
 
     def great(self, value: object, where: str) -> dict:

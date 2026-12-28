@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from moshpit.flow import chat_change, discovery, plan
+from moshpit.flow import chat_change, discovery, future, plan
 from moshpit.gates.errors import GateError
 from tests.test_safe_spec_writers import project  # noqa: F401  (a fixture)
 
@@ -181,6 +181,14 @@ def test_a_finished_milestone_is_closed(conn, card, change):
     _status(conn, "R-2", "done")
     e = refused(card, change)
     assert (e.status, e.code) == (409, "MILESTONE_CLOSED") and "M1" in e.message
+
+
+@pytest.mark.parametrize("change", [new(milestone="M4"), moved("R-6", 1, milestone="M4")])
+def test_nothing_is_put_into_a_milestone_kept_for_later(conn, card, project, pid, change):
+    body = future.Future(name="Reports", goal="A person sees the month.")
+    assert future.add(conn, None, project, body, actor_id="t")["id"] == "M4"
+    e = refused(card, change)
+    assert e.code == "MILESTONE_KEPT" and "M4 is kept for later" in e.message
 
 
 def test_a_done_item_is_not_cut(conn, card):

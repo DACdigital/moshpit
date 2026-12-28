@@ -205,7 +205,7 @@ def test_the_tool_passes_the_named_command_on():
 
     tool = {t.name: t for t in build_tools(Tools(), role_id="architect")}["moshpit_architecture_update"]
     asyncio.run(tool.handler({"section": "decisions", "test_run_command": "python3 a.py"}))
-    assert seen == [("decisions", None, None, "python3 a.py")]
+    assert seen == [("decisions", None, None, "python3 a.py", None)]
 
 
 def test_the_same_line_in_the_file_is_accepted_and_left_as_it_is(app):
@@ -264,7 +264,7 @@ def test_an_offer_replaced_while_the_click_waited_puts_no_line_on_main(app):
     try:
         project = dict(c.execute("SELECT * FROM project WHERE id = 'demo'").fetchone())
         with pytest.raises(commands.CommandError) as refused:
-            testline.commit_it(c, project, old, "python3 typed.py", "local")
+            testline.commit_it(c, project, "test", old, "python3 typed.py", "local")
     finally:
         c.close()
     assert refused.value.code == "PROPOSAL_CHANGED" and state(app) == before

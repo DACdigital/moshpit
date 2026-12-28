@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useState, type ReactNode } from 'react'
-import { api, type Commands, type SettingValue } from '../api'
+import { api, ApiError, type Commands, type SettingValue } from '../api'
 import { useAsync } from '../hooks'
 import { Icon } from '../lib/avatar'
 import { ErrorBox, useAction } from '../ui'
@@ -38,14 +38,19 @@ const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 
 const TO_REVIEW = 'Commands to review'  // the server's messages name the section by these words
 const ACCEPTED = 'Accepted commands'
-const ARCHITECT = 'named by the architect'  // the server's reason on a test command that no file holds yet
+const ARCHITECT = 'named by the architect'  // the server's reason on a command that no file holds yet
+// what the architect can name: the words for it, and what accepting it puts into project.yaml
+const NAMED: Record<string, { what: string; adds: string }> = {
+  test: { what: 'test command', adds: 'this line' },
+  mobile_start: { what: 'start command', adds: 'a mobile_check with this line and the address of the app' },
+}
 // Said before every yes that lets builders run a command on their own, on every card that offers one. Such a yes is
 // recorded by commands.adopt(..., unasked=True) with the accept, or by commands.allow_unasked after it.
 export const UNASKED = 'Builders then run exactly this command without asking you, and files in the task folder can change what it does.'
 
 /** A button to the commands, on a card whose text sends the operator there. */
-export function ToCommands({ detail, listed }: { detail?: string; listed: boolean }) {
-  if (!detail?.includes(TO_REVIEW)) return null
+export function ToCommands({ detail, listed }: { detail?: string; listed: boolean | null }) {
+  if (listed === null || !detail?.includes(TO_REVIEW)) return null  // null: no command is shown to this address
   const go = () => {
     const at = (label: string) => document.querySelector<HTMLElement>(`[aria-label="${label}"]`)
     const card = at(TO_REVIEW) ?? at(ACCEPTED)  // an accepted command that cannot run has nothing to review yet
@@ -133,14 +138,16 @@ function Fold({ fold, children }: { fold: boolean; children: ReactNode }) {
 }
 
 /** Commands and policy settings from the repository that wait for the operator, texts that cannot be one, and the accepted
- *  commands. `children` follow them; with `fold` they are behind one closed line together with the accepted commands. */
-export function CommandsCard({ pid, tick, onListed, fold, children }: { pid: string; tick: number; onListed: (listed: boolean) => void; fold: boolean; children: ReactNode }) {
+ *  commands. `children` follow them; with `fold` they are behind one closed line together with the accepted commands.
+ *  A page opened by another address than a loopback one gets none of them: it only says that one `waits`. */
+export function CommandsCard({ pid, tick, waits, onListed, fold, children }: { pid: string; tick: number; waits: boolean; onListed: (listed: boolean | null) => void; fold: boolean; children: ReactNode }) {
   const q = useAsync(() => api.commands(pid), [pid], tick)
-  const listed = !!q.data
+  const elsewhere = q.error instanceof ApiError && q.error.code === 'FOREIGN_HOST'
+  const listed = elsewhere ? null : !!q.data
   useEffect(() => onListed(listed), [listed, onListed])  // until then the button to these cards has nowhere to go
   const act = useAction()
   const [saved, setSaved] = useState<Proposal | null>(null)  // what this operator last adopted
-  const [typed, setTyped] = useState<string | null>(null)  // what the person wrote in place of the architect's command
+  const [typed, setTyped] = useState<Record<string, string>>({})  // what the person wrote in place of the architect's commands
   const d = q.data
   // The proposal on screen under each name. A reload never replaces it: only the operator's click does, so Adopt
   // always sends what they read.
@@ -154,14 +161,20 @@ export function CommandsCard({ pid, tick, onListed, fold, children }: { pid: str
   }
   // one shape in every state: what follows the commands is not started again when they arrive
   const page = (review: ReactNode, accepted: ReactNode) => <>{review}<Fold fold={fold}>{accepted}{children}</Fold></>
+  if (elsewhere) return page(waits && <>
+    <h2 className="sec">{TO_REVIEW}</h2>
+    <section className="card" aria-label={TO_REVIEW}>
+      A command or setting from the repository waits for you. It must be accepted on the computer moshpit runs on: open moshpit there, at localhost.
+    </section>
+  </>, null)
   if (q.error && !d) return page(<ErrorBox error={q.error} what="Could not load the commands to review." />, null)
   if (!d) return page(null, null)
   const adopt = async (p: Proposal) => {
     setSaved(null)
-    const line = p.reason === ARCHITECT && typed !== null ? typed : undefined
+    const line = p.reason === ARCHITECT ? typed[p.name] : undefined
     if (await act.run(() => api.adoptCommand(pid, p.name, p.sha256, !!p.may_unask, line)) !== undefined) {
       setSaved(p)
-      setTyped(null)
+      setTyped(({ [p.name]: _, ...rest }) => rest)
     }
     q.reload()
   }
@@ -195,10 +208,10 @@ export function CommandsCard({ pid, tick, onListed, fold, children }: { pid: str
                   <div className="cmd-meta">In force until you decide: <Setting name={p.name} value={latest.current} /></div>
                 </>}
             {p.reason === ARCHITECT && <>
-              <label className="cmd-meta">Or type the test command yourself
-                <input type="text" value={typed ?? p.text} onChange={(e) => setTyped(e.target.value)} />
+              <label className="cmd-meta">Or type the {NAMED[p.name]?.what} yourself
+                <input type="text" value={typed[p.name] ?? p.text} onChange={(e) => setTyped({ ...typed, [p.name]: e.target.value })} />
               </label>
-              <div className="cmd-meta">Adopting adds this line to .moshpit/project.yaml, commits only that line and then accepts it.</div>
+              <div className="cmd-meta">Adopting adds {NAMED[p.name]?.adds} to .moshpit/project.yaml, commits only that and then accepts it.</div>
             </>}
             <div className="cmd-meta">
               {p.source_file && <>From <Exact text={p.source_file} />{p.source_commit && ` at ${p.source_commit.slice(0, 10)}`}. </>}
@@ -206,7 +219,7 @@ export function CommandsCard({ pid, tick, onListed, fold, children }: { pid: str
             </div>
             {p.may_unask && <div className="note">{UNASKED}</div>}
             {latest.problem && <div className="errbox"><Icon name="alert" /><div>{latest.problem}</div></div>}
-            <button className="btn btn-go cmd-act" disabled={act.busy || changed || !!latest.problem || (p.reason === ARCHITECT && typed !== null && !typed.trim())} onClick={() => adopt(p)}>
+            <button className="btn btn-go cmd-act" disabled={act.busy || changed || !!latest.problem || (p.reason === ARCHITECT && typed[p.name]?.trim() === '')} onClick={() => adopt(p)}>
               <Icon name="check" />Adopt {title(p.name)}
             </button>
           </div>
