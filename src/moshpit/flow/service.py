@@ -22,7 +22,7 @@ import anyio
 from moshpit import audit, commands, db, notes as feedback, prompt_edit, role_edit, stops
 from moshpit.events import append_run_event
 from moshpit.flow.dispatcher import Dispatcher
-from moshpit.flow import acceptance, advisor, attach, autopilot, buildstart, chat_apply, chat_delivery, checks, codemap, deps, design, discovery, discovery_next, forge_flow, github_main, hygiene, lead_chat, merge, merge_guard, mobilecheck, order, plan, plan_scope, po, replan, retry, reviewed, sources, stall, start_queue, takeover, testline
+from moshpit.flow import acceptance, advisor, attach, autopilot, buildstart, chat_apply, chat_delivery, checks, codemap, deps, design, discovery, discovery_next, forge_flow, github_main, hygiene, lead_chat, merge, merge_guard, mobilecheck, order, picture_store, pictures, plan, plan_scope, po, replan, retry, review_pictures, reviewed, sources, stall, start_queue, takeover, testline
 from moshpit.flow import evidence as task_evidence
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import FileKept, branch_sha, clean_error, git, restore_file, snapshot
@@ -279,6 +279,8 @@ class FlowService:
         # One push at a time per project: the commits of a task leave in order.
         self._push_locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
         self._post_locks: dict[tuple[str, str], list] = {}  # (project, task) -> [post lock, users]; pruned when the last user leaves
+        self._picture_locks: dict[tuple[str, str], list] = {}  # the same, for one picture run at a time per task
+        self.take_pictures = pictures.take
         self._po_restarts: dict[tuple[str, str], int] = {}
         self._notes_lock = asyncio.Lock()  # one delivery at a time: a note reaches one planner
         self._note_starts: dict[str, int] = {}
@@ -2098,12 +2100,18 @@ class FlowService:
 
     @contextlib.asynccontextmanager
     async def _post_lock(self, pid: str, tid: str):
-        """A round is on the pull request before the reply to it, and before the next round: one at a time per task.
-        The entry is dropped when the last user leaves, so the dict does not keep a lock for every task forever."""
+        """A round is on the pull request before the reply to it, and before the next round: one at a time per task."""
+        async with self._task_lock(self._post_locks, pid, tid):
+            yield
+
+    @contextlib.asynccontextmanager
+    async def _task_lock(self, locks: dict[tuple[str, str], list], pid: str, tid: str):
+        """One at a time per task. The entry is dropped when the last user leaves, so the dict does not keep a lock for
+        every task forever."""
         key = (pid, tid)
-        entry = self._post_locks.get(key)
+        entry = locks.get(key)
         if entry is None:
-            entry = self._post_locks[key] = [asyncio.Lock(), 0]  # the lock and how many hold or await it
+            entry = locks[key] = [asyncio.Lock(), 0]  # the lock and how many hold or await it
         entry[1] += 1
         try:
             async with entry[0]:
@@ -2111,7 +2119,21 @@ class FlowService:
         finally:
             entry[1] -= 1
             if entry[1] == 0 and not entry[0].locked():
-                self._post_locks.pop(key, None)
+                locks.pop(key, None)
+
+    async def picture_task(self, pid: str, tid: str) -> None:
+        """moshpit's pictures of the commit under review (flow/review_pictures.py). Never stops the review."""
+        def work():
+            with self.conn() as c:
+                p, t = self.project(c, pid), tasks.get(c, pid, tid)
+            review_pictures.run(self.conn, self.get_mgr().data_dir, p, t, self.take_pictures)
+
+        with self._working(pid, tid):
+            async with self._task_lock(self._picture_locks, pid, tid):
+                try:
+                    await asyncio.to_thread(work)  # not an anyio thread, as for the take-over in start_review
+                except Exception:  # noqa: BLE001 - the reviewer is told there is no picture
+                    log.exception("moshpit: the pictures of task %s in %s failed", tid, pid)
 
     @contextlib.contextmanager
     def _working(self, pid: str, tid: str):
@@ -2936,6 +2958,7 @@ class FlowService:
                 with self.conn() as c:
                     self._take_over(c, p, tid)
             await asyncio.to_thread(work)  # not an anyio thread: a loop that closes would leave it waiting for ever
+        await self.picture_task(pid, tid)
         with self.conn() as c:
             p, t = self.project(c, pid), tasks.get(c, pid, tid)
             if t["status"] != "review":
@@ -2965,6 +2988,7 @@ class FlowService:
             setup = self._steers_tests(p, t, main_sha, head_sha)
             desc = (t["description"] or "").split("\n\nSpec: ")[0].strip()
             built = task_evidence.view(c, p, t)
+            pictured = picture_store.record(self.get_mgr().data_dir, pid, tid)
             browsed = (task_evidence.browser_mark(task_evidence.task_log(c, pid, tid))
                        if hygiene.agent_browser_on(p) and mobilecheck.is_frontend(t) else None)
             siblings = [f"{s['id']} ({s['title']}): {(s['description'] or '').split(chr(10))[0][:160]}" for s in c.execute(
@@ -2974,7 +2998,7 @@ class FlowService:
         prompt = (f"Review task {tid}: {t['title']}\nCommit {head_sha} (the task branch) against {main_sha} "
                   f"(the {p['main_branch']} branch). "
                   f"See the diff with `git diff {main_sha}...{head_sha}`.\n{spec}Checks: {summary}.\n"
-                  f"{task_evidence.for_reviewer(built)}\n"
+                  f"{task_evidence.for_reviewer(built, pictured, head_sha)}\n"
                   + (f"The builder's browser: {browsed}.\n" if browsed else "")
                   + ("The tests are not run on this branch: they need the code, and run at its merge check after "
                      "the code is merged. Judge them by reading them against the approved scenarios, never against "

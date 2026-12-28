@@ -140,11 +140,15 @@ def test_a_setup_command_that_waits_for_a_person_is_the_reason(build_api):
     with client:
         camera = Camera()
         set_up(f, camera)
-        with f.c.app.state.flow.conn() as c:
+        tid, _ = build(f)
+        flow = f.c.app.state.flow
+        picture_store.save(f.c.app.state.runs.data_dir, "demo", tid, Taken("0" * 40), "2026-01-01")  # of another commit
+        with flow.conn() as c:
             command_store.clear(c, "setup")
             command_store.offer_setting(c, "setup", ["true"])
-        tid, _ = build(f)
-        assert camera.asked == [] and "is not accepted yet" in kept(f, tid)["reason"]
+        back_in_review(f, tid)
+        f.c.portal.call(flow.picture_task, "demo", tid)
+        assert len(camera.asked) == 1 and "is not accepted yet" in kept(f, tid)["reason"]
 
 
 def test_a_refusal_does_not_keep_the_same_commit_from_being_pictured_later(build_api):

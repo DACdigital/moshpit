@@ -48,7 +48,7 @@ def test_the_record_names_each_picture_and_the_route_serves_it(client, data):
                      old_packages=True))
     got = client.get(URL).json()
     files = [s.pop("file") for s in got["shots"]]
-    assert got == {"kind": "moshpit", "commit": "a" * 40, "at": NOW, "reason": None, "old_packages": True,
+    assert got == {"kind": "moshpit", "commit": "a" * 40, "at": NOW, "reason": None, "old_packages": True, "ran": True,
                    "shots": [{"page": "/", "reached": "/login", "size": "phone"},
                              {"page": "/", "reached": "/login", "size": "desktop"}]}
     r = client.get(f"{URL}/{files[1]}")

@@ -43,6 +43,7 @@ class Taken:
     shots: list[Shot] = field(default_factory=list)
     reason: str | None = None  # why there is no picture, or not every one; moshpit's words and the asked page
     old_packages: bool = False  # the commit changes a dependency file; the packages are from the base commit
+    ran: bool = True  # False: refused before anything ran, so the same commit is tried again
 
 
 def take(repo: Path | str, *, base: str | None, commit: str, pages: Sequence[str], setup: list[str] | None,
@@ -87,7 +88,7 @@ def take(repo: Path | str, *, base: str | None, commit: str, pages: Sequence[str
             taken.reason = "the commit could not be checked out"
             return taken
         changed = gitsafe.run_new(folder / "git", "diff", "--name-only", "--no-renames", "-z", f"{base}...{commit}",
-                                  work_tree=checkout)
+                                  work_tree=checkout, errors="replace")  # a file name need not be UTF-8
         if changed.returncode != 0:  # no history in common
             taken.reason = "the pictures could not be taken"
             return taken
