@@ -15,6 +15,7 @@ from moshpit import db  # noqa: E402
 from moshpit.flow import order_move  # noqa: E402
 from tests.test_task_order_move import planned, tid, titles  # noqa: E402,F401  (planned is a fixture)
 from tests.test_ui_next_actor import browser  # noqa: E402,F401  (the browser fixture)
+from tests.ui_routes import close_page  # noqa: E402
 from tests.ui_server import serve  # noqa: E402
 
 
@@ -33,7 +34,7 @@ def site(planned):  # noqa: F811
 def page(browser):  # noqa: F811
     p = browser.new_page()
     yield p
-    p.close()
+    close_page(p)
 
 
 def rows(page):
