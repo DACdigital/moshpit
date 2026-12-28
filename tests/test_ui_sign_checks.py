@@ -131,6 +131,8 @@ def test_the_sign_card_and_the_pass_cut_a_long_summary(browser, base_url, tmp_pa
         assert note.inner_text().count("y" * 300) == 1 and "y" * 301 not in note.inner_text()
         page.get_by_role("button", name="Sign anyway").click()
         page.get_by_role("dialog").get_by_role("button", name="Raise the pass").click()
+        page.get_by_role("button", name="Open Architecture first").wait_for()  # raised: it is signed on this page
+        page.goto(f"{base_url}/#/p/{DEMO_ID}/approvals")
         card = page.get_by_text(re.compile(r"^Override: the last verdict is not yet\."))
         assert "y" * 300 in card.inner_text() and "y" * 301 not in card.inner_text()
     finally:
@@ -158,6 +160,8 @@ def test_signing_without_a_ready_verdict_is_marked_as_an_override_in_the_dialog_
         dialog = page.get_by_role("dialog")
         dialog.get_by_text("It is an override: no verdict yet.").wait_for()
         dialog.get_by_role("button", name="Raise the pass").click()
+        page.get_by_role("button", name="Open Architecture first").wait_for()  # raised: it is signed on this page
+        page.goto(f"{base_url}/#/p/{DEMO_ID}/approvals")
         # the pass, in Approvals: its text starts with the mark. A plain string would also match the closing dialog.
         page.get_by_text(re.compile(r"^Override: no verdict yet\.")).wait_for()
     finally:
