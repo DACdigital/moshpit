@@ -1,6 +1,6 @@
 import { useCallback, useRef, useState, type DragEvent, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
-import { api, ApiError, errText, type FutureBody, type RoadmapPhase } from '../api'
+import { api, ApiError, errText, startFailText, type FutureBody, type RoadmapPhase } from '../api'
 import { Confirm, ErrorBox, Modal, screenPath } from '../ui'
 
 const MAX_FEATURES = 10
@@ -52,7 +52,7 @@ export function PlanBox({ pid, m, onClose, onStarted }: { pid: string; m: Roadma
     setBusy(true); setErr(null)
     try {
       const run = await api.planningStart(pid, note.trim())
-      if (run.status === 'failed') throw new Error(`The planner did not start: ${run.exit_reason ?? 'see Runs'}`)
+      if (run.status === 'failed') throw new Error(startFailText(run.exit_reason))
       if (run.state === 'queued') {
         onStarted(`The planner is queued and starts when a slot is free. ${m.name} stays here: remove it with Edit once the plan has it.`)
         return
