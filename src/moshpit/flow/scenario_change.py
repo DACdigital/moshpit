@@ -1,19 +1,18 @@
 """A wanted change of behaviour makes a scenario of an earlier item wrong. Here it is ordered and decided: by a person,
 or in an autonomous project by the lead when a person's own words ask for it. Nothing on main changes here."""
 
+import ast
 import json
 import re
 import sqlite3
+import tempfile
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import NoReturn
 
 from moshpit import audit, db, gitsafe
 from moshpit.flow import acceptance, forge_flow, po
-from moshpit.flow.earlier import overlay
-from moshpit.flow.gitio import identity_args
 from moshpit.gates import approvals, tasks
 from moshpit.gates.errors import GateError
-from moshpit.safe_read import write_bytes_under
 
 PENDING = "SCENARIO_CHANGE_PENDING"  # a code task waits for the new tests of its change
 OPEN = "status IN ('proposed','approved')"
@@ -296,8 +295,16 @@ def pins(conn: sqlite3.Connection, project: dict, tid: str) -> list[dict]:
     commits = dict(new_tests(conn, project, tid))
     rows = conn.execute(f"SELECT id, item_id, scenarios, reason, quote FROM scenario_change WHERE project_id = ? AND"
                         f" code_task = ? AND {OPEN} ORDER BY rowid", (project["id"], tid)).fetchall()
-    return [{"id": r["id"], "item": r["item_id"], "commit": commits[r["item_id"]], "changes": json.loads(r["scenarios"]),
-             "reason": r["reason"], "quote": r["quote"]} for r in rows]
+    out = []
+    for r in rows:
+        item, changes, commit = r["item_id"], json.loads(r["scenarios"]), commits[r["item_id"]]
+        s = acceptance.get_set(conn, project["id"], item)
+        assert s  # an order is for an item with a scenario set
+        ids = list(dict.fromkeys([x["id"] for x in s["scenarios"]] + [c["id"] for c in changes]))
+        out.append({"id": r["id"], "item": item, "commit": commit, "changes": changes, "reason": r["reason"],
+                    "quote": r["quote"], **beyond(project["repo_path"], project["main_branch"], item, commit, ids,
+                                                  [c["id"] for c in changes])})
+    return out
 
 
 def _applied(scenarios: list[dict], changes: list[dict]) -> list[dict]:
@@ -324,41 +331,131 @@ def unpinned(conn: sqlite3.Connection, project: dict, tid: str, pinned: list[dic
     return None if now == (pinned or []) else f"the wanted scenario change of {tid} changed since this merge was checked"
 
 
-def carry(conn: sqlite3.Connection, project: dict, tid: str, pinned: list[dict] | None) -> None:
-    """Right after the merge of the code task: its main gets the new tests and scenarios. Call it under REPO_LOCK."""
-    pid, repo = project["id"], Path(project["repo_path"])
+def _git(repo: Path | str, *args: str, env: dict | None = None, data: str | None = None) -> str:
+    r = gitsafe.run(repo, *args, cwd=repo, input=data, env_extra=env)
+    if r.returncode != 0:
+        raise GateError(409, "GIT_FAILED", f"the new tests could not be put together: {r.stderr.strip()[:300]}")
+    return r.stdout.strip()
 
-    def git(*args: str) -> Any:
-        return gitsafe.run(repo, *args, cwd=repo)
 
-    def must(*args: str) -> None:
-        r = git(*args)
-        if r.returncode != 0:
-            raise GateError(409, "GIT_FAILED", f"{tid} is merged, but the new tests are not on {project['main_branch']}: "
-                            f"{r.stderr.strip()[:300]}")
+def _tree_of(repo: str, commit: str, folder: str) -> str:
+    return _git(repo, "ls-tree", commit, "--", folder).partition("\t")[0]
 
-    made = []
+
+def require_current(repo: str, main: str, item: str, commit: str, test_task: str) -> None:
+    """Refuse when main's tests of the item are not the ones the test task started from: putting its folder in place
+    would undo what main got since."""
+    folder = f"tests/acceptance/{item}"
+    there = _tree_of(repo, main, folder)
+    if there not in (_tree_of(repo, _git(repo, "merge-base", main, commit), folder), _tree_of(repo, commit, folder)):
+        raise GateError(409, "TESTS_BEHIND", f"main has newer files in {folder}/ than test task {test_task} started "
+                        f"from: send {test_task} back to merge main into its branch")
+
+
+def scenario_files(conn: sqlite3.Connection, project: dict, pinned: list[dict]) -> dict[str, str]:
+    """The scenario files of the changed items as they are after the change, by path."""
+    pid, out = project["id"], {}
+    for p in pinned:
+        s = acceptance.get_set(conn, pid, p["item"])
+        assert s  # the pin was made from it
+        title = conn.execute("SELECT title FROM roadmap_item WHERE project_id = ? AND id = ?", (pid, p["item"])).fetchone()
+        out[f".moshpit/scenarios/{p['item']}.md"] = acceptance.render(
+            p["item"], title["title"] if title else p["item"], _applied(s["scenarios"], p["changes"]), s["uncovered"],
+            s["note"])
+    return out
+
+
+def build(repo: str, start: str, parents: list[str], folders: list[tuple[str, str]], files: dict[str, str],
+          message: str) -> str:
+    """A commit with the tree of `start`, where the test folders of `folders` ((item, commit)) and `files` are in place.
+    The checkout and its index are not touched, and the same input gives the same commit."""
+    with tempfile.TemporaryDirectory(prefix="moshpit-merge-") as tmp:
+        when = _git(repo, "show", "-s", "--format=%cI", parents[0])
+        env = {"GIT_INDEX_FILE": f"{tmp}/index", "GIT_AUTHOR_DATE": when, "GIT_COMMITTER_DATE": when}
+        _git(repo, "read-tree", start, env=env)
+        for item, commit in folders:
+            folder = f"tests/acceptance/{item}"
+            _git(repo, "rm", "-r", "-q", "-f", "--cached", "--ignore-unmatch", "--", folder, env=env)
+            if _tree_of(repo, commit, folder):
+                _git(repo, "read-tree", f"--prefix={folder}/", f"{commit}:{folder}", env=env)
+        for path, text in files.items():
+            blob = _git(repo, "hash-object", "-w", "--stdin", data=text)
+            _git(repo, "update-index", "--add", "--cacheinfo", f"100644,{blob},{path}", env=env)
+        return _git(repo, "-c", "user.name=moshpit", "-c", "user.email=moshpit@localhost", "commit-tree",
+                    _git(repo, "write-tree", env=env), *(a for p in parents for a in ("-p", p)), "-m", message, env=env)
+
+
+def not_plain(repo: str, before: str, after: str) -> list[str]:
+    """What `after` adds or changes that is no plain test file: a link, a submodule, a file that tells git how to read
+    others."""
+    fields = _git(repo, "diff", "--raw", "-z", "--no-renames", before, after).split("\0")
+    return [path for meta, path in zip(fields[::2], fields[1::2], strict=False)
+            if meta.split()[1] not in ("100644", "100755", "000000")
+            or path.rsplit("/", 1)[-1] in (".gitattributes", ".gitmodules")]
+
+
+def already_on_main(repo: str, main: str, sha: str, pinned: list[dict], files: dict[str, str]) -> bool:
+    """An earlier merge got this far and what follows it failed: main has the code, the tests and the scenarios."""
+    if gitsafe.run(repo, "merge-base", "--is-ancestor", sha, main, cwd=repo).returncode != 0:
+        return False
+    folders = [(f"tests/acceptance/{p['item']}", p["commit"]) for p in pinned]
+    return all(_tree_of(repo, main, f) == _tree_of(repo, c, f) for f, c in folders) and all(
+        _tree_of(repo, main, path).endswith(_git(repo, "hash-object", "--stdin", data=text))
+        for path, text in files.items())
+
+
+def test_task_of(conn: sqlite3.Connection, pid: str, change_id: str) -> str:
+    return conn.execute("SELECT test_task FROM scenario_change WHERE project_id = ? AND id = ?",
+                        (pid, change_id)).fetchone()["test_task"]
+
+
+def record_merged(conn: sqlite3.Connection, project: dict, tid: str, pinned: list[dict] | None) -> None:
+    """After the merge that carried the changes: the item's scenarios are the new ones."""
+    pid = project["id"]
     for p in pinned or []:
         s = acceptance.get_set(conn, pid, p["item"])
-        row = conn.execute("SELECT scenarios FROM scenario_change WHERE project_id = ? AND id = ?", (pid, p["id"])).fetchone()
-        assert s and row  # the pin was compared just before
-        scenarios = _applied(s["scenarios"], json.loads(row["scenarios"]))
-        overlay(git, [(p["item"], p["commit"])])
-        title = conn.execute("SELECT title FROM roadmap_item WHERE project_id = ? AND id = ?", (pid, p["item"])).fetchone()
-        write_bytes_under(repo, (".moshpit", "scenarios"), f"{p['item']}.md", acceptance.render(
-            p["item"], title["title"] if title else p["item"], scenarios, s["uncovered"], s["note"]).encode())
-        must("add", "-f", "--", f".moshpit/scenarios/{p['item']}.md")
-        made.append((p, scenarios))
-    if not made:
-        return
-    items = ", ".join(p["item"] for p, _ in made)  # one commit: all of them or none, so a retry finds the same pins
-    must(*identity_args(repo), "commit", "-q", "-m", f"Change the scenarios of {items} for {tid}")
-    for p, scenarios in made:
+        assert s  # the merge commit was made from it
+        scenarios = _applied(s["scenarios"], p["changes"])
         conn.execute("UPDATE scenario_set SET scenarios = ?, status = ?, updated_at = ? WHERE project_id = ? AND item_id = ?",
                      (json.dumps(scenarios), "approved" if scenarios else "skipped", db.now(), pid, p["item"]))
         conn.execute("UPDATE scenario_change SET status = 'merged' WHERE project_id = ? AND id = ?", (pid, p["id"]))
         audit.record(conn, pid, "changed scenarios", "scenarios", p["item"], {"change": p["id"], "task": tid},
                      actor_type="moshpit", actor_id="moshpit")
+
+
+def _tests_in(repo: str, commit: str, path: str) -> dict[str, str]:
+    """The test functions of a Python file at `commit`, by name. A file that is not Python text has one entry, its blob."""
+    r = gitsafe.run(repo, "cat-file", "blob", f"{commit}:{path}", cwd=repo)
+    if r.returncode != 0:
+        return {}
+    try:
+        tree = ast.parse(r.stdout)
+    except (SyntaxError, ValueError):
+        return {"(not read as Python)": r.stdout}
+    return {n.name: ast.dump(n) for n in ast.walk(tree)
+            if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef) and n.name.startswith("test_")}
+
+
+def beyond(repo: str, main: str, item: str, commit: str, ids: list[str], named: list[str]) -> dict:
+    """What the new folder changes: `files`, removed first, and `others`, the test functions that change and belong to
+    no named scenario. Against the commit the test task started from, so it reads the same after the merge."""
+    base = _git(repo, "merge-base", main, commit)
+    listed = _git(repo, "diff", "--name-status", "--no-renames", "-z", base, commit, "--",
+                  f"tests/acceptance/{item}/").split("\0")
+    words = {"D": "removed", "A": "added"}
+    found = sorted(((words.get(k, "changed"), path) for k, path in zip(listed[::2], listed[1::2], strict=False)),
+                   key=lambda f: (f[0] != "removed", f[1]))
+    others = []
+    for _, path in found:
+        if not path.endswith(".py"):
+            continue
+        old, new = _tests_in(repo, base, path), _tests_in(repo, commit, path)
+        for name in sorted(old.keys() | new.keys()):
+            if old.get(name) == new.get(name) or acceptance.scenario_of(ids, name) in named:
+                continue
+            what = "removed" if name not in new else "added" if name not in old else "changed"
+            others.append(f"{path}: {name} ({what})")
+    return {"files": [f"{what} {path}" for what, path in found], "others": others}
 
 
 def withdraw(conn: sqlite3.Connection, bus: object, pid: str, change_id: str) -> str | None:

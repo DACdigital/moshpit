@@ -650,9 +650,12 @@ def branch_sha(repo: Path | str, branch: str) -> str:
 
 
 def run(repo: Path | str, *args: str, cwd: Path | str | None = None, text: bool = True,
-        check: bool = False, input: str | None = None) -> subprocess.CompletedProcess:
-    """`git <args>` in `cwd` (default: the repo), pinned as above. Output is captured."""
+        check: bool = False, input: str | None = None,
+        env_extra: dict | None = None) -> subprocess.CompletedProcess:
+    """`git <args>` in `cwd` (default: the repo), pinned as above. Output is captured. `env_extra` is moshpit's own, set
+    over the pinned one (a scratch index)."""
     pre, env = pinned(repo, cwd)
+    env = env | (env_extra or {})
     return subprocess.run(["git", "-C", str(cwd or repo), *pre, *args], capture_output=True, text=text, env=env,
                           check=check, input=input)
 

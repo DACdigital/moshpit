@@ -3310,6 +3310,7 @@ class FlowService:
             others = acceptance.earlier_items(c, p, t, main_sha, acc_spec)
             run = checks.merge_commands(c, p, t, acc_spec, others)
             pinned = scenario_change.pins(c, p, tid)
+            merge.with_new_tests(c, p, tid, main_sha, head_sha, pinned)  # refuses before any run or gate
             scenario_change.judged(run.get("earlier") or [], pinned)
             new_tests = [(x["item"], x["commit"]) for x in pinned]
             merged = checks.merged_with_main(p, t, **run, new_tests=new_tests, timeout=self.check_timeout, data_dir=self.get_mgr().data_dir,

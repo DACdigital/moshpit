@@ -202,7 +202,7 @@ def test_one_task_changes_scenarios_of_several_earlier_items(f):
     assert [c["item"] for c in gate["payload"]["scenario_changes"]] == ["R-0", "R-2"]
     assert on_main(f, f"{FOLDER}/test_add.py") == NEW_TESTS.strip()
     assert "add(-2, -2), 4)" in on_main(f, "tests/acceptance/R-2/test_twice.py")
-    assert f.git("log", "--format=%s", "-1", "main") == "Change the scenarios of R-0, R-2 for T-1"
+    assert f.git("log", "--format=%s", "-1", "main").startswith("Merge task/T-1:")  # one merge holds it all
     merge(f, "T-2")
 
 

@@ -1,6 +1,7 @@
 """What may reach main with a wanted change, and what a failed or repeated merge leaves behind."""
 
 import os
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -56,8 +57,14 @@ def attributes(tree):
     (tree / FOLDER / ".gitattributes").write_text("* -diff\n")
 
 
+def dependencies(tree):
+    (tree / FOLDER / "requirements.txt").write_text("requests\n")
+
+
 @pytest.mark.parametrize("bad,said", [(link, "data"), (key, "credential"), (build_output, "x.pyc"),
-                                      (attributes, ".gitattributes")], ids=["link", "key", "build output", "attributes"])
+                                      (attributes, ".gitattributes"),
+                                      (dependencies, "requirements.txt")],
+                         ids=["link", "key", "build output", "attributes", "dependencies"])
 def test_the_new_tests_are_scanned_before_they_reach_main(f, bad, said):
     async def fn(client, text, tools):
         tree = Path(client.options.cwd)
@@ -84,8 +91,9 @@ def test_a_merge_that_could_not_be_saved_can_be_asked_again(f):
         c.execute("CREATE TRIGGER boom BEFORE UPDATE ON scenario_change WHEN NEW.status = 'merged' BEGIN SELECT"
                   " RAISE(ABORT, 'boom'); END")
         c.commit()
-    f.decide(gate["id"])
-    f.until(lambda: on_main(f, f"{FOLDER}/test_add.py") == NEW_TESTS.strip(), "git has merged")
+    with pytest.raises(sqlite3.IntegrityError):
+        f.decide(gate["id"])
+    assert on_main(f, f"{FOLDER}/test_add.py") == NEW_TESTS.strip()  # git has merged
     with f.c.app.state.flow.conn() as c:
         c.execute("DROP TRIGGER boom")
         c.commit()

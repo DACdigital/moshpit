@@ -919,7 +919,9 @@ def run(project: dict, spec: dict, worktree: Path | str, data_dir: Path | str, *
         shutil.rmtree(tmp, ignore_errors=True)
     for f in found:
         prune(data_dir, (kept, pid, item, f["id"]))  # "evidence": as evidence_root
-    return {"ok": ok, "scenarios": found, "log_tail": text[-LOG_TAIL:], "exit_code": code}
+    # failing tests of no scenario; None when there is no result to tell them from
+    stray = [c["name"] for c in cases if c["outcome"] == "fail" and not scenario_of(ids, c["name"])] if cases else None
+    return {"ok": ok, "scenarios": found, "log_tail": text[-LOG_TAIL:], "exit_code": code, "stray": stray}
 
 
 def _run_group(cmd: list[str], cwd, env: dict, timeout: int, **bind) -> tuple[int | None, str]:

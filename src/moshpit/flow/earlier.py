@@ -18,10 +18,10 @@ _kept_guard = threading.Lock()
 
 
 def _without(a: dict, named: list[str]) -> dict:
-    """The run `a` without the scenarios `named`. A command that failed with one of them failing has passed for the
-    others when they all pass."""
+    """The run `a` without the scenarios `named`. A command that failed has passed for the others when they all pass and
+    every failing test is one of a named scenario."""
     rest = [s for s in a["scenarios"] if s["id"] not in named]
-    excused = any(s["id"] in named and s["outcome"] != "pass" for s in a["scenarios"])
+    excused = a["stray"] == [] and any(s["id"] in named and s["outcome"] != "pass" for s in a["scenarios"])
     return a | {"scenarios": rest, "ok": all(s["outcome"] == "pass" for s in rest) and (a["ok"] or excused)}
 
 

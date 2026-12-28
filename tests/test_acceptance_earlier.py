@@ -27,7 +27,8 @@ class T(unittest.TestCase):
     def test_s2_adds_zeros(self):
         self.assertEqual(add.add(0, 0), 0)
 """
-R0_SCENARIO = '[{"id": "S1", "title": "Negative numbers", "covers": [1]}]'
+R0_SCENARIO = ('[{"id": "S1", "title": "Negative numbers", "covers": [1], "given": "two negative numbers",'
+               ' "when": "add is called", "then": "it returns their sum"}]')
 KEEPS = "def add(a, b):\n    return a + b  # R-1\n"
 BREAKS = "def add(a, b):\n    return abs(a) + abs(b)\n"
 BREAKS_BOTH = "def add(a, b):\n    return 7\n"

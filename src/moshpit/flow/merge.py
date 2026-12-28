@@ -318,6 +318,41 @@ def approved_to_merge(conn, project: dict, task: dict, approval: dict, *, actor_
     return sha, keep
 
 
+def with_new_tests(conn, project: dict, tid: str, main_sha: str, sha: str, pinned: list[dict] | None) -> str:
+    """The commit a merge of the task takes: `sha`, or with wanted scenario changes a commit that holds main with `sha`
+    merged, their new tests and their scenario files, so that one merge commit brings all of it. What a test task adds
+    goes through the checks of a branch first, and a finding names that task."""
+    if not pinned:
+        return sha
+    repo, pid, main = project["repo_path"], project["id"], project["main_branch"]
+    files = scenario_change.scenario_files(conn, project, pinned)
+    if scenario_change.already_on_main(repo, main_sha, sha, pinned, files):
+        return sha
+    merged = merge_guard.preview(repo, main_sha, sha)
+    if merged.conflict:  # the merge itself says so, as for any branch
+        return sha
+    plain = scenario_change.build(repo, merged.tree, [sha, main_sha], [], {}, f"Merge of {tid} with {main}")
+    for p in pinned:
+        writer = scenario_change.test_task_of(conn, pid, p["id"])
+        scenario_change.require_current(repo, main_sha, p["item"], p["commit"], writer)
+        added = scenario_change.build(repo, plain, [plain], [(p["item"], p["commit"])], {}, f"New tests of {p['item']}")
+        said = f"task {tid}: the new tests of test task {writer} cannot go to {main}"
+        try:
+            refuse_credentials(repo, plain, added, {"id": writer})
+        except GateError as e:
+            raise GateError(409, e.code, f"{said}. {e.message}") from None
+        found = hygiene.scan(repo, plain, added, hygiene.attribution_rule_on(project))["blockers"]
+        found += [f"not a plain test file: {path}" for path in hygiene.display_keys(
+            scenario_change.not_plain(repo, plain, added))]
+        only = only_a_person(repo, plain, added, merge_guard.preview(repo, plain, added), project["worktree_dir"])
+        found += [f"a test may not bring {path}" for k in ("gates_changed", "dependency_files") for path in only.get(k, [])]
+        if found:
+            raise GateError(409, "MERGE_HYGIENE", f"{said}: {'; '.join(found)[:800]}. Send {writer} back to fix them")
+    items = ", ".join(p["item"] for p in pinned)
+    return scenario_change.build(repo, plain, [sha, main_sha], [(p["item"], p["commit"]) for p in pinned], files,
+                                 f"Change the scenarios of {items} for {tid}")
+
+
 def approved_gate(conn, pid: str, tid: str) -> dict:
     """The task's latest merge gate, which must be approved."""
     latest = conn.execute("SELECT id, status FROM approval WHERE project_id = ? AND task_id = ? AND gate = 'merge'"
@@ -336,7 +371,9 @@ def _merge_task(conn, bus, project: dict, task: dict, *, actor_type: str, actor_
     main = project["main_branch"]
     sha, keep = approved_to_merge(conn, project, task, approval, actor_type=actor_type, actor_id=actor_id,
                                   auto_review=auto_review)
-    seen = merge_guard.check(repo, branch_sha(repo, main), sha, project["worktree_dir"], tid)
+    main_sha, pinned = branch_sha(repo, main), approval["payload"].get("scenario_changes")
+    sha = with_new_tests(conn, project, tid, main_sha, sha, pinned)
+    seen = merge_guard.check(repo, main_sha, sha, project["worktree_dir"], tid)
     if seen.conflict:  # never started, so there is nothing to undo
         _stuck(conn, bus, pid, tid, seen.files, seen.reason)
     msg = scrub_paths(f"Merge {task['branch']}: {task['title']}")
@@ -344,7 +381,7 @@ def _merge_task(conn, bus, project: dict, task: dict, *, actor_type: str, actor_
         merge_commit = merge_checked(repo, main, sha, seen, "--no-ff", "-m", msg)
     except MergeStopped as e:
         _stuck(conn, bus, pid, tid, e.files, e.cause)
-    scenario_change.carry(conn, project, tid, approval["payload"].get("scenario_changes"))
+    scenario_change.record_merged(conn, project, tid, pinned)
     return finish_merged(conn, project, task, merge_commit, keep=keep, actor_type=actor_type, actor_id=actor_id)
 
 
