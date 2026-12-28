@@ -26,6 +26,7 @@ from moshpit.compare import install as install_compare_routes
 from moshpit.events import EventBus, event_stream
 from moshpit.flow import next_action
 from moshpit.finding_routes import router as finding_router
+from moshpit.note_routes import router as note_router
 from moshpit.fs_routes import install as install_fs_routes
 from moshpit.host_guard import HostOriginGuard
 from moshpit.pathguard import FsError, check_dir
@@ -385,6 +386,7 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
     app.include_router(command_router)
     app.include_router(prompt_router)
     app.include_router(finding_router)
+    app.include_router(note_router)
     install_compare_routes(app)
     install_time_routes(app)
     install_appraisal_routes(app)

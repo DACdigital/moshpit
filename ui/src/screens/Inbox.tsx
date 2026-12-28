@@ -171,6 +171,7 @@ function DecisionRow({ x, pid, onDone }: { x: Decision; pid: string; onDone: () 
       <div><span className="plain">Answer</span> {x.answer}</div>
       {x.context && <p style={{ color: 'var(--text-2)', fontSize: 13, margin: '4px 0 0' }}>{x.context}</p>}
       {x.note && <p style={{ color: 'var(--text-2)', fontSize: 13, margin: '4px 0 0' }}>Note: {x.note}</p>}
+      {x.followup && <p style={{ color: 'var(--text-2)', fontSize: 13, margin: '4px 0 0' }}>{x.followup}</p>}
       {edit && (
         <div className="stack" style={{ marginTop: 10 }}>
           <div className="field" style={{ marginBottom: 0 }}><label htmlFor={`ov-${x.id}`}>New answer</label><textarea id={`ov-${x.id}`} rows={2} value={answer} onChange={(e) => setAnswer(e.target.value)} /></div>
