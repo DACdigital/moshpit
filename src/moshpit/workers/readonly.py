@@ -229,7 +229,8 @@ def _operands(spec: tuple[str, str, str, bool], args: list[str], glue: bool = Tr
     (git, rg and GNU programs take an abbreviation, so an abbreviation is refused); `--name=value` is checked as
     `--name`; a combined word (`-iO./x`) is split and each letter is checked, and the letter of a value takes the
     rest of the word as its value. Every word that starts with `-` must be on the list, also after a `--`, and after
-    one every word also counts as an operand."""
+    one every word also counts as an operand. A second `--`
+    is refused."""
     flags, values, longs, numeric = spec
     names = set(longs.split())
     operands = 0
@@ -244,8 +245,6 @@ def _operands(spec: tuple[str, str, str, bool], args: list[str], glue: bool = Tr
             operands += 1
         if not dash:
             skip = False
-        elif w == "--":
-            pass  # a later one is only an operand
         elif w.startswith("--"):
             if w[2:].partition("=")[0] not in names:
                 return None
