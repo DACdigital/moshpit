@@ -136,3 +136,28 @@ def test_a_failing_new_test_names_the_test_task(f):
     change(f)
     r = request(f)
     assert r.status_code == 409 and "test task T-2 writes it" in r.text, r.text
+
+
+def test_a_conflict_that_came_after_the_gate_never_reaches_main(f):
+    writes(f, KEPT)
+    change(f)
+    gate = f.ok(request(f), 201)["approval"]
+    commit_in(f.repo, {"add.py": "def add(a, b):\n    return 0\n"}, "add.py changes on main")
+    f.decide(gate["id"])
+    f.wait_task("T-1", "stuck")
+    assert "<<<<<<<" not in f.git("show", "main:add.py")
+    assert f.sql("SELECT status FROM scenario_change")[0]["status"] == "approved"
+
+
+@pytest.mark.parametrize("with_the_tests", [False, True], ids=["the code only", "the code and the tests"])
+def test_a_merge_by_hand_is_not_taken_for_the_whole_change(f, with_the_tests):
+    writes(f, KEPT)
+    change(f)
+    gate = f.ok(request(f), 201)["approval"]
+    f.git("-c", "user.name=p", "-c", "user.email=p@localhost", "merge", "-q", "--no-ff", "-m", "by hand", "task/T-1")
+    if with_the_tests:
+        commit_in(f.repo, KEPT, "the tests, by hand")  # the scenario file is still the old one
+    f.decide(gate["id"])
+    f.wait_task("T-1", "done")
+    assert on_main(f, f"{FOLDER}/test_add.py") == NEW_TESTS.strip()
+    assert "their product" in on_main(f, ".moshpit/scenarios/R-0.md")

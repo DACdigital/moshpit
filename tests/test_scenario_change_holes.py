@@ -110,3 +110,11 @@ def test_with_a_change_open_the_hint_names_the_test_task_and_offers_nothing(f):
         text = scenario_change.hint(c, "demo", {"id": "T-1", "item_id": "R-1"},
                                     "FAILED tests/acceptance/R-0/test_add.py::T::test_s1")
     assert "T-2" in text and "moshpit_scenario_change" not in text
+
+
+def test_withdrawing_an_order_that_waits_for_a_person_closes_its_card(f):
+    out = order(f)  # by the lead in a supervised project
+    withdraw(f)
+    assert f.get(f"/approvals/{out['approval_id']}").json()["status"] == "withdrawn"
+    assert change_row(f)["status"] == "withdrawn"
+    assert not [t for r, t in f.script.calls if r == "test-agent" and "is withdrawn" in t]

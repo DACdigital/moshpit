@@ -29,7 +29,7 @@ def test_a_person_reads_the_change_on_both_cards(browser, f, viewport):  # noqa:
             card = page.get_by_role("article", name="Scenario change: Change scenarios of R-0 for T-1")
             card.wait_for()
             text = card.inner_text()
-            for words in ("Negative numbers", NEW["then"], WHY, QUOTE, "no source is given"):
+            for words in ("Negative numbers", "it returns their sum", NEW["then"], WHY, QUOTE, "no source is given"):
                 assert words in text
             assert page.evaluate("document.scrollingElement.scrollWidth") <= viewport["width"]
             if shots := os.environ.get("SHOTS"):
@@ -44,7 +44,7 @@ def test_a_person_reads_the_change_on_both_cards(browser, f, viewport):  # noqa:
             merge = page.get_by_role("article", name="Merge: Merge task/T-1: Implement add()")
             merge.get_by_text("Changes scenarios of earlier items").wait_for()
             text = merge.inner_text()
-            for words in ("R-0", NEW["then"], WHY, QUOTE):
+            for words in ("R-0", "it returns their sum", NEW["then"], WHY, QUOTE, f"changed {FOLDER}/test_add.py"):
                 assert words in text
             assert page.evaluate("document.scrollingElement.scrollWidth") <= viewport["width"]
             if shots:
