@@ -26,11 +26,16 @@ HISTORY = 20
 NOTE_WAITS = "a note for its item waits for the planner"
 
 
+class _Later(str):
+    """A waiting reason that ends without a person: the dispatcher starts the task then."""
+
+
 @dataclass
 class _State:
     reasons: dict[str, str] = field(default_factory=dict)  # task id -> last audited waiting reason
     history: list[dict] = field(default_factory=list)
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    refused: set[str] = field(default_factory=set)  # task ids whose last start was refused
 
 
 TRIGGERS = {"task": ("ready", "done", "cancelled", "stuck"), "agent": ("done", "stopped", "failed")}
@@ -92,6 +97,15 @@ class Dispatcher:
         """Ask for a pass when the dispatcher is running (auto dispatch on); otherwise the human starts tasks."""
         if self._queue is not None:
             self.poke(pid)
+
+    def sends(self, c, pid: str) -> list[dict]:
+        """The ready tasks moshpit starts by itself, now or when their reason ends; rows as `evaluate` gives them.
+        None without auto dispatch. A task whose start was refused is not one until a start of it succeeds."""
+        if self._queue is None:
+            return []
+        refused = self.state(pid).refused
+        return [r for r in self.evaluate(c, pid)
+                if r["task_id"] not in refused and (r["agent_id"] or isinstance(r["reason"], _Later))]
 
     def poke(self, pid: str) -> None:
         """Schedule a pass for the project. An event that comes while one is pending makes it run once more,
@@ -189,15 +203,15 @@ class Dispatcher:
             clash = next(((a["id"], both) for a in active
                           if (both := plan.overlaps(mine, json.loads(a["owns"] or "[]")))), None)
             if clash:
-                row["reason"] = f"owns overlap with {clash[0]} ({', '.join(clash[1])})"
+                row["reason"] = _Later(f"owns overlap with {clash[0]} ({', '.join(clash[1])})")
                 continue
             if running >= wip:
-                row["reason"] = f"WIP limit {running} of {wip}"
+                row["reason"] = _Later(f"WIP limit {running} of {wip}")
                 continue
             try:
                 free = self._free_agents(c, pid, t["role_id"] or plan.DEFAULT_ROLE, taken)
             except GateError as e:
-                row["reason"] = e.message
+                row["reason"] = _Later(e.message) if e.code == "AGENT_BUSY" else e.message
                 continue
             agent, blocks = None, []
             for cand in free:  # an agent that cannot start is skipped; the next free one of the role may
@@ -280,13 +294,13 @@ class Dispatcher:
         key = seat.key(c, pid, a["seat_user_id"] if a else None)
         limit = p["queue_at"] if p and p["queue_at"] is not None else mgr.pause_at
         if mgr.seat_paused(key):
-            return f"seat {key} is paused"
+            return _Later(f"seat {key} is paused")
         stale = mgr.stale_block(key)
         if stale:
             return stale
         u = mgr.utilization(key)
         if u >= limit:
-            return f"seat {key} at its queue point ({limit:.0%})"
+            return _Later(f"seat {key} at its queue point ({limit:.0%})")
         return None
 
     def _free_agents(self, c, pid: str, role: str, taken: set[str]) -> list[str]:
@@ -364,9 +378,11 @@ class Dispatcher:
                     run = await self.flow.get_mgr().start_run(pid, now["agent_id"], row["task_id"], actor_id=ACTOR)
             except Exception as e:  # a refused start waits for the next pass
                 row["reason"] = f"start refused: {getattr(e, 'message', e)}"
+                st.refused.add(row["task_id"])
                 waiting.append(row)
                 continue
             st.reasons.pop(row["task_id"], None)
+            st.refused.discard(row["task_id"])
             entry = {"at": db.now(), "task_id": row["task_id"], "agent_id": now["agent_id"], "run_id": run["id"]}
             st.history = [entry, *st.history][:HISTORY]
             with self.flow.conn() as c:
