@@ -262,6 +262,22 @@ def test_a_planner_that_leaves_a_rejected_spec_unchanged_gets_three_tries(build,
     assert len(gave_up(f)) == 1 and planners(f) == 5  # the person's planner: theirs, not a try
 
 
+def test_a_spec_whose_item_is_being_built_is_not_asked_for_again_meanwhile(build):
+    f = build
+    planned_project(f)
+    writer(f, words_only=("R-2",))
+    with f.c.app.state.flow.conn() as c:  # work of R-1 is under way
+        c.execute("UPDATE task SET status = 'building' WHERE item_id = 'R-1'")
+        c.commit()
+    rejected(f, "R-1")
+    rejected(f, "R-2")
+    for _ in range(4):
+        advance(f)
+        over(f)
+    reasons = [why for _, why in gave_up(f)]
+    assert reasons and all("R-2" in why and "R-1" not in why for why in reasons)
+
+
 @pytest.mark.parametrize("by_lead,said", [(True, "The lead agent"), (False, "The PO")])
 def test_asking_again_names_who_rejected_the_spec(build, by_lead, said):
     f = build
