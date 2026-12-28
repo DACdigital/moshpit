@@ -91,17 +91,25 @@ def test_the_persons_own_command_wins_and_the_architect_is_not_heard_again(app):
     assert pending(app) == {}
 
 
-@pytest.mark.parametrize("block", ["mobile_check:\n  url: 'http://127.0.0.1:{port}/'\n", "mobile_check: {}\n",
-                                   "mobile_check:\n"], ids=["url-only", "empty", "bare"])
+# every one of them sets mobile_check, also those that a search of the text for the key does not find
+SPELLINGS = {"url-only": "mobile_check:\n  url: 'http://localhost:3000'\n", "empty": "mobile_check: {}\n",
+             "bare": "mobile_check:\n", "quoted": '"mobile_check":\n  url: \'http://localhost:3000\'\n',
+             "single-quoted": "'mobile_check' :\n  url: 'http://localhost:3000'\n",
+             "complex-key": "? mobile_check\n: {url: 'http://localhost:3000'}\n",
+             "escaped": '"mobile\\x5fcheck": {}\n'}
+
+
+@pytest.mark.parametrize("block", SPELLINGS.values(), ids=SPELLINGS.keys())
 def test_a_project_with_a_mobile_check_gets_no_offer(app, block):
     add(app, block)
     assert "not offered" in start(app, START)
     assert pending(app) == {}
 
 
-def test_accepting_never_overwrites_a_block_the_file_has_got_meanwhile(app):
+@pytest.mark.parametrize("block", SPELLINGS.values(), ids=SPELLINGS.keys())
+def test_accepting_never_overwrites_a_block_the_file_has_got_meanwhile(app, block):
     start(app, START)
-    add(app, "mobile_check:\n  url: 'http://localhost:3000'\n")
+    add(app, block)
     before = state(app)
     r = click(app, pending(app)["mobile_start"]["sha256"])
     assert r.json()["error"]["code"] == "PROJECT_HAS_COMMAND", r.text
