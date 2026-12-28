@@ -6,7 +6,7 @@ import threading
 
 import pytest
 
-from moshpit.flow import picture_store
+from moshpit.flow import evidence, picture_store
 from moshpit.flow.pictures import Shot, Taken
 from tests import command_store
 from tests.fakes import init_msg, result_msg, text_msg
@@ -234,3 +234,9 @@ def test_two_starts_at_once_take_the_pictures_once(build_api):
 
         f.c.portal.call(twice)
         assert len(camera.asked) == 2  # the build's, and one for the two
+
+
+@pytest.mark.parametrize("record", [None, {"commit": "0" * 40, "shots": [{}], "reason": None}], ids=["none", "older-commit"])
+def test_pictures_of_another_commit_are_not_counted(record):
+    said = evidence.pictures_line(record, "a" * 40)
+    assert said == "This task changes the UI: moshpit has no pictures of this commit."
