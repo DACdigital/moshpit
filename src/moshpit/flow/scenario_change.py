@@ -4,9 +4,8 @@ or in an autonomous project by the lead when a person's own words ask for it. No
 import json
 import re
 import sqlite3
-import subprocess
 from pathlib import Path
-from typing import NoReturn
+from typing import Any, NoReturn
 
 from moshpit import audit, db, gitsafe
 from moshpit.flow import acceptance, forge_flow, po
@@ -323,7 +322,7 @@ def carry(conn: sqlite3.Connection, project: dict, tid: str, pinned: list[dict] 
     """Right after the merge of the code task: its main gets the new tests and scenarios. Call it under REPO_LOCK."""
     pid, repo = project["id"], Path(project["repo_path"])
 
-    def git(*args: str) -> subprocess.CompletedProcess:
+    def git(*args: str) -> Any:
         return gitsafe.run(repo, *args, cwd=repo)
 
     def must(*args: str) -> None:
