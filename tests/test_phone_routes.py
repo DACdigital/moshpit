@@ -101,6 +101,7 @@ def test_the_computer_needs_no_sign_in(client):
 
 
 def test_no_code_while_no_phone_can_connect(app, client):
+    assert client.get("/v1/phones", headers=OWN).json()["address"] == LAN  # of this server, not of the last one
     app.state.phone_origin = None
     assert client.get("/v1/phones", headers=OWN).json() == {"address": None, "items": []}
     r = client.post("/v1/phones/code", headers=OWN)
