@@ -15,7 +15,7 @@ from pathlib import Path
 
 from moshpit.safe_read import read_text_safe
 
-SCHEMA_VERSION = 44
+SCHEMA_VERSION = 46
 _ULID_CHARS = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
 
@@ -183,7 +183,9 @@ def _add_columns(conn: sqlite3.Connection) -> None:
     v40 adds task.merges_on_github.
     v41 adds appraisal and appraisal_proposal (new tables only).
     v42 adds chat_message (a new table only).
-    v43 adds server_gap (a new table only)."""
+    v43 adds server_gap (a new table only).
+    v44 adds chat_message.run_id, asks and numbers.
+    v45 adds milestone.goal and features."""
     cols = lambda t: {r["name"] for r in conn.execute(f"PRAGMA table_info({t})")}  # noqa: E731
     for table, column, decl in (("project", "test_command", "TEXT"), ("role", "eval_command", "TEXT"),
                                 ("task", "role_id", "TEXT"), ("project", "share", "REAL NOT NULL DEFAULT 1"),
@@ -214,7 +216,12 @@ def _add_columns(conn: sqlite3.Connection) -> None:
                                 ("run", "task_id", "TEXT"),  # v36
                                 ("task", "place", "INTEGER"),  # v38
                                 ("project", "order_version", "INTEGER NOT NULL DEFAULT 0"),  # v39
-                                ("task", "merges_on_github", "INTEGER NOT NULL DEFAULT 0")):  # v40
+                                ("task", "merges_on_github", "INTEGER NOT NULL DEFAULT 0"),  # v40
+                                ("chat_message", "run_id", "TEXT"),  # v44
+                                ("chat_message", "asks", "INTEGER NOT NULL DEFAULT 0"),
+                                ("chat_message", "numbers", "TEXT"),
+                                ("milestone", "goal", "TEXT"),  # v45
+                                ("milestone", "features", "TEXT")):
         if column not in cols(table):
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
             if column == "audited":  # rows written before the column existed were audited when they were posted
@@ -366,7 +373,7 @@ def _widen_checks(conn: sqlite3.Connection, schema: str) -> None:
     """SQLite cannot change a CHECK, so a table is rebuilt from schema.sql when its CHECK lacks a marker. Rows are kept.
     v4 added the gate types question and proposal (approval, gate_rule). v5 adds the decider and actor type `mcp`
     (approval, audit_event). v8 adds the gate type dependency (D-29). v16 adds the approval status withdrawn.
-    v21 adds the advisor trigger kind phase, v44 the gate type scenario_change. The audit triggers are created again by the caller (schema.sql)."""
+    v21 adds the advisor trigger kind phase, v46 the gate type scenario_change. The audit triggers are created again by the caller (schema.sql)."""
     wanted = {"approval": ("'question'", "'mcp'", "'dependency'", "'withdrawn'", "'scenario_change'"),
               "gate_rule": ("'question'", "'dependency'", "'scenario_change'"),
               "audit_event": ("'mcp'",), "scenario_set": ("'waived'",), "advisor_trigger": ("'phase'",)}

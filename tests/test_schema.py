@@ -105,8 +105,8 @@ FORGE_COLUMNS = {"pr_number": "INTEGER", "pr_url": "TEXT", "forge_state": "TEXT"
                  "forge_claimed_at": "TEXT"}
 
 
-def test_schema_version_is_44():
-    assert db.SCHEMA_VERSION == 44
+def test_schema_version_is_46():
+    assert db.SCHEMA_VERSION == 46
 
 
 def test_v39_database_gets_the_merge_way_and_its_tasks_merge_here(tmp_path):
@@ -184,15 +184,15 @@ def test_v20_database_gets_the_forge_columns_and_keeps_its_tasks(tmp_path):
     assert c.execute("SELECT MAX(version) v FROM schema_version").fetchone()["v"] == db.SCHEMA_VERSION
 
 
-def test_v43_database_takes_a_scenario_change_gate_and_rule(tmp_path):
-    path = tmp_path / "db" / "v43.db"
+def test_v45_database_takes_a_scenario_change_gate_and_rule(tmp_path):
+    path = tmp_path / "db" / "v45.db"
     db.init_db(path)
     conn = db.connect(path)
-    for table in ("approval", "gate_rule"):  # put back the v43 CHECK
+    for table in ("approval", "gate_rule"):  # put back the v45 CHECK
         sql = conn.execute("SELECT sql FROM sqlite_master WHERE name = ?", (table,)).fetchone()[0]
         conn.executescript(f"DROP TABLE {table}; " + sql.replace(",'scenario_change')", ")") + ";")
     conn.execute("DELETE FROM schema_version")
-    conn.execute("INSERT INTO schema_version VALUES (43)")
+    conn.execute("INSERT INTO schema_version VALUES (45)")
     conn.commit()
     conn.close()
     db.init_db(path)
