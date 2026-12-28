@@ -2916,6 +2916,7 @@ class FlowService:
             outside = hygiene.outside_owns(p["repo_path"], main_sha, head_sha,
                                            json.loads(t["owns"]) if isinstance(t.get("owns"), str) else t.get("owns") or [])
             last = acceptance.is_test_task(c, p, t)
+            asks = scenario_change.review_question(c, pid, tid)
             setup = self._steers_tests(p, main_sha, head_sha)
             desc = (t["description"] or "").split("\n\nSpec: ")[0].strip()
             built = task_evidence.view(c, p, t)
@@ -2932,6 +2933,7 @@ class FlowService:
                      "the code: a test that asks for something else than its scenario is blocking. That they fail now "
                      "is not a finding.\n" if last else "")
                   + (f"This task's scope: {desc}\n" if desc else "")
+                  + asks
                   + (("Other tasks of the same item own the rest of the spec; do not ask this task for their "
                       "criteria:\n" + "\n".join(f"- {s}" for s in siblings) + "\n") if siblings else "")
                   + ((f"Files this branch changes outside the task's owns: {', '.join(outside)}. For each of them "
@@ -3205,7 +3207,7 @@ class FlowService:
         found = hygiene.scan(p["repo_path"], main_sha, head_sha, hygiene.attribution_rule_on(p),
                              merged=tuple(c.path.decode(errors="replace") for c in seen.changes),
                              guard_acceptance=acceptance.settings(p)["on"] and acceptance.is_builder(t),
-                             own_tests=acceptance.own_tests(p, t))
+                             own_tests=scenario_change.test_folders(c, pid, tid, acceptance.own_tests(p, t)))
         own = merge_guard.moshpit_paths(seen.changes, p["worktree_dir"])
         if own:  # the builder can fix it now; the merge itself checks again
             found["blockers"].insert(0, merge_guard.moshpit_paths_message(own))
@@ -3617,7 +3619,18 @@ class FlowService:
             row["approval_id"] = gate["approval"]["id"]
             scenario_change.asked(c, pid, row["id"], row["approval_id"])
         c.commit()
+        if row["status"] == "approved":
+            self._later(self._tests_for_change, pid, row["test_task"])
         return row
+
+    async def _tests_for_change(self, pid: str, tid: str) -> None:
+        """The test task goes back to the test-agent with the change in its task. Not reviewed or not finished yet: it
+        is left where it is. Not counted as a send-back for wrong tests."""
+        with self.conn() as c:
+            self._refuse_in_hold(c, pid, tid)
+        with self._working(pid, tid):
+            await self._send_back_step(pid, tid, "A scenario of an earlier item is to change: see \"Wanted change\" in "
+                                       "your task. Write its new tests.")
 
     def waive_scenarios(self, c, pid: str, tid: str, item: str, scenarios: list[str], note: str, reason: str) -> dict:
         """A person's waiver for one merge of the task, see waiver.grant."""
@@ -4701,7 +4714,10 @@ class FlowService:
 
     def _gate_effects(self, c, a: dict) -> dict:
         if a["gate"] == scenario_change.GATE:
-            return scenario_change.decided(c, a)
+            out = scenario_change.decided(c, a)
+            if test_task := out.pop("test_task", None):
+                self._later(self._tests_for_change, a["project_id"], test_task)
+            return out
         if a["gate"] == "question" and a["status"] in ("answered", "rejected"):
             return self.question_decided(c, a)
         if a["gate"] == "proposal" and a["status"] in ("approved", "rejected"):

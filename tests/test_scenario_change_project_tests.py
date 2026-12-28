@@ -153,7 +153,7 @@ def test_a_task_that_runs_no_checks_is_still_refused(f):
 def test_an_approved_merge_waits_for_the_new_tests_without_failing(f):
     async def orders_then_approves(client, text, tools):
         if "T-1" in text and not f.sql("SELECT 1 FROM scenario_change"):
-            order(f, by="person")  # after the checks of T-1 passed, before its approval
+            order(f)  # after the checks of T-1 passed, before its approval; a person is still to say yes
         await approves_all_files(client, text, tools)
 
     f.script.on.update({"backend-dev": builds(KEEPS), "reviewer": orders_then_approves})

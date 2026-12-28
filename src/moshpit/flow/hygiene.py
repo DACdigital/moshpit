@@ -102,7 +102,7 @@ def attribution_rule_on(project: dict) -> bool:
 
 
 def scan(repo: str, base: str, branch: str, attribution: bool = False, guard_acceptance: bool = False,
-         own_tests: str | None = None, merged: tuple[str, ...] = ()) -> dict:
+         own_tests: str | tuple[str, ...] | None = None, merged: tuple[str, ...] = ()) -> dict:
     """{blockers: [str], dependency_files: [str]} for the commits and files of branch that base lacks.
     attribution: also block AI attribution in commit messages (see attribution_rule_on).
     guard_acceptance: block a branch that touches .moshpit/scenarios/ or tests/acceptance/; only the

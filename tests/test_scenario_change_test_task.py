@@ -1,9 +1,12 @@
 """An approved change of an earlier scenario goes to the open test task of the item being built: that task writes the
 new test, and its review is asked whether the test asks exactly what the quote asks."""
 
+from pathlib import Path
+
 import pytest
 
 from moshpit.flow import scenario_change
+from tests.flow_env import commit_in
 from tests.scenario_change_env import (  # noqa: F401 - the fixtures
     NEW,
     QUOTE,
@@ -33,6 +36,12 @@ def change_row(f):
     return f.sql("SELECT * FROM scenario_change")[0]
 
 
+async def also_changes_r0(client, text, tools):
+    path = Path(client.options.cwd) / FOLDER / "test_add.py"
+    commit_in(client.options.cwd, {f"{FOLDER}/test_add.py": path.read_text() + "\n# S1 says product now\n"})
+    await tools.done("changed the test", [])
+
+
 def test_the_open_test_task_gets_the_change_and_goes_back(f):
     order(f, by="person")
     assert change_row(f)["test_task"] == "T-2"
@@ -43,6 +52,7 @@ def test_the_open_test_task_gets_the_change_and_goes_back(f):
 
 
 def test_the_review_of_the_new_tests_is_asked_the_one_question(f):
+    f.script.on["test-agent"] = also_changes_r0
     order(f, by="person")
     text = f.until(lambda: [t for t in prompts(f, "reviewer") if ASKS in t], "the review of the changed tests")[0]
     assert QUOTE in text and NEW["then"] in text and "verdict changes" in text
@@ -102,14 +112,6 @@ def test_the_test_task_may_change_the_folder_of_an_ordered_change_only(f, ordere
 
 
 def test_the_merge_of_the_test_task_does_not_refuse_the_folder_of_the_change(f):
-    async def also_changes_r0(client, text, tools):
-        from pathlib import Path
-
-        from tests.flow_env import commit_in
-        path = Path(client.options.cwd) / FOLDER / "test_add.py"
-        commit_in(client.options.cwd, {f"{FOLDER}/test_add.py": path.read_text() + "\n# S1 says product now\n"})
-        await tools.done("changed the test", [])
-
     f.script.on["test-agent"] = also_changes_r0
     order(f, by="person")
     f.until(lambda: f.git("diff", "main...task/T-2", "--", FOLDER), "the changed test is committed")

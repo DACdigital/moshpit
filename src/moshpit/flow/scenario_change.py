@@ -130,6 +130,53 @@ def clean_changes(raw: object, old: dict[str, dict]) -> list[dict]:
     return list(out.values())
 
 
+def open_test_task(conn: sqlite3.Connection, pid: str, task: dict) -> str | None:
+    """The test task of the task's own item while it can still write tests, else None."""
+    s = acceptance.get_set(conn, pid, task["item_id"]) if task["item_id"] else None
+    row = conn.execute("SELECT id FROM task WHERE project_id = ? AND id = ? AND status NOT IN ('done','cancelled')",
+                       (pid, s and s["test_task_id"])).fetchone()
+    return row["id"] if row else None
+
+
+def hand_to_tests(conn: sqlite3.Connection, pid: str, change_id: str) -> None:
+    """Write an approved change into the task of its test task, which its writer and its reviewer read."""
+    r = conn.execute("SELECT * FROM scenario_change WHERE project_id = ? AND id = ?", (pid, change_id)).fetchone()
+    folder = f"tests/acceptance/{r['item_id']}"
+    lines = [f"Wanted change {change_id} of the scenarios of {r['item_id']} (it wins over the scenario file and the"
+             f" spec). Change only the tests of these scenarios, in {folder}/; leave every other test there as it is.",
+             f"Why: {r['reason']}"]
+    if r["quote"]:
+        lines.append(f'The words that ask for it: "{r["quote"]}"')
+    if r["said"]:
+        lines.append(f"The whole text they are from{f' ({r['question']})' if r['question'] else ''}: {r['said']}")
+    for s in json.loads(r["scenarios"]):
+        old, new = s["old"], s["new"]
+        lines.append(f"- {s['id']} is removed: delete its tests." if new is None else
+                     f"- {s['id']} was: given {old['given']}; when {old['when']}; then {old['then']}.\n"
+                     f"  {s['id']} is now: given {new['given']}; when {new['when']}; then {new['then']}.")
+    owns = json.loads(tasks.get(conn, pid, r["test_task"])["owns"] or "[]")
+    conn.execute("UPDATE task SET description = COALESCE(description, '') || ?, owns = ? WHERE project_id = ? AND id = ?",
+                 ("\n\n" + "\n".join(lines), json.dumps(list(dict.fromkeys([*owns, folder]))), pid, r["test_task"]))
+
+
+def review_question(conn: sqlite3.Connection, pid: str, tid: str) -> str:
+    """What the reviewer of a test task with a wanted change is asked in addition."""
+    if not writes_new_tests(conn, pid, tid):
+        return ""
+    return ("This task changes tests of an earlier item (see \"Wanted change\" in its scope). For each scenario named "
+            "there: does the new test ask exactly what the quoted words ask, nothing weaker? If no, or you are not "
+            "sure, that is blocking (verdict changes). So is a change to any other test of that folder.\n")
+
+
+def test_folders(conn: sqlite3.Connection, pid: str, tid: str, own: str | None) -> str | tuple[str, ...] | None:
+    """`own` (see acceptance.own_tests), plus the folders of the changes this test task writes."""
+    if own is None:
+        return None
+    items = conn.execute(f"SELECT item_id FROM scenario_change WHERE project_id = ? AND test_task = ? AND {OPEN}"
+                         " ORDER BY rowid", (pid, tid)).fetchall()
+    return (*filter(None, [own]), *(f"tests/acceptance/{r['item_id']}/" for r in items))
+
+
 def decider(*, by_person: bool, autonomous: bool, source_problem: str | None, removes_last: bool) -> str | None:
     """Who has decided the change the moment it is ordered: "person", "lead", or None when a person is still to."""
     if by_person:
@@ -158,6 +205,10 @@ def order(conn: sqlite3.Connection, project: dict, tid: str, item: str, scenario
     if item == t["item_id"] or item not in held:
         raise GateError(409, "NOT_AN_EARLIER_ITEM", f"{item[:40]} is not an earlier item whose tests are on main")
     changes = clean_changes(scenarios, {x["id"]: x for x in held[item]})
+    if not (test_task := open_test_task(conn, pid, t)):
+        raise GateError(409, "NO_OPEN_TEST_TASK", f"no open test task can write the new tests for {tid}: the tests of "
+                        f"its own item are merged, or it has none. To merge {tid} all the same, a person can waive "
+                        f"the failing scenarios of {item}.")
     if conn.execute(f"SELECT 1 FROM scenario_change WHERE project_id = ? AND code_task = ? AND item_id = ? AND {OPEN}",
                     (pid, tid, item)).fetchone():
         raise GateError(409, "CHANGE_OPEN", f"{tid} has an open change for {item} already")
@@ -168,15 +219,17 @@ def order(conn: sqlite3.Connection, project: dict, tid: str, item: str, scenario
     row = {"id": f"SC-{db.next_id(conn, pid, 'scenario_change')}", "code_task": tid, "item_id": item,
            "changes": changes, "reason": reason[:MAX_REASON], "source": source, "quote": quote,
            "question": question, "said": said, "source_problem": problem, "decider": who, "status": "approved" if who else "proposed",
-           "approval_id": None}
+           "approval_id": None, "test_task": test_task}
     conn.execute(
         "INSERT INTO scenario_change (project_id, id, code_task, item_id, scenarios, reason, source, quote, decider,"
-        " status, failed_before, question, said, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        " status, failed_before, question, said, created_at, test_task) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (pid, row["id"], tid, item, db.dumps(changes), row["reason"], source, quote, who, row["status"],
-         all_failed_runs(conn, pid, tid), question, said, db.now()))
+         all_failed_runs(conn, pid, tid), question, said, db.now(), test_task))
     audit.record(conn, pid, "ordered scenario change", "task", tid,
                  {k: row[k] for k in ("id", "item_id", "changes", "reason", "source", "quote", "question", "said",
                                       "source_problem", "decider")}, actor_type=actor_type, actor_id=actor_id)
+    if who:
+        hand_to_tests(conn, pid, str(row["id"]))
     return row
 
 
@@ -191,11 +244,18 @@ def decided(conn: sqlite3.Connection, a: dict) -> dict:
     pid, tid = a["project_id"], a["payload"]["code_task"]
     over = tasks.get(conn, pid, tid)["status"]
     status = "approved" if a["status"] == "approved" else "rejected"
-    why = {}
+    why: dict[str, str] = {}
+    change_id = a["payload"]["change_id"]
+    test_task = open_test_task(conn, pid, tasks.get(conn, pid, tid))
     if status == "approved" and over in ("done", "cancelled"):
         status, why = "withdrawn", {"why": f"{tid} is {over}"}
-    conn.execute("UPDATE scenario_change SET status = ?, decider = 'person' WHERE project_id = ? AND id = ? AND"
-                 " status = 'proposed'", (status, pid, a["payload"]["change_id"]))
+    elif status == "approved" and not test_task:
+        status, why = "withdrawn", {"why": "no test task is open any more"}
+    changed = conn.execute("UPDATE scenario_change SET status = ?, decider = 'person' WHERE project_id = ? AND id = ?"
+                           " AND status = 'proposed'", (status, pid, change_id)).rowcount
+    if changed and status == "approved":
+        hand_to_tests(conn, pid, change_id)
+        why = {"test_task": str(test_task)}
     conn.commit()
     return {"scenario_change": status, **why}
 
