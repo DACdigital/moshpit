@@ -4902,19 +4902,24 @@ class FlowService:
                          f"Answer: {x['answer']}" + ("" if x["person"] else " (not the person's)")]
                 said += [f"The person's note: {x['note']}"] if x["note"] and f"The person's note: {x['note']}" not in said \
                     else []
-            text = "\n".join([
-                replan.answer_head(aid, did), *said, f"The lead's note: {note}", "",
-                "Write the plan again with moshpit_plan_write: change only what this answer asks, in the items the lead's note "
-                "names, and keep everything else as it is. Send the whole plan (every milestone and item from "
-                ".moshpit/roadmap.yaml): an item left out is refused."])
-            stops.keep(c, pid, PLANNER_NOTE, [pid, text])
+            head, said = replan.answer_head(aid, did), [*said, f"The lead's note: {note}", ""]
+            write = ("Write the plan again with moshpit_plan_write: change only what this answer asks, in the items the lead's note "
+                     "names, and keep everything else as it is. Send the whole plan (every milestone and item from "
+                     ".moshpit/roadmap.yaml): an item left out is refused.")
+            stops.keep(c, pid, PLANNER_NOTE, [pid, "\n".join([head, *said, write])])
+            items = replan.named_items(c, pid, note)
+            for item in sorted(stall.running_items(c, pid).intersection(items)):  # no plan changes it now
+                again = f"While {item} was being built, this answer came, and {item} could not be changed then. " \
+                        f"That build has ended. Apply it to {item} if .moshpit/specs/{item}.md does not say it yet."
+                stops.keep(c, pid, ITEM_NOTE, [pid, "\n".join([head, again, "", *said, write]), item])
             audit.record(c, pid, replan.ASKED, "approval", aid, {
-                "decision": did, "decisions": [x["decision"] for x in answers], "note": note,
-                "items": replan.named_items(c, pid, note)}, actor_type="agent", actor_id=agent_id)
+                "decision": did, "decisions": [x["decision"] for x in answers], "note": note, "items": items},
+                actor_type="agent", actor_id=agent_id)
             c.commit()
         self._later(self.deliver_planner_notes, pid)
         return (f"ok. The planner gets this answer ({did}) and your note for its next turn or start. A changed spec goes "
-                "to its gate, and no ready task of the items you named starts before.")
+                "to its gate, and no ready task of the items you named starts before. An item that is being built gets the answer "
+                "again when that build ends.")
 
     async def replan(self, pid: str, agent_id: str, aid: str, note: str) -> str:
         with self.conn() as c:

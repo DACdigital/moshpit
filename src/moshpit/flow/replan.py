@@ -119,8 +119,9 @@ def for_answers(conn: sqlite3.Connection, pid: str) -> list[dict]:
         out.pop(d["decision"], None)  # the newest ask counts
         head = answer_head(r["object_id"], d["decision"])
         state = AT_WORK
-        if not conn.execute("SELECT 1 FROM held_step WHERE project_id = ? AND substr(json_extract(args, '$[1]'), 1, ?) = ?",
-                            (pid, len(head), head)).fetchone():
+        # a note that waits for a build (`planner_item_note`) holds its item itself and is not on its way yet
+        if not conn.execute("SELECT 1 FROM held_step WHERE project_id = ? AND step = 'planner_note' AND"
+                            " substr(json_extract(args, '$[1]'), 1, ?) = ?", (pid, len(head), head)).fetchone():
             given = conn.execute(
                 "SELECT (SELECT status FROM run WHERE project_id = e.project_id AND id = e.object_id) status, EXISTS (SELECT 1"
                 " FROM audit_event w WHERE w.project_id = e.project_id AND w.action = 'wrote plan' AND w.id >"
