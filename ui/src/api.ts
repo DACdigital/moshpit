@@ -79,8 +79,18 @@ export interface NextAction {
 export interface StalledTask { id: string; title: string; status: string; minutes: number; hint: string }
 export type Unchecked = { text: string; crew: boolean }
 
+/** All tasks are done: what was built, what the lead decided, and the accepted start command to copy. */
+export interface Done {
+  tasks: { id: string; title: string; pr_number: number | null; pr_url: string | null }[]
+  decisions: { id: string; question: string; answer: string }[]  // the lead's, newest first
+  signed: string[]; try_it: TryIt | null
+}
+
+export interface TryIt { command: string; address: string | null; folder: string }
+
 export interface Next {
   phase: string; phases: PhaseInfo[]; progress: Progress; action: NextAction; waiting_on?: string
+  done?: Done | null
   stalled?: StalledTask[]
   not_pushed?: { id: string; title: string; text: string }[]  // the last push of the task branch did not happen
   pr_note?: string | null  // supervised, and autonomous mode would open pull requests
@@ -269,6 +279,8 @@ export interface DocBlock { sections: Section[]; required_total: number; require
 export interface EstimateTask { id: string; title: string; role: string; hours: number; priority: string; input?: string; output?: string; refs?: string[]; blocker?: string | null; assumption?: string | null }
 export interface EstimateEpic { id: string; title: string; conditional?: boolean; tasks: EstimateTask[] }
 export interface Estimate { epics: EstimateEpic[]; totals?: Record<string, any>; problems?: string[] }
+export interface SessionInfo { id: string; title: string | null; started: string | null; ended: string | null; branch: string | null; bytes: number; live: boolean }
+export interface ImportItem { id: string; state: 'waiting' | 'running' | 'done' | 'failed'; reason: string | null; source: string | null }
 export type SourceKind = string
 export interface SourceKindInfo { id: string; name: string; hint: string; hosts?: string[]; host_words?: string[]; via?: string; server?: string; builtin?: boolean; auto?: boolean }
 export interface SourceDraft { kind: SourceKind; ref: string; note?: string; text?: string }
@@ -417,6 +429,9 @@ export const api = {
   discoveryMaterial: (pid: string, file: File) =>
     req<{ name: string; size: number; path: string }>('POST', `${P(pid)}/discovery/material?filename=${encodeURIComponent(file.name)}`,
       undefined, file, { 'Content-Type': file.type || 'application/octet-stream' }),
+  sessions: (pid: string) => get<{ items: SessionInfo[] }>(`${P(pid)}/discovery/sessions`),
+  sessionImport: (pid: string) => get<{ items: ImportItem[] }>(`${P(pid)}/discovery/sessions/import`),
+  sessionImportStart: (pid: string, ids: string[]) => post<{ items: ImportItem[] }>(`${P(pid)}/discovery/sessions/import`, { ids }),
   sources: (pid: string) => get<{ items: SourceInfo[]; kinds: SourceKindInfo[] }>(`${P(pid)}/discovery/sources`),
   sourceKinds: () => get<SourceKindInfo[]>('/v1/source-kinds'),
   source: (pid: string, sid: string) => get<SourceInfo & { content: string }>(`${P(pid)}/discovery/sources/${encodeURIComponent(sid)}`),

@@ -90,7 +90,7 @@ ASKED = "What do you want planned?"
 @pytest.mark.parametrize("viewport", [DESKTOP, PHONE], ids=["desktop", "phone"])
 def test_plan_more_work_asks_what_is_wanted_and_gives_it_to_the_planner(browser, served, viewport):  # noqa: F811
     base, e, _app = served
-    _task(e.conn, "done")  # a finished plan: home says "All quiet"
+    _task(e.conn, "done")  # a finished plan: home says "Built"
     e.conn.commit()
     prompts = []
 
@@ -103,6 +103,7 @@ def test_plan_more_work_asks_what_is_wanted_and_gives_it_to_the_planner(browser,
     page = open_home(browser, base, viewport)
     box = move(page).get_by_role("textbox", name=ASKED)
     button = move(page).get_by_role("button", name="Plan more work")
+    button.click()  # all is built: the box opens on a press
     box.wait_for()
     title = move(page).get_by_role("heading").bounding_box()
     assert title["x"] - move(page).bounding_box()["x"] < 120  # the button does not widen the icon's column
