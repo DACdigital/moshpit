@@ -199,12 +199,13 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None,
         done_text += (" evidence is required: 2 or 3 scenarios you ran, one of them an error or edge case, each with "
                       f"the command as you typed it. The form: evidence={EVIDENCE_EXAMPLE}. A scenario you could not "
                       'run is not_run with the reason in note. For a change to text files only: '
-                      'evidence={"no_runtime_change": "why"}.')
+                      'evidence={"no_runtime_change": "why"}. For a change of pages also give evidence.pages: up to 5 '
+                      'paths of the app that show it, such as ["/", "/settings"].')
         said = {"type": "string"}
         result = {"type": "string", "enum": list(RESULTS)}
         scenario = {"type": "object", "properties": {"title": said, "command": said, "result": result, "note": said}}
         form = {"type": "object", "properties": {"scenarios": {"type": "array", "items": scenario},
-                                                 "no_runtime_change": said}}
+                                                 "pages": {"type": "array", "items": said}, "no_runtime_change": said}}
         # the empty alternative: moshpit's own refusal says what is missing and counts it
         done_args["evidence"] = {"description": "What you ran to show that it works.", "anyOf": [form, {}]}
 
