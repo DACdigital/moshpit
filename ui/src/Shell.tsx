@@ -8,8 +8,8 @@ import { Confirm, Loading, Time, Toast } from './ui'
 import { agentWords } from './lib/counts'
 import { NoteDialog } from './screens/Notes'
 
-interface ProjectCtx { pid?: string; detail: ProjectDetail | null; detailError: unknown; reload: () => void; tick: number; addNote: () => void; notesSaved: number }
-const PC = createContext<ProjectCtx>({ detail: null, detailError: null, reload: () => {}, tick: 0, addNote: () => {}, notesSaved: 0 })
+interface ProjectCtx { pid?: string; detail: ProjectDetail | null; detailError: unknown; reload: () => void; tick: number; addNote: () => void; notesSaved: number; notesChanged: () => void }
+const PC = createContext<ProjectCtx>({ detail: null, detailError: null, reload: () => {}, tick: 0, addNote: () => {}, notesSaved: 0, notesChanged: () => {} })
 export const useProject = () => useContext(PC)
 
 const win = (w: MeterWindow | number | null | undefined): { u: number | null; reset?: number | string | null } => {
@@ -145,10 +145,11 @@ export default function Shell() {
   const addNote = useCallback(() => setNoting(place.current), [])
   const closeNote = useCallback(() => setNoting(null), [])  // stable: the dialog takes the focus again when it changes
   const [notesSaved, setNotesSaved] = useState(0)
+  const notesChanged = useCallback(() => setNotesSaved((n) => n + 1), [])
   const notes = useAsync(api.notes, [], `${notesSaved} ${loc.pathname}`)  // counted again on every page
-  const noteCount = notes.data?.items.length  // undefined: not read, so no number is shown
+  const noteCount = notes.data?.items.filter((n) => !n.taken_at).length  // undefined: not read, so no number is shown
   const canNote = !!overview?.projects.length
-  const noteSaved = () => { setNoting(null); setNotesSaved((n) => n + 1); setToast({ kind: 'ok', text: 'Note saved.' }) }
+  const noteSaved = () => { setNoting(null); notesChanged(); setToast({ kind: 'ok', text: 'Note saved.' }) }
   const ov = overview?.projects.find((p) => p.id === pid)
   const counted = pid
     ? [ov ?? { agents_running: detail.data?.agents.filter((a) => a.status === 'running').length ?? 0 }]
@@ -185,7 +186,7 @@ export default function Shell() {
     return () => window.removeEventListener(STOPPED_EVENT, say)
   }, [])
 
-  const ctx = useMemo<ProjectCtx>(() => ({ pid, detail: detail.data, detailError: detail.error, reload: detail.reload, tick, addNote, notesSaved }), [pid, detail.data, detail.error, detail.reload, tick, addNote, notesSaved])
+  const ctx = useMemo<ProjectCtx>(() => ({ pid, detail: detail.data, detailError: detail.error, reload: detail.reload, tick, addNote, notesSaved, notesChanged }), [pid, detail.data, detail.error, detail.reload, tick, addNote, notesSaved, notesChanged])
   const d = detail.data
   const inboxQ = useAsync(() => (pid ? api.inbox(pid) : Promise.resolve(null)), [pid], tick)
   const inboxCount = pid ? inboxQ.data?.open ?? 0 : 0
