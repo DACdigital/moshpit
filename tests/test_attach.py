@@ -333,6 +333,16 @@ def test_an_orphan_branch_with_only_papers_says_nothing(tmp_path):
     assert existing_code(repo) is None
 
 
+def test_a_worktree_of_only_papers_says_nothing(tmp_path):
+    """A worktree's `.git` is a file, not a folder, and git's own files are not working-tree files: a worktree whose
+    files are all papers has no code to say anything of."""
+    repo = _repo(tmp_path / "r", {"README.md": "# r\n"})
+    wt = tmp_path / "wt"
+    _git(repo, "worktree", "add", "-q", "--detach", str(wt))
+
+    assert existing_code(wt) is None
+
+
 def test_inventory_does_not_parse_links_or_huge_files_and_cuts_long_lines(tmp_path):
     (tmp_path / "outside.json").write_text(json.dumps({"scripts": {"x": "OUTSIDE"}}))
     repo = _repo(tmp_path / "r", {
