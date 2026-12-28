@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from moshpit import audit, sandbox
+from moshpit import audit, sandbox, stops
 from moshpit.flow import replan
 from tests.command_store import set_command
 from tests.test_dispatcher import ids, ready3  # noqa: F401 (the fixture)
@@ -73,6 +73,7 @@ def test_a_later_task_whose_item_waits_for_an_answers_replan_while_setup_runs_is
         with f.c.app.state.flow.conn() as c:
             audit.record(c, "demo", replan.ASKED, "approval", "AP-9", {"decision": "D-9", "note": "R-3", "items": ["R-3"]},
                          actor_type="agent", actor_id="A-01")
+            stops.keep(c, "demo", "planner_note", ["demo", replan.answer_head("AP-9", "D-9")])  # kept with the ask
             c.commit()
         end.set()
         r = f.ok(passing.result(30))
