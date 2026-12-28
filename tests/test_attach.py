@@ -312,6 +312,27 @@ def test_a_folder_that_is_not_a_repository_says_nothing_even_with_files(tmp_path
     assert existing_code(plain) is None
 
 
+@pytest.mark.parametrize("papers", [{"README.md": "# r\n"}, {".gitignore": "x\n"}, {".moshpit/state.json": "{}\n"}])
+def test_a_fresh_repository_with_only_papers_says_nothing(tmp_path, papers):
+    """A fresh repository whose uncommitted files are all papers holds no code, readable or not: silence, not the
+    line."""
+    fresh = tmp_path / "fresh"
+    fresh.mkdir()
+    _git(fresh, "init", "-q")
+    _write(fresh, papers)  # never committed and never added
+
+    assert existing_code(fresh) is None
+
+
+def test_an_orphan_branch_with_only_papers_says_nothing(tmp_path):
+    """An orphan branch whose working tree holds only papers has no code to say anything of: silence, not the
+    line."""
+    repo = _repo(tmp_path / "r", {"README.md": "# r\n"})
+    _git(repo, "checkout", "-q", "--orphan", "other")
+
+    assert existing_code(repo) is None
+
+
 def test_inventory_does_not_parse_links_or_huge_files_and_cuts_long_lines(tmp_path):
     (tmp_path / "outside.json").write_text(json.dumps({"scripts": {"x": "OUTSIDE"}}))
     repo = _repo(tmp_path / "r", {
