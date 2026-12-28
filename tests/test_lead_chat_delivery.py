@@ -224,7 +224,7 @@ def test_the_lead_cannot_answer_what_is_not_an_open_message_of_the_person(api, d
 
 
 def test_only_the_lead_can_answer(api):
-    from moshpit.workers.mcp import tool_names
+    from tests.tool_helpers import tool_names
 
     assert "moshpit_chat_answer" in tool_names(True, "lead")
     assert "moshpit_chat_answer" not in tool_names(False, "planner")

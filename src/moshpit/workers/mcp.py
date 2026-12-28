@@ -131,12 +131,14 @@ ALL_NAMES = ["status", "ask", "ask_po", "handoff", "done", "html_text", "add_dep
              "source_save", "source_failed", "propose", "advisor_report", "task_cancel", "propose_prompt", "ask_batch", "review_write"]
 
 
-def build_server(tools: RunTools, lead: bool = False, role_id: str | None = None):
+def build_server(tools: RunTools, lead: bool = False, role_id: str | None = None, done_only: bool = False):
     """Return an SDK MCP server config named `moshpit`. Tools show up as mcp__moshpit__<name>."""
-    return create_sdk_mcp_server("moshpit", tools=build_tools(tools, lead, role_id))
+    return create_sdk_mcp_server("moshpit", tools=build_tools(tools, lead, role_id, done_only))
 
 
-def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None) -> list:
+def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None, done_only: bool = False) -> list:
+    if done_only:
+        return [t for t in build_tools(tools, False, role_id) if t.name == "moshpit_done"]
 
     async def guarded(fn, *args) -> dict[str, Any]:
         try:
@@ -235,7 +237,7 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None)
         @tool("moshpit_decide", "Lead only: decide an open approval. decision is approve or reject. To approve an "
               "advisor proposal also say inside_scope (true only inside the agreed scope and cost, with no earlier "
               "decision of the person changed); "
-              "to_person true passes it to the PO.",
+              "to_person true passes it to the PO. Approve the Discovery gate only after moshpit_approval_read to the end.",
               {"type": "object", "properties": {
                   "approval_id": {"type": "string"}, "decision": {"type": "string"}, "reason": {"type": "string"},
                   "inside_scope": {"type": "boolean"},
@@ -321,7 +323,7 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None)
 
         @tool("moshpit_approval_read",
               "Lead only: read one approval whole, when the digest or a message shows it cut. offset continues a "
-              "long one.", {"type": "object", "properties": {"approval_id": {"type": "string"},
+              "long one. The Discovery gate is approved only after this read, to the end.", {"type": "object", "properties": {"approval_id": {"type": "string"},
                                                              "offset": {"type": "integer"}},
                             "required": ["approval_id"]})
         async def approval_read(args):

@@ -330,6 +330,8 @@ CREATE TABLE IF NOT EXISTS milestone (
   name TEXT NOT NULL,
   position INTEGER NOT NULL,
   after_items TEXT,  -- JSON list of item ids that must be done before any task of this milestone starts (schema 7)
+  goal TEXT,  -- set on a milestone a person kept for later, with features, a JSON list (schema 45)
+  features TEXT,
   PRIMARY KEY (project_id, id)
 );
 

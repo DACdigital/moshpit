@@ -218,8 +218,12 @@ def test_the_scenarios_and_the_discovery_files_are_named(world):
     sign = raise_(world, "phase", phase_id="discovery")
 
     assert str(base / "acceptance/R-1.yaml") in texts(world, scenarios)[0]
+    # the Discovery gate is signed only after one read of it all, so its line names that read and not the files
+    for text in texts(world, sign):
+        assert f"read it to the end with moshpit_approval_read({sign}) before you approve" in text
+    whole = digest.approval_text(world.conn, "demo", sign)
     for name in ("brief.md", "architecture.md", "estimate.yaml"):
-        assert str(base / "discovery" / name) in texts(world, sign)[0]
+        assert f"File: {base / 'discovery' / name}" in whole
 
 
 def test_a_shortened_list_says_how_to_read_it_all(world):
