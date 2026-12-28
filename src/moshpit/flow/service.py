@@ -4415,15 +4415,19 @@ class FlowService:
         """The PO or the lead accepted or rejected a proposal: write it down; an accepted one goes to the lead to
         apply."""
         p, pl = self.project(c, a["project_id"]), a["payload"]
-        ok = a["status"] == "approved"
+        ok, card = a["status"] == "approved", "card" in pl
         did, failed = self._gate_decision(
             c, p, a, f"{pl.get('kind', 'change').capitalize()}: {pl.get('title') or a['title']}",
             pl.get("changes", "") if ok else ("Rejected: " + (a["decision_note"] or "no reason given")),
             kind="proposal accepted" if ok else "proposal rejected",
-            by="human" if a["decider_kind"] == "human" else "lead (autonomous)", asked_by="advisor",
+            by="human" if a["decider_kind"] == "human" else "lead (autonomous)", asked_by="lead" if card else "advisor",
             context=pl.get("why", ""), note=a["decision_note"] or "")
         publish(self.bus, p["id"], "inbox", event="decided", approval_id=a["id"], decision=did)
-        if ok:
+        if card and not ok:
+            self._later(self._tell_lead_proposal, p["id"], a["id"],
+                        f"The person turned down your card {a['id']}: {pl.get('title')}. "
+                        f"Reason: {a['decision_note'] or 'none given'}. Nothing was changed.")
+        elif ok and not card:  # an accepted card is moshpit's to apply, not the lead's
             self._later(self._tell_lead_proposal, p["id"], a["id"], self.apply_message(a))
         return {**({"decision": did} if did else failed), "lead": ok}
 
@@ -4463,6 +4467,8 @@ class FlowService:
         a = approvals.get(c, pid, aid)
         if a["gate"] != "proposal" or a["status"] != "approved":
             raise GateError(409, "PROPOSAL_NOT_APPROVED", f"{aid} is not an approved proposal")
+        if "card" in a["payload"]:
+            raise GateError(409, "CARD", f"{aid} is a card of the chat: moshpit applies it, you change nothing for it")
         if advisor.applied(c, pid, aid):
             raise GateError(409, "PROPOSAL_APPLIED", f"{aid} is already applied")
         return a

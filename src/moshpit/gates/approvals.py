@@ -639,7 +639,7 @@ def lead_rejects(conn, pid: str, phase: str) -> tuple[int, str | None]:
 
 
 def human_only(gate: str, payload: dict, autonomous: bool = False) -> bool:
-    """A proposal the lead passed on, new dependencies (D-29), blocking PO questions, a design or Discovery gate after
+    """A card of the chat, a proposal the lead passed on, new dependencies (D-29), blocking PO questions, a design or Discovery gate after
     the lead's rejections and a merge that changes the project's own setup (merge_guard.config_changes) always go to the
     human (the PO), whatever the rules and the autonomy mode say. Only the human can decide them. A merge that went
     through the mobile check is the human's too, unless `autonomous` (the project is autonomous and the lead or moshpit
@@ -653,7 +653,7 @@ def human_only(gate: str, payload: dict, autonomous: bool = False) -> bool:
         return classify(payload["kind"]).to_human
     if gate == "role":  # a prompt change the lead may not decide (routing.settle_prompt), or a role that needs a person
         return bool((payload.get("prompt") or {}).get("human") or (payload.get("new_role") or {}).get("why_person"))
-    return (gate == "dependency" or (gate == "proposal" and bool(payload.get("for_person"))) or (gate == "question" and bool(payload.get("blocking")))
+    return (gate == "dependency" or (gate == "proposal" and bool(payload.get("for_person") or payload.get("card"))) or (gate == "question" and bool(payload.get("blocking")))
             or (gate == "phase" and bool(payload.get("override") or payload.get("lead_rounds")))
             or (gate == "merge" and (any(payload.get(k) for k in MERGE_HUMAN_KEYS
                                          if not (autonomous and k in LEAD_WHEN_AUTONOMOUS))
