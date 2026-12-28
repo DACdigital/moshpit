@@ -287,6 +287,14 @@ Without `acceptance_command`, a pytest `test` command gives the runner; its othe
 
 Placeholders: `{item}`, `{results}` (JUnit file to write), `{evidence}` (folder for artifacts). A scenario passes only when that file has tests named after it and all of them passed: a skipped one, or a viewport missing when the test ids name viewports, does not pass. For Playwright add `--tracing on --screenshot on --video on --output {evidence}`. Keep `tests/acceptance` out of `test_command` (for pytest: `--ignore=tests/acceptance`). Projects created before this feature need the `po-agent` and `test-agent` roles from the template; without them the flow is skipped and the audit log says so. The project page and the merge card say when an item merges unchecked: no agent has or had the `po-agent` role, the project has or had no `test-agent` role, or the spec has no criteria. The merge goes on.
 
+## What a builder ran
+
+On `moshpit_done` a builder gives a report: 2 or 3 scenarios it ran, one of them an error or edge case, each with the command as typed and the result `pass`, `fail` or `not_run` (with the reason). For a change to text files only it says why there is no runtime change. A missing report is refused and the task stays in building. After 3 refusals a gate asks whether the task may go on.
+
+The reviewer, the task page and the merge card show the report. moshpit marks what it cannot match with the run log, for example a command not found there or run before the last change. A mark refuses nothing. moshpit does not check that a scenario tests the goal.
+
+This is on for every project, also for one made before it. To switch it off, put `task_evidence: false` in `.moshpit/project.yaml`. A project made earlier keeps its own role texts.
+
 ## Mobile by default
 
 Projects built by moshpit must work on a phone.

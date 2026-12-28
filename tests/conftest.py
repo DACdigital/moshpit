@@ -441,3 +441,17 @@ def user_config(tmp_path, monkeypatch) -> Path:
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(path))
     return path
+
+
+@pytest.fixture
+def task_evidence_default():
+    """Ask for this to run with moshpit's own default of `task_evidence` (on)."""
+
+
+@pytest.fixture(autouse=True)
+def _task_evidence_off(request, monkeypatch):
+    """Most tests call moshpit_done without evidence: here a project is asked only when project.yaml says true."""
+    if "task_evidence_default" in request.fixturenames:
+        return
+    from moshpit.flow import hygiene
+    monkeypatch.setattr(hygiene, "task_evidence_on", lambda p: hygiene._project_yaml(p, "task_evidence") is True)
