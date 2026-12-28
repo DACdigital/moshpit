@@ -43,7 +43,7 @@ def set_up(f, camera, *, url=True, start=True, evidence=True):
     f.c.app.state.flow.take_pictures = camera
 
 
-def build(f, *, ui=True, said=SAID):
+def build(f, *, ui=True, said=SAID, review=True):
     """A builder's done and the review that follows: the task id and the reviewer's start message."""
     prompts = []
 
@@ -70,7 +70,11 @@ def build(f, *, ui=True, said=SAID):
             c.commit()
     f.sdk.behavior = behavior
     f.until(lambda: f.task(tid)["status"] == "ready", "ready")
+    f.c.app.state.flow.auto_review = review
     f.ok(f.post("/build/dispatch"))
+    if not review:
+        f.until(lambda: f.task(tid)["status"] == "review", "the builder is done", 60)
+        return tid, ""
     f.until(lambda: prompts, "the review", 60)
     return tid, prompts[0]
 
@@ -202,15 +206,6 @@ def test_the_same_commit_is_pictured_again_when_an_input_changed_or_no_picture_c
         assert len(camera.asked) == 2
 
 
-def test_a_secret_in_the_reason_is_not_kept_or_told(build_api):
-    client, f = build_api()
-    token = "sk-ant-api03-" + "A" * 40
-    with client:
-        set_up(f, Camera(reason=f"/reset/{token}: the page did not load"))
-        tid, prompt = build(f)
-        assert token not in prompt and token not in kept(f, tid)["reason"] and "did not load" in prompt
-
-
 def test_a_camera_that_does_not_end_does_not_keep_the_review_from_starting(build_api):
     client, f = build_api()
     with client:
@@ -236,9 +231,6 @@ def test_a_queued_review_that_waits_for_pictures_holds_up_no_other_start(build_a
     with client:
         camera = Camera()
         set_up(f, camera)
-        tid, _ = build(f)
-        flow = f.c.app.state.flow
-        f.until(lambda: f.sql("SELECT 1 FROM review"), "the first review")
         go, inside = threading.Event(), threading.Event()
 
         def slow(repo, **kw):
@@ -246,11 +238,11 @@ def test_a_queued_review_that_waits_for_pictures_holds_up_no_other_start(build_a
             assert go.wait(30)
             return camera(repo, **kw)
 
+        flow = f.c.app.state.flow
         flow.take_pictures = slow
-        picture_store.save(f.c.app.state.runs.data_dir, "demo", tid, Taken("0" * 40), "2026-01-01")  # of another commit
-        back_in_review(f, tid)
+        tid, _ = build(f, review=False)
+        f.until(lambda: not flow.inflight, "the build step is over")
         with flow.conn() as c:
-            c.execute("DELETE FROM review")
             start_queue.enqueue(c, "demo", tid, "review", "reviewer", {})
             c.commit()
         try:
@@ -259,7 +251,7 @@ def test_a_queued_review_that_waits_for_pictures_holds_up_no_other_start(build_a
         finally:
             go.set()
         f.until(lambda: not f.sql("SELECT 1 FROM start_queue WHERE task_id = ?", tid), "the queued review started")
-        assert len(camera.asked) == 2
+        assert len(camera.asked) == 1
 
 
 @pytest.mark.parametrize("stop", ["all", "task"])

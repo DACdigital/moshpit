@@ -203,6 +203,19 @@ def test_a_stop_between_two_pages_opens_no_second_one(project):
     assert session.opened == ["/a"] and taken.reason == pictures.STOPPED
 
 
+def test_a_token_in_a_failed_pages_path_is_not_in_the_reason(project):
+    repo, base, _ = project
+    token = "sk-ant-api03-" + "A" * 40
+
+    class Fails(Session):
+        def open(self, page):
+            raise browser.Refused("bad_path")
+
+    taken = take(repo, base, base, pages=(f"/reset/{token}",), setup=None,
+                 start=lambda *a, **kw: Fails(threading.Event()))
+    assert token not in taken.reason and taken.reason.startswith("/reset/<secret>: ")
+
+
 @pytest.mark.parametrize("name", ["main", "task/T-1", "HEAD", "", "--force", "abc123"])
 @pytest.mark.parametrize("which", ["base", "commit"])
 def test_only_a_whole_commit_id_is_taken(project, which, name):
