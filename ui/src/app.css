@@ -131,6 +131,34 @@ h2.sec small { font: 700 12px/1 var(--cond); letter-spacing: .14em; text-transfo
 .move .bulb .i { width: 26px; height: 26px; }
 .move > .btn ~ .btn { grid-column: 3; }
 
+/* all tasks done: one column, what was built and what the lead decided under the card */
+.finished { max-width: 760px; margin: 0 auto; }
+.finished .move { grid-template-columns: minmax(0, 1fr); }
+.finished > section:not(.move), .finished > p { margin: 28px 0 0; }
+.finished h2:not(.move h2) { margin: 0 0 12px; font: 700 13px/1.3 var(--cond); letter-spacing: .2em; text-transform: uppercase; color: var(--text-2); }
+.finished ul { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--seam-soft); }
+.finished li { border-bottom: 1px solid var(--seam-soft); overflow-wrap: anywhere; }
+.finished li:not(:has(.decision)) { display: flex; gap: 14px; justify-content: space-between; align-items: baseline; padding: 12px 0; }
+.finished li a { color: var(--text); white-space: nowrap; }
+.finished .how { color: var(--text-2); font-size: 14px; }
+.finished p.how, .finished section > p.how { margin: 14px 0 0; overflow-wrap: anywhere; }
+.finished section > h2 + p.how { margin: 0 0 10px; }
+.finished .how a { color: var(--text); }
+.finished .how .mono { text-transform: none; }
+.finished .try { display: flex; gap: 12px; align-items: center; justify-content: space-between; background: var(--panel); border-radius: 8px; padding: 8px 8px 8px 16px; }
+.finished .try code { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.finished .try .btn { flex: none; min-height: 44px; }
+.finished .decision { display: grid; grid-template-columns: 48px minmax(0, 1fr) auto; gap: 12px; align-items: center; width: 100%; min-height: 48px; padding: 10px 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.finished .decision .num { color: var(--text-2); font-weight: 700; font-size: 13px; }
+.finished .decision .q { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.finished .decision[aria-expanded="true"] .q { white-space: normal; font-weight: 700; }
+.fold > summary { max-width: 760px; margin: 28px auto 0; min-height: 44px; display: flex; align-items: center; gap: 8px; cursor: pointer; font: 700 13px/1.3 var(--cond); letter-spacing: .2em; text-transform: uppercase; color: var(--text-2); border-block: 1px solid var(--seam-soft); }
+.fold > summary[hidden] { display: none; }
+.fold > summary::after { content: '+'; margin-left: auto; font-size: 18px; }
+.fold[open] > summary::after { content: '−'; }
+.finished .answer { margin: 0; padding: 0 28px 14px 60px; color: var(--text-2); }
+.finished .linkbtn { margin-top: 10px; min-height: 44px; border: 0; background: none; padding: 0; color: var(--text); font: inherit; text-decoration: underline; cursor: pointer; }
+
 /* crew */
 .crewgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 14px; }
 .m { position: relative; padding: 12px 13px; display: flex; gap: 12px; align-items: center; }
