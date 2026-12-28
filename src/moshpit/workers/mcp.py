@@ -307,8 +307,10 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None,
             return await guarded(tools.retry_review, args["task_id"])
 
         @tool("moshpit_task_restart",
-              "Lead only: start again a builder task the human stopped (the digest lists them). It goes back to ready, "
-              "with its branch, and the dispatcher gives it to a builder. No other stuck task.",
+              "Lead only: start again a builder task the human stopped (the digest lists them), or, in an autonomous "
+              "project, a stuck task that the crew or moshpit set stuck (none a person set aside), with no open "
+              "question and no review to retry. It goes back to ready, with its branch, and the dispatcher gives it to "
+              "a builder.",
               {"task_id": str})
         async def task_restart(args):
             return await guarded(tools.task_restart, args["task_id"])
