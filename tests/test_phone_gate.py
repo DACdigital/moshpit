@@ -121,6 +121,7 @@ def test_only_a_loopback_socket_is_the_computer(app, server, status):
 
 
 def test_a_signed_in_phone_reads_and_writes(app, client):
+    assert client.get(LAN + "/v1/projects").status_code == 401
     phone = sign_in(app)
     assert client.get(LAN + "/v1/projects", headers=phone["read"]).json() == {"items": []}
     r = client.post(LAN + "/v1/projects", json={"name": ""}, headers=phone["write"])
@@ -209,6 +210,7 @@ def test_a_request_counts_as_use(app, client):
 def test_a_phone_stays_signed_in_when_the_server_starts_again(app, tmp_path):
     phone = sign_in(app)
     with TestClient(create_app(tmp_path / "db" / "m.db"), base_url=LAN) as again:
+        assert again.get("/v1/projects").status_code == 401
         assert again.get("/v1/projects", headers=phone["read"]).status_code == 200
 
 
@@ -226,7 +228,11 @@ def test_ending_a_phone_stops_its_open_event_stream(app):
         assert stream.readline() + stream.readline() == b"\nevent: first\n"
         phones.end_all(conn)
         app.state.bus.publish({"project_id": "p", "kind": "second"})
-        rest = stream.read()  # to the end: the server closed it
+        rest = b""
+        # to the end, or to an event that must not come: a stream that goes on fails, it does not hang
+        while b"second" not in rest and (part := stream.read1()):  # it raises when the server did not end it cleanly
+            rest += part
+        stream.close()
         line.close()
     conn.close()
     assert b"first" in rest and b"second" not in rest
