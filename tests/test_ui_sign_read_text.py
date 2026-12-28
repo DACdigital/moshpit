@@ -104,6 +104,29 @@ def test_a_changed_tab_is_opened_again_before_the_next_try(browser, base_url, tm
         close_page(page)
 
 
+def test_no_second_try_before_the_refused_page_has_loaded_again(browser, base_url):  # noqa: F811
+    """A refusal shows before the page has loaded the text again: a press there would send the refused text once more."""
+    page = open_and_raise(browser, base_url)
+    try:
+        show(page, "Architecture", "Brief")
+        url = f"**/v1/projects/{DEMO_ID}/discovery"
+        held = []
+        change(page, base_url, "scope", "Card payments too.")
+        page.get_by_text("Card payments too.").wait_for()
+        page.route(url, held.append)
+        approve = page.get_by_role("button", name="Approve")
+        approve.click()
+        page.get_by_text("The text changed since you opened it. Read it again.").wait_for()
+        assert approve.is_disabled()
+        page.unroute(url)
+        for route in held:
+            route.continue_()
+        approve.click()  # waits until the button is ready again
+        page.get_by_role("region", name="Signed").wait_for()
+    finally:
+        close_page(page)
+
+
 def test_a_persons_own_save_does_not_refuse_their_signature(browser, base_url):  # noqa: F811
     page = open_and_raise(browser, base_url)
     try:
