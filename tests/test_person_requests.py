@@ -12,7 +12,7 @@ from moshpit.gates.errors import GateError
 from moshpit.marks import PERSON_MARK
 from moshpit.workers.mcp import build_tools
 from tests.test_control_mcp import mc  # noqa: F401  (mc is a fixture)
-from tests.test_notes_api import PHONE, UI, flow, listed, write  # noqa: F401  (flow is a fixture)
+from tests.test_notes_api import UI, flow, listed, phone, write  # noqa: F401  (flow is a fixture)
 from tests.test_notes_plan import note, plan, prompts, state
 
 WISH = "Add a web page that shows the sum"
@@ -59,9 +59,9 @@ def saved(f, n, text="wish", at=None):
 
 # saved ------------------------------------------------------------------------------------------
 
-@pytest.mark.parametrize("headers", [UI, PHONE], ids=["this-computer", "phone"])
-def test_typed_text_is_saved_as_the_persons_request_and_the_planner_gets_its_id(flow, headers):  # noqa: F811
-    request, run = ask(flow, f"  {WISH}\nand its history ", headers)
+@pytest.mark.parametrize("on_a_phone", [False, True], ids=["this-computer", "phone"])
+def test_typed_text_is_saved_as_the_persons_request_and_the_planner_gets_its_id(flow, on_a_phone):  # noqa: F811
+    request, run = ask(flow, f"  {WISH}\nand its history ", **(phone(flow) if on_a_phone else {}))
     request = listed(flow)[0]
     assert request["text"] == f"{WISH}\nand its history" and request["taken_at"]
     assert request["author"] == flow.c.app.state.actor
