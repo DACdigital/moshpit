@@ -106,7 +106,7 @@ def test_picked_sessions_are_imported_and_show_how_far_they_are(app, screen, vie
     assert "work" in row(dialog, "Cart rounding").inner_text()  # the branch
     box(dialog, "Cart rounding").check()
     box(dialog, "Checkout page").check()
-    assert button.inner_text() == "Import 2 sessions"
+    assert button.text_content() == "Import 2 sessions"  # inner_text is in capitals by the style sheet
     button.click()
     dialog.get_by_text("writing the note").wait_for()
     dialog.get_by_text("waiting", exact=True).wait_for()
@@ -145,12 +145,17 @@ def test_a_refused_import_says_why_and_keeps_the_pick(app, screen):
     assert box(dialog, "Cart rounding").is_checked()
 
 
-def test_at_most_twenty_can_be_picked(app, screen):
+@pytest.mark.parametrize("viewport,mobile", VIEWPORTS, ids=IDS)
+def test_at_most_twenty_can_be_picked(app, screen, viewport, mobile):
     for n in range(1, 22):
         add_session(app, n, f"Session number {n:02d}")
-    dialog = pick_dialog(screen(*VIEWPORTS[1]))
+    page = screen(viewport, mobile)
+    dialog = pick_dialog(page)
     boxes = dialog.get_by_role("checkbox")
     boxes.nth(20).wait_for()
+    # a long list scrolls in its own box: the buttons under it stay on the screen
+    button = dialog.get_by_role("button", name=re.compile("^Import"))
+    assert button.evaluate("e => e.getBoundingClientRect().bottom <= window.innerHeight")
     for n in range(20):
         boxes.nth(n).check()
     assert boxes.nth(20).is_disabled() and boxes.nth(0).is_enabled()
