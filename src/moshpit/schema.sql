@@ -666,3 +666,25 @@ CREATE TABLE IF NOT EXISTS server_gap (
   started TEXT NOT NULL,
   ended TEXT NOT NULL
 );
+
+-- Phone sign-in (schema 46, phones.py). Times are seconds since 1970. No secret is here, only its SHA-256.
+-- phone_code and phone_address have at most one row. The row of a phone that ended is deleted.
+CREATE TABLE IF NOT EXISTS phone_code (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  code_hash TEXT NOT NULL,
+  ends_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS phone (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  cookie_hash TEXT NOT NULL UNIQUE,
+  key_hash TEXT NOT NULL,
+  signed_in_at INTEGER NOT NULL,
+  last_used_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS phone_address (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  origin TEXT NOT NULL
+);
