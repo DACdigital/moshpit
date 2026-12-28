@@ -10,6 +10,7 @@ import pty
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 from collections.abc import Iterator
 from pathlib import Path
@@ -185,15 +186,22 @@ ls /dev/pts
 """
 
 
+@pytest.fixture
+def disk() -> Iterator[Path]:
+    """Outside /dev, where the temp folder of a test run usually is: the test below replaces /dev."""
+    with tempfile.TemporaryDirectory(dir="/tmp") as folder:
+        yield Path(folder)
+
+
 @pytest.mark.parametrize("uid", [0, 1000], ids=["root", "not root"])
-def test_a_run_has_terminals_of_its_own_and_the_devices_it_may_need(tmp_path, uid):
-    cli = _program(tmp_path / "cli", DEVICES.format(kept=" ".join(KEPT), python=sys.executable))
+def test_a_run_has_terminals_of_its_own_and_the_devices_it_may_need(disk, uid):
+    cli = _program(disk / "cli", DEVICES.format(kept=" ".join(KEPT), python=sys.executable))
     env = {"MOSHPIT_CHILD_CLI": cli, "MOSHPIT_CHILD_KEEP": "PATH", "PATH": os.environ["PATH"],
            "MOSHPIT_CHILD_NS": str(runspace.launcher())}
     host = [arg for device in [*KEPT, "/dev/other"] for arg in ("--dev-bind", "/dev/null", device)]
     ran = subprocess.run(
         ["bwrap", "--unshare-user", "--uid", str(uid), *(() if uid else ("--cap-add", "ALL")), "--dev-bind", "/", "/", "--dev", "/dev",
-         *host, "--dev-bind", "/dev/pts", "/dev/pts", "/bin/sh", stage_wrapper(tmp_path / "data")],
+         *host, "--dev-bind", "/dev/pts", "/dev/pts", "/bin/sh", stage_wrapper(disk / "data")],
         env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
     assert ran.stdout.splitlines() == [" ".join(KEPT) + " ", "ptmx", "/dev/pts/0"], ran.stderr
 
