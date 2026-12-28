@@ -10,8 +10,8 @@ const MODES: { id: Autonomy; name: string; icon: string; means: string }[] = [
 
 const place = (chip: HTMLElement) => ({ x: chip.offsetLeft, y: chip.offsetTop + chip.offsetHeight })
 
-/** The project's mode in the top bar, and the small menu that changes it. The mode shown is the project's own, so a
- *  change that fails leaves the old one. */
+/** The project's mode in the top bar, and the small menu that changes it. The mode shown is the one last read from
+ *  the project, so it is read again after every try. */
 export function ModeChip({ pid, autonomy, onChanged, onError }: { pid: string; autonomy: Autonomy; onChanged: () => void; onError: (text: string) => void }) {
   const [at, setAt] = useState<{ x: number; y: number } | null>(null)  // where the menu hangs; null: closed
   const [busy, setBusy] = useState(false)
@@ -46,14 +46,14 @@ export function ModeChip({ pid, autonomy, onChanged, onError }: { pid: string; a
   }, [open])
   const done = () => { setAt(null); chip.current?.focus() }
   const choose = async (mode: Autonomy) => {
-    if (mode === autonomy) return done()
+    // Sent even for the mode shown: it can be the one before the last change, not yet read again.
     setBusy(true)
     try {
       await api.setAutonomy(pid, mode)
-      onChanged()
     } catch (e) {
-      onError(`The mode was not changed: ${errText(e)}`)
+      onError(`Could not confirm the mode change: ${errText(e)}`)  // the server can have applied it
     }
+    onChanged()
     setBusy(false)
     done()
   }
