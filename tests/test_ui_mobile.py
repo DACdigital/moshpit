@@ -216,6 +216,6 @@ def test_long_project_path_does_not_widen_the_phone_page(browser, long_path_url)
         for a, b in pairwise(boxes):
             assert a["y"] + a["height"] <= b["y"] + 0.5, "two menu links overlap"
         links.last.click()
-        page.wait_for_url("**/audit")
+        page.wait_for_url("**/phones")
     finally:
         ctx.close()
