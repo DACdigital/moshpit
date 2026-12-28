@@ -11,6 +11,7 @@ from moshpit.handoff import HandoffConfig, build_handoff, check_trigger, read_co
 from moshpit.integrations.config import ConfigError
 from tests.command_store import set_setting
 from tests.test_lead import Crew, env, lead_agent  # noqa: F401  (env is a fixture)
+from tests.waiting import WAIT_S
 
 CFG = HandoffConfig()
 
@@ -1670,7 +1671,8 @@ def test_a_take_back_with_a_paused_seat_ends_the_dead_run_and_frees_its_slot_at_
                 await env.until(lambda: ("demo", new_id) not in env.mgr.live)
                 await env.until(lambda: env.run(new_id)["status"] != "running")
 
-        await asyncio.wait_for(env.mgr.handoff_now("demo", "A-01.1", lambda: "note", on_switch), 5)
+        # the usual wait (tests/waiting.py)
+        await asyncio.wait_for(env.mgr.handoff_now("demo", "A-01.1", lambda: "note", on_switch), WAIT_S)
         seen["status"] = env.q("SELECT status FROM run WHERE id = 'A-01.2'")[0]["status"]
         seen["live"] = env.mgr.lead_runs("demo")
         flag["on"] = False

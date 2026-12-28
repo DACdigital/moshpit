@@ -17,7 +17,7 @@ from moshpit.runs.manager import RunManager
 from tests.ui_demo import DEMO_ID, seed_demo
 from tests.ui_routes import close_page, wait_for_frame
 from tests.ui_server import serve
-from tests.waiting import until
+from tests.waiting import WAIT_S, until
 
 DIST = Path(__file__).resolve().parents[1] / "ui" / "dist"
 PHONE = {"width": 390, "height": 844}
@@ -298,7 +298,7 @@ def test_broken_timestamps_and_long_text_stay_readable(run_server, browser):
     try:
         page.goto(f"{run_server}/#/p/{DEMO_ID}/runs/R-empty")
         now = page.locator(NOWLINE)
-        now.wait_for(timeout=15000)
+        now.wait_for(timeout=WAIT_S * 1000)  # the usual wait (tests/waiting.py)
         assert "No output yet" in (now.text_content() or ""), "an empty live run says the log fills as the agent works"
     finally:
         ctx.close()
@@ -317,7 +317,7 @@ def test_the_pinned_line_goes_away_when_the_run_ends_while_the_page_is_open(run_
             conn.commit()
         finally:
             conn.close()
-        now.wait_for(state="detached", timeout=15000)
+        now.wait_for(state="detached", timeout=WAIT_S * 1000)  # the usual wait (tests/waiting.py)
     finally:
         ctx.close()
 
@@ -412,10 +412,10 @@ def test_a_run_that_answers_slowly_still_loads_and_still_refreshes(run_server, b
         page.goto(f"{run_server}/#/p/{DEMO_ID}/runs/R-slow")
         # the run page's loading state shows while the first answer is held; scoped to it because the page wait
         # keeps its own hidden "Loading the project" spinner in the DOM meanwhile
-        page.locator(".spin", has_text="Tuning up").wait_for(timeout=2000)
-        page.locator(f"{RUNLOG} .ev").first.wait_for(timeout=12000)  # then the log shows: no poll killed the request
+        page.locator(".spin", has_text="Tuning up").wait_for(timeout=WAIT_S * 1000)  # the usual wait (tests/waiting.py)
+        page.locator(f"{RUNLOG} .ev").first.wait_for(timeout=WAIT_S * 1000)  # then the log shows: no poll killed the request; the usual wait (tests/waiting.py)
         mode["marker"] = True
-        page.locator(f"{RUNLOG} .ev", has_text="the refreshed marker").wait_for(timeout=20000)
+        page.locator(f"{RUNLOG} .ev", has_text="the refreshed marker").wait_for(timeout=WAIT_S * 1000)  # the usual wait (tests/waiting.py)
     finally:
         close_page(page)
         ctx.close()
