@@ -277,7 +277,7 @@ acceptance: true            # default; false switches the flow off
 acceptance_command: python3 -m pytest tests/acceptance/{item} -q --junitxml={results}  # only if yours differs
 ```
 
-The setup command gets this computer's network, on ports 53, 80 and 443 only, so that it can install packages; it cannot listen on a port. A program of yours that answers on port 80 or 443 and passes requests on to moshpit would let setup reach moshpit: do not run one. Setup can also reach other devices on your network on these ports. The other commands have no network.
+The setup command gets this computer's network, on ports 53, 80 and 443 only, so that it can install packages; it cannot listen on a port. A program of yours that answers on port 80 or 443 and passes requests on to moshpit would let setup reach moshpit: do not run one. Setup can also reach other devices on your network on these ports. The other commands have no network. Setup runs in a new task folder, and again in the fresh copy that the task check and the merge check test. When it fails there, no test runs: the task is stuck, and the log is in the data folder under `tests/`.
 
 moshpit runs the setup, test, acceptance, mobile start and eval commands only after you accept them under "Commands to review" on the project home page. A changed command runs only after you accept the new one. No shell runs them, unless the accepted line needs one. When you accept the `test` command, builders then run exactly that command without asking you, and files in the task folder can change what it does; a command that needs a shell, and any gate rule that names it, is still asked.
 

@@ -1,6 +1,7 @@
 """The check runs the accepted setup command in its own fresh checkout, then the tests there. A failed setup is its
 own result: no test result, the task is stuck, no builder run. Real bubblewrap and kernel; no network is used."""
 
+import functools
 import shlex
 
 import pytest
@@ -116,3 +117,59 @@ def test_the_merge_check_runs_setup_after_the_merge_and_before_the_tests(env, co
     out = checks.merged_with_main(project, task, test=shlex.split(NEEDS_INSTALL), setup=shlex.split(INSTALL),
                                   data_dir=wt.parent / "data")
     assert out["ok"] and out["reason"] == "tests_pass"
+
+
+def test_the_lead_sends_a_task_whose_setup_failed_to_the_builder_twice_at_most(tmp_path, repo, monkeypatch):
+    client, f = make_api(tmp_path, repo, monkeypatch)
+    with client:
+        f.ok(client.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}), 201)
+        f.sign_discovery()
+        f.approve_design()
+        prompts = []
+
+        async def build(c, text, tools):
+            prompts.append(text)
+            await builder({"add.py": GOOD_ADD + f"# try {len(prompts)}\n"})(c, text, tools)
+
+        f.script.on["backend-dev"] = build
+        tid = f.plan_and_approve_specs()[0]
+        pid = f.sql("SELECT id FROM project")[0]["id"]
+        with f.c.app.state.flow.conn() as c:
+            set_command(c, "setup", FAILS_IN_CHECK, pid=pid)
+        f.until(lambda: f.task(tid)["status"] == "ready", "ready")
+        f.ok(f.post("/build/dispatch"))
+
+        def send():
+            return f.c.portal.call(functools.partial(f.c.app.state.flow.retry_review, pid, tid, by="lead",
+                                                     to_builder=True))
+        for n in (2, 3):
+            f.until(lambda: f.task(tid)["status"] == "stuck", "stuck after the setup failed")
+            send()
+            f.until(lambda: len(prompts) == n, "the builder started again")
+        assert "setup command failed (3" in prompts[1] and "was sent back to you" in prompts[1]
+        f.until(lambda: f.task(tid)["status"] == "stuck", "stuck a third time")
+        with pytest.raises(GateError) as e:
+            send()
+        assert e.value.code == "RETRY_LIMIT" and len(prompts) == 3
+
+
+def test_only_a_failed_setup_is_sent_to_the_builder(tmp_path, repo, monkeypatch):
+    client, f = make_api(tmp_path, repo, monkeypatch)
+    with client:
+        f.ok(client.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}), 201)
+        f.sign_discovery()
+        f.approve_design()
+
+        async def reviewer(c, text, tools):
+            raise RuntimeError("the reviewer crashes")
+
+        f.script.on["backend-dev"] = builder({"add.py": GOOD_ADD})
+        f.script.on["reviewer"] = reviewer
+        tid = f.plan_and_approve_specs()[0]
+        pid = f.sql("SELECT id FROM project")[0]["id"]
+        f.until(lambda: f.task(tid)["status"] == "ready", "ready")
+        f.ok(f.post("/build/dispatch"))
+        f.until(lambda: f.task(tid)["status"] == "stuck", "stuck after the reviewer crashed")
+        with pytest.raises(GateError) as e:
+            f.c.portal.call(functools.partial(f.c.app.state.flow.retry_review, pid, tid, by="lead", to_builder=True))
+        assert e.value.code == "NOT_A_SETUP_FAILURE" and f.task(tid)["status"] == "stuck"

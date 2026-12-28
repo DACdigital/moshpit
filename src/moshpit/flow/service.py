@@ -2232,12 +2232,15 @@ class FlowService:
         with stops.by_moshpit(), contextlib.suppress(GateError):  # stopped or paused, or it moved on: a later pass looks again
             await self.retry_review(pid, tid, by="moshpit")
 
-    async def retry_review(self, pid: str, tid: str, *, by: str = "human", actor_id: str | None = None) -> dict:
+    async def retry_review(self, pid: str, tid: str, *, by: str = "human", actor_id: str | None = None,
+                           to_builder: bool = False) -> dict:
         """Send a task whose review step failed through the step again. The one function behind the card button, the
         route and the lead's tool. It takes a task id and nothing else: the command that runs is the project's
         test_command, never a caller's text. It refuses any task the review step did not stick (409 NOT_STUCK_REVIEW),
         a review that is running (409 REVIEW_RUNNING), a missing test_command or a command that is not accepted yet (the task
-        stays stuck) and, for the lead only, a third retry since a person last acted (409 RETRY_LIMIT)."""
+        stays stuck) and, for the lead only, a third retry since a person last acted (409 RETRY_LIMIT).
+        `to_builder`: the builder gets the task back instead. Only after a failed setup (409 NOT_A_SETUP_FAILURE), and
+        it counts as a retry."""
         lead, own = by == "lead", by == "moshpit"
         actor = {"actor_type": "agent", "actor_id": actor_id or "lead"} if lead else \
                 {"actor_type": "moshpit", "actor_id": "moshpit"} if own else \
@@ -2265,15 +2268,24 @@ class FlowService:
             except GateError as e:
                 raise GateError(409, e.code, (buildstart.setup_text(c, pid) or buildstart.fix_text(c, pid))
                                 if e.code == "NO_TEST_COMMAND" else e.message)
+            said = retry.setup_failed(c, pid, tid)
+            if to_builder and said is None:
+                raise GateError(409, "NOT_A_SETUP_FAILURE", f"{tid} did not stop on a failed setup")
             tasks.apply_transition(c, pid, tid, "building", note="review retried", via="retry review", **actor)
             out = tasks.apply_transition(c, pid, tid, "review", note="review retried", via="retry review", **actor)
             closed = approvals.withdraw_open_for_task(c, pid, tid, "stuck", raised_by_role="reviewer",
                                                       note="the review was retried", **actor)
-            audit.record(c, pid, "review retried", "task", tid, {"by": by}, **actor)
+            audit.record(c, pid, "review retried", "task", tid, {"by": by} | ({"to": "builder"} if to_builder else {}),
+                         **actor)
             c.commit()
         tasks.publish_task(self.bus, pid, out)
         for a in closed:
             approvals.publish(self.bus, "decided", a)
+        if to_builder:
+            await self._send_back(pid, tid, "The checks set up a fresh checkout of your branch and the setup command "
+                                  f"failed there, so no test ran. {said} A package or lock file of the branch that is "
+                                  "wrong or not committed is the usual cause.")
+            return {"task": tid, "status": "building"}
         self._spawn(self._retry_step(pid, tid, person=by == "human"))
         return {"task": tid, "status": "review"}
 
@@ -2374,6 +2386,9 @@ class FlowService:
         interrupted. Safe to call twice: a task that is already stuck is left alone, so there is no second notice. A
         message is scrubbed of home paths here, whoever calls. `notice` is more text for the lead only."""
         message = _stuck_cause_text(message)  # no path, no URL: it reaches the card, the audit log and the lead
+        if code == "SETUP_FAILED":
+            notice += (" Retry the review if it can pass now (moshpit_retry_review), or give the task back to the builder"
+                       " (moshpit_send_to_builder).")
         cause = message.rstrip(".") + "."
         # The same marking, in words that name the step that failed. The vias of `retry.review_step_stuck` offer another review.
         action, what, via = {
