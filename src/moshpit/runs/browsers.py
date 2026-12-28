@@ -22,7 +22,9 @@ IDLE_S = 10 * 60
 TOTAL_S = 30 * 60
 MAX_SESSIONS = 3  # of the builders, at one time
 MAX_ACTIONS, MAX_PICTURES = 200, 40  # of one run
-ACTIONS = ("open", "click", "fill", "read", "picture", "restart")
+# each action, with what it takes
+ARGS = {"open": ("path",), "click": ("target",), "fill": ("target", "text"), "read": (), "picture": ("size",),
+        "restart": ()}
 
 log = logging.getLogger(__name__)
 
@@ -73,7 +75,7 @@ class Browsers:
     def call(self, key: tuple[str, str], task: Task, action: str, *args: Any) -> Any:
         """Do one action in the run's browser, started first when there is none. NoBrowser when there is none to be had;
         browser.Refused when this action was not done."""
-        if action not in ACTIONS:
+        if action not in ARGS:
             raise browser.Refused("bad_request")
         with self._guard:
             run = self._runs.setdefault(key, _Run())
