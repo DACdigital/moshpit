@@ -54,6 +54,7 @@ def app(tmp_path, repo, monkeypatch):
             await tools.done(a.note, [])
 
     f.script.on["note-writer"] = writer
+    a.script = f.script
     f.ok(client.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}), 201)
     with serve(client.app) as base:
         a.url = base
@@ -134,6 +135,51 @@ def test_a_note_that_fails_says_why(app, screen):
     box(dialog, "Cart rounding").check()
     dialog.get_by_role("button", name="Import 1 session").click()
     row(dialog, "Cart rounding").get_by_text("failed: the analyst did not finish the note").wait_for()
+
+
+@pytest.mark.parametrize("closed", [False, True], ids=["watched", "closed while it ran"])
+def test_the_end_says_the_result_and_a_failed_session_stays_ticked(app, screen, closed):
+    add_session(app, 1, "Cart rounding")
+    add_session(app, 2, "Checkout page")
+    write_session(app.store, app.repo, sid(3), "NO-NOTE", extra=[{"type": "custom-title", "customTitle": "Search"}])
+
+    async def writer(sdk_client, text, tools):
+        while not app.release.is_set():
+            await asyncio.sleep(0.02)
+        if "NO-NOTE" not in text:
+            await tools.done("## Done\n- a thing", [])
+
+    app.script.on["note-writer"] = writer
+    page = screen(*VIEWPORTS[0])
+    dialog = pick_dialog(page)
+    for title in ("Cart rounding", "Checkout page", "Search"):
+        box(dialog, title).check()
+    dialog.get_by_role("button", name="Import 3 sessions").click()
+    dialog.get_by_text("The import is running").wait_for()
+    if closed:
+        dialog.get_by_role("button", name="Close").click()
+    app.release.set()
+    if closed:
+        page.locator(".srcs .src").filter(has_text="Checkout page").wait_for()
+        dialog = pick_dialog(page)
+    dialog.get_by_text("2 notes saved, 1 failed").wait_for()
+    assert box(dialog, "Search").is_checked()
+    assert not box(dialog, "Cart rounding").is_checked() and not box(dialog, "Checkout page").is_checked()
+
+    # a tick of the person's own takes the place of the result, and a saved session can be ticked again
+    box(dialog, "Cart rounding").check()
+    dialog.get_by_text("2 of at most 20 picked").wait_for()
+    box(dialog, "Cart rounding").uncheck()
+    dialog.get_by_text("2 notes saved, 1 failed").wait_for()
+
+    app.release.clear()
+    dialog.get_by_role("button", name="Import 1 session").click()  # only the failed one is sent again
+    dialog.get_by_text("The import is running").wait_for()
+    assert row(dialog, "Search").get_by_text("writing the note").count() == 1
+    assert dialog.get_by_text("note saved").count() == 0
+    app.release.set()
+    dialog.get_by_text("1 failed", exact=True).wait_for()
+    assert box(dialog, "Search").is_checked()
 
 
 def test_a_refused_import_says_why_and_keeps_the_pick(app, screen):
