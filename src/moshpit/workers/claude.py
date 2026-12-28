@@ -1030,6 +1030,8 @@ class ClaudeAdapter:
 
         run_env = {**clean_env(os.environ, spec.seat), **spec.env,
                    **({"ENABLE_CLAUDEAI_MCP_SERVERS": "true"} if spec.connectors is not None else {})}
+        if spec.only_tools is not None:  # auto memory is loaded whatever the setting sources are
+            run_env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1"
         if _read_only(spec):
             # A second layer: the shell also starts in the worktree (see `clean_env`).
             run_env["CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR"] = "1"
@@ -1147,6 +1149,8 @@ class ClaudeAdapter:
         # A key or a header there would be used instead of the key on the descriptor, so both names are blanked.
         # With the CLI's env scrubbing on, its sandbox does not apply the file rules above, so it is off in every run.
         pinned = {"CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "0"}
+        if spec.only_tools is not None:
+            pinned["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1"
         if "ANTHROPIC_API_KEY" in run_env:
             pinned.update({"ANTHROPIC_API_KEY": "", "ANTHROPIC_CUSTOM_HEADERS": ""})
         if _read_only(spec):

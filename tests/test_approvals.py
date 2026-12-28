@@ -4,12 +4,14 @@ import json
 
 import pytest
 
+from moshpit.flow import discovery
 from moshpit import db
 from moshpit.events import EventBus
 from moshpit.gates import approvals, phases, tasks
 from moshpit.gates.errors import GateError
 from moshpit.sync import sync_project
 from moshpit.template import write_template
+from tests.waiting import until_async
 
 LEAD = "A-01"  # template: the lead agent
 DEV = "A-05"
@@ -240,7 +242,7 @@ def test_events_published(conn, bus, pid):
         q = bus.subscribe()
         a = raise_(conn, bus, pid).approval["id"]
         approvals.decide(conn, bus, pid, a, "approve", decider_kind="human", decider_id="m")
-        await asyncio.sleep(0.01)
+        await until_async(lambda: q.qsize() >= 2, what="the created and decided events")
         return [q.get_nowait() for _ in range(q.qsize())]
 
     evs = asyncio.run(run())
@@ -377,6 +379,11 @@ def phase_status(conn, pid):
     return {r["id"]: r["status"] for r in conn.execute("SELECT id, status FROM phase WHERE project_id=?", (pid,))}
 
 
+def read_documents(conn, pid):
+    """The fingerprint a signer of the Discovery gate sends: here of what the project holds."""
+    return discovery.fingerprint(conn.execute("SELECT repo_path FROM project WHERE id = ?", (pid,)).fetchone()[0])
+
+
 def test_phase_exit_on_approval(conn, bus, pid):
     set_rules(conn, pid, ("phase", "human", None, None))
     res = raise_(conn, bus, pid, "phase", title="Approve the brief")
@@ -385,7 +392,8 @@ def test_phase_exit_on_approval(conn, bus, pid):
     assert phase_status(conn, pid) == {"discovery": "at_gate", "design": "pending", "build": "pending"}
     row = conn.execute("SELECT exit_approval_id FROM phase WHERE id='discovery'").fetchone()
     assert row[0] == a["id"]
-    approvals.decide(conn, bus, pid, a["id"], "approve", decider_kind="human", decider_id="m")
+    approvals.decide(conn, bus, pid, a["id"], "approve", decider_kind="human", decider_id="m",
+                     seen=read_documents(conn, pid))
     assert phase_status(conn, pid) == {"discovery": "done", "design": "active", "build": "pending"}
     p = conn.execute("SELECT current_phase FROM project WHERE id=?", (pid,)).fetchone()
     assert p[0] == "design"
@@ -414,7 +422,8 @@ def test_phase_lead_decides_in_autonomous(conn, bus, pid):
     set_rules(conn, pid, ("phase", "human", None, None), autonomy="autonomous")
     a = raise_(conn, bus, pid, "phase", agent_id=agent_for_role(conn, pid, "analyst")).approval
     assert a["mode"] == "lead"
-    approvals.decide(conn, bus, pid, a["id"], "approve", decider_kind="lead", decider_id=LEAD, note="brief ok")
+    approvals.decide(conn, bus, pid, a["id"], "approve", decider_kind="lead", decider_id=LEAD, note="brief ok",
+                     seen=read_documents(conn, pid))
     assert phase_status(conn, pid)["design"] == "active"
 
 
