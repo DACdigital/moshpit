@@ -326,7 +326,7 @@ def with_new_tests(conn, project: dict, tid: str, main_sha: str, sha: str, pinne
         return sha
     repo, pid, main = project["repo_path"], project["id"], project["main_branch"]
     files = scenario_change.scenario_files(conn, project, pinned)
-    if scenario_change.already_on_main(repo, main_sha, sha, pinned, files):
+    if scenario_change.already_on_main(repo, main_sha, pinned, files):
         return sha
     merged = merge_guard.preview(repo, main_sha, sha)
     if merged.conflict:  # the merge itself says so, as for any branch

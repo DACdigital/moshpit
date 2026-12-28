@@ -394,10 +394,9 @@ def not_plain(repo: str, before: str, after: str) -> list[str]:
             or path.rsplit("/", 1)[-1] in (".gitattributes", ".gitmodules")]
 
 
-def already_on_main(repo: str, main: str, sha: str, pinned: list[dict], files: dict[str, str]) -> bool:
-    """An earlier merge got this far and what follows it failed: main has the code, the tests and the scenarios."""
-    if gitsafe.run(repo, "merge-base", "--is-ancestor", sha, main, cwd=repo).returncode != 0:
-        return False
+def already_on_main(repo: str, main: str, pinned: list[dict], files: dict[str, str]) -> bool:
+    """Main has the new tests and scenarios already, as after a merge whose follow-up failed: the code head alone is
+    what is left to merge."""
     folders = [(f"tests/acceptance/{p['item']}", p["commit"]) for p in pinned]
     return all(_tree_of(repo, main, f) == _tree_of(repo, c, f) for f, c in folders) and all(
         _tree_of(repo, main, path).endswith(_git(repo, "hash-object", "--stdin", data=text))

@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from moshpit.flow import scenario_change
 from tests.flow_env import commit_in
 from tests.scenario_change_env import f  # noqa: F401 - the fixture
 from tests.test_acceptance_earlier import two_items  # noqa: F401 - the fixture it needs
@@ -98,9 +99,11 @@ def test_a_merge_that_could_not_be_saved_can_be_asked_again(f):
         c.execute("DROP TRIGGER boom")
         c.commit()
     assert f.git("status", "--porcelain", "--untracked-files=no") == ""
+    merged = f.git("rev-parse", "main")
     f.ok(f.post("/tasks/T-1/merge"))
     f.wait_task("T-1", "done")
     assert f.sql("SELECT status FROM scenario_change")[0]["status"] == "merged"
+    assert f.git("rev-parse", "main") == merged  # nothing is merged a second time
 
 
 def test_a_named_failure_excuses_no_other_test(f):
@@ -149,14 +152,20 @@ def test_a_conflict_that_came_after_the_gate_never_reaches_main(f):
     assert f.sql("SELECT status FROM scenario_change")[0]["status"] == "approved"
 
 
-@pytest.mark.parametrize("with_the_tests", [False, True], ids=["the code only", "the code and the tests"])
-def test_a_merge_by_hand_is_not_taken_for_the_whole_change(f, with_the_tests):
+@pytest.mark.parametrize("by_hand", [(), ("tests",), ("scenarios",)],
+                         ids=["the code only", "the code and the tests", "the code and the scenario file"])
+def test_a_merge_by_hand_is_not_taken_for_the_whole_change(f, by_hand):
     writes(f, KEPT)
     change(f)
     gate = f.ok(request(f), 201)["approval"]
     f.git("-c", "user.name=p", "-c", "user.email=p@localhost", "merge", "-q", "--no-ff", "-m", "by hand", "task/T-1")
-    if with_the_tests:
+    if "tests" in by_hand:
         commit_in(f.repo, KEPT, "the tests, by hand")  # the scenario file is still the old one
+    if "scenarios" in by_hand:  # and here the tests are still the old ones
+        with f.c.app.state.flow.conn() as c:
+            project = dict(c.execute("SELECT * FROM project WHERE id = 'demo'").fetchone())
+            files = scenario_change.scenario_files(c, project, gate["payload"]["scenario_changes"])
+        commit_in(f.repo, files, "the scenario file, by hand")
     f.decide(gate["id"])
     f.wait_task("T-1", "done")
     assert on_main(f, f"{FOLDER}/test_add.py") == NEW_TESTS.strip()
