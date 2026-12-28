@@ -63,7 +63,7 @@ def test_an_owner_reserved_question_goes_to_the_human_with_its_reason(conn, pid,
     autonomous(conn, pid)
     a = batch_question(conn, pid, kind)
     assert a["mode"] == "human" and a["payload"]["kind"] == kind
-    assert a["payload"]["human_reason"] == routing.human_reason(kind) != NOT_CLASSIFIED
+    assert a["payload"]["human_reason"] == routing.classify(kind).reason != NOT_CLASSIFIED
 
 
 def test_a_supervised_project_keeps_every_question_with_the_human_and_says_why(conn, pid):
@@ -112,7 +112,7 @@ def test_a_blocking_question_from_a_builder_follows_its_kind(flow_env):
     plain = po_ask(f, "Should a cancelled booking free the slot?")
     assert plain["mode"] == "human" and plain["payload"]["human_reason"] == NOT_CLASSIFIED
     legal = po_ask(f, "May we store the customer's passport?", "legal")
-    assert legal["mode"] == "human" and legal["payload"]["human_reason"] == routing.human_reason("legal")
+    assert legal["mode"] == "human" and legal["payload"]["human_reason"] == routing.classify("legal").reason
 
 
 def test_a_non_blocking_question_follows_its_kind_too(flow_env):

@@ -10,7 +10,7 @@ Three more rules close the other ways to hand the process env to a child:
 - every call that starts a process (subprocess, os.system and os.exec*, os.spawn*, asyncio.create_subprocess_*) names
   its `env=` and it is not None; a start function that is only referenced (functools.partial) or fetched with a built
   name (`getattr`) is refused;
-- `git_env`, `minimal_env` and `project_env` read os.environ: they may appear only in push.py (which runs git and
+- `git_env` and `minimal_env` read os.environ: they may appear only in push.py (which runs git and
   nothing else) and in review_post.py, there only as the `env=` of a `git` call.
 """
 
@@ -25,7 +25,7 @@ ENV_NAMES = {"environ", "environb", "getenv", "getenvb", "putenv", "unsetenv"}
 MAY_CALL_FORGE_FREE_ENV = {"push.py"}
 MAY_USE_PROCESS_ENV_FOR_GIT = {"push.py", "review_post.py"}
 GIT_ONLY_MODULES = {"push.py"}  # every process it starts is git: the helpers may build its env anywhere in the module
-PROCESS_ENV_HELPERS ={"git_env", "minimal_env", "project_env"}
+PROCESS_ENV_HELPERS ={"git_env", "minimal_env"}
 START_MODULES = {"subprocess", "os", "asyncio", "pty"}
 START_FUNCS = {
     "subprocess": {"run", "Popen", "call", "check_call", "check_output", "getoutput", "getstatusoutput"},
@@ -185,7 +185,6 @@ BYPASSES = {
     "git_env in the forge module": "from moshpit.privacy import git_env\n",
     "git_env passed to the runner": ("from moshpit import privacy\nrunner(['gh', 'x'], env=privacy.git_env())\n"),
     "minimal_env passed to the runner": "from moshpit import privacy\nrunner(['gh', 'x'], env=privacy.minimal_env())\n",
-    "project_env passed to the runner": "from moshpit import privacy\nrunner(['gh', 'x'], env=privacy.project_env())\n",
     "git_env into a variable": "from moshpit import privacy\nenv = privacy.git_env()\n",
     "git_env for a tool that is not git": ("import subprocess\nfrom moshpit.privacy import git_env\n"
                                           "subprocess.run(['gh', 'x'], env=git_env())\n"),

@@ -184,7 +184,6 @@ export interface TimeStats {
   previous: { crew: TimeFigures } | null
 }
 export interface TaskTimes { state: 'merged' | 'open' | 'end_unknown' | 'no_data'; started: string | null; merged: string | null; parts: Record<string, number> | null }
-export interface Task { id: string; title: string; status: string; agent_id?: string | null; role_id?: string | null; phase_id: string }
 
 export interface Approval {
   id: string; gate: string; title: string; task_id?: string | null; agent_id?: string | null; run_id?: string | null
@@ -371,7 +370,6 @@ export const api = {
   waitingApprovals: (pid: string) =>
     get<{ items: Approval[] }>(`${P(pid)}/approvals${q({ waiting: 'true', inbox: 'false' })}`),
   inbox: (pid: string) => get<Inbox>(`${P(pid)}/inbox`),
-  decisions: (pid: string) => get<{ items: Decision[] }>(`${P(pid)}/decisions`),
   overrideDecision: (pid: string, did: string, answer: string, note?: string) =>
     post<unknown>(`${P(pid)}/decisions/${encodeURIComponent(did)}/override`, { answer, note: note || '' }),
   advisor: (pid: string) => get<AdvisorState>(`${P(pid)}/advisor`),
@@ -401,7 +399,6 @@ export const api = {
   reverse: (pid: string, aid: string, note?: string) => post<Approval>(`${P(pid)}/approvals/${aid}/reverse`, { note }),
   takeOver: (pid: string, aid: string) => post<Approval>(`${P(pid)}/approvals/${aid}/take-over`),
 
-  autonomy: (pid: string) => get<{ autonomy: Autonomy }>(`${P(pid)}/autonomy`),
   setAutonomy: (pid: string, autonomy: Autonomy) => put<unknown>(`${P(pid)}/autonomy`, { autonomy }),
   audit: (pid: string, cursor?: number | null, limit = 100) =>
     get<{ items: AuditEvent[]; nextCursor: number | null }>(`${P(pid)}/audit${q({ cursor, limit })}`),
@@ -413,7 +410,6 @@ export const api = {
     post<unknown>(`${P(pid)}/appraisals/${encodeURIComponent(rid)}/proposals/${section}/${item}`, b),
   startReview: (pid: string, subject: string, period: ReviewPeriod) => post<Review>(`${P(pid)}/appraisals`, { subject, period }),
   taskTime: (pid: string, tid: string) => get<TaskTimes>(`${P(pid)}/tasks/${encodeURIComponent(tid)}/time`),
-  tasks: (pid: string, status?: string) => get<{ items: Task[] }>(`${P(pid)}/tasks${q({ status })}`),
 
   usageRoles: (pid: string, since?: string) => get<RoleUsage>(`${P(pid)}/usage/roles${q({ since })}`),
   runs: (pid: string, status?: string) => get<{ items: RunSummary[] }>(`${P(pid)}/runs${q({ status })}`),
