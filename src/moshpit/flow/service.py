@@ -3619,10 +3619,10 @@ class FlowService:
         c.commit()
         return row
 
-    def waive_scenarios(self, c, pid: str, tid: str, item: str, scenarios: list[str], note: str) -> dict:
+    def waive_scenarios(self, c, pid: str, tid: str, item: str, scenarios: list[str], note: str, reason: str) -> dict:
         """A person's waiver for one merge of the task, see waiver.grant."""
         db.begin_write(c)
-        out = waiver.grant(c, self.project(c, pid), tid, item, scenarios, note, self.actor)
+        out = waiver.grant(c, self.project(c, pid), tid, item, scenarios, note, reason, self.actor)
         c.commit()
         return out
 

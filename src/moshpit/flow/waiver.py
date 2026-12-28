@@ -25,9 +25,10 @@ def _rows(conn: sqlite3.Connection, pid: str, tid: str, action: str) -> list[dic
         " ORDER BY id", (pid, tid, action))]
 
 
-def grant(conn: sqlite3.Connection, project: dict, tid: str, item: str, scenarios: list[str], note: str, actor_id: str) -> dict:
+def grant(conn: sqlite3.Connection, project: dict, tid: str, item: str, scenarios: list[str], note: str, reason: str,
+          actor_id: str) -> dict:
     """Record the waiver. Only scenarios the task's last refused merge check named, while its branch is still at the
-    commit that check ran on."""
+    commit that check ran on, and for the `reason` the person was shown: a newer check may say something worse."""
     note = note.strip()
     if not note:
         raise GateError(422, "NOTE_REQUIRED", "say why these scenarios may stay as they are")
@@ -38,6 +39,9 @@ def grant(conn: sqlite3.Connection, project: dict, tid: str, item: str, scenario
     if not scenarios or not set(scenarios) <= set(now) | again:
         raise GateError(422, "NOTHING_TO_WAIVE", f"the last merge check of {tid} did not refuse these scenarios of "
                         f"{item} for its current commit; ask for the merge again and look at what it names")
+    if any(now.get(s, reason) != reason for s in scenarios):
+        raise GateError(409, "REASON_CHANGED", "the merge check says something else about these scenarios than you were "
+                        "shown: reload the page and read it again")
     detail = {"item": item, "scenarios": sorted(set(scenarios)), "note": note, "head": head,
               "reasons": {s: now[s] for s in sorted(set(scenarios)) if s in now}}
     audit.record(conn, project["id"], ACTION, "task", tid, detail, actor_type="human", actor_id=actor_id)

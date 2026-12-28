@@ -15,9 +15,15 @@ WHY = "the scenario is out of date, a new one is planned"
 UI = {"Host": "127.0.0.1", "Sec-Fetch-Site": "same-origin"}  # as moshpit's own page sends it
 
 
-def waive(f, scenarios=("S1",), item="R-0", note=WHY, tid="T-1"):
+def waive(f, scenarios=("S1",), item="R-0", note=WHY, tid="T-1", reason=None):
+    """As the card sends it: with the reason it showed (here the one the card would show now)."""
+    if reason is None:
+        with f.c.app.state.flow.conn() as c:
+            flow = f.c.app.state.flow
+            offer = waiver.offered(c, flow.project(c, "demo"), "T-1")
+        reason = next((o["reason"] for o in offer if o["item"] == item), "broke")
     return f.c.post(f"{f.p}/tasks/{tid}/acceptance-waiver", headers=UI,
-                    json={"item": item, "scenarios": list(scenarios), "note": note})
+                    json={"item": item, "scenarios": list(scenarios), "note": note, "reason": reason})
 
 
 def refused(f, code=422):
@@ -79,7 +85,7 @@ def test_a_program_cannot_waive(two_items):  # noqa: F811
     f = two_items
     red_on_main(f)
     merge_r1(f, RED_MAIN + "# R-1\n")
-    body = {"item": "R-0", "scenarios": ["S1"], "note": WHY}
+    body = {"item": "R-0", "scenarios": ["S1"], "note": WHY, "reason": "red"}
     for headers in ({"Host": "127.0.0.1"}, UI | {"Sec-Fetch-Site": "cross-site"}):  # a script, another web page
         r = f.c.post(f"{f.p}/tasks/T-1/acceptance-waiver", json=body, headers=headers)
         assert r.status_code == 403, r.text
@@ -219,3 +225,11 @@ def test_a_waiver_sent_twice_is_not_refused(two_items):  # noqa: F811
     merge_r1(f, BREAKS)
     f.ok(waive(f), 201)
     f.ok(waive(f), 201)  # the retry after it failed, and the person pressed the button again
+
+
+def test_a_reason_the_person_was_not_shown_is_refused(two_items):  # noqa: F811
+    f = two_items
+    merge_r1(f, BREAKS)  # now the check says the branch broke it
+    assert refused(f, 409)(waive(f, reason="not_run")) == "REASON_CHANGED"  # the card was from before
+    assert refused(f)(waive(f, reason="whatever")) == "VALIDATION_ERROR"
+    assert not f.sql("SELECT 1 FROM audit_event WHERE action = 'waived scenarios for merge'")

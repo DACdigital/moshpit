@@ -672,6 +672,7 @@ class ScenarioWaiver(BaseModel):
     item: str = Field(min_length=1, max_length=20)
     scenarios: list[str] = Field(max_length=acceptance.MAX_SCENARIOS)
     note: str = Field(min_length=1, max_length=2000)
+    reason: Literal["broke", "red", "not_run"]  # why the check named them, as the person was shown it
 
 
 @router.post("/tasks/{tid}/acceptance-waiver", status_code=201)
@@ -682,7 +683,7 @@ def acceptance_merge_waiver(pid: str, tid: str, body: ScenarioWaiver, request: R
     if refused := refuse_unless_operator_ui(request):
         return refused
     _proj(request, c, pid)
-    return _flow(request).waive_scenarios(c, pid, tid, body.item, body.scenarios, body.note)
+    return _flow(request).waive_scenarios(c, pid, tid, body.item, body.scenarios, body.note, body.reason)
 
 
 class ScenarioChange(BaseModel):
