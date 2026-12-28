@@ -12,11 +12,12 @@ from moshpit import stops
 from moshpit.flow import acceptance, next_action
 from moshpit.gates import tasks
 from moshpit.gates.errors import GateError
-from moshpit.workers.mcp import build_tools, tool_names
+from moshpit.workers.mcp import build_tools
 from tests.flow_env import GOOD_ADD, builder, commit_in
 from tests.raised_gates import open_gate
 from tests.test_acceptance import acc, approve_all, to_scenario_gate, waive, writes_tests  # noqa: F401 - acc is a fixture
 from tests.test_judged_together import OUTCOMES, PASSING, both_in_review, folder_of, gate_of, merged, reviewed
+from tests.tool_helpers import tool_names
 from tests.waiting import until
 
 RED = {"S1": "pass", "S2": "fail"}

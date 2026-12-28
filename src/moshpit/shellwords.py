@@ -8,7 +8,6 @@ import re
 import shlex
 from dataclasses import dataclass, field
 
-_HEREDOC = re.compile(r"<<(-?)\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\2")
 _SEPARATORS = {";", "&", "&&", "|", "||", "|&", ";;", "\n", "(", ")"}
 _WRAPPERS = {"env", "command", "exec", "nohup", "time", "sudo", "nice"}
 _ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=")  # also `X+=` and `a[1]=`

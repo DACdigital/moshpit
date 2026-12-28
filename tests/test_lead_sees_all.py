@@ -118,8 +118,8 @@ def test_only_the_lead_reads_and_only_an_approval_that_exists(world):
         asyncio.run(tools(world, lead=False).approval_read(note(world, "n")))
     with pytest.raises(ValueError, match="no approval AP-99"):
         asyncio.run(tools(world).approval_read("AP-99"))
-    assert "moshpit_approval_read" in mcp.tool_names(True, "lead")
-    assert "moshpit_approval_read" not in mcp.tool_names(False, "planner")
+    assert "moshpit_approval_read" in {t.name for t in mcp.build_tools(None, True, "lead")}
+    assert "moshpit_approval_read" not in {t.name for t in mcp.build_tools(None, False, "planner")}
 
 
 def test_the_refusal_in_the_main_checkout_names_what_works():
