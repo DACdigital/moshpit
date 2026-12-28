@@ -331,6 +331,12 @@ def _config(project: dict) -> dict:
         return {}
 
 
+def check_url(repo: str) -> str | None:
+    """The `mobile_check` url of the project.yaml in `repo`, or None."""
+    cfg = _config({"repo_path": repo}).get("mobile_check")
+    return str(cfg["url"]) if isinstance(cfg, dict) and cfg.get("url") else None
+
+
 def is_frontend(task: dict) -> bool:
     owns = task.get("owns") or []
     if isinstance(owns, str):
