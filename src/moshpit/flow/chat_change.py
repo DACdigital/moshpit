@@ -107,6 +107,7 @@ def _roadmap(conn: sqlite3.Connection, pid: str, changes: list[dict]) -> dict:
     items = {i["id"]: (m["id"], i) for m in road for i in m["items"]}
     closed = {m["id"] for m in road
               if m["items"] and all(plan.item_done(conn, pid, i["id"]) for i in m["items"])}
+    later = {m["id"] for m in road if "goal" in m and not m["items"]}  # kept for later: no plan write may fill it
     order = {m["id"]: [i["id"] for i in m["items"]] for m in road}  # as the roadmap will stand, step by step
     lines: dict[str, list[dict]] = {m: [] for m in order}
     named: set[str] = set()
@@ -119,6 +120,8 @@ def _roadmap(conn: sqlite3.Connection, pid: str, changes: list[dict]) -> dict:
             _bad(f"there is no milestone {mid}")
         if mid in closed:
             raise GateError(409, "MILESTONE_CLOSED", f"milestone {mid} is finished: no card changes it")
+        if mid in later:
+            raise GateError(409, "MILESTONE_KEPT", f"{mid} is kept for later: a card puts nothing into it")
         return mid
 
     # cuts first, then moves in the order given: the places of the moves count in what is left
