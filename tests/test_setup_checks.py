@@ -4,7 +4,6 @@ own result: no test result, the task is stuck, no builder run. Real bubblewrap a
 import functools
 import os
 import shlex
-import time
 
 import pytest
 
@@ -210,7 +209,7 @@ def test_a_checkout_still_in_its_setup_is_not_cleared_away_as_left_over(env, con
     repo, wt, project, task = env
     other = wt.parent / name  # of a check that runs now: older than its tests may take, younger than setup plus tests
     run_git(repo, "worktree", "add", "-q", "--detach", str(other), "main")
-    then = time.time() - age
+    then = other.stat().st_mtime - age  # just made, so its own time is now
     os.utime(other, (then, then))
     assert checks.merged_with_main(project, task, test=["true"], timeout=10, data_dir=wt.parent / "data")["ok"]
     assert other.is_dir()
