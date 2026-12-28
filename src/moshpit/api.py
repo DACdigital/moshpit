@@ -30,6 +30,8 @@ from moshpit.note_routes import router as note_router
 from moshpit.fs_routes import install as install_fs_routes
 from moshpit.host_guard import HostOriginGuard
 from moshpit.pathguard import FsError, check_dir
+from moshpit.phone_gate import PhoneGate
+from moshpit.phone_routes import install as install_phone_routes
 from moshpit.safe_read import ReadError, unlink_under, write_new_under
 from moshpit.flow import sources as sources_mod
 from moshpit.flow.gitio import clean_error, commit_paths, restore_file, snapshot
@@ -365,6 +367,7 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
     finally:
         conn0.close()
     app = FastAPI(title="moshpit", version=moshpit.__version__)
+    app.add_middleware(PhoneGate, db_path=str(path))  # behind the guard below: the last one added stands first
     app.add_middleware(HostOriginGuard)  # every route and mount, the ones added later too
     app.state.bus = EventBus()
     # the human actor's label in records and repo files: never the OS user name
@@ -391,6 +394,7 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
     install_time_routes(app)
     install_appraisal_routes(app)
     install_fs_routes(app)
+    install_phone_routes(app)
     app.state.plane = PlaneSync(path, app.state.bus)  # one-way Plane sync; off unless integrations.yaml asks
     app.router.on_startup.append(app.state.plane.start)
     app.router.on_shutdown.append(app.state.plane.stop)

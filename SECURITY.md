@@ -38,4 +38,8 @@ moshpit runs AI agents that execute commands and edit files on your machine. The
 
 With the edit tools, agents may edit only files inside their task's worktree. The Claude Code CLI enforces it by an allow rule that moshpit gives it for that worktree; moshpit refuses every other edit call. The README lists the files the edit tools refuse inside a worktree, and the worktree paths for which no run starts.
 
-Keep the server bound to 127.0.0.1. This is the default, and `moshpit serve` has no option to change it. Do not put it behind a proxy or a tunnel that makes it reachable from other machines.
+moshpit listens on 127.0.0.1 only. There it asks for no login: every program and user of the computer can use it. Do not put this address behind a proxy, a port forward or a tunnel that other machines can reach. moshpit refuses such a request when it names an address of the network, but not every proxy keeps that name. The same is true for the UI's development server (`vite --host`). An SSH forward that you open as 127.0.0.1 is fine: SSH asks for the login.
+
+`moshpit serve --phone` adds one address of your home network, never all addresses and never a public one. There, only a phone that you signed in on the computer gets an answer; without a sign-in there is only the sign-in page. A signed-in phone can do what you can do on the computer, except sign in or end other phones, open the folder window and use the control MCP.
+
+This connection is plain HTTP. Someone who can read the traffic of the network can take over a signed-in phone until you end it on the Phones page. Use it only on a network you trust.

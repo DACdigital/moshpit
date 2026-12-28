@@ -23,6 +23,16 @@ class WorktreeError(Exception):
     pass
 
 
+class SetupFailed(WorktreeError):
+    """The setup command did not run to a good end. `said` is one line without its output, `output` is what it
+    printed."""
+
+    def __init__(self, returncode: int | None, output: str, said: str | None = None):
+        self.said = said or f"setup command failed ({returncode}; {sandbox.SETUP_LIMITS})"
+        self.output = output
+        super().__init__(self.said if said else f"{self.said}: {output}")
+
+
 def _check_task_id(task_id: str) -> None:
     """A task id goes into ref names and a folder name."""
     if not re.fullmatch(branchname.SEG, task_id):
@@ -356,12 +366,11 @@ class WorktreeManager:
         r = sandbox.run_project_command(self.setup, kind="setup", cwd=path, repo=self.repo,
                                         timeout=SETUP_TIMEOUT_S, network="user")  # installs need a registry
         if r.limit == "unavailable":
-            raise WorktreeError(f"setup command did not run: {r.reason}")
+            raise SetupFailed(None, r.output, f"setup command did not run: {r.reason}")
         if r.limit:
-            raise WorktreeError(f"setup command stopped: {r.reason}")
+            raise SetupFailed(None, r.output, f"setup command stopped: {r.reason}")
         if r.returncode != 0:
-            said = r.stderr.strip() or r.stdout.strip()
-            raise WorktreeError(f"setup command failed ({r.returncode}; {sandbox.SETUP_LIMITS}): {said}")
+            raise SetupFailed(r.returncode, r.stderr.strip() or r.stdout.strip())
 
     def list(self) -> list[Worktree]:
         """Worktrees under the project's worktree dir (the main checkout is not listed)."""
