@@ -464,3 +464,25 @@ def test_only_the_card_planner_cancels_tasks_while_it_works(api, conn, put):
                                  {"milestones": [{"items": [None]}]}, {"remove": "R-9"}])
 def test_a_plan_of_another_shape_is_left_to_the_plan_check(conn, doc):
     chat_apply.refuse_beyond(conn, "demo", {"changes": []}, doc)
+
+
+def test_no_planner_starts_for_a_card_whose_brief_text_changed(api, conn, put):
+    planner = Planner(api, added(EXPORT))
+    a = put(new(), brief={"scope": "Lists can be exported."})
+    project = dict(conn.execute("SELECT id, repo_path FROM project WHERE id = 'demo'").fetchone())
+    discovery.update_section(conn, None, {**project, "name": "Demo"}, "scope", "Written by hand.", None,
+                             actor_type="human", actor_id="t")
+
+    assert accept(api, conn, a) == "card not applied"
+
+    assert planner.prompts == [] and "changed since it was read" in reason(conn, a["id"])
+
+
+def test_a_brief_that_cannot_be_read_ends_the_card_before_a_planner(api, conn, put):
+    planner = Planner(api, added(EXPORT))
+    a = put(new(), brief={"scope": "Lists can be exported."})
+    (api.repo / ".moshpit" / "brief.md").write_bytes(b"\xff\xfe not text")
+
+    assert accept(api, conn, a) == "card not applied"
+
+    assert planner.prompts == [] and "cannot be read" in reason(conn, a["id"])
