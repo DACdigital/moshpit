@@ -54,7 +54,7 @@ REVIEW_FIXES = {"NO_WORKTREE": "Bring the worktree folder back, then retry the r
                 "COMMAND_UNUSABLE": "Then retry the review",
                 "MERGE_CHECK_ERROR": "Check that the project repository is healthy, then retry the review"}
 MERGE_WAITS = ("NOT_IN_REVIEW", "REVIEW_CHANGES", "REVIEW_REQUIRED", "MERGE_CHECK_RUNNING", "ACCEPTANCE_PENDING",
-               "PUSH_KEYS_UNKNOWN")  # a merge request that waits, not one that failed
+               "PUSH_KEYS_UNKNOWN", scenario_change.PENDING)  # a merge request that waits, not one that failed
 LONG_STEPS = ("_ask_again", "_auto_merge_request")  # held steps that take minutes
 # The codes whose fix is known: trying again cannot change them. The one list for both readers: the queue gives such a
 # start up at its first refusal (`_count_failure`), and the failed-step notice adds the fix text (`_known_fix`).
@@ -2403,6 +2403,14 @@ class FlowService:
         self.checking[(pid, tid)] = "tests"
         try:
             results = await asyncio.to_thread(work)
+        except GateError as e:
+            if e.code != scenario_change.PENDING or not auto:
+                raise
+            with self.conn() as c:  # nothing failed: the task stays where it is until the new tests are reviewed
+                audit.record(c, pid, "checks wait for new tests", "task", tid, {"why": e.message},
+                             actor_type="moshpit", actor_id="moshpit")
+                c.commit()
+            return {"passed": False, "results": [], "next": None}
         finally:
             self.checking.pop((pid, tid), None)
         passed = all(r["outcome"] == "pass" for r in results)
@@ -2410,16 +2418,19 @@ class FlowService:
         if not passed and auto:
             with self.conn() as c:
                 command, wt = commands.get(c, pid, "test") or [], tasks.get(c, pid, tid).get("worktree_path")
+                earlier = scenario_change.hint(c, pid, tasks.get(c, pid, tid), "\n".join(
+                    r["log_tail"] for r in results if r["outcome"] != "pass")) if self.scenario_changes else ""
                 first = buildstart.merge_first(self.project(c, pid)["main_branch"])
             blocked = buildstart.cannot_start(results, command, wt)  # the program, not a file of the branch
             rebase = not blocked and buildstart.missing_in_branch(results, command, wt)  # main's command needs a file this branch lacks
             restarted = await self._send_back(pid, tid, (f"{blocked}.\n" if blocked else "")
                                               + ("The test command needs a file this branch does not have: "
                                                  f"{first}, then run the tests again.\n" if rebase else "")
+                                              + (f"{earlier}\n" if earlier else "")
                                               + "tests failed:\n" + "\n".join(
                 f"[{r['kind']}] {r['outcome']}\n{r['log_tail']}" for r in results if r["outcome"] != "pass"),
                                               stuck_note=f"{first}: the test command needs a file the branch lacks"
-                                              if rebase else blocked)
+                                              if rebase else blocked or earlier or None)
         return {"passed": passed, "results": results, "next": restarted}
 
     async def _send_back(self, pid: str, tid: str, text: str, stuck_note: str | None = None) -> str:
@@ -3185,7 +3196,8 @@ class FlowService:
                 return {"outcome": "pending", "approval": open_gate}
             others = acceptance.earlier_items(c, p, t, main_sha, acc_spec)
             run = checks.merge_commands(c, p, t, acc_spec, others)
-            merged = checks.merged_with_main(p, t, **run, timeout=self.check_timeout, data_dir=self.get_mgr().data_dir,
+            new_tests = scenario_change.new_tests(c, p, tid)
+            merged = checks.merged_with_main(p, t, **run, new_tests=new_tests, timeout=self.check_timeout, data_dir=self.get_mgr().data_dir,
                                              main_sha=main_sha, head_sha=head_sha,  # the pinned commits
                                              earlier_limit=self.earlier_limit_s,
                                              waived=waiver.waived(c, pid, tid, head_sha))

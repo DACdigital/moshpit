@@ -529,6 +529,8 @@ CREATE TABLE IF NOT EXISTS scenario_change (
   source TEXT,
   quote TEXT,
   decider TEXT,
+  test_task TEXT,  -- the task that writes its new tests
+  failed_before INTEGER NOT NULL DEFAULT 0,  -- failed test runs of the code task when it was ordered
   status TEXT NOT NULL CHECK (status IN ('proposed','approved','rejected','withdrawn','merged')),
   approval_id TEXT,
   created_at TEXT NOT NULL,

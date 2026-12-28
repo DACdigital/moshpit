@@ -2,6 +2,7 @@
 or in an autonomous project by the lead when a person's own words ask for it. Nothing on main changes here."""
 
 import json
+import re
 import sqlite3
 from typing import NoReturn
 
@@ -10,6 +11,8 @@ from moshpit.flow import acceptance, forge_flow, po
 from moshpit.gates import tasks
 from moshpit.gates.errors import GateError
 
+PENDING = "SCENARIO_CHANGE_PENDING"  # a code task waits for the new tests of its change
+OPEN = "status IN ('proposed','approved')"
 SIGNED = "signed documents"  # the audit row with the brief as it was signed
 GATE = "scenario_change"
 MAX_REASON = 2000
@@ -48,6 +51,11 @@ def _answer(conn: sqlite3.Connection, pid: str, aid: str) -> tuple[list[str], st
         return [], f"a person did not answer {aid}"
     given = json.loads(a["answer"])
     return [po.answer_text(x) for x in (given.values() if isinstance(given, dict) else [given])], None
+
+
+def all_failed_runs(conn: sqlite3.Connection, pid: str, tid: str) -> int:
+    return conn.execute("SELECT COUNT(*) AS n FROM test_result WHERE project_id = ? AND task_id = ? AND kind = 'tests'"
+                        " AND outcome != 'pass'", (pid, tid)).fetchone()["n"]
 
 
 def check_source(conn: sqlite3.Connection, pid: str, source: str | None, quote: str) -> str | None:
@@ -111,8 +119,8 @@ def order(conn: sqlite3.Connection, project: dict, tid: str, item: str, scenario
     if item == t["item_id"] or not s or s["status"] != "approved" or not s["scenarios"]:
         raise GateError(409, "NOT_AN_EARLIER_ITEM", f"{item[:40]} is not an earlier item with approved scenarios")
     changes = clean_changes(scenarios, {x["id"]: x for x in s["scenarios"]})
-    if conn.execute("SELECT 1 FROM scenario_change WHERE project_id = ? AND code_task = ? AND item_id = ? AND status"
-                    " IN ('proposed','approved')", (pid, tid, item)).fetchone():
+    if conn.execute(f"SELECT 1 FROM scenario_change WHERE project_id = ? AND code_task = ? AND item_id = ? AND {OPEN}",
+                    (pid, tid, item)).fetchone():
         raise GateError(409, "CHANGE_OPEN", f"{tid} has an open change for {item} already")
     problem = check_source(conn, pid, source, quote)
     removes_last = {x["id"] for x in s["scenarios"]} <= {c["id"] for c in changes if c["new"] is None}
@@ -124,8 +132,9 @@ def order(conn: sqlite3.Connection, project: dict, tid: str, item: str, scenario
            "approval_id": None}
     conn.execute(
         "INSERT INTO scenario_change (project_id, id, code_task, item_id, scenarios, reason, source, quote, decider,"
-        " status, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-        (pid, row["id"], tid, item, db.dumps(changes), row["reason"], source, quote, who, row["status"], db.now()))
+        " status, failed_before, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+        (pid, row["id"], tid, item, db.dumps(changes), row["reason"], source, quote, who, row["status"],
+         all_failed_runs(conn, pid, tid), db.now()))
     audit.record(conn, pid, "ordered scenario change", "task", tid,
                  {k: row[k] for k in ("id", "item_id", "changes", "reason", "source", "quote", "source_problem",
                                       "decider")}, actor_type=actor_type, actor_id=actor_id)
@@ -144,3 +153,33 @@ def decided(conn: sqlite3.Connection, a: dict) -> dict:
                  " status = 'proposed'", (status, a["project_id"], a["payload"]["change_id"]))
     conn.commit()
     return {"scenario_change": status}
+
+
+def new_tests(conn: sqlite3.Connection, project: dict, tid: str) -> list[tuple[str, str]]:
+    """[(item, commit)]: the reviewed new tests of the open changes of this code task. Raises PENDING while one of them
+    has none yet: the old tests must not judge the new behaviour."""
+    out = []
+    for r in conn.execute(f"SELECT id, item_id, status, test_task FROM scenario_change WHERE project_id = ? AND"
+                          f" code_task = ? AND {OPEN} ORDER BY rowid", (project["id"], tid)).fetchall():
+        commit = r["status"] == "approved" and r["test_task"] and acceptance.reviewed_commit(conn, project, r["test_task"])
+        if not commit:
+            raise GateError(409, PENDING, f"task {tid} waits for the new tests of {r['item_id']} ({r['id']})")
+        out.append((r["item_id"], commit))
+    return out
+
+
+def writes_new_tests(conn: sqlite3.Connection, pid: str, tid: str) -> bool:
+    """The task writes the new tests of an open change: they need the code, so the project tests are not run on it."""
+    return conn.execute(f"SELECT 1 FROM scenario_change WHERE project_id = ? AND test_task = ? AND {OPEN}",
+                        (pid, tid)).fetchone() is not None
+
+
+def hint(conn: sqlite3.Connection, pid: str, task: dict, log: str) -> str:
+    """What to say when the project tests fail in the tests of an earlier item ("" otherwise)."""
+    for item in dict.fromkeys(re.findall(r"tests/acceptance/([A-Za-z0-9-]+)/", log)):
+        s = acceptance.get_set(conn, pid, item)
+        if item != task.get("item_id") and s and s["status"] == "approved":
+            return (f"A test in tests/acceptance/{item}/ fails. It belongs to an earlier item: do not change it. If the "
+                    "change of behaviour is wanted, the lead orders it with moshpit_scenario_change (task "
+                    f"{task['id']}, item {item}).")
+    return ""

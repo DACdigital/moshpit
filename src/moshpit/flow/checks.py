@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 
 from moshpit import audit, commands, db, gitsafe, sandbox
-from moshpit.flow import acceptance, mobilecheck, waiver
+from moshpit.flow import acceptance, mobilecheck, scenario_change, waiver
 from moshpit.flow import earlier as earlier_runs
 from moshpit.flow.discovery import publish
 from moshpit.gates.errors import GateError
@@ -90,11 +90,12 @@ def run_checks(conn, bus, project: dict, task: dict, data_dir: Path, *, timeout:
     pid = project["id"]
     wt = require_worktree(project, task, "the checks did not run")
     cmds = commands_for(conn, pid, task)
-    if acceptance.is_test_task(conn, project, task):  # no code yet: its merge check runs the tests
-        cmds = [c for c in cmds if c[0] != "tests"]
+    if acceptance.is_test_task(conn, project, task) or scenario_change.writes_new_tests(conn, pid, task["id"]):
+        cmds = [c for c in cmds if c[0] != "tests"]  # no code yet: the merge check of the code runs the tests
     if not cmds:
         return []
     repo = project["repo_path"]
+    new = scenario_change.new_tests(conn, project, task["id"])
     # The commit is resolved from the main repo before the run, and the run sees exactly it, in a scratch checkout.
     # Nothing asks git for HEAD afterwards inside a tree the agent can write.
     commit = branch_sha(repo, task["branch"])
@@ -104,11 +105,23 @@ def run_checks(conn, bus, project: dict, task: dict, data_dir: Path, *, timeout:
     if r.returncode != 0:
         raise GateError(409, "GIT_FAILED", f"git worktree add failed: {(r.stderr or r.stdout).strip()[:300]}")
     try:
+        overlay(lambda *a: gitsafe.run(repo, *a, cwd=scratch), new)
         return _run_cmds(conn, bus, project, task, data_dir, cmds, scratch, commit, timeout)
     finally:
         with _repo_lock(repo):
             gitsafe.run(repo, "worktree", "remove", "--force", str(scratch))
         _remove_scratch(repo, scratch)
+
+
+def overlay(git, new: list[tuple[str, str]]) -> None:
+    """Put the new acceptance tests of a changed scenario in place of the old ones, in a scratch checkout."""
+    for item, commit in new:
+        folder = f"tests/acceptance/{item}"
+        r = git("rm", "-r", "-q", "--ignore-unmatch", "--", folder)
+        if r.returncode == 0 and git("ls-tree", "--name-only", commit, "--", folder).stdout.strip():
+            r = git("checkout", "-q", commit, "--", folder)
+        if r.returncode != 0:
+            raise GateError(409, "GIT_FAILED", f"the new tests of {item} could not be put in place: {r.stderr.strip()[:300]}")
 
 
 def _remove_scratch(repo: Path | str, path: Path) -> None:
@@ -166,7 +179,8 @@ def _run_cmds(conn, bus, project: dict, task: dict, data_dir: Path, cmds: list, 
 def merged_with_main(project: dict, task: dict, *, test: list[str] | None, timeout: int = TIMEOUT_S,
                      acceptance_spec: dict | None = None, data_dir: Path | None = None, mobile_spec: dict | None = None,
                      main_sha: str | None = None, head_sha: str | None = None, earlier: list[dict] | None = None,
-                     earlier_limit: float = earlier_runs.LIMIT_S, waived: dict | None = None) -> dict:
+                     earlier_limit: float = earlier_runs.LIMIT_S, waived: dict | None = None,
+                     new_tests: list[tuple[str, str]] | None = None) -> dict:
     """Merge the task branch into the current main in a scratch worktree and run the tests there.
     Each branch can pass alone and still clash with what main got since it started. Blocking: call it from a thread.
     `test` is the accepted test command; None checks only the merge.
@@ -181,6 +195,7 @@ def merged_with_main(project: dict, task: dict, *, test: list[str] | None, timeo
     "acceptance_fail" when the task's own item fails too. `waived` (see waiver.waived): scenarios of earlier items a
     person let go for this commit; they refuse nothing and come back in `waived`.
     with `mobile_spec` (see mobilecheck.plan) the mobile check runs after the tests; findings give reason
+    `new_tests` (see scenario_change.new_tests): the project tests run with these in place of main's.
     "mobile_fail" and `findings`. Warnings (not configured, no browser) come back in `warnings` and do not fail."""
     repo = project["repo_path"]
     # Commit ids, not names: a tag named like a branch would win. The caller passes the ids its gate pins.
@@ -218,8 +233,12 @@ def merged_with_main(project: dict, task: dict, *, test: list[str] | None, timeo
         merged = git("rev-parse", "HEAD", cwd=wt).stdout.strip()  # now, before any project command runs in `wt`
         text = ""
         if test:
+            overlay(lambda *a: git(*a, cwd=wt), new_tests or [])
             t = sandbox.run_project_command(test, kind="merge_check", cwd=wt, timeout=timeout,
                                             data_dir=data_dir, repo=repo)
+            if new_tests:  # the runs that follow judge the merged tree as it is
+                for args in (("reset", "-q", "--hard", merged), ("clean", "-qffd", "--", "tests")):
+                    git(*args, cwd=wt)
             ok, text = t.ok, (t.reason if t.limit else t.output)
             if not ok:
                 return {"ok": False, "reason": "tests_fail", "log_tail": text[-LOG_TAIL:]}
@@ -311,8 +330,10 @@ def latest(conn, pid: str, task_id: str) -> dict[str, dict]:
 
 
 def failed_runs(conn, pid: str, task_id: str) -> int:
-    return conn.execute("SELECT COUNT(*) AS n FROM test_result WHERE project_id = ? AND task_id = ? AND kind = 'tests'"
-                        " AND outcome != 'pass'", (pid, task_id)).fetchone()["n"]
+    """The failed test runs that count: the ordering of a scenario change starts the count again."""
+    before = conn.execute("SELECT MAX(failed_before) FROM scenario_change WHERE project_id = ? AND code_task = ? AND"
+                          " status != 'rejected'", (pid, task_id)).fetchone()[0]
+    return scenario_change.all_failed_runs(conn, pid, task_id) - (before or 0)
 
 
 def passing(conn, project: dict, task: dict, head: str | None = None, *, at_merge_check: bool = False
