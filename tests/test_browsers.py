@@ -117,11 +117,23 @@ def test_a_project_that_is_not_set_up_gives_a_reason_and_starts_nothing(world, s
     assert world.started == []
 
 
-def test_moshpits_own_checkout_has_no_browser_and_says_why(world):
-    world.task = browsers.Task("demo", str(world.repo), world.task.folder, (str(Path(moshpit.__file__).parents[2]),))
+CHECKOUT = str(Path(moshpit.__file__).resolve().parents[2])
+
+
+@pytest.mark.parametrize("repo, folder", [(CHECKOUT, None), (None, CHECKOUT)], ids=["project", "task-folder"])
+def test_moshpits_own_checkout_has_no_browser_and_says_why(world, repo, folder):
+    """The browser's box hides these two, and it needs moshpit's own code to run."""
+    world.task = browsers.Task("demo", repo or str(world.repo), folder or world.task.folder, ())
     with pytest.raises(browsers.NoBrowser, match="its own checkout"):
         world.call()
     assert world.started == []
+
+
+def test_a_run_that_may_not_read_moshpits_source_still_has_a_browser(world):
+    """Every run of a moshpit that runs from a clone: the app's box hides it, the browser's box does not."""
+    world.task = browsers.Task("demo", str(world.repo), world.task.folder, (CHECKOUT,))
+    world.call()
+    assert world.started[0].kw["app_hide"] == (CHECKOUT,)
 
 
 def test_restart_ends_the_session_and_starts_a_new_one_with_the_command_of_now(world):
@@ -262,6 +274,49 @@ def test_a_failed_start_whose_end_was_not_seen_is_kept_and_holds_the_folder(worl
     world.started[0].ends = True
 
 
+def test_sessions_that_were_not_seen_to_end_keep_their_places(world):
+    keys = [("demo", f"A-0{n}.1") for n in range(browsers.MAX_SESSIONS)]
+    for key in keys:
+        world.call(key=key)
+        world.started[-1].ends = False
+        assert world.pool.end(key) is False
+    with pytest.raises(browsers.NoBrowser, match="try again later"):
+        world.call()
+
+
+def test_a_live_run_whose_session_did_not_end_holds_its_folder(world):
+    world.call()
+    world.started[0].ends, world.started[0].fail = False, browser.BrowserError("the browser gave a wrong reply")
+    with pytest.raises(browsers.NoBrowser, match="wrong reply"):
+        world.call()
+    assert world.pool.held(world.task.folder) is True
+    assert world.started[0].closed == 1  # the run is not over: looking does not close it
+
+
+def test_a_session_of_a_failed_start_is_watched(world):
+    def start(*a, **kw):
+        error = browser.BrowserError("the app did not start")
+        error.still_running = Fake(world.started, *a, **kw)
+        raise error
+
+    world.pool = browsers.Browsers(world.db, start=start, clock=lambda: world.now, every=0.01)
+    with pytest.raises(browsers.NoBrowser, match="did not start"):
+        world.call()
+    until(lambda: world.started[0].closed, "the watch to end it")
+
+
+def test_a_call_whose_run_ended_while_its_session_started_is_not_done(world):
+    def start(*a, **kw):
+        world.pool.close_off(KEY)
+        return Fake(world.started, *a, **kw)
+
+    world.pool = browsers.Browsers(world.db, start=start, clock=lambda: world.now)
+    with pytest.raises(browsers.NoBrowser, match="ended"):
+        world.call("open", "/late")
+    assert world.started[0].calls == []
+    assert world.pool.end(KEY) is True and world.started[0].closed == 1
+
+
 def test_the_end_waits_for_the_call_that_is_under_way(world):
     inside, go, result = threading.Event(), threading.Event(), []
     world.call()
@@ -384,8 +439,7 @@ def test_the_app_reads_none_of_what_the_run_must_not_read(world, tmp_path, monke
     with world.db() as conn:
         project = dict(conn.execute("SELECT * FROM project WHERE id = 'demo'").fetchone())
         hide = manager.deny_read(conn, project, tmp_path / "data")
-    # moshpit's own checkout refuses the browser as a whole, tested above
-    hide = tuple(h for h in hide if h != str(Path(moshpit.__file__).resolve().parents[2]))
+    assert CHECKOUT in hide  # the tests run moshpit from a clone, as the README installs it
     world.accept("python3 app.py {port} own.txt " + " ".join(str(f) for f in secrets))
     seen = []
     for n, hidden in enumerate((hide, ())):
