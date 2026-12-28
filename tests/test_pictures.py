@@ -113,6 +113,48 @@ def test_the_app_cannot_read_what_is_hidden_from_it(project, tmp_path, monkeypat
     assert reached(take(repo, base, head, ["/outside"], app_hide=hide))[0][1] == "/read-nothing"
 
 
+def test_setup_runs_no_program_of_the_project_that_is_on_the_path(project, monkeypatch):
+    repo, base, builder = project
+    (builder / "bin").mkdir()
+    (builder / "bin" / "python3").write_text("#!/bin/sh\necho builder > made.txt\n")
+    (builder / "bin" / "python3").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{builder / 'bin'}{os.pathsep}{os.environ['PATH']}")
+    assert reached(take(repo, base, base, ["/setup"]))[0][1] == "/by-base"
+
+
+def test_a_commit_with_no_history_in_common_gives_a_reason(project):
+    repo, base, builder = project
+    run_git(builder, "checkout", "-q", "--orphan", "other")
+    head = commit(builder, {"app.py": APP % "other"})
+    taken = take(repo, base, head)
+    assert taken.shots == [] and taken.reason == "the pictures could not be taken"
+
+
+def test_a_commit_that_git_is_not_run_on_gives_a_reason(project):
+    repo, _, _ = project
+    names = "".join(f'[submodule "m{n}"]\n\tpath = m{n}\n\tignore = all\n' for n in range(501))
+    base = commit(repo, {".gitmodules": names})
+    taken = take(repo, base, base)
+    assert taken.shots == [] and taken.reason == "the pictures could not be taken"
+
+
+def test_folders_without_write_rights_do_not_keep_the_temp_folder(project):
+    repo, base, _ = project
+    base = commit(repo, {"setup.py": "import os\nos.makedirs('pk/a')\nopen('pk/a/f', 'w').write('1')\n"
+                                     "os.chmod('pk/a', 0o555)\nos.chmod('pk', 0o555)\n"})
+    at = reached(take(repo, base, base, ["/where"]))[0][1].removeprefix("/at")
+    assert Path(at).name == "checkout" and not Path(at).parent.exists()
+
+
+def test_a_project_with_sha256_commit_ids_is_pictured(tmp_path):
+    repo = tmp_path / "sha256"
+    repo.mkdir()
+    run_git(repo, "init", "-q", "-b", "main", "--object-format=sha256")
+    base = commit(repo, {"app.py": APP % "long", "setup.py": ""})
+    assert len(base) == 64
+    assert reached(take(repo, base, base))[0][1] == "/long"
+
+
 def test_a_changed_dependency_file_says_the_packages_are_old(project):
     repo, base, builder = project
     head = commit(builder, {"requirements.txt": "httpx\n"})
