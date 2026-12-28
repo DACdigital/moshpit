@@ -3,9 +3,11 @@
 import sqlite3
 
 from moshpit import audit, db
+from moshpit.gates.errors import GateError
 
 MAX_TEXT = 2000
-_SELECT = ("SELECT n.id, n.project_id, p.name AS project, n.text, n.page, n.author, n.created_at FROM feedback_note n"
+MAX_PLAN = 8000  # what one planner start takes: the typed text and the ticked notes together
+_SELECT = ("SELECT n.id, n.project_id, p.name AS project, n.text, n.page, n.author, n.created_at, n.taken_at FROM feedback_note n"
            " JOIN project p ON p.id = n.project_id WHERE n.deleted_at IS NULL")
 
 
@@ -21,3 +23,43 @@ def add(conn: sqlite3.Connection, pid: str, text: str, page: str, author: str) -
 def listed(conn: sqlite3.Connection) -> list[dict]:
     """The notes of all projects, newest first."""
     return [dict(r) for r in conn.execute(f"{_SELECT} ORDER BY n.rowid DESC")]
+
+
+def planning_text(conn: sqlite3.Connection, pid: str, ids: list[str], typed: str) -> str:
+    """The typed text and the words of the ticked notes. Errors: NOTE_NOT_OPEN, NOTES_TOO_LONG."""
+    lines = []
+    for nid in ids:
+        row = conn.execute("SELECT text FROM feedback_note WHERE id = ? AND project_id = ? AND taken_at IS NULL"
+                           " AND deleted_at IS NULL", (nid, pid)).fetchone()
+        if not row:
+            raise GateError(409, "NOTE_NOT_OPEN", "a ticked note is not open any more: look at the list and tick again")
+        lines.append("- " + "\n  ".join(row["text"].splitlines()))
+    text = "\n\n".join(part for part in (typed.strip(), "The person's notes:\n" + "\n".join(lines)) if part)
+    if len(text) > MAX_PLAN:
+        raise GateError(422, "NOTES_TOO_LONG", "that is too much for one plan: tick fewer notes or write less")
+    return text
+
+
+def take(conn: sqlite3.Connection, pid: str, ids: list[str], run_id: str, actor: str) -> None:
+    """Mark the notes as given to this planner run. The caller commits."""
+    for nid in ids:
+        conn.execute("UPDATE feedback_note SET taken_at = ?, taken_run = ? WHERE id = ?", (db.now(), run_id, nid))
+        audit.record(conn, pid, "took note into planning", "feedback_note", nid, {"run": run_id}, actor_id=actor)
+
+
+def _change(conn: sqlite3.Connection, nid: str, change: str, only: str, args: tuple, action: str, actor: str) -> None:
+    row = conn.execute(f"UPDATE feedback_note SET {change} WHERE id = ? AND deleted_at IS NULL AND {only}"
+                       " RETURNING project_id", (*args, nid)).fetchone()
+    if not row:
+        raise GateError(409, "NOTE_CHANGED", "the note is not there any more, or it changed: look at the list again")
+    audit.record(conn, row["project_id"], action, "feedback_note", nid, actor_id=actor)
+
+
+def delete(conn: sqlite3.Connection, nid: str, actor: str) -> None:
+    """Delete an open note. The row is kept. The caller commits."""
+    _change(conn, nid, "deleted_at = ?", "taken_at IS NULL", (db.now(),), "deleted note", actor)
+
+
+def put_back(conn: sqlite3.Connection, nid: str, actor: str) -> None:
+    """Make a taken note open again. The caller commits."""
+    _change(conn, nid, "taken_at = NULL, taken_run = NULL", "taken_at IS NOT NULL", (), "put note back", actor)

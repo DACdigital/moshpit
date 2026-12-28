@@ -40,6 +40,23 @@ def test_get_and_list_projects(client, project):
     assert [p["id"] for p in client.get("/v1/projects").json()["items"]] == ["demo"]
 
 
+def test_the_project_route_cleans_every_agent_step(client, project):
+    """The crew card reads its step from this route: whatever an agent's status is, the step leaves cleaned, so the
+    token never reaches a card. FAKE secret only."""
+    conn = db.connect(client.app_state.db_path)
+    try:
+        for aid, status in (("A-04", "starting"), ("A-05", "running"), ("A-08", "paused")):
+            conn.execute("UPDATE agent SET status = ?, step = ? WHERE project_id = 'demo' AND id = ?",
+                         (status, "API_TOKEN=fakevalue\nwhile the shelf count runs", aid))
+        conn.commit()
+    finally:
+        conn.close()
+    agents = {a["id"]: a["step"] for a in client.get("/v1/projects/demo").json()["agents"]}
+    for aid in ("A-04", "A-05", "A-08"):
+        assert agents[aid] == "API_TOKEN=<secret>\nwhile the shelf count runs"
+    assert "fakevalue" not in client.get("/v1/projects/demo").text
+
+
 def test_error_envelope(client, project, tmp_path):
     r = client.get("/v1/projects/nope")
     assert r.status_code == 404

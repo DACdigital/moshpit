@@ -52,11 +52,13 @@ def _worktree(repo, tmp_path):
     lambda cmd, cwd: sandbox.run_project_command(cmd, kind="test", cwd=cwd, timeout=20),
     lambda cmd, cwd: sandbox.spawn_group(cmd, cwd=cwd, stdout=subprocess.DEVNULL).wait()], ids=["run", "spawn"])
 def test_a_command_line_as_text_is_refused_and_does_not_run(tmp_path, start):
+    work = tmp_path / "work"  # a folder of its own: the first sandbox probe of a process makes a data dir in tmp_path
+    work.mkdir()
     for text in ("echo x > ran.txt", b"echo x > ran.txt"):
         with pytest.raises(TypeError, match="a list of arguments"):
-            start(text, tmp_path)
-    start(["sh", "-c", "echo x > as-list.txt"], tmp_path)
-    assert [p.name for p in tmp_path.iterdir()] == ["as-list.txt"]
+            start(text, work)
+    start(["sh", "-c", "echo x > as-list.txt"], work)
+    assert [p.name for p in work.iterdir()] == ["as-list.txt"]
 
 
 def test_runner_runs_an_argv_list_in_cwd(tmp_path):
