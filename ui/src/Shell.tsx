@@ -285,6 +285,9 @@ export default function Shell() {
             {overview?.sandbox && !overview.sandbox.ok && overview.sandbox.message && (
               <div className="sandbox-warn" role="alert"><Icon name="lock" />{overview.sandbox.message}</div>
             )}
+            {/* the chips' room stands reserved while the detail is on its way, so a late project answer grows
+                nothing under a pointer already aimed at a row below: see .top-reserve in app.css */}
+            {pid && !d && failed !== visit && <span className="top-reserve" aria-hidden="true" />}
           </header>
           {d?.stopped && (
             <div className="note" role="status" style={{ margin: '12px 16px 0', display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 12 }}>

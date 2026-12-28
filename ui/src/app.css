@@ -380,6 +380,7 @@ a.btn { text-decoration: none; }
 a.chip { text-decoration: none; }
 .page { display: contents; }
 .page-held { visibility: hidden; height: 0; overflow: hidden; }
+.top-reserve { display: none; }  /* the reserved chip row is a desktop rule: on a phone the chips wrap by their content and one row does not hold them */
 .top { gap: 10px; flex-wrap: nowrap; }
 .top > .chip { flex-shrink: 1; min-width: 0; overflow: hidden; white-space: nowrap; }
 .top .meter, .top .btn, .top .seg2 { flex-shrink: 0; }
@@ -393,6 +394,9 @@ a.chip { text-decoration: none; }
   .top > .ttl { flex-shrink: 0; }
   /* the meter keeps the room of its widest reading, so a late one rewraps nothing */
   .top .meter { width: 360px; justify-content: flex-end; }
+  /* the same for the chips' row while the project's detail is on its way: it arrives, fills the row it was
+     given, and the bar grows nothing under a drag that is already aimed (a phone's chips wrap by content) */
+  .top > .top-reserve { display: block; flex-basis: 100%; height: 28px; }
   /* the bar is as high as its rows, 60px is one: the chat takes what is left, so its box for writing stays on screen */
   .chat { height: calc(100vh - 130px - var(--top-h, 60px)); }
 }
