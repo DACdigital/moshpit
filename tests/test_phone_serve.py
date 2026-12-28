@@ -87,6 +87,10 @@ def test_a_database_that_cannot_be_read_is_an_error_without_its_text(seen):
     assert code == 1 and "database cannot be read" in said and "Traceback" not in said
 
 
+def test_without_a_saved_address_no_port_is_asked(seen):
+    assert seen["phone command before"] == [1, "error: phones cannot connect: start moshpit with `moshpit serve --phone`\r\n"]
+
+
 def test_a_restart_keeps_the_phone_signed_in(seen):
     assert seen["signed in after a restart"] == 200
 
