@@ -138,12 +138,15 @@ def test_a_note_that_fails_says_why(app, screen):
 
 def test_a_refused_import_says_why_and_keeps_the_pick(app, screen):
     add_session(app, 1, "Cart rounding")
-    dialog = pick_dialog(screen(*VIEWPORTS[0]))
+    page = screen(*VIEWPORTS[0])
+    broken: list = []
+    page.on("pageerror", broken.append)
+    dialog = pick_dialog(page)
     box(dialog, "Cart rounding").check()
     next(app.store.rglob(f"{sid(1)}.jsonl")).unlink()
     dialog.get_by_role("button", name="Import 1 session").click()
     dialog.get_by_role("alert").get_by_text("not in the list").wait_for()
-    assert box(dialog, "Cart rounding").is_checked()
+    assert box(dialog, "Cart rounding").is_checked() and broken == []
 
 
 @pytest.mark.parametrize("viewport,mobile", VIEWPORTS, ids=IDS)
