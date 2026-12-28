@@ -280,3 +280,19 @@ def test_a_replaced_answer_whose_new_words_were_not_kept_is_no_source(f):
         audit.record(c, "demo", "overrode decision", "decision", did, {"new": "D-99", "note": ""})
         c.commit()
     assert "not kept" in problem(f, aid)
+
+
+def test_a_lead_run_orders_it_through_its_tool(f):
+    said = []
+
+    async def lead(client, text, tools):
+        if "Task T-1 is stuck" in text:
+            said.append(await tools.scenario_change("T-1", "R-0", [NEW], WHY, "", ""))
+
+    f.script.on["lead"] = lead
+    with f.c.app.state.flow.conn() as c:
+        c.execute("UPDATE approval SET status = 'withdrawn' WHERE status = 'open'")
+        c.commit()
+    f.c.portal.call(f.c.app.state.flow.review_step_failed, "demo", "T-1", "ACCEPTANCE_RED_ON_MAIN", "R-0 S1 is red")
+    f.until(lambda: said, "the lead used the tool")
+    assert said[0].startswith("ok. SC-1 waits for a person (AP-") and said[0].endswith("no source is given.")
