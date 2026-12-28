@@ -62,7 +62,7 @@ def _answer(conn: sqlite3.Connection, pid: str, aid: str) -> Source:
                      " project_id = ? AND id = ?", (pid, aid)).fetchone()
     if not a or a["gate"] not in ("question", "stuck"):
         return f"{aid} is not a question", []
-    pairs = po.answer_pairs(json.loads(a["payload"] or "{}"), a["title"], json.loads(a["answer"])) \
+    pairs = po.answer_pairs({"payload": json.loads(a["payload"] or "{}"), "title": a["title"], "answer": json.loads(a["answer"])}) \
         if a["status"] == "answered" else []
     noted = a["decision_note"] or ""
     said = {q: (text, [("note", noted)]) for q, text in pairs} if a["decider_kind"] == "human" else {}

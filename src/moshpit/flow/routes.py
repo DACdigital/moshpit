@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 from starlette.types import Receive, Scope, Send
 
 from moshpit import audit, db, stops
-from moshpit.flow import (acceptance, autopilot, design, discovery, future, github_main, lead_chat, plan,
+from moshpit.flow import (acceptance, autopilot, chat_delivery, design, discovery, future, github_main, lead_chat, plan,
                           session_import, sources)
 from moshpit.flow import evidence as task_evidence
 from moshpit.flow import next_action as next_mod
@@ -324,10 +324,14 @@ async def post_discovery_message(pid: str, body: ChatMessage, request: Request):
 # Chat with the lead -----------------------------------------------------------------------------
 
 @router.get("/chat/messages")
-def chat_messages(pid: str, request: Request, c: sqlite3.Connection = Conn):
-    """The newest messages of the chat between the person and the lead, oldest first."""
-    _proj(request, c, pid)
-    return {"items": lead_chat.newest(c, pid)}
+async def chat_messages(pid: str, request: Request):
+    """The newest messages of the chat between the person and the lead, oldest first. `lead`: one runs or waits for
+    a place."""
+    flow = _flow(request)
+    with flow.conn() as c:
+        _proj(request, c, pid)
+        items = lead_chat.newest(c, pid)
+    return {"items": items, "lead": chat_delivery.lead_coming(flow, pid)}  # on the event loop: the manager's lists
 
 
 @router.post("/chat/messages", status_code=201)
@@ -458,7 +462,9 @@ async def start_planning(pid: str, request: Request, body: PlanNote | None = Non
     """Start the planner. A replan passes the PO's note; the planner gets the full context either way."""
     flow = _flow(request)
     async with autopilot.lock(flow, pid):
-        run = await flow.start_planning(pid, note=body.note if body else None, to_open=True)
+        note = body.note if body else None
+        async with flow.noted(pid, note):
+            run = await flow.start_planning(pid, note=note, to_open=True)
         with flow.conn() as c:
             autopilot.clear(c, pid, "planning")  # a person took the step again
             c.commit()
@@ -532,6 +538,13 @@ async def retry_review(pid: str, tid: str, request: Request):
     ignored, and the command that runs is the project's test_command."""
     f = _flow(request)
     return await f.retry_review(pid, tid, by="human", actor_id=f.actor)
+
+
+@router.post("/tasks/{tid}/restart", dependencies=PERSON)
+async def restart_task(pid: str, tid: str, request: Request):
+    """Start again a stuck task that no approval, review retry or resume takes on."""
+    f = _flow(request)
+    return await f.restart_stuck(pid, tid, actor_id=f.actor)
 
 
 class Reason(BaseModel):
@@ -777,6 +790,7 @@ def install(app: FastAPI, dispatch_auto: bool = False, **flow_kw) -> FlowService
     app.router.on_startup.append(flow.start_watch)
     app.router.on_startup.append(flow.start_queue_at_boot)  # starts a stopped server left in the queue
     app.router.on_startup.append(flow.tell_lead_of_boot_stuck)  # tasks the restart marked stuck
+    app.router.on_startup.append(flow.tell_lead_late_answers)
     app.router.on_shutdown.append(flow.stop_watch)
     app.router.on_shutdown.append(flow.stop_pushes)
     if dispatch_auto:  # moshpit starts ready tasks by itself

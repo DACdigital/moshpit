@@ -1,6 +1,9 @@
 import asyncio
 
-from moshpit.workers.mcp import build_server, build_tools, tool_names
+import pytest
+
+from moshpit.workers.mcp import build_server, build_tools
+from tests.tool_helpers import tool_names
 
 
 class Recorder:
@@ -89,10 +92,26 @@ def test_the_review_tool_offers_rework_and_passes_it_on():
     assert rec.calls == [True, None]
 
 
-def test_worker_gets_four_tools_and_lead_gets_seven():
-    assert sorted(by_name(build_tools(Recorder(), lead=False))) == sorted(tool_names(False))
-    assert sorted(by_name(build_tools(Recorder(), lead=True))) == sorted(tool_names(True))
-    assert "moshpit_decide" not in tool_names(False) and "moshpit_escalate" not in tool_names(False) and "moshpit_propose_role" not in tool_names(False)
+# What the run server offers, written out: a tool added or dropped for a worker or the lead must change this file.
+EVERY_WORKER = {"moshpit_status", "moshpit_ask", "moshpit_ask_po", "moshpit_handoff", "moshpit_done",
+                "moshpit_html_text", "moshpit_propose_prompt", "moshpit_ask_batch"}
+LEAD_ONLY = {"moshpit_decide", "moshpit_escalate", "moshpit_propose_role", "moshpit_verdict_write", "moshpit_answer",
+             "moshpit_brief_amend", "moshpit_replan", "moshpit_proposal_applied", "moshpit_retry_review",
+             "moshpit_task_restart", "moshpit_tests_send_back", "moshpit_scenario_change", "moshpit_findings_list", "moshpit_finding_drop",
+             "moshpit_approval_read", "moshpit_chat_answer"}
+
+
+@pytest.mark.parametrize("role, own", [(None, set()), ("backend-dev", {"moshpit_add_dependency"})])
+def test_a_worker_and_a_lead_are_offered_exactly_their_tools(role, own):
+    assert set(by_name(build_tools(Recorder(), False, role))) == EVERY_WORKER | own
+    assert set(by_name(build_tools(Recorder(), True, role))) == EVERY_WORKER | own | LEAD_ONLY
+
+
+@pytest.mark.parametrize("role", ["analyst", "architect", "designer", "planner", "reviewer", "po-agent", "fetcher",
+                                  "advisor", "frontend-dev", "agentic-engineer", "qa", "devops", "docs-writer",
+                                  "test-agent"])
+def test_no_worker_role_is_offered_a_lead_tool(role):
+    assert not LEAD_ONLY & set(by_name(build_tools(Recorder(), False, role)))
 
 
 def test_tools_call_the_run_and_return_text():

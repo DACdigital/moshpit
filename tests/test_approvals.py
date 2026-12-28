@@ -7,10 +7,11 @@ import pytest
 from moshpit.flow import discovery
 from moshpit import db
 from moshpit.events import EventBus
-from moshpit.gates import approvals, phases, tasks
+from moshpit.gates import approvals, phases
 from moshpit.gates.errors import GateError
 from moshpit.sync import sync_project
 from moshpit.template import write_template
+from tests import task_helpers as tasks
 from tests.waiting import WAIT_S, until_async
 
 LEAD = "A-01"  # template: the lead agent

@@ -10,7 +10,7 @@ from datetime import datetime
 
 from moshpit import commands, seat
 from moshpit.flow import (acceptance, autopilot, buildstart, design, discovery, discovery_next, done, forge_flow, github_main,
-                          plan, retry, stall, waiver)
+                          plan, replan, retry, stall, waiver)
 from moshpit.gates import approvals, routing
 from moshpit.gates.errors import GateError
 from moshpit.integrations import review_post
@@ -379,9 +379,32 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
                        "spec-review", "Review spec", d["blocked"], do="spec_gate")
             a["item"] = d["item"]
             return a, w
+        if not busy and planned() and (open_ := [x for x in replan.for_answers(conn, pid) if x["state"] == replan.ENDED]):
+            a, w = act("stuck", "The plan does not follow your answer", f"The planner wrote no plan after your answer to "
+                       f"{', '.join(x['approval'] for x in open_)}. The tasks of {', '.join(sorted({i for x in open_ for i in x['items']}))}"
+                       " wait. Start planning: the planner gets the answer again.", "home", "Start planning")
+            a["replan"] = True
+            return a, w
+        if mgr and (again := [x for x in replan.for_answers(conn, pid)
+                              if x["state"] == replan.AT_WORK and x["again"]]) and mgr.role_busy(pid, "planner"):
+            return act("wait", "A planner is changing the plan after your answer",
+                       f"The first planner wrote no plan after your answer to {', '.join(x['approval'] for x in again)}. "
+                       "You will see a card here if the plan still does not follow it.", "home", "Open",
+                       waiting_on="agents")
+        at_work = mgr.active_task_ids(pid) if mgr is not None else set()
+        for s in stuck_or_stalled:  # before the ready tasks: nothing else takes this one on
+            if s["status"] == "stuck" and s["id"] not in at_work and retry.restartable(conn, pid, s["id"]):
+                more_stuck = len(stuck_or_stalled) - 1
+                a, w = act("stuck", f"{s['id']} {s['title']} is stuck",
+                           f"No question is open for it and nothing is working on it ({s['hint']})."
+                           + (f" {more_stuck} more task(s) are stalled." if more_stuck else ""), "runs", "Look", more_stuck + 1)
+                a["restart_task"] = s["id"]
+                return a, w
         ready_rows = [dict(r) for r in conn.execute("SELECT id, item_id, worktree_path FROM task WHERE project_id = ?"
                                                     " AND status = 'ready'", (pid,))]
-        free = [t for t in ready_rows if not plan.task_hold(conn, pid, t)]
+        noted = stall.noted_items(conn, pid)
+        free = [t for t in ready_rows if t["item_id"] not in noted and not plan.task_hold(conn, pid, t)
+                and not replan.answer_hold(conn, pid, t["item_id"])]
         ready = len(free)
         no_setup = commands.refusal(conn, pid, "setup")
         held = sum(1 for t in free if not t["worktree_path"]) if no_setup else 0  # sending these would be refused

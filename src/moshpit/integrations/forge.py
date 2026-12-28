@@ -198,10 +198,6 @@ def review_body(review: dict, rest: list[dict] | None = None, root: str | Path |
     return f"{body}\n\n{marker(uid)}" if uid else body
 
 
-def inline_comments(review: dict, root: str | Path | None = None, diff: dict[str, set[int]] | None = None) -> list[dict]:
-    return split_findings(review, root, diff)[0]
-
-
 def _patch_lines(patch: str | None):
     """(new line, old line or None) of each line of a unified diff that exists on the new side: an added line has no
     old line, an unchanged (context) line has both."""
@@ -263,10 +259,12 @@ def load_review(path: Path | str) -> dict:
 
 def default_runner(argv, stdin=None, cwd=None, *, env):
     """Run gh or glab with exactly `env`. There is no default: the process env is never copied to the child, and
-    `env=None` (which subprocess reads as "inherit") is refused."""
+    `env=None` (which subprocess reads as "inherit") is refused. The tool does not get the server's terminal."""
     if env is None:
         raise ForgeError("no env given for the tool")
-    return subprocess.run(argv, input=stdin, capture_output=True, text=True, cwd=cwd, timeout=60, env=env)
+    given: dict = {"stdin": subprocess.DEVNULL} if stdin is None else {"input": stdin}
+    return subprocess.run(argv, **given, capture_output=True, text=True, cwd=cwd, timeout=60, env=env,
+                          start_new_session=True)
 
 
 def require_token(token: str | None) -> str:

@@ -135,16 +135,6 @@ ALL_NAMES = ["status", "ask", "ask_po", "handoff", "done", "html_text", "add_dep
              "source_save", "source_failed", "propose", "advisor_report", "task_cancel", "propose_prompt", "ask_batch", "review_write"]
 
 
-def tool_names(lead: bool, role_id: str | None = None, done_only: bool = False) -> list[str]:
-    if done_only:
-        return ["moshpit_done"]
-    if role_id == appraisal_writer.ROLE:
-        return [appraisal_writer.REPORT_TOOL]
-    names = ["status", "ask"] + ([] if role_id in NO_PO else ["ask_po"]) + ["handoff", "done", "html_text"] + (LEAD_TOOLS if lead else [])
-    return [f"moshpit_{n}" for n in names + ROLE_TOOLS.get(role_id or "", [])
-            + ([] if role_id in NO_PROMPT else ["propose_prompt"]) + ([] if role_id in NO_PO else ["ask_batch"])]
-
-
 def build_server(tools: RunTools, lead: bool = False, role_id: str | None = None, done_only: bool = False):
     """Return an SDK MCP server config named `moshpit`. Tools show up as mcp__moshpit__<name>."""
     return create_sdk_mcp_server("moshpit", tools=build_tools(tools, lead, role_id, done_only))
@@ -302,10 +292,11 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None,
             return await guarded(tools.brief_amend, args["source_id"], args["section"], args["text"])
 
         @tool("moshpit_replan",
-              "Lead only: start the planner to change the roadmap for a proposal the PO accepted. The note says what "
-              "to change.", {"proposal_id": str, "note": str})
+              "Lead only: start the planner to change the roadmap for a proposal the PO accepted or for a person's "
+              "answer that changes the plan (once for each answer). The note says what to change and names the items.",
+              {"source_id": str, "note": str})
         async def replan(args):
-            return await guarded(tools.replan, args["proposal_id"], args["note"])
+            return await guarded(tools.replan, args["source_id"], args["note"])
 
         @tool("moshpit_proposal_applied", "Lead only: mark an accepted proposal as applied, with a short note.",
               {"proposal_id": str, "note": str})
@@ -321,8 +312,10 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None,
             return await guarded(tools.retry_review, args["task_id"])
 
         @tool("moshpit_task_restart",
-              "Lead only: start again a builder task the human stopped (the digest lists them). It goes back to ready, "
-              "with its branch, and the dispatcher gives it to a builder. No other stuck task.",
+              "Lead only: start again a builder task the human stopped (the digest lists them), or, in an autonomous "
+              "project, a stuck task that the crew or moshpit set stuck (none a person set aside), with no open "
+              "question and no review to retry. It goes back to ready, with its branch, and the dispatcher gives it to "
+              "a builder.",
               {"task_id": str})
         async def task_restart(args):
             return await guarded(tools.task_restart, args["task_id"])

@@ -11,7 +11,7 @@ from moshpit.flow import merge_guard
 from moshpit.gates import approvals
 
 # moves by a person or the lead that go on with the round and send nothing back
-SAME_WORK = ("retry review", "resume", "task restart")
+SAME_WORK = ("retry review", "resume", "task restart", approvals.UNPARKED_VIA)
 
 
 def _in_detail(key: str) -> str:
@@ -28,10 +28,11 @@ def verdict(c: sqlite3.Connection, pid: str, tid: str) -> str | None:
 
 def _round_began(c: sqlite3.Connection, pid: str, tid: str) -> int:
     """The audit row that ended the round before: the last reject of a merge or send-back by somebody. 0: none."""
+    same = ", ".join("?" * len(SAME_WORK))
     return c.execute(
         "SELECT COALESCE(MAX(e.id), 0) FROM audit_event e WHERE e.project_id = ? AND ((e.object_id = ? AND e.action ="
         f" 'changed task status' AND e.actor_type != 'moshpit' AND {_in_detail('from')} IN ('review', 'stuck')"
-        f" AND {_in_detail('to')} IN ('building', 'ready') AND {_in_detail('via')} NOT IN (?, ?, ?))"
+        f" AND {_in_detail('to')} IN ('building', 'ready') AND {_in_detail('via')} NOT IN ({same}))"
         " OR (e.action = 'rejected approval' AND EXISTS (SELECT 1 FROM approval a WHERE a.project_id = e.project_id AND"
         " a.id = e.object_id AND a.task_id = ? AND a.gate = 'merge')))", (pid, tid, *SAME_WORK, tid)).fetchone()[0]
 
