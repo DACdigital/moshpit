@@ -16,6 +16,7 @@ from moshpit import audit, cli, db, gitsafe, mirror, mirror_import, mirror_remot
 from moshpit.flow.gitio import REPO_LOCK
 from moshpit.workers.claude import ClaudeAdapter
 from moshpit.integrations import push, task_push
+from tests.test_browser_runs import unended
 from tests.conftest import fake_push_files, run_git
 from tests.flow_env import builder, commit_in
 from tests.test_flow import GOOD_ADD, build_flow, build_one  # noqa: F401  (build_flow is a fixture)
@@ -513,6 +514,21 @@ def test_a_push_that_a_live_process_holds_back_is_shown_as_not_pushed(forge, mon
         return True
 
     monkeypatch.setattr(ClaudeAdapter, "held", held)
+    f.c.portal.call(flow._push_task, "demo", tid, forge.run_of(tid))
+    with flow.conn() as c:
+        [shown] = task_push.not_pushed(c, "demo")
+    assert "could not be ended" in shown["text"] and not forge.branch(tid)
+
+
+@needs_sandbox
+def test_a_push_waits_for_a_browser_session_that_did_not_end(forge, tmp_path):
+    f, flow = forge.f, forge.f.c.app.state.flow
+    forge.turn(False)
+    tid = build_one(f)[0]
+    forge.runs_ended()
+    forge.turn(True)
+    folder = f.sql("SELECT worktree_path FROM task WHERE id = ?", tid)[0]["worktree_path"]
+    flow.get_mgr().browsers = unended(tmp_path, folder).pool
     f.c.portal.call(flow._push_task, "demo", tid, forge.run_of(tid))
     with flow.conn() as c:
         [shown] = task_push.not_pushed(c, "demo")

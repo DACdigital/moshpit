@@ -8,13 +8,20 @@ import { ErrorBox, useAction } from '../ui'
 const ODD = /([^\x20-\x7E])/gu
 // Of those, only a character that shows on its own is also printed: not a blank, a control or a combining mark.
 const SHOWN = /^(?!\p{Default_Ignorable_Code_Point})[\p{L}\p{N}\p{P}\p{S}]$/u
+// An ASCII letter with an accent, or one of a few Latin letters that do not split into a letter and an accent.
+const ACCENTED = (c: string) => c === c.normalize('NFC') && /^[a-z]\p{M}+$/iu.test(c.normalize('NFD'))
+  || /^[łŁđĐøØßæÆœŒþÞðÐ]$/.test(c)
 
 /** Repository text exactly as it is: each character outside printable ASCII carries its code point, and nothing is
- *  reordered. */
-export function Exact({ text }: { text: string }) {
-  const parts: ReactNode[] = text.split(ODD).map((part, i) => i % 2
-    ? <Fragment key={i}>{SHOWN.test(part) && part}<mark>[U+{part.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}]</mark></Fragment>
-    : part)
+ *  reordered. With `accentsPlain` only an accented Latin letter, or one of a short list, stays plain; every other
+ *  character outside printable ASCII carries its code point, look-alikes and right-to-left letters included. */
+export function Exact({ text, accentsPlain = false }: { text: string; accentsPlain?: boolean }) {
+  const parts: ReactNode[] = text.split(ODD).map((part, i) => {
+    if (i % 2 === 0) return part
+    const shown = SHOWN.test(part)
+    return <Fragment key={i}>{shown && part}{!(accentsPlain && ACCENTED(part)) &&
+      <mark>[U+{part.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}]</mark>}</Fragment>
+  })
   return <>{parts}</>
 }
 
@@ -47,6 +54,9 @@ const NAMED: Record<string, { what: string; adds: string }> = {
 // Said before every yes that lets builders run a command on their own, on every card that offers one. Such a yes is
 // recorded by commands.adopt(..., unasked=True) with the accept, or by commands.allow_unasked after it.
 export const UNASKED = 'Builders then run exactly this command without asking you, and files in the task folder can change what it does.'
+
+// Said on the start command, before the yes and after it: an earlier yes counts too.
+const START_RUNS = 'moshpit runs this command in its sandbox when it checks the merge of a task that changes the UI. With agent_browser switched on in .moshpit/project.yaml, builders of such a task also run it while they build, without asking you, and files in the task folder can change what it does. A start command that does not work can stop a merge.'
 
 /** A button to the commands, on a card whose text sends the operator there. */
 export function ToCommands({ detail, listed }: { detail?: string; listed: boolean | null }) {
@@ -90,6 +100,7 @@ function Accepted({ pid, d, reload }: { pid: string; d: Commands; reload: () => 
           <div key={c.name} role="group" aria-label={`Accepted ${c.argv ? 'command' : 'setting'} ${title(c.name)}`}>
             <h3>{title(c.name)}</h3>
             {c.argv ? <Argv argv={c.argv} /> : <div><Setting name={c.name} value={c.value} /></div>}
+            {c.name === 'mobile_start' && <div className="note">{START_RUNS}</div>}
             {c.unasked && <div className="cmd-meta">Builders run it without asking you. Files in the task folder can change what it does.{' '}
               <button className="btn btn-line btn-sm" disabled={act.busy} onClick={() => answer(() => api.askEachTime(pid))}>Ask each time</button>
             </div>}
@@ -218,6 +229,7 @@ export function CommandsCard({ pid, tick, waits, onListed, fold, children }: { p
               <Exact text={p.reason} />
             </div>
             {p.may_unask && <div className="note">{UNASKED}</div>}
+            {p.name === 'mobile_start' && <div className="note">{START_RUNS}</div>}
             {latest.problem && <div className="errbox"><Icon name="alert" /><div>{latest.problem}</div></div>}
             <button className="btn btn-go cmd-act" disabled={act.busy || changed || !!latest.problem || (p.reason === ARCHITECT && typed[p.name]?.trim() === '')} onClick={() => adopt(p)}>
               <Icon name="check" />Adopt {title(p.name)}

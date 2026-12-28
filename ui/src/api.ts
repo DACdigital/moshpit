@@ -497,3 +497,10 @@ export type Dispatcher = {
 /** Plain text for an error, with detail lines. */
 export const errText = (e: unknown): string =>
   e instanceof ApiError ? [e.message, ...e.details].join(' ') : e instanceof Error ? e.message : String(e)
+
+/** A planner start that failed, said in words: the two codes the backend leaves in exit_reason are not for a person.
+ * Any other reason is shown as it is; with no reason, the Runs page holds the detail. */
+export const startFailText = (exitReason?: string | null): string =>
+  exitReason === 'auth' ? 'The planner did not start: the seat login failed'
+    : exitReason === 'start' ? 'The planner did not start'
+      : `The planner did not start: ${exitReason ?? 'see Runs'}`
