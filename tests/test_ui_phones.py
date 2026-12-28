@@ -11,6 +11,7 @@ import pytest
 from moshpit import commands, db, phones
 from moshpit.gates import approvals
 from tests.test_ui_next_actor import browser  # noqa: F401  (fixture)
+from tests.test_ui_reviews import propose
 from tests.two_sided import PHONE_SIDE, TwoSided, phone_socket
 from tests.ui_demo import DEMO_ID, seed_demo
 from tests.ui_routes import close_page
@@ -43,7 +44,7 @@ def world(tmp_path, browser):  # noqa: F811
         phone = f"http://{PHONE_SIDE}:{port}"
         phones.save_address(conn, phone)
         try:
-            yield SimpleNamespace(app=app, conn=conn, computer=computer, phone=phone, open=open_page)
+            yield SimpleNamespace(path=path, app=app, conn=conn, computer=computer, phone=phone, open=open_page)
         finally:
             for ctx in contexts:
                 for page in ctx.pages:
@@ -183,6 +184,15 @@ def test_a_phone_decides_gates_and_commands_and_follows_live(world):
     phone.get_by_role("group", name="Proposed command setup").get_by_role("button", name="Adopt").click()
     phone.get_by_role("group", name="Proposed command setup").wait_for(state="detached")
     assert commands.get(world.conn, DEMO_ID, "setup") == ["uv", "sync", "--frozen"]
+
+
+def test_a_phone_decides_a_proposal_of_a_review(world):
+    phone = signed_in(world, f"/p/{DEMO_ID}/reviews/{propose(world.path)}")
+    with phone.expect_response("**/proposals/**") as answer:
+        phone.get_by_role("button", name="Reject", exact=True).click()
+    assert answer.value.ok
+    phone.get_by_text("rejected", exact=True).wait_for()
+    assert phone.get_by_text("Only on the computer").count() == 0
 
 
 def test_the_computer_only_button_is_off_on_a_phone_and_says_why(world):

@@ -7,9 +7,10 @@ import { useStore, PHASE_FUN } from './store'
 import { SignOut } from './PhoneDoor'
 import { Confirm, Loading, Time, Toast } from './ui'
 import { agentWords } from './lib/counts'
+import { NoteDialog } from './screens/Notes'
 
-interface ProjectCtx { pid?: string; detail: ProjectDetail | null; detailError: unknown; reload: () => void; tick: number }
-const PC = createContext<ProjectCtx>({ detail: null, detailError: null, reload: () => {}, tick: 0 })
+interface ProjectCtx { pid?: string; detail: ProjectDetail | null; detailError: unknown; reload: () => void; tick: number; addNote: () => void; notesSaved: number }
+const PC = createContext<ProjectCtx>({ detail: null, detailError: null, reload: () => {}, tick: 0, addNote: () => {}, notesSaved: 0 })
 export const useProject = () => useContext(PC)
 
 const win = (w: MeterWindow | number | null | undefined): { u: number | null; reset?: number | string | null } => {
@@ -139,6 +140,16 @@ export default function Shell() {
     return () => { document.removeEventListener('keydown', onKey); document.body.style.overflow = prev }
   }, [menu])
   const [toast, setToast] = useState<{ text: string; kind: 'ok' | 'err' } | null>(null)
+  const [noting, setNoting] = useState<{ pid?: string; page: string } | null>(null)  // where the dialog was opened
+  const place = useRef({ pid, page: loc.pathname })
+  place.current = { pid, page: loc.pathname }
+  const addNote = useCallback(() => setNoting(place.current), [])
+  const closeNote = useCallback(() => setNoting(null), [])  // stable: the dialog takes the focus again when it changes
+  const [notesSaved, setNotesSaved] = useState(0)
+  const notes = useAsync(api.notes, [], `${notesSaved} ${loc.pathname}`)  // counted again on every page
+  const noteCount = notes.data?.items.length  // undefined: not read, so no number is shown
+  const canNote = !!overview?.projects.length
+  const noteSaved = () => { setNoting(null); setNotesSaved((n) => n + 1); setToast({ kind: 'ok', text: 'Note saved.' }) }
   const ov = overview?.projects.find((p) => p.id === pid)
   const counted = pid
     ? [ov ?? { agents_running: detail.data?.agents.filter((a) => a.status === 'running').length ?? 0 }]
@@ -175,7 +186,7 @@ export default function Shell() {
     return () => window.removeEventListener(STOPPED_EVENT, say)
   }, [])
 
-  const ctx = useMemo<ProjectCtx>(() => ({ pid, detail: detail.data, detailError: detail.error, reload: detail.reload, tick }), [pid, detail.data, detail.error, detail.reload, tick])
+  const ctx = useMemo<ProjectCtx>(() => ({ pid, detail: detail.data, detailError: detail.error, reload: detail.reload, tick, addNote, notesSaved }), [pid, detail.data, detail.error, detail.reload, tick, addNote, notesSaved])
   const d = detail.data
   const inboxQ = useAsync(() => (pid ? api.inbox(pid) : Promise.resolve(null)), [pid], tick)
   const inboxCount = pid ? inboxQ.data?.open ?? 0 : 0
@@ -197,6 +208,7 @@ export default function Shell() {
     ['time', 'activity', 'Time', 'Stage time'],
     ['reviews', 'trophy', 'Reviews', 'The verdict'],
     ['roadmap', 'list', 'Roadmap', 'The setlist order'],
+    ['notes', 'pen', 'Notes', 'Scribbles'],
     ['outcomes', 'play', 'Outcomes', 'The live show'],
     ['runs', 'activity', 'Runs', 'Sets'],
     ['gates', 'sliders', 'Gates', 'Crowd control'],
@@ -228,8 +240,9 @@ export default function Shell() {
             {links.map(([to, icon, label, fun]) => (
               <NavLink key={to} to={to ? `${base}/${to}` : base} end={!to} title={`${label} (${fun})`}
                 className={({ isActive }) => (navPid && (to ? isActive : loc.pathname === base) ? 'on' : '')}
-                onClick={(e) => { if (!navPid) { e.preventDefault(); nav('/new') } }}>
+                onClick={(e) => { if (!navPid) { e.preventDefault(); nav(to === 'notes' ? '/notes' : '/new') } }}>
                 <Icon name={icon} />{label}
+                {to === 'notes' && !!noteCount && <span className="badge quiet">{noteCount}</span>}
                 {to === 'approvals' && approvalsCount > 0 && <span className="badge">{approvalsCount}</span>}
                 {to === 'inbox' && inboxCount > 0 && <span className="badge" aria-label={`${inboxCount} open${inboxBlocking ? `, ${inboxBlocking} blocking` : ''}`} title={inboxBlocking ? `${inboxBlocking} blocking an agent` : undefined}>{inboxCount}</span>}
               </NavLink>
@@ -262,6 +275,7 @@ export default function Shell() {
             )}
             <span className={`chip ${running ? 'live' : ''}`} title="Agents now. Idle: never ran, or its run waits for a message."><Icon name="zap" />{agentWords(counted)}</span>
             <span className="grow" />
+            {canNote && <button className="btn btn-line btn-sm nbtn" onClick={addNote}><Icon name="pen" />Add note</button>}
             <div className="tools">
               <Meter seats={meter} />
               <button className="btn btn-kill btn-sm" onClick={() => setKillAsk(true)} title="Pause all: stop every live run in every project" disabled={!overview}>
@@ -294,6 +308,8 @@ export default function Shell() {
           </main>
         </div>
       </div>
+      {canNote && <button className="fab" aria-label="Add note" onClick={addNote}><Icon name="pen" /></button>}
+      {noting && <NoteDialog pid={noting.pid} page={noting.page} count={noteCount} onClose={closeNote} onSaved={noteSaved} />}
       <nav className="tabbar" aria-label="Quick links">
         {([['', 'home', 'Home'], ['chat', 'msg', 'Chat'], ['approvals', 'ticket', 'Passes'], ['inbox', 'mic', 'Inbox']] as const).map(([to, icon, label]) => (
           <NavLink key={to} to={to ? `${base}/${to}` : base} end={!to}

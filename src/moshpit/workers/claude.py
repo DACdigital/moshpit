@@ -43,7 +43,7 @@ from moshpit import gitsafe, netguard, neutral, setup_guard
 from moshpit import sandbox as project_sandbox
 from moshpit.db import default_db_path, now
 from moshpit.gates.engine import match_action
-from moshpit.privacy import minimal_env, short_reason
+from moshpit.privacy import minimal_env, safe_text, short_reason, unseen
 from moshpit.safe_read import ReadError, make_dirs_under, read_text_safe, write_new_under
 from moshpit.shellwords import (MAX_COMMAND, CommandTooLong, covered_parts, is_compound,
                                 simple_commands)
@@ -384,6 +384,27 @@ def cli_launch(env: Mapping[str, str]) -> tuple[str, dict[str, str]]:
     if not all(_NAME.fullmatch(n) for n in names):
         raise ValueError("an environment name for the CLI is not a plain name")
     return cli_wrapper(), {**env, "MOSHPIT_CHILD_CLI": cli, "MOSHPIT_CHILD_KEEP": " ".join(names)}
+
+
+CLI_SAYS_LINES = 100  # of one process, in the log
+CLI_SAYS_CHARS = 500  # of one line
+
+
+def cli_says() -> Callable[[str], None]:
+    """Takes the error output of one CLI process, a line at a time, to the log. Without it the SDK gives the CLI the
+    server's own error output, which can be a terminal: the CLI could then switch Ctrl-C off there."""
+    count = 0
+
+    def say(line: str) -> None:
+        nonlocal count
+        count += 1
+        if count <= CLI_SAYS_LINES:
+            plain = "".join(c for c in line[:4 * CLI_SAYS_CHARS] if c == "\t" or not unseen(c)).replace("\t", " ")
+            log.warning("claude CLI: %s", safe_text(plain, long_tokens=True, secrets=True)[:CLI_SAYS_CHARS])
+        elif count == CLI_SAYS_LINES + 1:
+            log.warning("claude CLI: the rest of what it says is not shown")
+
+    return say
 
 
 # Allow list ----------------------------------------------------------------------------------
@@ -937,7 +958,7 @@ class ClaudeAdapter:
             log.warning("no usage probe: %s", e)
             return None
         opts = ClaudeAgentOptions(cwd=here, model="haiku", strict_mcp_config=True,
-                                  setting_sources=[], cli_path=cli_path, env=cli_env, max_turns=1)
+                                  setting_sources=[], cli_path=cli_path, env=cli_env, max_turns=1, stderr=cli_says())
         client = self._factory(opts)
         try:
             await asyncio.wait_for(client.connect(), timeout_s)
@@ -1125,6 +1146,7 @@ class ClaudeAdapter:
                                                   *(p for p in closed if os.path.exists(p))]
         kw["sandbox"] = sandbox
         kw["cli_path"], kw["env"] = cli_launch(run_env)
+        kw["stderr"] = cli_says()
         edits = {"allow": [], "deny": []} if _read_only(spec) else edit_rules(spec.workdir, spec.allowed_tools)
         allow = edits["allow"]
         if spec.scratch:  # the one place outside the workdir that the read tools may read
