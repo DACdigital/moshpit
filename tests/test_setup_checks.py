@@ -5,6 +5,7 @@ import asyncio
 import functools
 import os
 import shlex
+import stat
 from types import SimpleNamespace
 
 import pytest
@@ -304,3 +305,24 @@ def test_the_lead_is_told_where_the_task_went(status, said):
     tools = SimpleNamespace(_lead_only=lambda: None, _flow=lambda: SimpleNamespace(retry_review=retry_review),
                             lv=SimpleNamespace(project_id="demo", agent_id="A-01"))
     assert said in asyncio.run(_Tools.send_to_builder(tools, "T-1"))
+
+
+@pytest.mark.parametrize("check", ["task", "merge"])
+def test_a_check_folder_with_read_only_folders_is_gone_after_the_check(env, conn, check):
+    repo, away, project, task = env
+    wt = repo / ".worktrees" / "T-1"  # inside the repo, as in a project: nothing outside it is removed
+    wt.parent.mkdir(exist_ok=True)
+    run_git(repo, "worktree", "move", str(away), str(wt))
+    task["worktree_path"] = str(wt)
+    env = (repo, wt, project, task)
+    outside = wt.parent / "outside"
+    outside.mkdir(mode=0o500)
+    locks = shlex.join(["python3", "-c", "import os; os.makedirs('ro/deep'); open('ro/deep/f', 'w').close(); "
+                        f"os.symlink({str(outside)!r}, 'ro/out'); os.chmod('ro/deep', 0); os.chmod('ro', 0o500)"])
+    if check == "task":
+        assert [r["outcome"] for r in run(env, conn, locks, test="true")] == ["pass"]
+    else:
+        assert checks.merged_with_main(project, task, test=["true"], setup=shlex.split(locks),
+                                       data_dir=wt.parent / "data")["ok"]
+    assert not list(wt.parent.glob("_test-*")) and not list(wt.parent.glob("_merge-*"))
+    assert stat.S_IMODE(outside.stat().st_mode) == 0o500  # a link is removed, not followed

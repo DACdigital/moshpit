@@ -276,6 +276,7 @@ def merged_with_main(project: dict, task: dict, *, test: list[str] | None, timeo
     finally:
         with _repo_lock(repo):
             git("worktree", "remove", "--force", str(wt))
+        _remove_scratch(repo, wt)
 
 
 _repo_locks: dict[str, threading.Lock] = {}

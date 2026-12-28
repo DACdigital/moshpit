@@ -46,6 +46,8 @@ const NAMED: Record<string, { what: string; adds: string }> = {
 }
 // Said before every yes that lets builders run a command on their own, on every card that offers one. Such a yes is
 // recorded by commands.adopt(..., unasked=True) with the accept, or by commands.allow_unasked after it.
+const SETUP_REACH = "This command also runs on an agent's changes before anyone has reviewed them, with internet access. " +
+  "Install scripts can read the project's code and its history."
 export const UNASKED = 'Builders then run exactly this command without asking you, and files in the task folder can change what it does.'
 
 /** A button to the commands, on a card whose text sends the operator there. */
@@ -218,6 +220,7 @@ export function CommandsCard({ pid, tick, waits, onListed, fold, children }: { p
               <Exact text={p.reason} />
             </div>
             {p.may_unask && <div className="note">{UNASKED}</div>}
+            {p.name === 'setup' && <div className="note">{SETUP_REACH}</div>}
             {latest.problem && <div className="errbox"><Icon name="alert" /><div>{latest.problem}</div></div>}
             <button className="btn btn-go cmd-act" disabled={act.busy || changed || !!latest.problem || (p.reason === ARCHITECT && typed[p.name]?.trim() === '')} onClick={() => adopt(p)}>
               <Icon name="check" />Adopt {title(p.name)}
