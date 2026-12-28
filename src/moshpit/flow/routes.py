@@ -371,8 +371,8 @@ def send_back_discovery(pid: str, body: SendBack, request: Request, c: sqlite3.C
 def next_action(pid: str, request: Request, c: sqlite3.Connection = Conn):
     """Your move: the one thing the human should do next in this project.
 
-    `command_waits` says only that a command or setting from the repository waits for the operator. It is all a page
-    may know about one when the commands are not for it (another address than a loopback one)."""
+    `command_waits` says only that a command or setting from the repository waits for the operator. It carries no name
+    or text of one."""
     p = _proj(request, c, pid)
     return next_mod.compute(c, pid, request.app.state.runs) | {"github_main": github_main.ahead(c, p),
                                                               "command_waits": bool(commands.pending(c, pid))}
