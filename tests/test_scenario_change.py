@@ -325,6 +325,7 @@ def test_only_the_last_of_several_replaced_answers_counts(f):
 
 @pytest.mark.parametrize("answer,quote,counts", [
     ("Yes", "e", False),
+    ("...", "  ", False),  # nothing quotes nothing
     ("Yes", "Yes", True),
     ("Yes, add must multiply now.", "add", False),
     ("Yes, add must multiply now.", "add must multiply", False),  # three words of five
