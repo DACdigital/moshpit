@@ -12,6 +12,7 @@ from pathlib import PurePosixPath
 
 from moshpit.flow import mobilecheck
 from moshpit.privacy import safe_text
+from moshpit.workers import browser_log
 from moshpit.worktree import WorktreeManager
 
 log = logging.getLogger(__name__)
@@ -151,6 +152,21 @@ def _clean(key: str, text: str, sizes: dict[str, int]) -> str:
     """Without secrets and paths, then cut: of a command's output the end is kept."""
     text = safe_text(text, secrets=True)
     return text[-sizes[key]:] if key == "output" else text[:sizes[key]]
+
+
+def browser_mark(events: list[tuple[str, dict]]) -> str | None:
+    """What a builder's log says when no browser answered it: moshpit's "no browser: <reason>", or that none was asked for
+    or that no result was logged. None when a call of it was answered by a browser."""
+    calls = {p.get("id") for kind, p in events if kind == "tool_call" and p.get("name") == browser_log.TOOL}
+    results = [p for kind, p in events if kind == "tool_result" and p.get("id") in calls]
+    if calls and not results:
+        return "no result of the browser in the log"
+    said = [str(p.get("summary")) for p in results if p.get("ok") is not False]
+    if not said:
+        return "browser not used or not offered"
+    if all(s.startswith("no browser: ") for s in said):
+        return said[-1].removesuffix(". Go on without it.")
+    return None
 
 
 def view(conn: sqlite3.Connection, project: dict, task: dict) -> dict | None:
