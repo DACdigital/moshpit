@@ -305,10 +305,10 @@ def test_a_session_the_person_did_not_name_takes_the_title_claude_gave_it(repo, 
     write_session(folder / f"{ID_B}.jsonl", [
         json.dumps({"type": "custom-title", "customTitle": "mine"}),
         json.dumps({"type": "ai-title", "aiTitle": "later, but not the person's"}),
-        json.dumps({"type": "ai-title", "aiTitle": 42}),
     ])
+    write_session(folder / f"{ID_C}.jsonl", [json.dumps({"type": "ai-title", "aiTitle": 42})])
     titles = {s.id: s.title for s in list_sessions(repo, store=store, now=NOW)}
-    assert titles == {ID_A: "z" * 120, ID_B: "mine"}
+    assert titles == {ID_A: "z" * 120, ID_B: "mine", ID_C: None}
 
 
 def test_a_long_branch_is_cut_to_120(repo, tmp_path):
@@ -381,6 +381,7 @@ def test_a_last_line_longer_than_the_tail_leaves_the_last_seen_values_none(repo,
     p.write_bytes(
         json.dumps({"timestamp": "2026-01-01T10:00:00Z", "gitBranch": "main"}).encode() + b"\n"
         + json.dumps({"type": "custom-title", "customTitle": "old"}).encode() + b"\n"
+        + json.dumps({"type": "ai-title", "aiTitle": "old too"}).encode() + b"\n"
         + long_line
     )
     out = list_sessions(repo, store=store, now=NOW)
