@@ -3,11 +3,13 @@
 A signed-in phone holds two secrets: a cookie, and a write key that its page keeps, because cookies ignore the port
 and another app on this computer could receive ours. The database has only the SHA-256 of each secret: they are long
 and random, so the hash cannot be turned back. Times are seconds since 1970 and come from the caller.
-Ending a phone deletes its row; the audit keeps what happened."""
+Ending a phone deletes its row; the audit keeps what happened.
+Each function that writes is its own transaction, which it commits or rolls back: call it with nothing open."""
 
 import hashlib
 import secrets
 import sqlite3
+import unicodedata
 from dataclasses import dataclass, field
 
 from moshpit import audit, db
@@ -17,6 +19,7 @@ UNUSED_LIFE = 30 * 24 * 3600  # without a request
 WHOLE_LIFE = 90 * 24 * 3600  # from the sign-in, however much it is used
 USE_STEP = 60  # the last use is written at most this often
 MAX_NAME = 40
+_BLANK = "\u115f\u1160\u3164\uffa0\u2800"  # letters and a sign that show as nothing
 
 
 class PhoneError(Exception):
@@ -53,6 +56,11 @@ def _hash(secret: str) -> str:
     return hashlib.sha256(secret.encode("utf-8", "surrogatepass")).hexdigest()
 
 
+def _can_be_seen(name: str) -> bool:
+    """True when one character at least is a letter, a digit or a sign that shows."""
+    return any(unicodedata.category(c)[0] in "LNPS" and c not in _BLANK for c in name)
+
+
 def new_code(conn: sqlite3.Connection, at: int) -> str:
     """The code for one sign-in. It ends the code before it: there is one row."""
     code = secrets.token_urlsafe(16)
@@ -70,7 +78,7 @@ def link(origin: str, code: str) -> str:
 def sign_in(conn: sqlite3.Connection, code: str, name: str, at: int) -> SignedIn:
     """Use up the code and store a new phone, or PhoneError. A refused name leaves the code."""
     name = name.strip()
-    if not (0 < len(name) <= MAX_NAME and name.isprintable()):
+    if not (len(name) <= MAX_NAME and name.isprintable() and _can_be_seen(name)):
         raise PhoneError("PHONE_NAME_REFUSED", f"give the phone a name of 1 to {MAX_NAME} letters, digits or signs")
     # one statement finds the code and takes it away, so of two phones only one gets it
     if not conn.execute("DELETE FROM phone_code WHERE code_hash = ? AND ends_at > ?", (_hash(code), at)).rowcount:

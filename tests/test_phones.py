@@ -104,14 +104,16 @@ def test_two_phones_with_one_code_at_once(path, conn):
     assert len(phones.listed(conn, AT)) == 1
 
 
-@pytest.mark.parametrize("name", ["", "   ", "x" * 41, "a\nb", "a\x00b", "a\x1b[2Jb", "a\u202eb", "\ud800"])
+@pytest.mark.parametrize("name", ["", "   ", "x" * 41, "a\nb", "a\x00b", "a\x1b[2Jb", "a\u202eb", "\ud800",
+                                  "\u3164", "\u115f \u1160", "\uffa0", "\u2800", "\u034f", "\ufe0f"])
 def test_a_bad_name_is_refused_and_leaves_the_code(conn, name):
     code = phones.new_code(conn, AT)
     assert _refused(conn, code, name) == "PHONE_NAME_REFUSED"
     phones.sign_in(conn, code, "Pixel", AT)
 
 
-@pytest.mark.parametrize("name, kept", [("x" * 40, "x" * 40), ("  Zoë’s phone ", "Zoë’s phone"), ("<b>", "<b>")])
+@pytest.mark.parametrize("name, kept", [("x" * 40, "x" * 40), ("  Zoë’s phone ", "Zoë’s phone"), ("<b>", "<b>"),
+                                        ("\U0001f4f1", "\U0001f4f1"), ("7", "7"), ("+", "+"), ("手机", "手机")])
 def test_a_good_name_is_kept(conn, name, kept):
     _signed_in(conn, name)
     assert [p.name for p in phones.listed(conn, AT)] == [kept]
