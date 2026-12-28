@@ -25,8 +25,7 @@ jobs:
   schema-versions:
     # A migration must be labelled above the base branch's SCHEMA_VERSION, or existing databases never run it.
     name: >-
-      ${{ github.event_name == 'pull_request'
-      && (github.base_ref != 'main' || github.event.action == 'edited' && !github.event.changes.base)
+      ${{ github.event.action == 'edited' && !github.event.changes.base
       && 'schema-versions (not run)' || 'schema-versions' }}
     # into any branch: a stacked migration is checked against its parent. Not for an edit that leaves the base.
     if: >-

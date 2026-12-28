@@ -27,7 +27,8 @@ def test_the_jobs_read_only_and_run_for_pull_requests_alone():
     assert PART["needs"] == "pick" and "always()" not in PART["if"]
     # an edit that leaves the base alone cancels no run, and its skipped result has not the name of a real one
     assert "format('-edit-{0}', github.run_id)" in WF["concurrency"]["group"]
-    assert "github.event.action == 'edited' && !github.event.changes.base)" in " ".join(RESULT["name"].split())
+    off = "(github.base_ref != 'main' || github.event.action == 'edited' && !github.event.changes.base)"
+    assert off + " && 'guard-mutation (not run)' || 'guard-mutation'" in " ".join(RESULT["name"].split())
     assert WF["permissions"] == {"contents": "read", "pull-requests": "read"}
     assert list(JOBS) == ["pick", "part", "guard-mutation"] and "secrets" not in str(WF)
     assert all("permissions" not in job for job in JOBS.values())

@@ -145,6 +145,7 @@ def test_a_run_that_tests_nothing_has_none_of_the_required_check_names(event):
     assert not set(every) & set(GATES)
     for job_id in JOBS:  # the schema check alone follows a stacked pull request
         assert job_runs(job_id, context(event, "2.43")) is (event == "stacked" and job_id == "schema-versions"), job_id
+    assert names_of("schema-versions", "stacked") == ["schema-versions"]  # it runs there, so its name must not say not
     if event == "edited":
         assert not set(names_of("schema-versions", event)) & set(names_of("schema-versions", "pull_request"))
 
