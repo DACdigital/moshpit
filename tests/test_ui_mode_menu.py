@@ -85,7 +85,7 @@ def test_a_failed_change_says_so_and_keeps_the_old_mode(page):
         status=500, json={"error": {"code": "BROKEN", "message": "the database is locked"}}))
     page.locator(CHIP).click()
     option(page, "Let it rip").click()
-    page.get_by_role("status").get_by_text("The mode was not changed: the database is locked").wait_for()
+    page.get_by_role("status").get_by_text("Could not confirm the mode change: the database is locked").wait_for()
     # solid: the page under it must not print through the message
     colour = page.locator(".toast .errbox").evaluate("e => getComputedStyle(e).backgroundColor")
     assert colour.startswith("rgb("), colour
@@ -108,13 +108,49 @@ def test_the_menu_takes_no_second_choice_while_the_first_is_saved(page):
     page.locator(CHIP, has_text="Let it rip").wait_for()
 
 
-def test_the_current_mode_closes_the_menu_and_sends_nothing(page):
-    sent = []
-    page.on("request", lambda r: r.method == "PUT" and sent.append(r.url))
+def test_the_current_mode_closes_the_menu_and_changes_nothing(page):
     page.locator(CHIP).click()
     option(page, "Crowd control").click()
     page.get_by_role("group", name="Mode").wait_for(state="detached")
-    assert sent == [] and page.locator(CHIP).evaluate("e => e === document.activeElement")
+    chip = page.locator(CHIP)
+    assert chip.inner_text().strip().lower() == "crowd control" and chip.evaluate("e => e === document.activeElement")
+
+
+def without_live_events(page):
+    """Only the page's own reload after a change can update it."""
+    page.route("**/v1/projects/*/events*", lambda route: route.abort())
+    page.reload()
+    page.locator(CHIP).wait_for()
+
+
+def test_a_lost_answer_is_not_called_unchanged_and_the_mode_is_read_again(page):
+    without_live_events(page)
+
+    def applied_then_lost(route):
+        route.fetch()
+        route.abort()
+
+    page.route(AUTONOMY, applied_then_lost)
+    page.locator(CHIP).click()
+    option(page, "Let it rip").click()
+    page.get_by_role("status").get_by_text("Could not confirm the mode change").wait_for()
+    page.locator(CHIP, has_text="Let it rip").wait_for()
+
+
+def test_the_mode_still_shown_can_be_picked_before_the_new_one_is_read(page):
+    without_live_events(page)
+    held, sent = [], []
+    page.route(f"**/v1/projects/{DEMO_ID}", held.append)
+    page.on("request", lambda r: r.method == "PUT" and sent.append(r.post_data_json["autonomy"]))
+    chip = page.locator(CHIP)
+    chip.click()
+    option(page, "Let it rip").click()
+    until(lambda: held, "the project is being read again", pump=pump(page))
+    page.get_by_role("group", name="Mode").wait_for(state="detached")
+    chip.click()
+    option(page, "Crowd control").click()
+    until(lambda: len(sent) == 2, "the second choice was sent", pump=pump(page), observe=lambda: sent)
+    assert sent == ["autonomous", "supervised"]
 
 
 def test_the_open_menu_stays_under_its_chip_when_the_bar_grows(page):
