@@ -53,7 +53,7 @@ export default function Home() {
                 {split && <span title="Your share of the agent slots while other projects are busy too">{split}</span>}
               </div>
               <div className="next">
-                <span className="plain">Your move</span>
+                <span className="plain">{p.waiting_on === 'agents' ? 'The band is playing' : 'Your move'}</span>
                 <span className="t">{p.next.title}</span>
                 <div>
                   <button className="btn btn-go" onClick={() => nav(screenPath(p.id, p.next.screen ?? 'home'))}>{p.next.primary ?? 'Open'}</button>

@@ -155,3 +155,8 @@ def test_another_seat_at_its_limit_does_not_block(ready3):
     mgr.seats["someone-else"] = {"windows": {"five_hour": {"utilization": 0.99, "resets_at": mgr._clock() + 3600}}}
     s = f.ok(f.get("/build/dispatcher"))
     assert s["next"] is not None and not any("seat" in (w["reason"] or "") for w in s["waiting"])
+
+
+def test_without_auto_dispatch_the_next_action_asks_the_person_to_send(ready3):
+    action = ready3.ok(ready3.get("/next"))["action"]
+    assert (action["kind"], action["title"]) == ("dispatch", "Send 3 ready tasks to the crew")
