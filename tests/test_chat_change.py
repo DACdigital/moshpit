@@ -343,11 +343,9 @@ def test_a_brief_that_cannot_be_read_is_refused(project, card, repo, data):
 
 def test_a_brief_folder_that_cannot_be_opened_is_refused(card, repo):
     folder = repo / ".moshpit" / "discovery"
-    folder.chmod(0)
-    try:
-        e = refused(card, brief={"scope": "Another text."})
-    finally:
-        folder.chmod(0o755)
+    folder.rename(folder.with_name("moved"))
+    folder.symlink_to("x" * 300)  # a name too long to look up: an OSError for root too, which no file mode gives
+    e = refused(card, brief={"scope": "Another text."})
     assert (e.status, e.code) == (422, "DISCOVERY_FILE_UNREADABLE") and str(repo) not in e.message
 
 
