@@ -158,10 +158,14 @@ def test_a_pull_request_moved_to_main_runs_what_one_into_main_runs():
         assert names_of(job_id, "retargeted") == names_of(job_id, "pull_request")
 
 
-def test_an_edit_of_the_text_cancels_no_run():
+@pytest.mark.parametrize("workflow", ["tests.yml", "guard-mutation.yml"])
+def test_an_edit_of_the_text_cancels_no_run(workflow):
+    text = (ROOT / ".github" / "workflows" / workflow).read_text(encoding="utf-8")
+    concurrency = yaml.safe_load(text)["concurrency"]
+
     def group(event, run):
         ctx = {**context(event, None), "github.ref": "R", "github.run_id": run}
-        return expr_in_text(WF["concurrency"]["group"], ctx)
+        return expr_in_text(concurrency["group"], ctx)
 
     assert group("edited", 7) != group("pull_request", 8) and group("edited", 7) != group("edited", 9)
     assert group("retargeted", 7) == group("pull_request", 8) == group("stacked", 9)
