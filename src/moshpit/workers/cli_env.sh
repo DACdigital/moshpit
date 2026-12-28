@@ -18,20 +18,24 @@ case $_mp_cli in
 *) echo "moshpit: no absolute path for the CLI" >&2; exit 127 ;;
 esac
 set -- "$_mp_cli" "$@"
-# A run starts inside a PID namespace of its own (runspace.py), so that nothing it starts outlives it.
+# A run starts inside a PID namespace of its own (runspace.py), so that nothing it starts outlives it. Its /dev is its
+# own too, with new terminals. Of the host's devices it keeps shared memory, virtualisation and the GPU, where present.
 if [ -n "${MOSHPIT_CHILD_NS-}" ]; then
     if [ "$(/usr/bin/id -u)" = 0 ]; then
         # As root, bwrap covers parts of a /proc it mounts, and the kernel then refuses the /proc of the CLI's own
         # sandbox. So unshare mounts it.
-        set -- "$MOSHPIT_CHILD_NS" --die-with-parent --unshare-pid --dev-bind / / -- \
-            /usr/bin/unshare --mount-proc -- "$@"
+        set -- -- /usr/bin/unshare --mount-proc -- "$@"
     else
-        set -- "$MOSHPIT_CHILD_NS" --die-with-parent --unshare-pid --dev-bind / / --proc /proc -- "$@"
+        set -- --proc /proc -- "$@"
     fi
+    for _mp_x in /dev/shm /dev/kvm /dev/dri /dev/kfd /dev/dxg /dev/nvidia*; do
+        set -- --dev-bind-try "$_mp_x" "$_mp_x" "$@"
+    done
+    set -- "$MOSHPIT_CHILD_NS" --die-with-parent --unshare-pid --dev-bind / / --dev /dev "$@"
 fi
-# The CLI gets a session of its own, so no process of the run can reach the terminal of the server and switch Ctrl-C off
-# there. setsid keeps the pid, by which moshpit holds the run, unless this process leads its group: then it already has
-# a session of its own. macOS has no setsid; no run starts there.
+# The CLI gets a session of its own, without the terminal of the server: it could switch Ctrl-C off there. setsid keeps
+# the pid, by which moshpit holds the run, unless this process leads its group: then it already has a session of its
+# own. macOS has no setsid; no run starts there. The usage check of a seat has no namespace: no agent works in it.
 _mp_group=
 if [ -x /usr/bin/setsid ]; then
     { read -r _mp_x _mp_x _mp_x _mp_x _mp_group _mp_x <"/proc/$$/stat"; } 2>/dev/null

@@ -259,7 +259,7 @@ def load_review(path: Path | str) -> dict:
 
 def default_runner(argv, stdin=None, cwd=None, *, env):
     """Run gh or glab with exactly `env`. There is no default: the process env is never copied to the child, and
-    `env=None` (which subprocess reads as "inherit") is refused. The tool cannot reach the server's terminal."""
+    `env=None` (which subprocess reads as "inherit") is refused. The tool does not get the server's terminal."""
     if env is None:
         raise ForgeError("no env given for the tool")
     given: dict = {"stdin": subprocess.DEVNULL} if stdin is None else {"input": stdin}
