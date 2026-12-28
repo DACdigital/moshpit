@@ -293,7 +293,7 @@ def pins(conn: sqlite3.Connection, project: dict, tid: str) -> list[dict]:
     """[{id, item, commit, changes, reason, quote}]: what a merge of this task carries, pinned and shown by its gate.
     Raises PENDING as new_tests does."""
     commits = dict(new_tests(conn, project, tid))
-    rows = conn.execute(f"SELECT id, item_id, scenarios, reason, quote FROM scenario_change WHERE project_id = ? AND"
+    rows = conn.execute(f"SELECT id, item_id, scenarios, reason, quote, test_task FROM scenario_change WHERE project_id = ? AND"
                         f" code_task = ? AND {OPEN} ORDER BY rowid", (project["id"], tid)).fetchall()
     out = []
     for r in rows:
@@ -302,7 +302,7 @@ def pins(conn: sqlite3.Connection, project: dict, tid: str) -> list[dict]:
         assert s  # an order is for an item with a scenario set
         ids = list(dict.fromkeys([x["id"] for x in s["scenarios"]] + [c["id"] for c in changes]))
         out.append({"id": r["id"], "item": item, "commit": commit, "changes": changes, "reason": r["reason"],
-                    "quote": r["quote"], **beyond(project["repo_path"], project["main_branch"], item, commit, ids,
+                    "quote": r["quote"], "writer": r["test_task"], **beyond(project["repo_path"], project["main_branch"], item, commit, ids,
                                                   [c["id"] for c in changes])})
     return out
 
@@ -318,7 +318,7 @@ def judged(specs: list[dict], pinned: list[dict]) -> None:
     for spec in specs:
         for p in pinned:
             if p["item"] == spec["item"]:
-                spec |= {"named": [c["id"] for c in p["changes"]], "new": p["commit"],
+                spec |= {"named": [c["id"] for c in p["changes"]], "new": p["commit"], "writer": p["writer"],
                          "new_scenarios": _applied(spec["scenarios"], p["changes"])}
 
 

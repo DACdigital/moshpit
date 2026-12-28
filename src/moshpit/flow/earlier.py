@@ -91,7 +91,8 @@ def run(project: dict, specs: list[dict], tree: Path, data_dir: Path | str, git:
                 b = at(alone, spec | {"scenarios": spec["new_scenarios"]}, new=((item, spec["new"]),))
                 if not b["ok"]:
                     titles = {s["id"]: s.get("title", "") for s in spec["new_scenarios"]}
-                    bad = [s | {"title": titles[s["id"]], "message": f"new test of the wanted change: {s['message']}"}
+                    bad = [s | {"title": titles[s["id"]], "message": "new test of the wanted change" + (
+                        f" (test task {spec['writer']} writes it)" if spec.get("writer") else "") + f": {s['message']}"}
                            for s in b["scenarios"] if s["outcome"] != "pass"]
                     ran = [s for s in bad if s["outcome"] == "fail"]
                     if ran or not bad:

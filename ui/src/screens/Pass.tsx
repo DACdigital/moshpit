@@ -229,7 +229,7 @@ function PromptChange({ a, d }: { a: Approval; d: ProjectDetail | null }) {
 const gwt = (s: any) => <>Given {s.given}; when {s.when}; then {s.then}</>
 
 /** A wanted change of scenarios of an earlier item: old and new text, why, and the person's words it rests on. */
-function ScenarioChange({ item, changes, reason, quote, question, said, source_problem }: any) {
+function ScenarioChange({ item, changes, reason, quote, question, said, source_problem, files, others }: any) {
   return (
     <div className="stack" style={{ gap: 6, marginBottom: 8, overflowWrap: 'anywhere' }}>
       {(Array.isArray(changes) ? changes : []).map((c: any) => (
@@ -245,6 +245,10 @@ function ScenarioChange({ item, changes, reason, quote, question, said, source_p
       {quote && <p className="detail">Quoted words: "{String(quote)}"</p>}
       {said && <p className="detail">{question ? `Asked: ${question}. ` : ''}Answered: {String(said)}</p>}
       {source_problem && <div className="note warn-note">Not checked against a person's words: {String(source_problem)}.</div>}
+      {Array.isArray(others) && others.length > 0 && (
+        <div className="note warn-note">Also changes tests that no changed scenario names: {others.join('; ')}.</div>
+      )}
+      {Array.isArray(files) && <p className="detail">Test files: {files.join('; ')}</p>}
     </div>
   )
 }

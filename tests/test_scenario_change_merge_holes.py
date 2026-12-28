@@ -129,3 +129,10 @@ def test_the_approval_names_what_changes_beyond_the_order(f):
     assert shown["files"] == [f"removed {FOLDER}/notes.txt", f"changed {FOLDER}/test_add.py",
                               f"changed {FOLDER}/test_zero.py"]
     assert shown["others"] == [f"{FOLDER}/test_zero.py: test_s2_opposites (changed)"]
+
+
+def test_a_failing_new_test_names_the_test_task(f):
+    writes(f, {f"{FOLDER}/test_add.py": NEW_TESTS.replace(", 2)", ", 3)")})
+    change(f)
+    r = request(f)
+    assert r.status_code == 409 and "test task T-2 writes it" in r.text, r.text
