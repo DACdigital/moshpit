@@ -2,15 +2,15 @@
 
 import pytest
 
-from tests.test_notes_api import PHONE, UI, flow, listed, write  # noqa: F401  (flow is a fixture)
+from tests.test_notes_api import UI, flow, listed, phone, write  # noqa: F401  (flow is a fixture)
 
 
 def note(f, text="The form forgets my number", pid="demo"):
     return f.ok(write(f, text, pid=pid), 201)["id"]
 
 
-def plan(f, headers=UI, **body):
-    return f.c.post(f.p + "/planning/start", json=body, headers=headers)
+def plan(f, headers=UI, base="", **body):
+    return f.c.post(base + f.p + "/planning/start", json=body, headers=headers)
 
 
 def prompts(f):
@@ -29,16 +29,16 @@ def state(f):
     return {n["text"]: bool(n["taken_at"]) for n in listed(f)}
 
 
-def act(f, nid, what, headers=UI):
-    path = f"/v1/notes/{nid}"
+def act(f, nid, what, headers=UI, base=""):
+    path = f"{base}/v1/notes/{nid}"
     return f.c.delete(path, headers=headers) if what == "delete" else f.c.post(path + "/put-back", headers=headers)
 
 
-@pytest.mark.parametrize("headers", [UI, PHONE], ids=["this-computer", "phone"])
-def test_ticked_notes_reach_the_planner_and_are_marked_taken(flow, headers):  # noqa: F811
+@pytest.mark.parametrize("on_a_phone", [False, True], ids=["this-computer", "phone"])
+def test_ticked_notes_reach_the_planner_and_are_marked_taken(flow, on_a_phone):  # noqa: F811
     first, second = note(flow, "add a cancel link\nto the e-mail"), note(flow, "show prices with VAT")
     note(flow, "not ticked")
-    run = flow.ok(plan(flow, headers, note="and export to CSV", note_ids=[first, second, first]), 201)
+    run = flow.ok(plan(flow, note="and export to CSV", note_ids=[first, second, first], **(phone(flow) if on_a_phone else {})), 201)
     flow.until(lambda: prompts(flow), "the planner's prompt")
     got = prompts(flow)[0]
     assert "and export to CSV\n\nThe person's notes:\n- add a cancel link\n  to the e-mail\n- show prices with VAT" in got
@@ -117,7 +117,7 @@ def test_only_moshpits_own_page_may_take_notes(flow):  # noqa: F811
 def test_a_taken_note_can_be_put_back(flow):  # noqa: F811
     nid = note(flow, "again")
     flow.ok(plan(flow, note_ids=[nid]), 201)
-    flow.ok(act(flow, nid, "put-back", PHONE))
+    flow.ok(act(flow, nid, "put-back", **phone(flow)))
     assert state(flow) == {"again": False}
     assert flow.sql("SELECT taken_run FROM feedback_note") == [{"taken_run": None}]
     assert flow.sql("SELECT COUNT(*) AS n FROM audit_event WHERE action = 'put note back'") == [{"n": 1}]
@@ -125,7 +125,7 @@ def test_a_taken_note_can_be_put_back(flow):  # noqa: F811
 
 def test_a_deleted_note_is_gone_from_the_list_but_kept(flow):  # noqa: F811
     nid = note(flow)
-    flow.ok(act(flow, nid, "delete", PHONE))
+    flow.ok(act(flow, nid, "delete", **phone(flow)))
     assert listed(flow) == [] and len(flow.sql("SELECT id FROM feedback_note")) == 1
     assert flow.sql("SELECT COUNT(*) AS n FROM audit_event WHERE action = 'deleted note'") == [{"n": 1}]
 

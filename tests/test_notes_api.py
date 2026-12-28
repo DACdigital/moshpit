@@ -18,14 +18,18 @@ def write(f, text="The form forgets my number", page="/p/demo/roadmap", headers=
     return f.c.post(f"{base}/v1/projects/{pid}/notes", json={"text": text, "page": page, **more}, headers=headers)
 
 
+def phone(f):
+    """What a signed-in phone sends. Over plain http its browser sends an Origin and no Sec-Fetch-Site."""
+    return {"base": LAN, "headers": sign_in(f.c.app)["write"]}
+
+
 def listed(f):
     return f.ok(f.c.get("/v1/notes"))["items"]
 
 
 @pytest.mark.parametrize("on_a_phone", [False, True], ids=["this-computer", "phone"])
 def test_a_note_is_saved_and_listed_newest_first(flow, on_a_phone):
-    # a signed-in phone, over plain http: its browser sends an Origin and no Sec-Fetch-Site
-    sent = {"base": LAN, "headers": sign_in(flow.c.app)["write"]} if on_a_phone else {}
+    sent = phone(flow) if on_a_phone else {}
     first = flow.ok(write(flow, "first", **sent), 201)
     flow.ok(write(flow, "  second\nline  ", page="/", **sent), 201)
     items = listed(flow)
