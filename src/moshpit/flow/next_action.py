@@ -287,8 +287,12 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
         if qs:
             roles = {role_of.get(a["agent_id"]) for a in qs}
             who = roles.pop() if len(roles) == 1 and None not in roles else "agent"
+            line = "The crew is waiting for your answer."
+            if all(a["payload"].get("number") for a in qs):  # from ask_batch: no run waits for one of these
+                line = (f"The crew goes on with its suggested {'answer' if len(qs) == 1 else 'answers'}. An answer you "
+                        "give later is kept as a decision and changes no finished work by itself.")
             return act("answer", f"Answer {_plural(len(qs), f'{who} question', f'{who} questions')}",
-                       "The crew is waiting for your answer.", "questions", "Answer", len(qs))
+                       line, "questions", "Answer", len(qs))
         # business questions and proposals are answered in the inbox; the Approvals screen lists neither
         asked = sorted((a for a in open_ap if a["gate"] == "question"), key=lambda a: not a["payload"].get("blocking"))
         rest = [a for a in open_ap if a not in qs and a["gate"] not in ("question", "proposal")]
