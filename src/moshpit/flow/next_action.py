@@ -158,10 +158,12 @@ _START_WORDS = {"start": "the planner did not start", "auth": "the seat login fa
 
 
 def _say(reason: str) -> str:
-    """Stored error text as one line for a card: cleaned like every other agent text, then one line and capped."""
+    """Stored error text as one line for a card: the characters a person cannot see go first, so they cannot hide a
+    secret from the cleaner; then it is cleaned like every other agent text, joined to one line and capped."""
     if reason in _START_WORDS:
         return _START_WORDS[reason]
-    reason = "".join(c for c in safe_text(reason, secrets=True) if not unseen(c))
+    reason = "".join(c for c in reason if c.isspace() or not unseen(c))  # a line break stays: split() joins it later
+    reason = safe_text(reason, secrets=True)
     return " ".join(reason.split())[:200]
 
 
