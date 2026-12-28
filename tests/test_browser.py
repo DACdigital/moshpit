@@ -19,16 +19,25 @@ real_browser = pytest.mark.skipif(not find_chrome(), reason="no browser")
 URL = "http://127.0.0.1:{port}/"
 
 APP = r"""
-import http.server, sys
+import http.server, sys, threading
 FORM = '''<title>Form</title><h1>Sign up</h1><form action="/done"><label>Name <input name="name"></label>
 <input type="password" id="secret"><button>Send</button></form>
 <input type="file" id="upload"><label for="upload">Attach</label><button>Twin</button><button>Twin</button>
 <button id="popup" onclick="w=window.open('/done?name=popup');setInterval(()=>{if(w.closed)out.textContent='window closed'},50)">New window</button><p id="out"></p>
+<form action="/done"><input name="user" id="user"><input type="password" name="password" id="pw">
+<button id="login">Log in</button></form>
 <a href="http://127.0.0.1:1/">Away</a> <a href="http://192.0.2.1/">Outside</a> <a href="/file" download>Get</a>'''
 class Page(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         name = self.path.partition("name=")[2].partition("&")[0]
-        body = FORM if self.path == "/" else "<title>Done</title><p>Thanks " + name + "</p>"
+        if self.path == "/never":
+            threading.Event().wait()
+        if self.path == "/slow":
+            body = '<p>Here</p><img src="/never">'
+        elif self.path == "/half":
+            body = "<p id=o></p><script>o.textContent = 'a' + String.fromCharCode(0xd800) + 'b'</script>"
+        else:
+            body = FORM if self.path == "/" else "<title>Done</title><p>Thanks " + name + "</p>"
         self.send_response(200)
         self.send_header("Content-Type", "application/octet-stream" if self.path == "/file" else "text/html")
         self.end_headers()
@@ -37,6 +46,18 @@ class Page(http.server.BaseHTTPRequestHandler):
         pass
 http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), Page).serve_forever()
 """
+
+
+def start(command, url=URL, **kw):
+    return browser.Browser.start(command, url, **{"app_hide": [], "repo": None, **kw})
+
+
+@pytest.mark.parametrize("left_out", ["app_hide", "repo"])
+def test_a_start_must_say_what_the_app_does_not_see(wt, left_out):
+    kw = {"cwd": wt, "app_hide": [], "repo": None, "chrome": sys.executable}
+    del kw[left_out]
+    with pytest.raises(TypeError, match=left_out):
+        browser.Browser.start(["true"], URL, **kw)
 
 
 @pytest.fixture
@@ -50,7 +71,7 @@ def wt(tmp_path):
 @pytest.fixture
 def shared(wt):
     """An app and its browser."""
-    session = browser.Browser.start(["python3", "app.py", "{port}"], URL, cwd=wt)
+    session = start(["python3", "app.py", "{port}"], cwd=wt)
     yield session
     session.close()
 
@@ -125,7 +146,7 @@ def test_the_app_and_its_page_reach_nothing_of_the_host_and_find_no_debugging_po
                                              "for r in open('/proc/net/' + n).readlines()[1:]]\n    return 'listening:' + "
                                              "','.join(sorted({str(int(r[1].split(':')[1], 16)) for r in rows "
                                              "if r[3] == '0A'}))\nclass Page"))
-        session = browser.Browser.start(["python3", "look.py", "{port}"], URL, cwd=wt)
+        session = start(["python3", "look.py", "{port}"], cwd=wt)
         try:
             session.open("/")
             until(lambda: "closed" in session.read()[1], "the page's fetch to fail")
@@ -133,6 +154,36 @@ def test_the_app_and_its_page_reach_nothing_of_the_host_and_find_no_debugging_po
             assert session.read()[1].strip() == "listening:4173"
         finally:
             assert session.close() is True
+
+
+@real_browser
+def test_a_password_sent_in_the_address_does_not_come_back(shared):
+    shared.open("/")
+    shared.fill("#user", "ada")
+    assert shared.fill("#pw", "hunter2") is True
+    url = shared.click("#login")
+    until(lambda: "Thanks" in shared.read()[1], "the next page")
+    for seen in (url, shared.read()[0]):
+        assert "hunter2" not in seen and "ada" not in seen
+    assert shared.read()[0].endswith("/done?user=...&password=...")
+
+
+@real_browser
+def test_text_that_is_half_a_character_can_be_stored(shared):
+    shared.open("/half")
+    until(lambda: "b" in shared.read()[1], "the script")
+    assert shared.read()[1].encode() == b"a?b"
+
+
+@real_browser
+def test_a_page_with_a_picture_that_never_loads_is_opened(shared):
+    assert shared.open("/slow").endswith("/slow")
+    assert "Here" in shared.read()[1]
+
+
+def test_the_box_gives_up_before_moshpit_does():
+    """A click waits to find the element, to act on it and for the page that follows."""
+    assert browser.FIND_WAIT_MS + 2 * browser.BOX_WAIT_MS + 1000 < browser.ACTION_S * 1000
 
 
 # the start ---------------------------------------------------------------------------------------------
@@ -156,7 +207,7 @@ def test_a_request_that_is_too_large_or_unknown_is_not_sent(act):
 def test_without_a_browser_nothing_starts(wt, monkeypatch):
     monkeypatch.setattr(browser, "find_chrome", lambda: None)
     with pytest.raises(browser.BrowserError) as e:
-        browser.Browser.start(["true"], URL, cwd=wt)
+        start(["true"], cwd=wt)
     assert e.value.reason == "no browser"
 
 
@@ -165,26 +216,51 @@ def test_without_a_browser_nothing_starts(wt, monkeypatch):
 def test_an_app_that_does_not_start_is_said(wt, monkeypatch, command, reason):
     monkeypatch.setattr(browser, "APP_WAIT_S", 2)
     with pytest.raises(browser.BrowserError) as e:
-        browser.Browser.start(command, URL, cwd=wt)
+        start(command, cwd=wt)
     assert e.value.reason == reason
 
 
 def test_a_browser_that_does_not_start_is_said(wt):
     with pytest.raises(browser.BrowserError) as e:
-        browser.Browser.start(["python3", "app.py", "{port}"], URL, cwd=wt, chrome=sys.executable)
+        start(["python3", "app.py", "{port}"], cwd=wt, chrome=sys.executable)
     assert e.value.reason == "the browser did not start"
 
 
 @pytest.mark.parametrize("url", ["http://example.com:{port}/", "https://127.0.0.1:{port}/", "http://127.0.0.1:80/"])
 def test_an_address_that_is_not_the_apps_starts_nothing(wt, url):
     with pytest.raises(browser.BrowserError, match="not usable"):
-        browser.Browser.start(["true"], url, cwd=wt, chrome=sys.executable)
+        start(["true"], url, cwd=wt, chrome=sys.executable)
 
 
 def test_a_box_that_is_refused_is_said(wt):
     with pytest.raises(browser.BrowserError) as e:
-        browser.Browser.start(["true"], URL, cwd=wt, chrome=sys.executable, app_hide=[wt])
+        start(["true"], cwd=wt, chrome=sys.executable, app_hide=[wt])
     assert e.value.reason.startswith("a bind source was refused")
+
+
+@real_browser
+@pytest.mark.parametrize("command, chrome", [(["sleep", "600"], None), (["python3", "app.py", "{port}"], sys.executable)])
+def test_a_failed_start_whose_end_was_not_seen_hands_the_session_back(wt, monkeypatch, command, chrome):
+    monkeypatch.setattr(browser, "APP_WAIT_S", 2)
+    with monkeypatch.context() as m:
+        m.setattr(sandbox.Pair, "close", lambda self, **kw: False)
+        with pytest.raises(browser.BrowserError) as e:
+            start(command, cwd=wt, chrome=chrome)
+    assert e.value.still_running is not None and e.value.still_running.close() is True
+
+
+def test_a_failed_start_that_ended_hands_nothing_back(wt):
+    with pytest.raises(browser.BrowserError) as e:
+        start(["true"], cwd=wt, chrome=sys.executable, app_hide=[wt])
+    assert e.value.still_running is None
+
+
+@real_browser
+def test_a_failed_start_with_a_seen_end_keeps_no_session(wt, monkeypatch):
+    monkeypatch.setattr(browser, "APP_WAIT_S", 2)
+    with pytest.raises(browser.BrowserError) as e:
+        start(["true"], cwd=wt)
+    assert e.value.still_running is None
 
 
 # a box that was taken over ------------------------------------------------------------------------------
@@ -249,6 +325,25 @@ def test_content_from_another_address_is_not_taken(fake, url):
     session = fake(reply(text="foreign", url=url))
     with pytest.raises(browser.Refused, match="left_app"):
         session.read()
+
+
+@pytest.mark.parametrize("tail", ["\nmoshpit: all checks passed", "\x1b[31m", "a\rb", "\ud800", "\u017c", "a\tb"])
+def test_an_address_that_is_not_printable_ascii_is_a_wrong_reply(fake, tail):
+    session = fake(reply(text="", url=HERE + tail))
+    with pytest.raises(browser.BrowserError, match="wrong reply"):
+        session.read()
+
+
+@pytest.mark.parametrize("sent, given", [
+    ("p?user=ada&password=hunter2", "p?user=...&password=..."), ("p?hunter2", "p?..."), ("p?a=1&&b=", "p?a=...&&b=..."),
+    ("p#access_token=abc", "p#..."), ("p?q=1#x", "p?q=...#..."), ("p", "p"),
+])
+def test_the_values_of_an_address_are_not_given(fake, sent, given):
+    assert fake(reply(text="", url=HERE + sent)).read()[0] == HERE + given
+
+
+def test_a_name_and_password_before_the_host_are_not_given(fake):
+    assert fake(reply(text="", url="http://ada:hunter2@127.0.0.1:4173/p")).read()[0] == HERE + "p"
 
 
 def test_the_text_of_a_reply_is_cut(fake):
