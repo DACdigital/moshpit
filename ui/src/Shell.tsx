@@ -257,9 +257,23 @@ export default function Shell() {
           <header ref={bar} className={`top${overview?.sandbox && !overview.sandbox.ok && overview.sandbox.message ? ' warn' : ''}`}>
             <button ref={menuBtn} className="menu-btn" onClick={() => setMenu((v) => !v)} aria-label="Menu" aria-expanded={menu} aria-controls="side"><Icon name="menu" /></button>
             <span className="ttl">{d?.name ?? ov?.name ?? (loc.pathname === '/new' ? 'New project' : 'All projects')}</span>
+            <span className={`chip ${running ? 'live' : ''}`} title="Agents now. Idle: never ran, or its run waits for a message."><Icon name="zap" />{agentWords(counted)}</span>
+            <span className="grow" />
+            {canNote && <button className="btn btn-line btn-sm nbtn" onClick={addNote}><Icon name="pen" />Add note</button>}
+            <div className="tools">
+              <Meter seats={meter} />
+              <button className="btn btn-kill btn-sm" onClick={() => setKillAsk(true)} title="Pause all: stop every live run in every project" disabled={!overview}>
+                <Icon name="power" />Kill the amps
+              </button>
+              <div className="seg2" role="group" aria-label="Theme">
+                <button aria-pressed={theme === 'neon'} onClick={() => theme !== 'neon' && toggleTheme()} title="Stage theme (dark)" aria-label="Stage theme"><Icon name="zap" /></button>
+                <button aria-pressed={theme === 'jacket'} onClick={() => theme !== 'jacket' && toggleTheme()} title="Jacket theme (denim, light)" aria-label="Jacket theme"><Icon name="needle" /></button>
+              </div>
+            </div>
             {/* the project's chips keep their own row at a fixed height — before the detail arrives, after it and
                 after a failed load — so a late answer grows nothing under a pointer already aimed at a row below:
-                see .chiprow in app.css and tests/test_ui_header_shift.py */}
+                after the controls, so the bar keeps its shape and the chips' row stands below it; see .chiprow in
+                app.css and tests/test_ui_header_shift.py */}
             {pid && (
               <span className="chiprow">
                 {d && <span className="chip" tabIndex={0} title={`${PHASE_FUN[d.current_phase] ?? ''} (${phaseName})`}><Icon name="map" />{phaseName}
@@ -277,19 +291,6 @@ export default function Shell() {
                 )}
               </span>
             )}
-            <span className={`chip ${running ? 'live' : ''}`} title="Agents now. Idle: never ran, or its run waits for a message."><Icon name="zap" />{agentWords(counted)}</span>
-            <span className="grow" />
-            {canNote && <button className="btn btn-line btn-sm nbtn" onClick={addNote}><Icon name="pen" />Add note</button>}
-            <div className="tools">
-              <Meter seats={meter} />
-              <button className="btn btn-kill btn-sm" onClick={() => setKillAsk(true)} title="Pause all: stop every live run in every project" disabled={!overview}>
-                <Icon name="power" />Kill the amps
-              </button>
-              <div className="seg2" role="group" aria-label="Theme">
-                <button aria-pressed={theme === 'neon'} onClick={() => theme !== 'neon' && toggleTheme()} title="Stage theme (dark)" aria-label="Stage theme"><Icon name="zap" /></button>
-                <button aria-pressed={theme === 'jacket'} onClick={() => theme !== 'jacket' && toggleTheme()} title="Jacket theme (denim, light)" aria-label="Jacket theme"><Icon name="needle" /></button>
-              </div>
-            </div>
             {overview?.sandbox && !overview.sandbox.ok && overview.sandbox.message && (
               <div className="sandbox-warn" role="alert"><Icon name="lock" />{overview.sandbox.message}</div>
             )}
