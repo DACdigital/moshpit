@@ -7,7 +7,7 @@ import threading
 import pytest
 
 from moshpit import audit, digest, stops
-from moshpit.flow import retry
+from moshpit.flow import retry, reviewed, stall
 from moshpit.gates import approvals, tasks
 from moshpit.gates.autonomy import set_autonomy
 from moshpit.gates.errors import GateError
@@ -139,18 +139,6 @@ def test_a_parked_review_goes_back_to_review(f):
     assert f.task(tid)["status"] == "review"
 
 
-def test_an_answer_does_not_take_back_a_task_whose_work_is_stopped(f, monkeypatch):
-    release = threading.Event()
-    tid, aid = _park(f, release)
-    monkeypatch.setattr(stops, "work_stopped_at", lambda c, pid, work: "2026-01-01T00:00:00+00:00")
-    _answer(f, aid)
-    assert f.task(tid)["status"] == "stuck"
-    release.set()
-    f.until(lambda: not _svc(f).get_mgr().active_task_ids(PID), "the builder's run ended")
-    r = f.post(f"/tasks/{tid}/restart")
-    assert r.status_code == 409 and r.json()["error"]["code"] == stops.STOPPED
-
-
 @pytest.mark.parametrize("frm,stuck_by", [("building", "moshpit"), ("building", None)])
 def test_another_decision_does_not_start_or_move_a_task(f, monkeypatch, frm, stuck_by):
     tid = _leave_stuck(f, via=stuck_by or "gate", note="x", frm=frm)
@@ -222,10 +210,32 @@ def test_a_task_with_its_own_way_on_is_not_offered(f, via):
     assert f.post(f"/tasks/{tid}/restart").status_code == 409
 
 
-def test_the_lead_does_not_restart_after_a_credential_in_a_commit(f):
-    tid = _leave_stuck(f, via="credential", note="x")
+@pytest.mark.parametrize("via,may", [("gate", True), ("moshpit", True), ("merge", True), ("builder restart", True),
+                                     ("credential", False), ("api", False)])
+def test_the_lead_restarts_only_what_the_crew_or_moshpit_set_stuck(f, via, may):
+    tid = _leave_stuck(f, via=via, note="x")
     with _svc(f).conn() as c:
-        assert retry.restartable(c, PID, tid) and not retry.lead_may_restart(c, PID, tid)
+        assert retry.restartable(c, PID, tid)
+        assert retry.lead_may_restart(c, PID, tid) is may
+
+
+def test_the_lead_does_not_restart_a_task_a_person_set_to_stuck_by_hand(f):
+    tid = _leave_stuck(f)
+    with _svc(f).conn() as c:
+        tasks.apply_transition(c, PID, tid, "ready", actor_type="human", actor_id="po")
+        tasks.apply_transition(c, PID, tid, "building", actor_type="agent", actor_id="A-05")
+        c.commit()
+    f.ok(f.post(f"/tasks/{tid}/transition", {"to": "stuck", "note": "I look at it first"}))
+    with _svc(f).conn() as c:
+        set_autonomy(c, _svc(f).bus, PID, "autonomous", actor_id="alex")
+        assert "moshpit_task_restart starts it again" not in digest.build_digest(c, PID)
+
+    async def lead():
+        await _svc(f).restart_stopped(PID, tid, actor_id="A-01")
+
+    with pytest.raises(GateError):
+        f.c.portal.call(lead)
+    assert f.task(tid)["status"] == "stuck"
 
 
 def test_the_lead_restarts_a_task_at_most_twice(f):
@@ -236,7 +246,7 @@ def test_the_lead_restarts_a_task_at_most_twice(f):
             tasks.apply_transition(c, PID, tid, "ready", actor_type="agent", actor_id="A-01")
             audit.record(c, PID, retry.RESTARTED, "task", tid, {}, actor_type="agent", actor_id="A-01")
             tasks.apply_transition(c, PID, tid, "building", actor_type="agent", actor_id="A-05")
-            tasks.apply_transition(c, PID, tid, "stuck", actor_type="moshpit", actor_id="moshpit")
+            tasks.apply_transition(c, PID, tid, "stuck", actor_type="moshpit", actor_id="moshpit", via="moshpit")
         assert not retry.lead_may_restart(c, PID, tid)
 
 
@@ -273,3 +283,111 @@ def test_the_digest_tells_an_autonomous_lead_which_stuck_task_it_may_start(f):
         assert hint not in digest.build_digest(c, PID)
         set_autonomy(c, _svc(f).bus, PID, "autonomous", actor_id="alex")
         assert hint in digest.build_digest(c, PID)
+
+
+# a parked run that the person stopped --------------------------------------------------------------------------
+
+
+def _stopped_while_parked(f):
+    tid, aid = _park(f)
+    rid = f.sql("SELECT id FROM run WHERE task_id = ?", tid)[0]["id"]
+    f.ok(f.post(f"/runs/{rid}/stop"), 202)
+    f.until(lambda: not _svc(f).get_mgr().active_task_ids(PID), "the builder's run ended")
+    return tid, aid, rid
+
+
+def test_start_it_again_works_for_the_person_who_stopped_the_parked_run(f):
+    tid, aid, _ = _stopped_while_parked(f)
+    _answer(f, aid)
+    assert f.task(tid)["status"] == "stuck"  # the stop holds: the answer alone starts nothing
+    with _svc(f).conn() as c:
+        assert not retry.lead_may_restart(c, PID, tid)
+        assert "moshpit_task_restart starts it again" not in digest.build_digest(c, PID)
+    assert f.get("/next").json()["action"]["restart_task"] == tid
+    f.ok(f.post(f"/tasks/{tid}/restart"))
+    _reviewed(f, tid)
+
+
+def test_a_resume_of_the_parked_run_takes_an_answered_task_back(f):
+    tid, aid, rid = _stopped_while_parked(f)
+    _answer(f, aid)
+    f.ok(f.post(f"/runs/{rid}/resume", {}), 201)
+    _reviewed(f, tid)
+
+
+def test_a_resume_leaves_a_task_parked_while_its_question_is_open(f):
+    tid, _, rid = _stopped_while_parked(f)
+    f.ok(f.post(f"/runs/{rid}/resume", {}), 201)
+    assert f.task(tid)["status"] == "stuck"
+
+
+# a parked review ------------------------------------------------------------------------------------------------
+
+
+def test_a_parked_review_whose_reviewer_has_ended_is_started_again(f):
+    tid = _leave_stuck(f, frm="review", via="api", note="x")
+    with _svc(f).conn() as c:
+        c.execute("UPDATE task SET status = 'review' WHERE project_id = ? AND id = ?", (PID, tid))
+        set_autonomy(c, _svc(f).bus, PID, "autonomous", actor_id="alex")
+        aid = approvals.raise_gate(c, _svc(f).bus, PID, "question", "Q", task_id=tid, agent_id="A-05", role="backend-dev",
+                                   payload={"question": "And?", "kind": "how"}).approval["id"]
+        approvals.escalate(c, _svc(f).bus, PID, aid, decider_id="A-01", note="The person's.")
+    _answer(f, aid)
+    f.until(lambda: f.sql("SELECT 1 FROM audit_event WHERE action = ? AND object_id = ?", stall.RESTARTED, tid),
+            "a review is started for it")
+
+
+def _built_and_dispatched(f):
+    async def builds(client, text, tools):
+        if text.startswith("Task"):
+            commit_in(client.options.cwd, {"add.py": GOOD_ADD})
+            await tools.done("implemented", [])
+
+    f.script.on["backend-dev"] = builds
+    tid = f.plan_and_approve_specs(PLAN)[0]
+    f.until(lambda: f.task(tid)["status"] == "ready", "ready")
+    f.ok(f.post("/build/dispatch"))
+    return tid
+
+
+def _escalate(f, aid):
+    with _svc(f).conn() as c:
+        set_autonomy(c, _svc(f).bus, PID, "autonomous", actor_id="alex")
+        approvals.escalate(c, _svc(f).bus, PID, aid, decider_id="A-01", note="The person's.")
+
+
+def test_a_reviewers_approval_counts_after_its_question_parked_the_task(f):
+    asked: list = []
+
+    async def reviews(client, text, tools):
+        if asked:
+            await tools.review_report("approve", "fine", [])
+            return
+        asked.append(text)
+        await tools.ask_po(QUESTION, "review", ["yes", "no"], "yes", True, "how")
+
+    f.script.on["reviewer"] = reviews
+    tid = _built_and_dispatched(f)
+    aid = f.until(lambda: f.approvals("question"), "the question")[0]["id"]
+    _escalate(f, aid)
+    assert f.task(tid)["status"] == "stuck"
+    _answer(f, aid)
+    f.until(lambda: f.sql("SELECT 1 FROM review WHERE task_id = ?", tid), "the review")
+    with _svc(f).conn() as c:
+        assert reviewed.approved(c, PID, tid)
+    assert not f.sql("SELECT 1 FROM audit_event WHERE action = ? AND object_id = ?", stall.RESTARTED, tid)
+
+
+def test_an_approved_merge_gate_that_was_escalated_merges(build_api):
+    client, f = build_api(auto_merge_request=True)
+    with client:
+        async def reviews(client, text, tools):
+            await tools.review_report("approve", "fine", [])
+
+        f.script.on["reviewer"] = reviews
+        tid = _built_and_dispatched(f)
+        aid = f.until(lambda: f.approvals("merge"), "the merge gate")[0]["id"]
+        _escalate(f, aid)
+        assert f.task(tid)["status"] == "stuck"
+        f.ok(f.decide(aid))
+        f.wait_task(tid, "done")
