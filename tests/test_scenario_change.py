@@ -481,11 +481,17 @@ def test_the_notes_of_a_replaced_answer_stay_with_the_order_and_are_no_source(f)
 
 @pytest.mark.parametrize("questions", [1, 2])
 def test_a_replaced_answer_from_before_the_question_was_kept(f, questions):
-    aid = question(f, ADD) if questions == 1 else two_answers(f)
+    flow = f.c.app.state.flow
+    payload = {"question": TWO[0]} if questions == 1 else {"questions": [{"question": q} for q in TWO]}
+    answer = ADD if questions == 1 else dict(zip(TWO, (ADD, SUB), strict=True))
     new = "No, that stays as it is."
-    replace_one(f, aid, 0, new)
-    with f.c.app.state.flow.conn() as c:  # an older record of the decision names no question
-        c.execute("UPDATE audit_event SET detail = json_remove(detail, '$.question') WHERE action = 'recorded decision'")
+    with flow.conn() as c:
+        aid = flow._raise_gate(c, "demo", "stuck", "asked", agent_id="A-05", payload=payload)["approval"]["id"]
+        c.commit()
+        approvals.decide(c, flow.bus, "demo", aid, "answer", decider_kind="human", decider_id="po", answer=answer)
+        # as an older moshpit wrote them: the record of the decision names no question
+        audit.record(c, "demo", "recorded decision", "decision", "D-50", {"approval": aid})
+        audit.record(c, "demo", "overrode decision", "decision", "D-50", {"new": "D-51", "note": "", "answer": new})
         c.commit()
     why = problem(f, aid, quote=new)
     assert why is None if questions == 1 else "which question" in why
