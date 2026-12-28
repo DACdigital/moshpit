@@ -1,4 +1,4 @@
-"""Command line: `moshpit serve`, `moshpit init <repo>` and `moshpit mirror trust-host|setup|confirm-main`."""
+"""Command line: `moshpit serve`, `moshpit phone`, `moshpit init <repo>` and `moshpit mirror trust-host|setup|confirm-main`."""
 
 import argparse
 import sqlite3
@@ -18,7 +18,7 @@ from moshpit.template import (CommitFailed, NoBranch, TemplateError, check_commi
 if TYPE_CHECKING:
     from moshpit.mirror_setup import Outcome
 
-HOST = "127.0.0.1"  # local only, by design
+HOST = "127.0.0.1"  # local only, by design; `--phone` adds one address, which needs a sign-in
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -27,7 +27,11 @@ def build_parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("serve", help="run the API on 127.0.0.1")
     s.add_argument("--port", type=int, default=8765)
+    s.add_argument("--phone", nargs="?", const="", default=None, metavar="ADDRESS",
+                   help="phones on your home network can sign in, on this address (default: this computer's own there)")
     s.add_argument("--db", type=Path, default=None, help="SQLite file (default ~/.moshpit/moshpit.db)")
+    h = sub.add_parser("phone", help="print a link and QR code that sign a phone in (needs `serve --phone`)")
+    h.add_argument("--db", type=Path, default=None)
     i = sub.add_parser("init", help="write the default .moshpit/ template into a git repo")
     i.add_argument("repo", type=Path)
     i.add_argument("--name", default=None, help="project name (default: repo folder name)")
@@ -243,24 +247,45 @@ def main(argv: list[str] | None = None) -> int:
         if args.mirror_cmd == "trust-host":
             return _trust_host(args.project_id, path)
         return _mirror(args.project_id, path, args.sha if args.mirror_cmd == "confirm-main" else None)
+    if args.cmd == "phone":
+        from moshpit import phone_serve
+
+        try:
+            phone_serve.show_link(args.db or db.default_db_path())
+        except phone_serve.PhoneServeError as e:
+            return _no(e.message)
+        except sqlite3.Error:  # its text can name the file
+            return _no("the moshpit database cannot be read")
+        return 0
     if args.cmd == "serve":
         import os
 
         import uvicorn
 
+        from moshpit import phone_serve
         from moshpit.api import create_app, default_ui_dist
         from moshpit.sandbox import SETUP_PORTS
 
         if args.port in SETUP_PORTS:  # setup commands may connect there: moshpit must not listen on it
             print(f"error: moshpit cannot serve on port {args.port}: setup commands can reach it", file=sys.stderr)
             return 1
+        try:
+            address = None if args.phone is None else phone_serve.choose(args.phone)
+        except phone_serve.PhoneServeError as e:
+            return _no(e.message)
 
         app = create_app(args.db, lead_auto=True, meter_poll_s=_env_poll_s(), dispatch_auto=True)
         if not ((dist := default_ui_dist()) / "index.html").is_file():  # the same look as create_app's: no page is served
             how = ("MOSHPIT_UI_DIST names this folder: put a built UI there or unset it" if os.environ.get("MOSHPIT_UI_DIST")
                    else "The UI is not built: in the moshpit folder run (cd ui && npm install && npm run build)")
             print(f"No web pages: {dist} has no index.html. {how}, then start moshpit again.", file=sys.stderr)
-        uvicorn.run(app, host=HOST, port=args.port)
+        if address is None:
+            uvicorn.run(app, host=HOST, port=args.port, proxy_headers=False)  # see phone_serve.serve
+            return 0
+        try:
+            phone_serve.serve(app, args.port, address)
+        except phone_serve.PhoneServeError as e:
+            return _no(e.message)
         return 0
     repo = args.repo.expanduser().resolve()
     path = args.db or db.default_db_path()

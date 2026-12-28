@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { api, ApiError, isMissing, type ProjectType, type SourceDraft } from '../api'
+import { api, ApiError, ON_COMPUTER, isMissing, type ProjectType, type SourceDraft } from '../api'
 import { useAsync } from '../hooks'
 import { Icon } from '../lib/avatar'
 import { DEFAULT_MAX_AGENTS, PRIORITIES, PRIORITY_HELP, globalLimitText } from '../lib/limits'
@@ -98,12 +98,13 @@ export default function Wizard() {
               {name.trim() && <span className="help">Project id: <code>{slug(name)}</code></span>}
             </div>
             <div className="field">
-              <label htmlFor="w-repo">Repo folder (on this machine)</label>
+              <label htmlFor="w-repo">Repo folder (on {ON_COMPUTER ? 'this machine' : 'the moshpit computer'})</label>
               <div className="pick">
                 <input id="w-repo" type="text" value={repo} onChange={(e) => setRepo(e.target.value)} placeholder="/home/you/projects/invoice-reconciler" />
-                <button type="button" className="btn btn-line" disabled={picking} onClick={choose}><Icon name="folder" />{picking ? 'Waiting for the dialog' : 'Choose folder...'}</button>
+                <button type="button" className="btn btn-line" disabled={picking || !ON_COMPUTER} onClick={choose}><Icon name="folder" />{picking ? 'Waiting for the dialog' : 'Choose folder...'}</button>
               </div>
-              {(narrow || picking) && <span className="help" role="note">The folder dialog opens on the moshpit computer.</span>}
+              {!ON_COMPUTER && <span className="help off-why" role="note">Only on the computer that runs moshpit: the button opens a window there. You can type the path here.</span>}
+              {ON_COMPUTER && (narrow || picking) && <span className="help" role="note">The folder dialog opens on the moshpit computer.</span>}
               {pickErr && <span className="help pick-err" role="alert">{pickErr}</span>}
               <span className="help">The code lives here. moshpit adds a <code>.moshpit/</code> folder with roles, gates and the brief.</span>
             </div>

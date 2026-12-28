@@ -54,6 +54,15 @@ def review_step_stuck(c: sqlite3.Connection, pid: str, tid: str) -> bool:
     return via in (VIA, PERSON_VIA, RED_VIA) or (via == stops.VIA and row["status_before_stuck"] == "review")
 
 
+def setup_failed(c: sqlite3.Connection, pid: str, tid: str) -> str | None:
+    """What a check of the task said when its newest failed step was a failed setup, else None."""
+    r = c.execute("SELECT detail FROM audit_event WHERE project_id = ? AND object_type = 'task' AND object_id = ? AND"
+                  " action IN ('review step failed', 'merge request failed') ORDER BY id DESC LIMIT 1",
+                  (pid, tid)).fetchone()
+    d = json.loads(r["detail"]) if r else {}
+    return d.get("message") if d.get("code") == "SETUP_FAILED" else None
+
+
 def tests_red(c: sqlite3.Connection, pid: str, tid: str) -> bool:
     """The test task is stuck because its tests fail on the merged code."""
     row = c.execute("SELECT status FROM task WHERE project_id = ? AND id = ?", (pid, tid)).fetchone()
