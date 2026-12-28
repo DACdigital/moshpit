@@ -44,10 +44,10 @@ const NAMED: Record<string, { what: string; adds: string }> = {
   test: { what: 'test command', adds: 'this line' },
   mobile_start: { what: 'start command', adds: 'a mobile_check with this line and the address of the app' },
 }
-// Said before every yes that lets builders run a command on their own, on every card that offers one. Such a yes is
-// recorded by commands.adopt(..., unasked=True) with the accept, or by commands.allow_unasked after it.
 const SETUP_REACH = "This command also runs on an agent's changes before anyone has reviewed them, with internet access. " +
   "Install scripts can read the project's code and its history."
+// Said before every yes that lets builders run a command on their own, on every card that offers one. Such a yes is
+// recorded by commands.adopt(..., unasked=True) with the accept, or by commands.allow_unasked after it.
 export const UNASKED = 'Builders then run exactly this command without asking you, and files in the task folder can change what it does.'
 
 /** A button to the commands, on a card whose text sends the operator there. */
