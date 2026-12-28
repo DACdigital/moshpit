@@ -479,3 +479,32 @@ def test_an_older_review_without_these_numbers_still_shows(page, server):
     table = page.locator("table[aria-label='Numbers']")
     table.wait_for()
     assert "n/a" in table.inner_text() and page.get_by_text("Questions to a person").count() == 0
+
+
+def test_on_another_address_the_page_says_before_the_click_that_it_cannot_decide(page, server):
+    url, path = server
+    aid = propose(path)
+    here = url.split("#")[0]
+    here = here.rstrip("/")
+    there = "http://192.0.2.7"  # as a phone opens it, by an address in the home network
+
+    def answer(route):
+        if "/events" in route.request.url:
+            return route.abort()
+        sent = route.request.url.replace(there, here)
+        return route.fulfill(response=route.fetch(url=sent, headers={"origin": here}))
+
+    page.route("**/*", answer)
+    page.goto(f"{url.replace(here, there)}/reviews/{aid}")  # url has no slash before its #
+    page.get_by_text("Only on the computer that runs moshpit").wait_for()
+    assert button(page, "Accept").is_disabled() and button(page, "Reject").is_disabled()
+    assert button(page, "Change").is_disabled()
+    assert fits(page)
+
+
+def test_on_the_computers_own_address_nothing_is_said(page, server):
+    url, path = server
+    aid = propose(path)
+    page.goto(f"{url}/reviews/{aid}")
+    button(page, "Accept").wait_for()
+    assert button(page, "Accept").is_enabled() and page.get_by_text("Only on the computer").count() == 0
