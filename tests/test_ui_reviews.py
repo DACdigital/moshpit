@@ -1,0 +1,447 @@
+"""The Reviews view in a real browser, on a phone and on a desktop: start, the history, one review and the decision
+on its proposals.
+
+Skipped when playwright, a browser or ui/dist is missing."""
+
+import json
+
+import pytest
+
+from moshpit import appraisal_decide, appraisal_store, db
+from tests.test_ui_compare import DIST, browser  # noqa: F401 - the browser fixture
+from tests.ui_demo import DEMO_ID, seed_demo
+from tests.ui_server import serve
+
+SIZES = {"phone": {"width": 390, "height": 844}, "desktop": {"width": 1280, "height": 800}}
+FIGURES = {"role_id": "backend-dev", "tasks_done": 6, "first_pass": 0.5, "review_rounds": 1.5, "test_fail_rate": 0.25,
+           "stuck": 1}
+EVIDENCE = [{"id": "test:r1", "text": "tests fail: pytest -q <script>x</script>",
+             "link": f"/p/{DEMO_ID}/outcomes?task=T-1"}]
+REPORT = {
+    "summary": "Checks failed before the work was called done.",
+    "mvp": {"agent": "A-05", "reasons": [{"text": "Six tasks done.", "evidence": ["test:r1"]}]},
+    "great": [{"agent": "A-05", "title": "Small commits", "why": "Easy to review.", "evidence": ["test:r1"],
+               "proposal": None}],
+    "problems": [{"agent": "A-05", "title": "Failing checks", "text": "Two checks failed.", "evidence": ["test:r1"],
+                  "proposal": None}],
+}
+
+
+def add(path, state, subject="crew", report=None):
+    c = db.connect(path)
+    numbers = {"now": {"agents": {"A-05": FIGURES}, "roles": {}},
+               "before": {"agents": {"A-05": {**FIGURES, "tasks_done": 4}}, "roles": {}}}
+    aid = appraisal_store.add(c, DEMO_ID, subject, "7d", 1, 2, state, "kit", numbers,
+                              {"entries": EVIDENCE, "agents": ["A-05"],
+                               **appraisal_decide.at_start(c, DEMO_ID, frozenset(["A-05"]))})
+    if report:
+        c.execute("UPDATE appraisal SET report = ? WHERE id = ?", (json.dumps(report), aid))
+        c.execute("INSERT INTO appraisal_proposal (project_id, appraisal_id, section, item, agent, kind, text, reason,"
+                  " target, state) VALUES (?, ?, 'problems', 0, 'A-05', 'agent_text', 'Run the checks before done.',"
+                  " 'Two checks failed.', 'test_fail_rate', 'open')", (DEMO_ID, aid))
+    c.commit()
+    c.close()
+    return aid
+
+
+@pytest.fixture
+def server(tmp_path):
+    if not (DIST / "index.html").exists():
+        pytest.skip("ui/dist is not built (cd ui && npm run build)")
+    from moshpit.api import create_app
+
+    seed_demo(tmp_path / "m.db", tmp_path / "repo")
+    with serve(create_app(tmp_path / "m.db", ui_dist=DIST)) as base:  # reviews are added after: a start sweeps them
+        yield f"{base}#/p/{DEMO_ID}", tmp_path / "m.db"
+
+
+@pytest.fixture(params=list(SIZES))
+def page(browser, request, server):  # noqa: F811 - after the server, so that it closes first
+    ctx = browser.new_context(viewport=SIZES[request.param])
+    yield ctx.new_page()
+    ctx.close()
+
+
+def fits(page):
+    return page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+
+
+def test_the_history_lists_every_review_and_one_opens(page, server):
+    url, path = server
+    add(path, "too_few")
+    add(path, "failed", "A-05")
+    done = add(path, "done", report=REPORT)
+    page.goto(f"{url}/reviews")
+    rows = page.locator("ul[aria-label='Reviews'] li")
+    rows.first.wait_for()
+    assert rows.count() == 3  # newest first
+    first = rows.nth(0).inner_text()
+    assert REPORT["summary"] in first and "1 open, 0 accepted, 0 rejected" in first and "MVP:" in first
+    assert "failed" in rows.nth(1).inner_text().lower() and "too few" in rows.nth(2).inner_text().lower()
+    assert fits(page)
+
+    rows.nth(0).get_by_role("link").click()
+    page.get_by_role("heading", name="Failing checks").wait_for()
+    assert page.url.endswith(f"/reviews/{done}")
+    headings = page.locator("h2").all_inner_texts()
+    assert [h.lower() for h in headings] == ["most valuable agent", "what was great", "problems", "numbers"]
+    assert page.get_by_text("Run the checks before done.").is_visible()
+    assert page.get_by_text(EVIDENCE[0]["text"]).first.is_visible()  # as text, never as markup
+    assert page.get_by_role("link", name=EVIDENCE[0]["text"]).first.get_attribute("href") == "#" + EVIDENCE[0]["link"]
+    assert "6 (4)" in page.locator("table[aria-label='Numbers']").inner_text()
+    assert fits(page)
+
+
+def test_the_button_says_that_a_review_is_running_and_about_whom(page, server):
+    url, path = server
+    aid = add(path, "running", "A-05")
+    page.goto(f"{url}/reviews")
+    button = page.get_by_role("button", name="A review is running:")
+    button.wait_for()
+    assert button.is_disabled() and "A-05" not in button.inner_text()  # by the name a person knows
+    name = button.inner_text().split(":", 1)[1].strip()
+    assert name and page.get_by_text(f"Writing the review of {name}").is_visible()
+    page.get_by_label("Who").select_option("crew")
+    assert button.is_disabled()  # off for every subject
+    assert fits(page)
+
+    c = db.connect(path)
+    appraisal_store.end(c, DEMO_ID, aid, "failed")
+    c.commit()
+    c.close()
+    page.reload()
+    page.get_by_role("button", name="Start review").wait_for()
+    assert page.get_by_role("button", name="Start review").is_enabled()
+
+
+def test_a_start_with_too_little_done_is_listed(page, server):
+    url, _ = server
+    page.goto(f"{url}/reviews")
+    page.get_by_label("Period").select_option("7d")
+    page.get_by_role("button", name="Start review").click()
+    page.locator("ul[aria-label='Reviews'] li").first.wait_for()
+    assert "too few" in page.locator("ul[aria-label='Reviews'] li").first.inner_text().lower()
+
+
+def test_the_agent_page_leads_to_its_reviews(page, server):
+    url, _ = server
+    page.goto(f"{url}/crew")
+    page.locator(".card button.open").first.click()
+    page.get_by_role("link", name="Reviews of this agent").click()
+    page.get_by_label("Who").wait_for()
+    assert page.get_by_label("Who").input_value().startswith("A-")
+
+
+def test_a_refused_start_says_why_and_shows_the_running_review(page, server):
+    url, path = server
+    add(path, "running")  # somebody else's review
+    stale = [True]  # the list as it was before that one began, until the click
+
+    def listed(route):
+        if route.request.method == "POST":
+            stale[0] = False
+        if route.request.method == "GET" and stale[0]:
+            route.fulfill(json={"items": []})
+        else:
+            route.continue_()
+
+    page.route("**/appraisals", listed)
+    page.route("**/events*", lambda route: route.abort())  # no event makes the page read again
+    read = []
+    page.on("response", lambda r: read.append(r) if r.url.endswith("/appraisals") else None)
+    page.goto(f"{url}/reviews")
+    page.locator("text=No review yet").wait_for()
+    while len(read) < 2:  # the page reads once more shortly after it opens
+        page.wait_for_event("response")
+    page.get_by_role("button", name="Start review").click()
+    page.get_by_role("alert").filter(has_text="a review is running: of the whole crew").wait_for()
+    page.get_by_role("button", name="A review is running: the whole crew").wait_for()
+
+
+def test_the_review_writer_cannot_be_picked(page, server):
+    url, path = server
+    c = db.connect(path)
+    c.execute("UPDATE agent SET role_id = 'appraiser', stage_name = 'Liner Notes' WHERE project_id = ? AND id = 'A-05'",
+              (DEMO_ID,))
+    c.commit()
+    c.close()
+    page.goto(f"{url}/reviews")
+    page.get_by_role("button", name="Start review").wait_for()
+    options = page.get_by_label("Who").locator("option")
+    options.nth(1).wait_for(state="attached")
+    assert "Liner Notes" not in options.all_inner_texts()
+
+
+def make_writer(path):
+    c = db.connect(path)
+    role = dict(c.execute("SELECT * FROM role WHERE project_id = ? LIMIT 1", (DEMO_ID,)).fetchone())
+    role.update(id="appraiser", uid="writer", name="Review writer")
+    c.execute(f"INSERT INTO role ({','.join(role)}) VALUES ({','.join('?' * len(role))})", list(role.values()))
+    c.execute("UPDATE agent SET role_id = 'appraiser', stage_name = 'Liner Notes' WHERE project_id = ? AND id = 'A-05'",
+              (DEMO_ID,))
+    c.commit()
+    c.close()
+
+
+@pytest.mark.parametrize("agent", ["A-05", "A-99"], ids=["the review writer", "no such agent"])
+def test_a_link_to_nobody_to_review_starts_a_crew_review(page, server, agent):
+    url, path = server
+    make_writer(path)
+    page.goto(f"{url}/reviews?agent={agent}")
+    page.get_by_label("Who").locator("option").nth(1).wait_for(state="attached")
+    assert page.get_by_label("Who").input_value() == "crew"
+    with page.expect_request(lambda r: r.method == "POST" and r.url.endswith("/appraisals")) as sent:
+        page.get_by_role("button", name="Start review").click()
+    assert sent.value.post_data_json["subject"] == "crew"
+
+
+def test_the_writers_dialog_has_no_link_to_reviews_of_it(page, server):
+    url, path = server
+    make_writer(path)
+    page.goto(f"{url}/crew")
+    page.locator(".card button.open", has_text="Liner Notes").click()
+    page.get_by_text("Extra instructions").first.wait_for()  # the dialog has its data
+    assert page.get_by_role("link", name="Reviews of this agent").count() == 0
+
+
+def test_no_review_starts_before_the_agents_are_known(page, server):
+    url, _ = server
+    page.route(f"**/v1/projects/{DEMO_ID}", lambda route: route.abort())
+    page.goto(f"{url}/reviews")
+    page.locator("text=No review yet").wait_for()
+    assert page.get_by_role("button", name="Start review").is_disabled()
+
+
+def test_the_start_error_is_gone_after_a_look_at_a_review(page, server):
+    url, path = server
+    add(path, "done", report=REPORT)
+    page.route("**/appraisals", lambda route: route.fulfill(
+        status=409, json={"error": {"code": "AGENT_BUSY", "message": "the writer is busy"}})
+        if route.request.method == "POST" else route.continue_())
+    page.goto(f"{url}/reviews")
+    page.get_by_role("button", name="Start review").click()
+    page.get_by_role("alert").filter(has_text="the writer is busy").wait_for()
+    page.locator("ul[aria-label='Reviews'] li a").first.click()
+    page.get_by_role("link", name="All reviews").click()
+    page.get_by_role("button", name="Start review").wait_for()
+    assert page.get_by_role("alert").count() == 0
+
+
+def test_the_reviewed_agent_is_marked_and_first_in_the_numbers(page, server):
+    url, path = server
+    aid = add(path, "done", "A-07", REPORT)
+    c = db.connect(path)
+    numbers = {"now": {"agents": {"A-05": FIGURES, "A-07": FIGURES}, "roles": {}}, "before": None}
+    c.execute("UPDATE appraisal SET numbers = ? WHERE id = ?", (json.dumps(numbers), aid))
+    c.commit()
+    c.close()
+    page.goto(f"{url}/reviews/{aid}")
+    rows = page.locator("table[aria-label='Numbers'] tbody tr")
+    rows.nth(1).wait_for()
+    assert "(reviewed)" in rows.nth(0).inner_text() and "(reviewed)" not in rows.nth(1).inner_text()
+
+
+def propose(path, kind="agent_text", text="Run the checks before done.", section="problems"):
+    aid = add(path, "done", report=REPORT)
+    c = db.connect(path)
+    c.execute("DELETE FROM appraisal_proposal WHERE appraisal_id = ?", (aid,))
+    c.execute("INSERT INTO appraisal_proposal (project_id, appraisal_id, section, item, agent, kind, text, reason,"
+              " state) VALUES (?, ?, ?, 0, 'A-05', ?, ?, 'Two checks failed.', 'open')",
+              (DEMO_ID, aid, section, kind, text))
+    c.commit()
+    c.close()
+    return aid
+
+
+def button(page, name):
+    return page.get_by_role("button", name=name, exact=True)
+
+
+def decided(page, do):
+    with page.expect_request(lambda r: r.method == "POST" and "/proposals/" in r.url) as sent:
+        do()
+    return sent.value
+
+
+@pytest.mark.parametrize("section", ["problems", "great"])
+def test_an_accepted_text_change_shows_its_gate(page, server, section):
+    url, path = server
+    aid = propose(path, section=section)
+    page.goto(f"{url}/reviews/{aid}")
+    sent = decided(page, button(page, "Accept").click)
+    assert sent.url.endswith(f"/{aid}/proposals/{section}/0") and sent.post_data_json == {"action": "accept"}
+    gate = page.get_by_role("link", name="gate AP-")
+    gate.wait_for()
+    assert "accepted" in page.locator(".card", has=gate).inner_text()
+    assert button(page, "Accept").count() == 0 and button(page, "Reject").count() == 0
+    assert fits(page)
+
+
+def test_a_rejected_proposal_stays_readable(page, server):
+    url, path = server
+    aid = propose(path)
+    page.goto(f"{url}/reviews/{aid}")
+    assert decided(page, button(page, "Reject").click).post_data_json == {"action": "reject"}
+    page.get_by_text("rejected", exact=True).wait_for()
+    assert page.get_by_text("Run the checks before done.").is_visible() and button(page, "Accept").count() == 0
+
+
+@pytest.mark.parametrize("kind", ["agent_text", "role_text"])
+def test_change_shows_the_difference_to_the_text_in_use(page, server, kind):
+    url, path = server
+    aid = propose(path, kind)
+    page.goto(f"{url}/reviews/{aid}")
+    button(page, "Change").click()
+    box = page.get_by_label("Text to add")
+    assert box.input_value() == "Run the checks before done."
+    diff = page.locator("pre.diff")
+    diff.wait_for()
+    assert "+Run the checks before done." in diff.inner_text()
+    box.fill("Run every check before done.")
+    assert diff.count() == 0  # it was the difference of another text
+    button(page, "Show the difference").click()
+    diff.wait_for()
+    assert "+Run every check before done." in diff.inner_text()
+    assert fits(page)
+    sent = decided(page, button(page, "Accept").click)
+    assert sent.post_data_json == {"action": "accept", "text": "Run every check before done."}
+    page.get_by_role("link", name="gate AP-").wait_for()
+    assert box.count() == 0
+
+
+def test_cancel_drops_the_change(page, server):
+    url, path = server
+    aid = propose(path)
+    page.goto(f"{url}/reviews/{aid}")
+    button(page, "Change").click()
+    page.get_by_label("Text to add").fill("Something else.")
+    button(page, "Cancel").click()
+    assert page.get_by_label("Text to add").count() == 0
+    assert decided(page, button(page, "Accept").click).post_data_json == {"action": "accept"}
+
+
+def test_an_accepted_mix_of_tasks_is_recorded_without_a_gate(page, server):
+    url, path = server
+    aid = propose(path, "task_mix", "Give fewer database tasks.")
+    page.goto(f"{url}/reviews/{aid}")
+    button(page, "Change").click()
+    page.get_by_label("Decision").fill("Give no database tasks.")
+    assert button(page, "Show the difference").count() == 0 and page.locator("pre.diff").count() == 0
+    decided(page, button(page, "Accept").click)
+    page.get_by_text("accepted, recorded for the planner").wait_for()
+    assert page.get_by_role("link", name="gate AP-").count() == 0
+
+
+def test_a_change_of_model_can_only_be_rejected(page, server):
+    url, path = server
+    aid = propose(path, "model", "a-larger-model")
+    page.goto(f"{url}/reviews/{aid}")
+    button(page, "Reject").wait_for()
+    assert button(page, "Accept").count() == 0 and button(page, "Change").count() == 0
+    assert page.get_by_text("moshpit cannot change an agent's model yet").is_visible()
+
+
+def test_a_refused_decision_says_why_and_shows_how_it_stands(page, server):
+    url, path = server
+    aid = propose(path)
+
+    def decided_meanwhile(route):  # somebody else is first: not before the click, or a re-read takes the button away
+        c = db.connect(path)
+        c.execute("UPDATE appraisal_proposal SET state = 'rejected' WHERE appraisal_id = ?", (aid,))
+        c.commit()
+        c.close()
+        route.continue_()
+
+    page.route("**/proposals/**", decided_meanwhile)
+    page.goto(f"{url}/reviews/{aid}")
+    button(page, "Accept").click()
+    page.get_by_role("alert").filter(has_text="This proposal is already rejected.").wait_for()
+    page.get_by_text("rejected", exact=True).wait_for()
+    assert button(page, "Accept").count() == 0
+
+
+def test_the_menu_leads_to_the_reviews(page, server):
+    url, _ = server
+    page.goto(url)
+    if page.viewport_size["width"] < 800:
+        button(page, "Menu").click()
+    page.locator("#side nav a", has_text="Reviews").click()
+    page.get_by_role("heading", name="Reviews", exact=True).wait_for()
+    assert page.url.endswith("/reviews")
+
+
+def test_a_refused_change_says_why_and_keeps_what_was_typed(page, server):
+    url, path = server
+    aid = propose(path)
+    page.goto(f"{url}/reviews/{aid}")
+    button(page, "Change").click()
+    page.locator("pre.diff").wait_for()
+    box = page.get_by_label("Text to add")
+    box.fill("")
+    button(page, "Show the difference").click()
+    page.get_by_text("No difference to the current text.").wait_for()
+    page.route("**/preview", lambda route: route.fulfill(
+        status=422, json={"error": {"code": "BAD_PROMPT_TEXT", "message": "too long"}}))
+    box.fill("x")
+    button(page, "Show the difference").click()
+    page.get_by_role("alert").filter(has_text="No difference to show.").wait_for()
+    box.fill("")
+    button(page, "Accept").click()
+    page.get_by_role("alert").filter(has_text="Write the text.").wait_for()
+    assert box.input_value() == "" and button(page, "Reject").is_enabled()
+
+
+def test_the_text_waits_while_its_difference_is_read(page, server):
+    url, path = server
+    aid = propose(path)
+    held = []
+    page.route("**/preview", held.append)
+    page.goto(f"{url}/reviews/{aid}")
+    with page.expect_request("**/preview"):
+        button(page, "Change").click()
+    box = page.get_by_label("Text to add")
+    assert not box.is_editable()  # the answer is about the text as it is now
+    held[0].continue_()
+    page.locator("pre.diff").wait_for()
+    assert box.is_editable()
+
+
+def test_every_button_of_a_proposal_can_be_read(page, server):
+    url, path = server
+    aid = propose(path)
+    page.goto(f"{url}/reviews/{aid}")
+    button(page, "Change").click()
+    page.locator("pre.diff").wait_for()
+    for name in ("Accept", "Cancel", "Reject"):
+        ratio = button(page, name).evaluate("""e => {
+          const light = (c) => c.match(/[\\d.]+/g).slice(0, 3).map(v => v / 255)
+            .map(v => v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)
+            .reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0)
+          let under = e
+          while (getComputedStyle(under).backgroundColor === 'rgba(0, 0, 0, 0)') under = under.parentElement
+          const [a, b] = [light(getComputedStyle(e).color), light(getComputedStyle(under).backgroundColor)]
+          return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)
+        }""")
+        assert ratio >= 4.5, (name, ratio)
+
+
+def test_the_buttons_wait_while_a_decision_is_on_its_way(page, server):
+    url, path = server
+    aid = propose(path)
+    held, reads = [], []
+    page.route("**/proposals/**", held.append)
+    page.goto(f"{url}/reviews/{aid}")
+    button(page, "Change").click()
+    page.locator("pre.diff").wait_for()
+    with page.expect_request("**/proposals/**"):
+        button(page, "Accept").click()
+    for name in ("Accept", "Cancel", "Reject"):
+        assert button(page, name).is_disabled(), name
+    page.route(f"**/appraisals/{aid}", reads.append)  # the review as it is after the decision is still to come
+    with page.expect_request(f"**/appraisals/{aid}"):
+        held[0].continue_()
+    page.wait_for_timeout(100)  # for the page to take the answer to the decision
+    assert button(page, "Accept").is_disabled() and button(page, "Reject").is_disabled()
+    for route in reads:
+        route.continue_()
+    page.get_by_role("link", name="gate AP-").wait_for()

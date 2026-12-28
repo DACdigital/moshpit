@@ -79,8 +79,18 @@ export interface NextAction {
 export interface StalledTask { id: string; title: string; status: string; minutes: number; hint: string }
 export type Unchecked = { text: string; crew: boolean }
 
+/** All tasks are done: what was built, what the lead decided, and the accepted start command to copy. */
+export interface Done {
+  tasks: { id: string; title: string; pr_number: number | null; pr_url: string | null }[]
+  decisions: { id: string; question: string; answer: string }[]  // the lead's, newest first
+  signed: string[]; try_it: TryIt | null
+}
+
+export interface TryIt { command: string; address: string | null; folder: string }
+
 export interface Next {
   phase: string; phases: PhaseInfo[]; progress: Progress; action: NextAction; waiting_on?: string
+  done?: Done | null
   stalled?: StalledTask[]
   not_pushed?: { id: string; title: string; text: string }[]  // the last push of the task branch did not happen
   pr_note?: string | null  // supervised, and autonomous mode would open pull requests
@@ -121,6 +131,27 @@ export interface AgentDetail {
   prompt: { role: string; additions: string; rules: { id: string; body: string }[]; system: string }
 }
 export type PromptKind = 'role' | 'agent'
+export type ReviewPeriod = '7d' | '30d' | 'since' | 'all'
+export type Mvp = { agent: string; reasons: { text: string; evidence: string[] }[] } | { none: string }
+export interface ReviewHead {
+  id: string; subject: string; period: ReviewPeriod; state: 'running' | 'done' | 'too_few' | 'failed'
+  run_id: string | null; created_at: string
+}
+export type ReviewListed = ReviewHead & { summary: string | null; mvp: Mvp | null; open: number; accepted: number; rejected: number }
+export interface ReviewProposal {
+  agent: string; kind: 'role_text' | 'agent_text' | 'model' | 'task_mix' | 'none'; text: string | null; reason: string
+  state: 'open' | 'accepted' | 'rejected'; approval_id: string | null; gate: 'waiting' | 'applied' | 'refused' | 'undone' | null
+}
+export type ReviewSection = 'great' | 'problems'
+export interface ReviewItem { agent: string; title: string; text?: string; why?: string; evidence: string[]; proposal: ReviewProposal | null }
+export interface ReviewFigures {
+  tasks_done: number; first_pass: number | null; review_rounds: number | null; test_fail_rate: number | null; stuck: number
+}
+export type Review = ReviewHead & {
+  numbers: { now: { agents: Record<string, ReviewFigures> }; before: { agents: Record<string, ReviewFigures> } | null }
+  report: { summary: string; mvp: Mvp | null; great: ReviewItem[]; problems: ReviewItem[] } | null
+  evidence: { id: string; text: string; link: string }[]
+}
 /** A text a person can edit. `text` and `base` are null when it cannot be edited here; `problem` says why. A `problem`
  *  beside a text: the agents still run an older one. */
 export interface PromptView {
@@ -248,6 +279,8 @@ export interface DocBlock { sections: Section[]; required_total: number; require
 export interface EstimateTask { id: string; title: string; role: string; hours: number; priority: string; input?: string; output?: string; refs?: string[]; blocker?: string | null; assumption?: string | null }
 export interface EstimateEpic { id: string; title: string; conditional?: boolean; tasks: EstimateTask[] }
 export interface Estimate { epics: EstimateEpic[]; totals?: Record<string, any>; problems?: string[] }
+export interface SessionInfo { id: string; title: string | null; started: string | null; ended: string | null; branch: string | null; bytes: number; live: boolean }
+export interface ImportItem { id: string; state: 'waiting' | 'running' | 'done' | 'failed'; reason: string | null; source: string | null }
 export type SourceKind = string
 export interface SourceKindInfo { id: string; name: string; hint: string; hosts?: string[]; host_words?: string[]; via?: string; server?: string; builtin?: boolean; auto?: boolean }
 export interface SourceDraft { kind: SourceKind; ref: string; note?: string; text?: string }
@@ -257,6 +290,7 @@ export interface SourceInfo {
   chars?: number; path?: string
 }
 export interface Discovery {
+  fingerprint?: Record<string, string>  // of the brief, the architecture and the estimate as this answer shows them
   stage: string; next: { actor: string; text: string; can_act: boolean }; signed?: { by?: string | null; kind?: string | null; at?: string | null } | null; project_type?: string[]; brief: DocBlock; architecture: DocBlock; estimate: Estimate | null
   challenge?: { ba_on_architecture?: Challenge | string; architect_on_brief?: Challenge | string } | null
   verdict?: { best?: boolean; summary?: string; tradeoffs?: string[] } | null
@@ -338,8 +372,8 @@ export const api = {
     post<unknown>(`${P(pid)}/decisions/${encodeURIComponent(did)}/override`, { answer, note: note || '' }),
   advisor: (pid: string) => get<AdvisorState>(`${P(pid)}/advisor`),
   askAdvisor: (pid: string, note?: string) => post<unknown>(`${P(pid)}/advisor`, { note: note || '' }),
-  decide: (pid: string, aid: string, outcome: 'approve' | 'reject' | 'answer' | 'withdraw', note?: string, answer?: unknown, covers?: string) =>
-    post<Approval & { stopped?: string }>(`${P(pid)}/approvals/${aid}/decide`, { outcome, note, answer, ...(covers ? { covers } : {}) })
+  decide: (pid: string, aid: string, outcome: 'approve' | 'reject' | 'answer' | 'withdraw', note?: string, answer?: unknown, covers?: string, seen?: Record<string, string>) =>
+    post<Approval & { stopped?: string }>(`${P(pid)}/approvals/${aid}/decide`, { outcome, note, answer, ...(covers ? { covers } : {}), ...(seen ? { seen } : {}) })
       .then((a) => {
         if (a.stopped) window.dispatchEvent(new CustomEvent(STOPPED_EVENT, { detail: a.stopped }))
         return a
@@ -369,6 +403,11 @@ export const api = {
     get<{ items: AuditEvent[]; nextCursor: number | null }>(`${P(pid)}/audit${q({ cursor, limit })}`),
   compare: (pid: string, role?: string) => get<Compare>(`${P(pid)}/compare${q({ role })}`),
   time: (pid: string, filters: { period: TimePeriod; role?: string; model?: string }) => get<TimeStats>(`${P(pid)}/time${q(filters)}`),
+  reviews: (pid: string) => get<{ items: ReviewListed[] }>(`${P(pid)}/appraisals`),
+  review: (pid: string, rid: string) => get<Review>(`${P(pid)}/appraisals/${encodeURIComponent(rid)}`),
+  decideProposal: (pid: string, rid: string, section: ReviewSection, item: number, b: { action: 'accept' | 'reject'; text?: string }) =>
+    post<unknown>(`${P(pid)}/appraisals/${encodeURIComponent(rid)}/proposals/${section}/${item}`, b),
+  startReview: (pid: string, subject: string, period: ReviewPeriod) => post<Review>(`${P(pid)}/appraisals`, { subject, period }),
   taskTime: (pid: string, tid: string) => get<TaskTimes>(`${P(pid)}/tasks/${encodeURIComponent(tid)}/time`),
   tasks: (pid: string, status?: string) => get<{ items: Task[] }>(`${P(pid)}/tasks${q({ status })}`),
 
@@ -390,6 +429,9 @@ export const api = {
   discoveryMaterial: (pid: string, file: File) =>
     req<{ name: string; size: number; path: string }>('POST', `${P(pid)}/discovery/material?filename=${encodeURIComponent(file.name)}`,
       undefined, file, { 'Content-Type': file.type || 'application/octet-stream' }),
+  sessions: (pid: string) => get<{ items: SessionInfo[] }>(`${P(pid)}/discovery/sessions`),
+  sessionImport: (pid: string) => get<{ items: ImportItem[] }>(`${P(pid)}/discovery/sessions/import`),
+  sessionImportStart: (pid: string, ids: string[]) => post<{ items: ImportItem[] }>(`${P(pid)}/discovery/sessions/import`, { ids }),
   sources: (pid: string) => get<{ items: SourceInfo[]; kinds: SourceKindInfo[] }>(`${P(pid)}/discovery/sources`),
   sourceKinds: () => get<SourceKindInfo[]>('/v1/source-kinds'),
   source: (pid: string, sid: string) => get<SourceInfo & { content: string }>(`${P(pid)}/discovery/sources/${encodeURIComponent(sid)}`),
@@ -397,7 +439,7 @@ export const api = {
   sourceLinks: (pid: string, text: string, note = '') => post<{ added: SourceInfo[]; skipped: string[]; fetch: unknown; fetch_error?: string }>(`${P(pid)}/discovery/sources/links`, { text, note }),
   sourcesFetch: (pid: string) => post<unknown>(`${P(pid)}/discovery/sources/fetch`),
   sourceRetry: (pid: string, sid: string) => post<unknown>(`${P(pid)}/discovery/sources/${encodeURIComponent(sid)}/retry`),
-  discoverySection: (pid: string, key: string, b: { text?: string; complete?: boolean }) => put<unknown>(`${P(pid)}/discovery/sections/${key}`, b),
+  discoverySection: (pid: string, key: string, b: { text?: string; complete?: boolean }) => put<{ fingerprint: Record<string, string> }>(`${P(pid)}/discovery/sections/${key}`, b),
   discoveryChecks: (pid: string) => get<{ checks: Check[]; ok: boolean }>(`${P(pid)}/discovery/checks`),
   discoverySign: (pid: string) => post<unknown>(`${P(pid)}/discovery/sign`),
   discoverySendBack: (pid: string, note: string) => post<unknown>(`${P(pid)}/discovery/send-back`, { note }),

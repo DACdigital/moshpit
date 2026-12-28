@@ -22,7 +22,7 @@ import anyio
 from moshpit import audit, commands, db, prompt_edit, role_edit, stops
 from moshpit.events import append_run_event
 from moshpit.flow.dispatcher import Dispatcher
-from moshpit.flow import acceptance, advisor, attach, autopilot, buildstart, checks, codemap, deps, design, discovery, discovery_next, earlier, forge_flow, github_main, hygiene, merge, merge_guard, mobilecheck, order, plan, plan_scope, po, replan, retry, reviewed, sources, stall, start_queue, takeover, testline, waiver
+from moshpit.flow import acceptance, advisor, attach, autopilot, buildstart, chat_delivery, checks, codemap, deps, design, discovery, discovery_next, earlier, forge_flow, github_main, hygiene, lead_chat, merge, merge_guard, mobilecheck, order, plan, plan_scope, po, replan, retry, reviewed, sources, stall, start_queue, takeover, testline, waiver
 from moshpit.flow import evidence as task_evidence
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import FileKept, branch_sha, clean_error, git, restore_file, snapshot
@@ -268,6 +268,8 @@ class FlowService:
         self.background: set[asyncio.Task] = set()
         self._loop: asyncio.AbstractEventLoop | None = None  # the loop of the server, known from its first step on
         self._sending: set[str] = set()  # chat refs whose background delivery still runs
+        self.imports: dict[str, list] = {}  # per project, the sessions of the last import (flow/session_import.py)
+        self.importing: set[str] = set()  # the projects whose import still runs
         self._merge_lock = threading.Lock()  # makes the check-and-set of self.checking atomic
         self.advisor_auto = True  # start the advisor on triggers (task, test and review events)
         self.watch_debounce_s = 0.5
@@ -300,6 +302,8 @@ class FlowService:
         self.step_error: dict[str, str] = {}  # project -> why its last step failed, for the home card
         self._saving: list[str] = []  # the project of each screen being saved now: no design gate meanwhile
         self._po_sending: set[tuple[str, str]] = set()   # a rejected set on its way back to the po-agent
+        self.chat_locks: dict[str, asyncio.Lock] = {}  # chat_delivery: one delivery at a time per project
+        self._chat_turns: dict[tuple[str, str], int] = {}  # (project, lead run) -> the last turn counted
         self._po_notes: dict[tuple[str, str], str] = {}  # the PO's last reject note, kept for a restart
 
     # helpers ---------------------------------------------------------------------------------
@@ -421,7 +425,7 @@ class FlowService:
     def live_run(self, pid: str, role: str) -> str | None:
         mgr = self.get_mgr()
         for (p, rid), v in mgr.live.items():
-            if p == pid and v.role_id == role and v.handle:
+            if p == pid and v.role_id == role and v.handle and not v.entry.done_only:  # nobody talks to a note run
                 return rid
         return None
 
@@ -838,9 +842,13 @@ class FlowService:
         st = discovery.state(c, p)
         mgr = self.get_mgr()
         lead = mgr.lead_runs(pid)
+        docs = {d: discovery.get_doc(c, p, d) for d in discovery.DOCS}
+        # of the text of this answer: the page sends it back when the person signs. The estimate's part is taken before
+        # the estimate is read below, so that a write between the two refuses the signature
+        seen = discovery.print_of({s["section"]: s["text"] for d in docs.values() for s in d["sections"]})
+        seen |= discovery.estimate_print(p["repo_path"])
         return {
-            "stage": st["stage"], "project_type": st["project_type"],
-            "brief": discovery.get_doc(c, p, "brief"), "architecture": discovery.get_doc(c, p, "architecture"),
+            "stage": st["stage"], "project_type": st["project_type"], **docs, "fingerprint": seen,
             "estimate": discovery.estimate_view(c, p), "challenge": discovery.read_challenge(p["repo_path"]),
             "verdict": st["verdict"], "next": self.discovery_next(c, pid), "signed": self.discovery_signed(c, pid),
             "material": discovery.list_material(p["repo_path"]),
@@ -1155,7 +1163,7 @@ class FlowService:
                     discovery.publish(self.bus, pid, "discovery", stage=discovery.state(c, self.project(c, pid))["stage"])
 
     def sign_discovery(self, c, pid: str) -> dict:
-        """Raise the phase gate 'Sign the brief and architecture'. Allowed once both documents have their required sections."""
+        """Raise the phase gate 'Sign the brief, architecture and estimate'. Allowed once both documents have their required sections."""
         p = self.project(c, pid)
         self.require_phase(p, "discovery")
         db.begin_write(c)  # a verdict and this gate cannot pass each other
@@ -2597,8 +2605,38 @@ class FlowService:
         """A person resumed dispatch: try what the pause held."""
         self._later(self._after_resume)
 
+    def kick_chat(self, pid: str) -> None:
+        """The person wrote to the lead: deliver in the background."""
+        self._later(self.deliver_chat, pid)
+
+    async def deliver_chat(self, pid: str) -> None:
+        await chat_delivery.deliver(self, pid)
+
+    async def _deliver_all_chats(self) -> None:
+        with self.conn() as c:
+            pids = lead_chat.waiting_projects(c)
+        for pid in pids:
+            self._later(self.deliver_chat, pid)
+
+    def on_lead_turn_end(self, pid: str, run_id: str, turn: int, queued: set[str]) -> None:
+        """The manager ended a turn of the lead. It may call twice for one turn, so each is counted once."""
+        if self._chat_turns.get((pid, run_id)) == turn:
+            return
+        with self.conn() as c:
+            remind = lead_chat.turn_ended(c, pid, run_id, queued)
+            c.commit()
+        self._chat_turns[(pid, run_id)] = turn
+        self._later(chat_delivery.follow_up, self, pid, run_id, remind)
+
+    def on_lead_run_ended(self, pid: str, run_id: str) -> None:
+        with self.conn() as c:
+            lead_chat.run_ended(c, pid, run_id)
+            c.commit()
+        publish(self.bus, pid, "chat")
+
     async def _after_resume(self) -> None:
         await self._replay_held()
+        await self._deliver_all_chats()
         await self.drain_start_queue()
         await self.get_mgr().wake_queue()
 
@@ -2615,6 +2653,7 @@ class FlowService:
 
     async def _after_boot(self) -> None:
         await self._replay_held()
+        await self._deliver_all_chats()
         await self.drain_start_queue()
         await self.stalled_pass()
         self._ask_left_merges()

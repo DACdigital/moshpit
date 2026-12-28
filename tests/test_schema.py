@@ -85,7 +85,7 @@ def test_uid_is_sortable_26_chars():
     assert len(a) == 26
     from tests.waiting import until
     # a uid made in a later millisecond sorts after `a`; poll until one is
-    until(lambda: db.new_uid() > a, "a later uid sorts after the first", wait_s=5)
+    until(lambda: db.new_uid() > a, "a later uid sorts after the first")
 
 
 def test_next_id_counts_per_project(tmp_path):
@@ -105,8 +105,8 @@ FORGE_COLUMNS = {"pr_number": "INTEGER", "pr_url": "TEXT", "forge_state": "TEXT"
                  "forge_claimed_at": "TEXT"}
 
 
-def test_schema_version_is_43():
-    assert db.SCHEMA_VERSION == 43
+def test_schema_version_is_45():
+    assert db.SCHEMA_VERSION == 45
 
 
 def test_v39_database_gets_the_merge_way_and_its_tasks_merge_here(tmp_path):

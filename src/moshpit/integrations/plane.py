@@ -430,6 +430,8 @@ class PlaneSync:
             plane_item: dict[str, str] = {}
             mode = await self._adopt(conn, api, pid, cfg)
             for m in road["milestones"]:
+                if "goal" in m and not m["items"]:  # kept for later by a person: not work yet, and it may be removed
+                    continue
                 module_id = None
                 if mode == "parent_item":  # the milestone is a parent work item; its items sit under it
                     mid, mnew = await self._upsert(conn, api, pid, "item", m["id"], f"{m['id']} {m['name']}", "",

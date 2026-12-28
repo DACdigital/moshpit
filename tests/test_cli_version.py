@@ -17,7 +17,7 @@ from moshpit.workers.claude import ClaudeAdapter
 from tests.fakes import FakeSDK
 from tests.run_env import Env
 from tests.test_runs import run
-from tests.waiting import until
+from tests.waiting import WAIT_S, until
 
 BUNDLED_CLI = Path(claude_agent_sdk.__file__).parent / "_bundled" / "claude"
 RESOLVE_CLI = claude.resolve_cli  # taken at import: tests/conftest.py replaces it for every test
@@ -116,25 +116,27 @@ def ended(pid: int) -> bool:
 
 
 GOOD = printing("2.1.337")
+# A child that sleeps must outlast the waits below, or it ends by itself and the test cannot fail.
+OUTLASTS = int(WAIT_S) * 2
 
 
 def test_a_child_the_cli_leaves_behind_is_ended_and_holds_nothing_up(tmp_path, cli):
     child = tmp_path / "child.pid"
-    cli(f"sleep 30 & echo $! > '{child}'; {GOOD}")  # the child holds stdout, the CLI itself has answered
+    cli(f"sleep {OUTLASTS} & echo $! > '{child}'; {GOOD}")  # the child holds stdout, the CLI itself has answered
     sdk = FakeSDK()
     start(tmp_path, ClaudeAdapter(sdk))
     assert sdk.clients
     pid = int(child.read_text())
-    until(lambda: ended(pid), "the child of the CLI is ended", 5)
+    until(lambda: ended(pid), "the child of the CLI is ended")
 
 
 # Each script may start one child and writes its pid to "$PID". `ends`: the child is in the group of the CLI.
 @pytest.mark.parametrize("script, ends", [
     # A good version comes, but too late. The child is away from stdout: only ending the whole group ends it.
-    (f'sleep 30 >/dev/null 2>&1 & echo $! > "$PID"; wait; {GOOD}', True),
+    (f'sleep {OUTLASTS} >/dev/null 2>&1 & echo $! > "$PID"; wait; {GOOD}', True),
     (f'echo $$ > "$PID"; {GOOD}; exec yes', True),  # it writes on for ever
-    (f'echo $$ > "$PID"; {GOOD}; head -c 300000 /dev/zero; sleep 30', True),  # more than anyone reads
-    (f'setsid sleep 30 & echo $! > "$PID"; wait; {GOOD}', False),  # a child out of reach that holds stdout
+    (f'echo $$ > "$PID"; {GOOD}; head -c 300000 /dev/zero; sleep {OUTLASTS}', True),  # more than anyone reads
+    (f'setsid sleep {OUTLASTS} & echo $! > "$PID"; wait; {GOOD}', False),  # a child out of reach that holds stdout
 ], ids=["silent", "writes on", "writes much", "child in its own session"])
 def test_a_cli_that_does_not_finish_is_refused_in_time_and_ended(tmp_path, cli, script, ends):
     child = tmp_path / "child.pid"
@@ -146,7 +148,7 @@ def test_a_cli_that_does_not_finish_is_refused_in_time_and_ended(tmp_path, cli, 
             start(tmp_path, adapter)
         pid = int(child.read_text())  # no file: the script never got as far as this, and nothing was tested
         if ends:
-            until(lambda: ended(pid), "the CLI and its child are ended", 5)
+            until(lambda: ended(pid), "the CLI and its child are ended")
         else:
             assert not ended(pid), "the start waited for a child it cannot end"
     finally:

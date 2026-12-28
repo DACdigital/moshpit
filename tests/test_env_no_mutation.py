@@ -25,7 +25,7 @@ from moshpit.workers import claude
 from moshpit.workers.base import Seat
 from moshpit.workers.claude import ClaudeAdapter, extra_path
 from tests.test_claude_adapter import spec
-from tests.waiting import until_async
+from tests.waiting import WAIT_S, until_async
 
 SECRETS = {"GITHUB_TOKEN": "FAKE-github-token", "GH_TOKEN": "FAKE-gh-token", "SSH_AUTH_SOCK": "/FAKE-sock",
            "AWS_SECRET_ACCESS_KEY": "FAKE-aws", "ANTHROPIC_API_KEY": "FAKE-anthropic", "MOSHPIT_FORGE_X": "FAKE-forge",
@@ -57,7 +57,7 @@ class SlowClient:
         return {}
 
 
-async def in_flight(entered: asyncio.Event, task: asyncio.Task, timeout_s: float = 5.0):
+async def in_flight(entered: asyncio.Event, task: asyncio.Task, timeout_s: float = WAIT_S):
     """Wait until the connect is in flight. A start that fails before it connects (a refused wrapper, say) ends the
     task first: its error is raised here at once, and a start that never gets there fails after timeout_s. A test
     never hangs on a gate that nobody opens."""
@@ -262,7 +262,7 @@ def test_a_start_that_fails_before_it_connects_fails_fast(settings, monkeypatch)
         await in_flight(entered, task)
 
     with pytest.raises(RuntimeError, match="refused"):
-        asyncio.run(asyncio.wait_for(go(), 10))
+        asyncio.run(asyncio.wait_for(go(), WAIT_S))  # the usual wait (tests/waiting.py)
 
 
 @pytest.mark.parametrize("name", ["cli", "keep", "name", "value", "count"])
