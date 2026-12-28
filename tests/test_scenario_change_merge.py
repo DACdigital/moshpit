@@ -204,3 +204,22 @@ def test_one_task_changes_scenarios_of_several_earlier_items(f):
     assert "add(-2, -2), 4)" in on_main(f, "tests/acceptance/R-2/test_twice.py")
     assert f.git("log", "--format=%s", "-1", "main") == "Change the scenarios of R-0, R-2 for T-1"
     merge(f, "T-2")
+
+
+HELPER = """import unittest
+import add
+class T(unittest.TestCase):
+    def test_helper(self):
+        self.assertEqual(add.add(5, -5), 0)
+"""  # no scenario is named after it, and the built code gives 10
+
+
+def test_a_failing_test_that_is_no_scenario_is_not_excused(f):
+    second_scenario(f)  # and here every scenario passes on the built code: only the helper test fails
+    commit_in(f.repo, {f"{FOLDER}/test_add.py": NEW_TESTS, f"{FOLDER}/test_zero.py": ZERO.replace("), 0)", "), 4)"),
+                       f"{FOLDER}/test_helper.py": HELPER}, "R-0 as it is now")
+    writes(f, {"tests/acceptance/R-1/notes.txt": "S2 goes\n"},
+           remove=[f"{FOLDER}/test_zero.py", f"{FOLDER}/test_helper.py"])
+    change(f, GONE)
+    r = request(f)
+    assert r.status_code == 409 and "R-0" in r.json()["error"]["message"], r.text
