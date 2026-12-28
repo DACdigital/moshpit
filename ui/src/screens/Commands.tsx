@@ -10,11 +10,15 @@ const ODD = /([^\x20-\x7E])/gu
 const SHOWN = /^(?!\p{Default_Ignorable_Code_Point})[\p{L}\p{N}\p{P}\p{S}]$/u
 
 /** Repository text exactly as it is: each character outside printable ASCII carries its code point, and nothing is
- *  reordered. */
-export function Exact({ text }: { text: string }) {
-  const parts: ReactNode[] = text.split(ODD).map((part, i) => i % 2
-    ? <Fragment key={i}>{SHOWN.test(part) && part}<mark>[U+{part.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}]</mark></Fragment>
-    : part)
+ *  reordered. With `hiddenOnly` only a character that does not show on its own — a blank, a control, a combining mark
+ *  or one that turns the text around — carries its code point; the letters of every language stay as they are. */
+export function Exact({ text, hiddenOnly = false }: { text: string; hiddenOnly?: boolean }) {
+  const parts: ReactNode[] = text.split(ODD).map((part, i) => {
+    if (i % 2 === 0) return part
+    const shown = SHOWN.test(part)
+    return <Fragment key={i}>{shown && part}{!(hiddenOnly && shown) &&
+      <mark>[U+{part.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}]</mark>}</Fragment>
+  })
   return <>{parts}</>
 }
 
