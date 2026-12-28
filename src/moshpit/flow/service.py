@@ -2265,6 +2265,7 @@ class FlowService:
                                 f"{retry.LEAD_CAP} times; a person decides now")
             try:
                 checks.commands_for(c, pid, t)
+                checks.runnable(c, pid, "setup")  # waiting for a person: the retry would only stick again
             except GateError as e:
                 raise GateError(409, e.code, (buildstart.setup_text(c, pid) or buildstart.fix_text(c, pid))
                                 if e.code == "NO_TEST_COMMAND" else e.message)
@@ -2282,10 +2283,11 @@ class FlowService:
         for a in closed:
             approvals.publish(self.bus, "decided", a)
         if to_builder:
-            await self._send_back(pid, tid, "The checks set up a fresh checkout of your branch and the setup command "
+            done = await self._send_back(pid, tid, "The checks set up a fresh checkout of your branch and the setup command "
                                   f"failed there, so no test ran. {said} A package or lock file of the branch that is "
-                                  "wrong or not committed is the usual cause.")
-            return {"task": tid, "status": "building"}
+                                  "wrong or not committed is the usual cause.",
+                                  by=actor["actor_id"])  # a new review round: the old approval is for the old commit
+            return {"task": tid, "status": "stuck" if done == "stuck" else "building"}
         self._spawn(self._retry_step(pid, tid, person=by == "human"))
         return {"task": tid, "status": "review"}
 
@@ -2494,9 +2496,9 @@ class FlowService:
                                               if rebase else blocked)
         return {"passed": passed, "results": results, "next": restarted}
 
-    async def _send_back(self, pid: str, tid: str, text: str, stuck_note: str | None = None) -> str:
+    async def _send_back(self, pid: str, tid: str, text: str, stuck_note: str | None = None, by: str | None = None) -> str:
         with self._working(pid, tid):
-            return await self._send_back_step(pid, tid, text, stuck_note)
+            return await self._send_back_step(pid, tid, text, stuck_note, by=by)
 
     async def send_tests_back(self, pid: str, tid: str, reason: str, agent_id: str) -> str:
         """The lead sends wrong acceptance tests back to the test-agent, with a reason for the audit log. Only the test
