@@ -222,15 +222,13 @@ def test_the_audit_names_each_step_and_no_secret(conn):
         assert m.cookie not in rows and m.key not in rows
 
 
-def test_the_address_for_phones_is_kept_and_taken_away(path, conn):
+def test_the_address_for_phones_is_kept(path, conn):
     assert phones.address(conn) is None
     for origin in ("http://192.168.1.20:8765", "http://192.168.1.21:8765"):
         phones.save_address(conn, origin)
         with_other = db.connect(path)  # what `moshpit phone` in a terminal reads
         assert phones.address(with_other) == origin
         with_other.close()
-    phones.save_address(conn, None)
-    assert phones.address(conn) is None
 
 
 def test_the_code_is_behind_the_hash_of_the_link():

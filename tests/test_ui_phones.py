@@ -41,7 +41,7 @@ def world(tmp_path, browser):  # noqa: F811
 
     with serve(TwoSided(app), sock=sock, more=(phone_socket(port),)) as computer:
         phone = f"http://{PHONE_SIDE}:{port}"
-        phones.save_address(conn, phone)
+        app.state.phone_origin = phone
         try:
             yield SimpleNamespace(app=app, conn=conn, computer=computer, phone=phone, open=open_page)
         finally:
@@ -186,7 +186,7 @@ def test_the_computer_only_button_is_off_on_a_phone_and_says_why(world):
 
 
 def test_the_phones_page_says_how_to_turn_it_on(world):
-    phones.save_address(world.conn, None)
+    world.app.state.phone_origin = None
     for width in (390, 1280):
         page = world.open(f"{world.computer}/#/phones", width)
         page.get_by_text("moshpit serve --phone").wait_for()

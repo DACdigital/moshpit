@@ -22,9 +22,7 @@ def app(tmp_path):
 @pytest.fixture
 def client(app):
     with TestClient(app, base_url=COMPUTER) as c:
-        conn = database(app)
-        phones.save_address(conn, LAN)
-        conn.close()
+        app.state.phone_origin = LAN
         yield c
 
 
@@ -103,9 +101,7 @@ def test_the_computer_needs_no_sign_in(client):
 
 
 def test_no_code_while_no_phone_can_connect(app, client):
-    conn = database(app)
-    phones.save_address(conn, None)
-    conn.close()
+    app.state.phone_origin = None
     assert client.get("/v1/phones", headers=OWN).json() == {"address": None, "items": []}
     r = client.post("/v1/phones/code", headers=OWN)
     assert _code(r) == (409, "PHONES_OFF") and "moshpit serve --phone" in r.json()["error"]["message"]
