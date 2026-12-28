@@ -118,8 +118,10 @@ def overlay(git, new: list[tuple[str, str]]) -> None:
     for item, commit in new:
         folder = f"tests/acceptance/{item}"
         r = git("rm", "-r", "-q", "--ignore-unmatch", "--", folder)
-        if r.returncode == 0 and git("ls-tree", "--name-only", commit, "--", folder).stdout.strip():
-            r = git("checkout", "-q", commit, "--", folder)
+        if r.returncode == 0:
+            r = git("ls-tree", "--name-only", commit, "--", folder)
+            if r.returncode == 0 and r.stdout.strip():  # a commit git cannot read never counts as "no tests"
+                r = git("checkout", "-q", commit, "--", folder)
         if r.returncode != 0:
             raise GateError(409, "GIT_FAILED", f"the new tests of {item} could not be put in place: {r.stderr.strip()[:300]}")
 
@@ -236,9 +238,6 @@ def merged_with_main(project: dict, task: dict, *, test: list[str] | None, timeo
             overlay(lambda *a: git(*a, cwd=wt), new_tests or [])
             t = sandbox.run_project_command(test, kind="merge_check", cwd=wt, timeout=timeout,
                                             data_dir=data_dir, repo=repo)
-            if new_tests:  # the runs that follow judge the merged tree as it is
-                for args in (("reset", "-q", "--hard", merged), ("clean", "-qffd", "--", "tests")):
-                    git(*args, cwd=wt)
             ok, text = t.ok, (t.reason if t.limit else t.output)
             if not ok:
                 return {"ok": False, "reason": "tests_fail", "log_tail": text[-LOG_TAIL:]}
