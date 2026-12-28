@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from moshpit.workers.claude import ClaudeAdapter
+from moshpit.workers.claude import ClaudeAdapter, stage_wrapper
 from tests.waiting import until
 
 # The process gets the pseudo-terminal of its stdin as its own, as a command that a person starts. A test run started as a
@@ -146,6 +146,24 @@ def test_ctrl_c_stops_the_server_whatever_the_cli_does_to_terminals(tmp_path, te
     shown = server.ended()
     assert "\x1b[31m" not in shown  # the log shows plain text
     until(lambda: _free(tmp_path / "held"), "the CLI ended with the server")
+
+
+def test_the_cli_leads_a_session_under_the_pid_that_moshpit_knows(tmp_path):
+    """Also when the wrapper leads its group already, where setsid would go on under another pid. And with no setsid, as on
+    macOS, the CLI still starts."""
+    cli = _program(tmp_path / "cli", "#!/bin/sh\nread -r pid _ _ _ _ session _ </proc/$$/stat\necho $pid $session\n")
+    wrapper = ["/bin/sh", stage_wrapper(tmp_path / "data")]
+    env = {"MOSHPIT_CHILD_CLI": cli, "MOSHPIT_CHILD_KEEP": "PATH", "PATH": os.environ["PATH"]}
+
+    def ids(argv: list[str], leads: bool) -> tuple[int, list[int]]:
+        with subprocess.Popen(argv, env=env, start_new_session=leads, stdout=subprocess.PIPE, text=True) as proc:
+            return proc.pid, [int(n) for n in proc.communicate(timeout=60)[0].split()]
+
+    for leads in (False, True):
+        pid, seen = ids(wrapper, leads)
+        assert seen == [pid, pid], leads
+    _, seen = ids(["bwrap", "--dev-bind", "/", "/", "--ro-bind", "/dev/null", "/usr/bin/setsid", *wrapper], False)
+    assert len(seen) == 2
 
 
 @pytest.mark.parametrize("call", TOOLS.values(), ids=TOOLS)
