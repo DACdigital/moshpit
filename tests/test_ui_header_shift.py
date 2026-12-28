@@ -1,8 +1,9 @@
 """The order page's first row does not move when the project's answer arrives late, nor when the load fails: the
 header keeps the chips' row at a fixed height before the answer, after it and after a failure, so a drag aims at
-the row it was aimed at. Desktop is the scope: a drag is a mouse gesture, and there the late chips wrap to exactly
-the one row the header reserves. Widths 1280, 1920 and 2560, the 1920 probe with a project owner set, and a slow
-failed load are covered below.
+the row it was aimed at. Desktop is the scope of the height: a drag is a mouse gesture, and there the late chips
+wrap to exactly the one row the header reserves. Widths 1280, 1920 and 2560, the 1920 probe with a project owner
+set, and a slow failed load are covered below. One phone test: the row dissolves there and the chips keep the bar's
+own order below the title, so the row moves nothing on a phone either.
 
 Skipped when playwright, a browser or ui/dist is missing (CI builds the UI and installs chromium)."""
 
@@ -129,6 +130,21 @@ def test_the_header_height_holds_at_1920_with_an_owner_set(site, page, owner_set
     nothing_moves(site, page, 1920)
     # The configured owner took the place of the "Project owner not set" chip: the probe runs on that chip set.
     assert page.locator("header.top .chip").filter(has_text="Project owner not set").count() == 0
+
+
+def test_the_phone_keeps_the_chips_in_their_row_below_the_title(site, page):
+    """On a phone the chip row dissolves (display: contents) and the chips are the bar's own items: they keep the
+    phone's order — below the title and the stop button's row, as before the row existed — and do not jump above
+    the title into the menu button's row."""
+    page.set_viewport_size({"width": 390, "height": 800})
+    page.goto(site)
+    page.locator('header.top [aria-label="Project seats"]').wait_for()
+    settled(page)
+    chip = page.locator('header.top [aria-label="Project seats"]').bounding_box()
+    ttl = page.locator("header.top .ttl").bounding_box()
+    assert chip["y"] > ttl["y"], (
+        f"on a phone the project's chips stand at y={chip['y']} px, above the title at y={ttl['y']} px: the phone's "
+        f"chip rules do not reach the chips inside the row, so they lose the bar's order")
 
 
 @pytest.mark.parametrize("width", [1280, 1920, 2560], ids=["1280", "1920", "2560"])
