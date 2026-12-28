@@ -285,7 +285,7 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None,
 
         @tool("moshpit_brief_amend",
               "Lead only: rewrite one brief or architecture section to apply a proposal the PO accepted or a decision "
-              "of the person. Give the id of the proposal or of the approval, the section key and the full new text.",
+              "of the person. Give the id of the proposal, of the approval or of the person's note, the section key and the full new text.",
               {"source_id": str, "section": str, "text": str})
         async def brief_amend(args):
             return await guarded(tools.brief_amend, args["source_id"], args["section"], args["text"])
@@ -515,7 +515,7 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None,
     if "plan_write" in wanted:
         @tool("moshpit_plan_write",
               "Write the roadmap, specs and tasks. plan = {milestones: [{id, name, after?, items: [{id, title, after?, "
-              "human_done?, spec (Markdown with a numbered list of testable acceptance criteria), tasks: [{title, description, "
+              "human_done?, spec (Markdown with a numbered list of testable acceptance criteria), criteria_names?, tasks:[{title, description, "
               "role, owns, covers, replaces?}]}]}], remove?: [item ids]}. The plan replaces the whole roadmap: send every existing item, "
               "changed or not; an item left out is refused unless its id is in remove. An item with a task being built or reviewed "
               "is sent exactly as it is (spec copied from .moshpit/specs/<id>.md). A finished milestone may be left out. after is an optional list of item ids that must be done before tasks of that milestone "
@@ -525,7 +525,8 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None,
               "shared folder like src/ or tests/); tasks of different items that own the same path need an after link, and tasks of one item that "
               "share a path run in plan order. role is a builder role id; use agentic-engineer for AI-feature tasks (LLM calls, "
               "prompts, agents, RAG, evals), otherwise backend-dev or frontend-dev. Each new task gets a spec gate. covers lists the spec criteria a task builds, like \"1-3, 5\": every numbered criterion "
-              "belongs to exactly one task (a gap or a double cover is refused). replaces lists ids of existing tasks the new task takes over from; they are cancelled.",
+              "belongs to exactly one task (a gap or a double cover is refused). replaces lists ids of existing tasks the new task takes over from; they are cancelled. criteria_names gives each criterion a short name "
+              "of at most 30 characters for the roadmap picture, by its number, like {\"1\": \"Book a slot\"}; keep the names of items you do not change.",
               {"type": "object", "properties": {"plan": {"type": "object"}}, "required": ["plan"]})
         async def plan_write(args):
             return await guarded(tools.plan_write, args["plan"])
