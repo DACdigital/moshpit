@@ -481,7 +481,7 @@ def test_no_planner_starts_for_a_card_whose_brief_text_changed(api, conn, put):
 def test_a_brief_that_cannot_be_read_ends_the_card_before_a_planner(api, conn, put):
     planner = Planner(api, added(EXPORT))
     a = put(new(), brief={"scope": "Lists can be exported."})
-    (api.repo / ".moshpit" / "brief.md").write_bytes(b"\xff\xfe not text")
+    discovery.ddir(api.repo).joinpath("brief.md").write_bytes(b"\xff\xfe not text")
 
     assert accept(api, conn, a) == "card not applied"
 
