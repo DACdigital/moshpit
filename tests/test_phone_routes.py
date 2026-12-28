@@ -135,7 +135,11 @@ def test_ending_phones_on_the_computer(app, client):
 
 def test_a_phone_signs_itself_out(app, client):
     one, two = sign_in(app), sign_in(app, "Tablet")
-    r = client.post(LAN + "/v1/phone/sign-out", headers=one["write"])
+    conn = database(app)
+    [tablet] = [p.id for p in phones.listed(conn, 0) if p.name == "Tablet"]
+    conn.close()
+    # the id of another phone in the request changes nothing: a phone ends only itself
+    r = client.post(LAN + f"/v1/phone/sign-out?phone_id={tablet}", json={"id": tablet, "phone_id": tablet}, headers=one["write"])
     assert r.json() == {"phone": None}  # the answer arrives, although the phone has ended when it is sent
     assert "max-age=0" in r.headers["set-cookie"].lower()
     assert client.get(LAN + "/v1/phone", headers=one["read"]).status_code == 401

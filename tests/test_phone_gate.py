@@ -144,6 +144,16 @@ def test_a_write_needs_the_cookie_the_key_and_the_pages_own_origin(app, client):
             assert _code(client.request(method, LAN + "/v1/projects", json={"name": ""}, headers=headers)) == expected
 
 
+def test_every_write_route_needs_the_key(app, client):
+    """The route table is walked: the cookie alone, which another port of the computer could receive, writes nothing."""
+    phone = sign_in(app)
+    headers = {**phone["read"], "origin": LAN}
+    writes = {(m, p) for m, p in _calls(app) if m not in ("GET", "HEAD", "WS")} - {("POST", "/v1/phone/sign-in")}
+    assert len(writes) > 50
+    answered = [(m, p) for m, p in writes if client.request(m, LAN + p, headers=headers).status_code != 401]
+    assert answered == []
+
+
 def test_the_routes_for_the_persons_own_page_answer_a_signed_in_phone(app, client):
     """These refuse other pages on the computer. A browser sends no Sec-Fetch-Site to a plain http address, so a GET
     from a phone has nothing to show but its sign-in."""
