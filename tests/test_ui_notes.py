@@ -325,13 +325,19 @@ def test_a_ticked_note_that_went_away_is_dropped_from_the_plan(browser, served):
     finish(e)
     note(e, "demo", "Stays here", 1)
     note(e, "demo", "Goes away", 2)
-    page = open_at(browser, base, "/p/demo")
+    page = browser.new_page(viewport=DESKTOP)
+    read = []
+    page.on("response", lambda r: read.append(r) if r.url.endswith("/v1/notes") else None)
+    page.goto(f"{base}/#/p/demo")
     card = plan_card(page)
     for name in ("Stays here", "Goes away"):
         card.get_by_role("checkbox", name=name).check()
+    # the menu and the card each read the notes, and once more shortly after: then only the refusal can bring news
+    until(lambda: len(read) >= 4, "the notes are read", pump=pump(page), observe=lambda: f"{len(read)} reads")
     e.conn.execute("UPDATE feedback_note SET deleted_at = created_at WHERE id = 'n2'")
     e.conn.commit()
-    card.get_by_role("button", name="Plan more work").click()  # refused, and the list is read again
+    card.get_by_role("button", name="Plan more work").click()
+    page.get_by_text("a ticked note is not open any more").wait_for()
     card.get_by_text("Take in your notes (1 of 1)").wait_for()
     card.get_by_role("button", name="Plan more work").click()
     until(lambda: any("- Stays here" in p for c in e.sdk.clients for p in c.prompts), "the planner got the note",
