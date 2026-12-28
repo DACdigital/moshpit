@@ -303,7 +303,7 @@ def write_template(repo: Path | str, name: str, project_id: str | None = None, c
     if types or share is not None or max_agents is not None:
         _set_options(target / "project.yaml", types, share, max_agents)
     if brief is not None:
-        (target / "discovery" / "brief.md").write_text(brief)
+        write_new_under(repo, (".moshpit", "discovery"), "brief.md", brief.encode())
     # D-30: build output never reaches a commit (an agent committed .pyc files)
     ours = [".moshpit", ".gitignore"] if _default_gitignore(repo) else [".moshpit"]
     if commit:
