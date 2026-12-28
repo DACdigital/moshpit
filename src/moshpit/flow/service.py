@@ -844,7 +844,8 @@ class FlowService:
     # tools of the Discovery agents ---
 
     async def doc_update(self, pid: str, agent_id: str, doc: str, section: str, text: str | None,
-                         complete: bool | None, test_command: str | None = None) -> str:
+                         complete: bool | None, test_command: str | None = None,
+                         start_command: str | None = None) -> str:
         with self.conn() as c:
             db.begin_write(c)  # no signature lands between this check and the write
             if self.discovery_signed(c, pid):
@@ -853,12 +854,14 @@ class FlowService:
             p = self.project(c, pid)
             out = discovery.update_section(c, self.bus, p, section, text, complete, actor_type="agent", actor_id=agent_id, doc=doc)
             said = ""
-            if test_command and test_command.strip():
-                try:
-                    said = " " + testline.name_it(c, pid, agent_id, test_command)
-                except commands.CommandError as e:
-                    said = f" The test command was refused: {e.message}."
-                publish(self.bus, pid, "commands", name="test")
+            for offer, name, line in ((testline.name_it, "test", test_command),
+                                      (testline.name_start, "mobile_start", start_command)):
+                if line and line.strip():
+                    try:
+                        said += " " + offer(c, pid, agent_id, line)
+                    except commands.CommandError as e:
+                        said += f" The {testline.NAMES[name]} was refused: {e.message}."
+                    publish(self.bus, pid, "commands", name=name)
         return f"ok. {out['required_complete']} of {out['required_total']} required {doc} sections complete.{said}"
 
     async def estimate_write(self, pid: str, agent_id: str, raw: dict) -> str:
