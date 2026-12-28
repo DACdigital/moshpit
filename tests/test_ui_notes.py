@@ -272,7 +272,7 @@ def test_ticked_notes_go_into_plan_more_work_and_can_be_put_back(browser, served
     assert button.is_disabled()
     card.get_by_role("checkbox", name="Add a cancel link").check()
     button.click()
-    until(lambda: any("- Add a cancel link" in p for c in e.sdk.clients for p in c.prompts), "the planner got the note",
+    until(lambda: any("- note n1: Add a cancel link" in p for c in e.sdk.clients for p in c.prompts), "the planner got the note",
           pump=pump(page))
     page.goto(f"{base}/#/p/demo/notes")
     taken = page.get_by_role("region", name="Taken into a plan")
@@ -284,6 +284,21 @@ def test_ticked_notes_go_into_plan_more_work_and_can_be_put_back(browser, served
     taken.get_by_role("button", name="Put back").click()
     taken.wait_for(state="detached")
     assert texts(page) == ["Show prices with VAT", "Add a cancel link", "Sort the recipes"]
+    close_page(page)
+
+
+@VIEWS
+def test_text_typed_into_plan_more_work_is_kept_as_a_request(browser, served, viewport):  # noqa: F811
+    base, e, _app = served
+    finish(e)
+    page = open_at(browser, base, "/p/demo", viewport)
+    card = plan_card(page)
+    card.get_by_role("textbox").fill("Add CSV export")
+    card.get_by_role("button", name="Plan more work").click()
+    until(lambda: any("Add CSV export" in p and "Source: note " in p for c in e.sdk.clients for p in c.prompts),
+          "the planner got the request", pump=pump(page))
+    page.goto(f"{base}/#/p/demo/notes")
+    page.get_by_role("region", name="Taken into a plan").get_by_text("Add CSV export").wait_for()
     close_page(page)
 
 
@@ -341,7 +356,7 @@ def test_a_ticked_note_that_went_away_is_dropped_from_the_plan(browser, served):
     page.get_by_text("a ticked note is not open any more").wait_for()
     card.get_by_text("Take in your notes (1 of 1)").wait_for()
     card.get_by_role("button", name="Plan more work").click()
-    until(lambda: any("- Stays here" in p for c in e.sdk.clients for p in c.prompts), "the planner got the note",
+    until(lambda: any("- note n1: Stays here" in p for c in e.sdk.clients for p in c.prompts), "the planner got the note",
           pump=pump(page))
     close_page(page)
 
