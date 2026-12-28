@@ -9,6 +9,7 @@ from moshpit.flow import replan, stall
 from tests.flow_env import noop
 from tests.test_advisor import proposing
 from tests.test_flow import build_flow  # noqa: F401  (build_flow is a fixture)
+from tests.test_notes_api import UI, write
 from tests.test_replan_for_answer import override
 from tests.waiting import hold_open
 
@@ -124,6 +125,16 @@ def test_a_note_given_with_plan_more_work_comes_again_after_the_build(running):
     f.ok(f.post("/planning/start", {"note": "NOTE-BLUE: R-1 says blue."}), 201)
     f.until(lambda: running.errors, "the planner is refused")
     assert "TASK_ACTIVE" in running.errors[0] or "work running" in running.errors[0]
+    running.end_build()
+    f.until(running.applied, "the note is applied")
+    assert len(running.told()) == 2
+
+
+def test_a_ticked_feedback_note_comes_again_after_the_build(running):
+    f = running.f
+    nid = f.ok(write(f, "NOTE-BLUE: R-1 says blue."), 201)["id"]
+    f.ok(f.c.post(f.p + "/planning/start", json={"note_ids": [nid]}, headers=UI), 201)
+    f.until(lambda: running.errors, "the planner is refused")
     running.end_build()
     f.until(running.applied, "the note is applied")
     assert len(running.told()) == 2
