@@ -1,0 +1,73 @@
+"""The check runs the accepted setup command in its own fresh checkout, then the tests there. A failed setup is its
+own result: no test result, the task is stuck, no builder run. Real bubblewrap and kernel; no network is used."""
+
+import shlex
+
+import pytest
+
+from moshpit import sandbox, setup_guard
+from moshpit.flow import checks
+from moshpit.gates.errors import GateError
+from tests.command_store import set_command
+from tests.flow_env import builder, make_api
+from tests.test_checks_pinned_commit import Bus, env  # noqa: F401 - a fixture
+
+REFUSED = setup_guard.refusal() if sandbox.available()[0] else sandbox.available()[1]
+pytestmark = pytest.mark.skipif(REFUSED is not None, reason=str(REFUSED))
+
+# The setup command leaves a file behind, as an install does; the test command fails without it.
+INSTALL = shlex.join(["python3", "-c", "open('installed.txt', 'w').write('x')"])
+NEEDS_INSTALL = shlex.join(["python3", "-c", "open('installed.txt').read()"])
+FAILS = shlex.join(["python3", "-c", "print('registry says no'); raise SystemExit(3)"])
+# Passes in the builder's task folder and fails in the checkout of the check.
+FAILS_IN_CHECK = shlex.join(["python3", "-c", "import os; raise SystemExit(3 if '_test-' in os.getcwd() else 0)"])
+
+
+def run(env, conn, setup, test=NEEDS_INSTALL):
+    repo, wt, project, task = env
+    set_command(conn, "setup", setup, pid="p")
+    set_command(conn, "test", test, pid="p")
+    return checks.run_checks(conn, Bus(), project, task, wt.parent / "data")
+
+
+def test_the_check_runs_setup_in_its_checkout_before_the_tests(env, conn):
+    assert [r["outcome"] for r in run(env, conn, INSTALL)] == ["pass"]
+    assert not (env[1] / "installed.txt").exists()  # the task folder was not installed into
+
+
+def test_a_failed_setup_is_refused_with_a_log_and_stores_no_test_result(env, conn):
+    with pytest.raises(GateError) as e:
+        run(env, conn, FAILS)
+    assert e.value.code == "SETUP_FAILED"
+    assert "setup command failed (3" in e.value.message and "registry says no" not in e.value.message
+    assert conn.execute("SELECT COUNT(*) FROM test_result").fetchone()[0] == 0
+    log = next((env[1].parent / "data" / "tests" / "T-1").glob("*-setup.log"))
+    assert "registry says no" in log.read_text()
+    assert not list(env[1].parent.glob("_test-*"))
+
+
+def test_a_failed_setup_in_the_review_step_stops_the_task_without_a_builder_run(tmp_path, repo, monkeypatch):
+    client, f = make_api(tmp_path, repo, monkeypatch)
+    with client:
+        f.ok(client.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}), 201)
+        f.sign_discovery()
+        f.approve_design()
+        prompts = []
+        good = builder({"add.py": "def add(a, b):\n    return a + b\n"})
+
+        async def build(c, text, tools):
+            prompts.append(text)
+            await good(c, text, tools)
+
+        f.script.on["backend-dev"] = build
+        tid = f.plan_and_approve_specs()[0]
+        pid = f.sql("SELECT id FROM project")[0]["id"]
+        with f.c.app.state.flow.conn() as c:
+            set_command(c, "setup", FAILS_IN_CHECK, pid=pid)
+        f.until(lambda: f.task(tid)["status"] == "ready", "ready")
+        f.ok(f.post("/build/dispatch"))
+        f.until(lambda: f.task(tid)["status"] == "stuck", "stuck after the setup failed")
+        assert len(prompts) == 1  # not sent back: no code of the builder was tested
+        assert f.get(f"/tasks/{tid}/checks").json()["results"] == []
+        acts = [a for a in f.get("/audit", params={"limit": 200}).json()["items"] if a["action"] == "review step failed"]
+        assert len(acts) == 1 and acts[0]["detail"]["code"] == "SETUP_FAILED"

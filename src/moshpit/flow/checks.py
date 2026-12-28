@@ -13,6 +13,7 @@ from moshpit.flow import acceptance, mobilecheck
 from moshpit.flow.discovery import publish
 from moshpit.gates.errors import GateError
 from moshpit.safe_read import ReadError, rmtree_under, write_bytes_under
+from moshpit.worktree import SETUP_TIMEOUT_S, SetupFailed, WorktreeManager
 
 log = logging.getLogger(__name__)
 
@@ -88,6 +89,7 @@ def run_checks(conn, bus, project: dict, task: dict, data_dir: Path, *, timeout:
         cmds = [c for c in cmds if c[0] != "tests"]
     if not cmds:
         return []
+    setup = runnable(conn, pid, "setup")
     repo = project["repo_path"]
     # The commit is resolved from the main repo before the run, and the run sees exactly it, in a scratch checkout.
     # Nothing asks git for HEAD afterwards inside a tree the agent can write.
@@ -98,11 +100,34 @@ def run_checks(conn, bus, project: dict, task: dict, data_dir: Path, *, timeout:
     if r.returncode != 0:
         raise GateError(409, "GIT_FAILED", f"git worktree add failed: {(r.stderr or r.stdout).strip()[:300]}")
     try:
+        try:
+            run_setup(project, scratch, setup)
+        except SetupFailed as e:  # not a test result: nothing of the branch was tested
+            raise setup_refused(data_dir, task, e) from None
         return _run_cmds(conn, bus, project, task, data_dir, cmds, scratch, commit, timeout)
     finally:
         with _repo_lock(repo):
             gitsafe.run(repo, "worktree", "remove", "--force", str(scratch))
         _remove_scratch(repo, scratch)
+
+
+def run_setup(project: dict, checkout: Path, setup: list[str] | None) -> None:
+    """The accepted setup command in a fresh checkout of a check, as in a task folder: it has the network, the commands
+    after it have none. Raises SetupFailed."""
+    WorktreeManager(project["repo_path"], setup=setup).run_setup(checkout)
+
+
+def setup_refused(data_dir: Path, task: dict, e: SetupFailed) -> GateError:
+    """The refusal of a check whose setup failed. The output goes to a log in the data folder only: agents read the
+    refusal, and they read no output of a setup command."""
+    folder, name = ("tests", task["id"]), f"{db.now().replace(':', '')}-setup.log"
+    Path(data_dir).mkdir(parents=True, exist_ok=True)
+    where = f"the log is {'/'.join(folder)}/{name} in moshpit's data folder"
+    try:
+        write_bytes_under(data_dir, folder, name, f"{e.said}\n{e.output}".encode())
+    except ReadError:
+        where = "its log could not be saved"
+    return GateError(409, "SETUP_FAILED", f"the setup failed before the tests, so nothing was tested: {e.said}; {where}")
 
 
 def _remove_scratch(repo: Path | str, path: Path) -> None:
@@ -256,8 +281,8 @@ def _remove_stale(repo: Path | str, base: Path, tid: str, max_age_s: float, git)
     """Delete scratch worktrees of this task (merge checks and test runs) left by a crash. A running check is younger
     than the timeout, so it stays. A test run holds up to two commands (tests, then eval): its age limit is double."""
     now = time.time()
-    olds = [(p, max_age_s) for p in [base / f"_merge-{tid}", *base.glob(f"_merge-{tid}-*")]]
-    olds += [(p, 2 * max_age_s) for p in base.glob(f"_test-{tid}-*")]
+    olds = [(p, max_age_s + SETUP_TIMEOUT_S) for p in [base / f"_merge-{tid}", *base.glob(f"_merge-{tid}-*")]]
+    olds += [(p, 2 * max_age_s + SETUP_TIMEOUT_S) for p in base.glob(f"_test-{tid}-*")]
     for old, age in olds:
         try:
             if old.is_dir() and old.stat().st_mtime < now - age:
