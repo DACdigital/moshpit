@@ -36,6 +36,13 @@ def test_the_brief_as_a_person_signed_it_is_a_source(f):
     assert order(f, source="brief")["status"] == "approved"
 
 
+def test_words_that_are_not_in_the_signed_brief_show_no_text_of_it(f):
+    signed(f, "add must give the sum of the two numbers")
+    out = order(f, source="brief")  # who decides reads why, never a whole document passed off as an answer
+    assert (out["status"], out["question"], out["said"]) == ("proposed", None, None)
+    assert out["source_problem"] == "the quoted words are not in brief"
+
+
 @pytest.mark.parametrize("make", [
     pytest.param(lambda f: None, id="no record of what was signed"),
     pytest.param(lambda f: signed(f, f"Sums. {QUOTE}.", "lead"), id="signed by the lead"),
