@@ -19,8 +19,9 @@ export const STOPPED_EVENT = 'moshpit:stopped'
 export const isMissing = (e: unknown): boolean =>
   e instanceof ApiError && (e.status === 404 || e.status === 405) && (e.code === 'HTTP_404' || e.code === 'HTTP_405')
 
-async function req<T>(method: string, path: string, body?: unknown, raw?: BodyInit, headers?: Record<string, string>): Promise<T> {
+async function req<T>(method: string, path: string, body?: unknown, raw?: BodyInit, headers?: Record<string, string>, signal?: AbortSignal): Promise<T> {
   const init: RequestInit = { method, headers: { ...(headers || {}) } }
+  if (signal) init.signal = signal
   if (raw !== undefined) init.body = raw
   else if (body !== undefined) {
     init.body = JSON.stringify(body)
@@ -48,7 +49,7 @@ async function req<T>(method: string, path: string, body?: unknown, raw?: BodyIn
 }
 
 const get = <T>(p: string) => req<T>('GET', p)
-const post = <T>(p: string, b?: unknown) => req<T>('POST', p, b ?? {})
+const post = <T>(p: string, b?: unknown, signal?: AbortSignal) => req<T>('POST', p, b ?? {}, undefined, undefined, signal)
 const put = <T>(p: string, b?: unknown) => req<T>('PUT', p, b ?? {})
 const patch = <T>(p: string, b?: unknown) => req<T>('PATCH', p, b ?? {})
 const q = (o: Record<string, string | number | undefined | null>) => {
@@ -343,7 +344,7 @@ export const api = {
   writeNote: (pid: string, text: string, page: string) => post<FeedbackNote>(`${P(pid)}/notes`, { text, page }),
   projects: () => get<{ items: ProjectRow[] }>('/v1/projects'),
   project: (pid: string) => get<ProjectDetail>(P(pid)),
-  createProject: (b: CreateProjectBody) => post<ProjectDetail>('/v1/projects', b),
+  createProject: (b: CreateProjectBody, signal?: AbortSignal) => post<ProjectDetail>('/v1/projects', b, signal),
   /** Opens the OS folder dialog on the moshpit computer (not in this browser) and returns the chosen path. */
   chooseFolder: () => post<{ cancelled: boolean; path: string | null }>('/v1/fs/choose-folder'),
   createAgent: (pid: string, b: CreateAgentBody) => post<Agent>(`${P(pid)}/agents`, b),

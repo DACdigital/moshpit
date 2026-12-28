@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { api, ApiError, isMissing, type ProjectType, type SourceDraft } from '../api'
+import { api, ApiError, errText, isMissing, type ProjectType, type SourceDraft } from '../api'
 import { useAsync } from '../hooks'
 import { Icon } from '../lib/avatar'
 import { DEFAULT_MAX_AGENTS, PRIORITIES, PRIORITY_HELP, globalLimitText } from '../lib/limits'
 import { useStore } from '../store'
-import { ErrorBox, PageHead, useAction } from '../ui'
+import { ErrorBox, PageHead } from '../ui'
 import { SourceForm, kindName } from './Sources'
 
 const FALLBACK_TYPES: ProjectType[] = [
@@ -19,6 +19,16 @@ const FALLBACK_TYPES: ProjectType[] = [
 
 const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
 
+const CREATE_WAIT_MS = 60_000  // a create request that never answers is a lost answer after this long
+const LOOK_EVERY_MS = 5_000    // how often the wizard looks for a project whose answer was lost
+const LOST_TEXT = 'The answer did not come. The project may have been created anyway. moshpit keeps looking and opens it if it exists.'
+
+const sameFolder = (a: string, b: string) => a.replace(/\/+$/, '') === b.replace(/\/+$/, '')
+
+/** What went wrong with the last press: the answer was lost (the project may exist), or the server answered with a
+ * message (`to`: where a link can lead, when there is one). */
+type Fail = { kind: 'lost'; repo: string; first: boolean } | { kind: 'say'; text: string; to?: string }
+
 export default function Wizard() {
   const nav = useNavigate()
   const { refresh } = useStore()
@@ -31,7 +41,8 @@ export default function Wizard() {
   const [maxAgents, setMaxAgents] = useState<number | null>(null)  // null: the server's default
   const [msg, setMsg] = useState('')
   const [srcs, setSrcs] = useState<SourceDraft[]>([])
-  const act = useAction()
+  const [creating, setCreating] = useState(false)
+  const [fail, setFail] = useState<Fail | null>(null)
   const types = useAsync(() => api.projectTypes(), [])
   const kinds = useAsync(() => api.sourceKinds(), [])
   const queue = useAsync(() => api.queue(), [])
@@ -77,9 +88,54 @@ export default function Wizard() {
   const ok2 = picked.length > 0 && Number.isInteger(agents) && agents >= 1 && agents <= 200
   const submit = async () => {
     const body = { name: name.trim(), repo_path: repo.trim(), create_repo: create, project_type: picked, max_parallel_agents: agents, share, first_message: msg.trim() || undefined, sources: srcs.length ? srcs : undefined }
-    const p = await act.run(() => api.createProject(body))
-    if (p) { refresh(); nav(msg.trim() ? `/p/${p.id}/discovery` : `/p/${p.id}`) }
+    const ac = new AbortController()
+    const timer = window.setTimeout(() => ac.abort(), CREATE_WAIT_MS)  // a connection that drops without an answer
+    const offline = () => ac.abort()
+    window.addEventListener('offline', offline)
+    setCreating(true)
+    setFail(null)
+    try {
+      const p = await api.createProject(body, ac.signal)
+      refresh(); nav(msg.trim() ? `/p/${p.id}/discovery` : `/p/${p.id}`)
+    } catch (e) {
+      if (e instanceof ApiError && e.status > 0) {  // the server answered: say what it said
+        let to: string | undefined
+        if (e.code === 'PROJECT_EXISTS') {
+          try {
+            const pid = slug(body.name)
+            if ((await api.projects()).items.some((x) => x.id === pid)) to = `/p/${pid}`
+          } catch { /* the lookup did not come either: the message stays, without a link */ }
+        }
+        setFail({ kind: 'say', text: errText(e), to })
+      } else {  // no answer came (network, drop, or the wait ran out): the project may exist anyway
+        setFail({ kind: 'lost', repo: body.repo_path, first: !!body.first_message })
+      }
+    } finally {
+      window.clearTimeout(timer)
+      window.removeEventListener('offline', offline)
+      setCreating(false)
+    }
   }
+
+  // The answer was lost: the project may have been created before the connection dropped. Look for it — now, every
+  // few seconds, and as soon as the connection is back — and open it when it exists for the same folder.
+  useEffect(() => {
+    if (!fail || fail.kind !== 'lost') return
+    let stopped = false
+    const look = async () => {
+      try {
+        const found = (await api.projects()).items.find((x) => sameFolder(x.repo_path, fail.repo))
+        if (found && !stopped) {
+          refresh()
+          nav(fail.first ? `/p/${found.id}/discovery` : `/p/${found.id}`)
+        }
+      } catch { /* the lookup did not come: keep looking */ }
+    }
+    look()
+    const iv = window.setInterval(look, LOOK_EVERY_MS)
+    window.addEventListener('online', look)
+    return () => { stopped = true; window.clearInterval(iv); window.removeEventListener('online', look) }
+  }, [fail, refresh, nav])
 
   return (
     <div className="wiz">
@@ -166,13 +222,15 @@ export default function Wizard() {
             <SourceForm kinds={kinds.data ?? []} have={srcs.map((x) => x.ref)} onAdd={(ds) => setSrcs([...srcs, ...ds])} />
           </div>
         </>)}
-        {act.error && <ErrorBox error={act.error} />}
+        {fail && (fail.kind === 'lost'
+          ? <ErrorBox error={LOST_TEXT} />
+          : <ErrorBox error={fail.text} action={fail.to ? <Link to={fail.to} className="btn btn-line btn-sm">Open the project</Link> : undefined} />)}
         <div className="row" style={{ marginTop: 16 }}>
           {step > 1 ? <button className="btn btn-line" onClick={() => setStep(step - 1)}>Back</button> : <Link to="/" className="btn btn-line">Cancel</Link>}
           <span className="grow" />
           {step < 3
             ? <button className="btn btn-go" disabled={(step === 1 && !ok1) || (step === 2 && !ok2)} onClick={() => setStep(step + 1)}>Next<Icon name="chevron" /></button>
-            : <button className="btn btn-go" disabled={act.busy || !ok1} onClick={submit}><Icon name="play" />{act.busy ? 'Creating' : msg.trim() ? 'Create and start Discovery' : 'Create project'}</button>}
+            : <button className="btn btn-go" disabled={creating || !ok1} onClick={submit}><Icon name="play" />{creating ? 'Creating' : msg.trim() ? 'Create and start Discovery' : 'Create project'}</button>}
         </div>
       </div>
     </div>
