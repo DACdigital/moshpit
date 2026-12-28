@@ -11,7 +11,7 @@ from moshpit.gates import approvals, phases, tasks
 from moshpit.gates.errors import GateError
 from moshpit.sync import sync_project
 from moshpit.template import write_template
-from tests.waiting import until_async
+from tests.waiting import WAIT_S, until_async
 
 LEAD = "A-01"  # template: the lead agent
 DEV = "A-05"
@@ -256,7 +256,8 @@ def test_wait_for_decision(conn, bus, pid, tmp_path):
     path = conn.execute("PRAGMA database_list").fetchone()["file"]
 
     async def run():
-        waiter = asyncio.create_task(approvals.wait_for_decision(bus, lambda: db.connect(path), pid, a, timeout=5))
+        # the usual wait (tests/waiting.py)
+        waiter = asyncio.create_task(approvals.wait_for_decision(bus, lambda: db.connect(path), pid, a, timeout=WAIT_S))
         await asyncio.sleep(0.05)
         assert not waiter.done()
         approvals.decide(conn, bus, pid, a, "reject", decider_kind="human", decider_id="m", note="no")
@@ -266,7 +267,8 @@ def test_wait_for_decision(conn, bus, pid, tmp_path):
     assert out["status"] == "rejected"
 
     async def already():  # already decided: returns at once
-        return await approvals.wait_for_decision(bus, lambda: db.connect(path), pid, a, timeout=1)
+        # the usual wait (tests/waiting.py)
+        return await approvals.wait_for_decision(bus, lambda: db.connect(path), pid, a, timeout=WAIT_S)
 
     assert asyncio.run(already())["status"] == "rejected"
 
