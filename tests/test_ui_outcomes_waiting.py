@@ -10,6 +10,7 @@ from tests.test_ui_mobile import DIST, PHONE, browser, open_page  # noqa: F401  
 from tests.ui_demo import DEMO_ID, seed_demo
 from tests.ui_routes import close_page
 from tests.ui_server import serve
+from tests.waiting import WAIT_S
 
 
 @pytest.fixture(scope="module")
@@ -91,7 +92,7 @@ def test_a_scenario_that_did_not_pass_says_why(browser, base_url, status):
     try:
         page.route("**/acceptance/items/R-1", lambda route: route.fulfill(json=view))
         page.goto(f"{base_url}/#/p/{DEMO_ID}/outcomes/R-1")
-        page.locator("main.content article.scenario").get_by_text(why).wait_for(timeout=10_000)
+        page.locator("main.content article.scenario").get_by_text(why).wait_for(timeout=WAIT_S * 1000)  # the usual wait (tests/waiting.py)
     finally:
         close_page(page)
         ctx.close()

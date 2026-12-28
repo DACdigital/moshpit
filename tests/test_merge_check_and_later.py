@@ -19,7 +19,7 @@ from tests.conftest import run_git
 from tests.flow_env import GOOD_ADD
 from tests.test_exception_decisions_extra import set_policy
 from tests.test_flow import build_flow, build_one, manual  # noqa: F401  (fixtures)
-from tests.waiting import until, until_async
+from tests.waiting import WAIT_S, until, until_async
 
 
 # Merge check collisions ---------------------------------------------------------------------
@@ -66,7 +66,7 @@ def test_two_concurrent_merge_requests_run_one_check_and_one_gets_409(manual, mo
     assert started.wait(10)
     _request(flow, "demo", tid, out)  # second request while the first check runs
     release.set()
-    first.join(10)
+    first.join(WAIT_S)  # the usual wait (tests/waiting.py)
     kinds = sorted(k for k, _ in out)
     assert kinds == ["err", "ok"] and len(calls) == 1
     err = next(v for k, v in out if k == "err")
@@ -267,7 +267,7 @@ def test_later_inside_a_write_waits_for_the_commit_without_a_lock_wait(later_env
 
     async def main():
         await _in_worker(worker)
-        await asyncio.wait_for(asyncio.gather(*list(flow.background)), 5)
+        await asyncio.wait_for(asyncio.gather(*list(flow.background)), WAIT_S)  # the usual wait (tests/waiting.py)
 
     asyncio.run(main())
     assert started == [False]  # one start, and it saw the write closed: it started after the commit
