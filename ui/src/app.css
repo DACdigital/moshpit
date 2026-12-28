@@ -492,14 +492,14 @@ pre.diff .del { color: var(--danger); }
   .main { min-width: 0; }
 
   .top { position: relative; flex-wrap: wrap; gap: 8px; padding: 10px 14px; }  /* relative keeps the ::after seam attached */
-  .top > .chip { flex-shrink: 0; min-width: 0; max-width: 100%; }
+  .top .chip { flex-shrink: 0; min-width: 0; max-width: 100%; }
   .top .ttl { order: 1; flex: 1 1 calc(100% - 60px); min-width: 0; font-size: 22px; max-width: none; }
   .top .menu-btn { order: 0; }
   .top > .tools { display: contents; }
   .top .btn-kill { order: 2; }
   .top .seg2 { order: 3; }
   .top > .grow { display: none; }
-  .top > .chip, .top .meter { order: 4; }
+  .top .chip, .top .meter { order: 4; }
   .top > .sandbox-warn { order: 5; }  /* after the bar's rows: it arrives late and must not move the stop button */
   .top .meter { flex: 1 0 100%; }  /* its own row: a reading that arrives late moves nothing */
   .menu-btn { display: inline-grid; place-items: center; flex: none; width: 44px; height: 44px; border-radius: 10px; border: 2px solid var(--ink-hard); background: var(--panel); color: var(--text); padding: 0; }
