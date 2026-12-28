@@ -155,6 +155,7 @@ def test_phase_exit_through_api(client, project):
     out = raise_gate(client, project, "phase", title="Approve the brief")
     aid = out["id"]
     assert client.get("/v1/projects/demo").json()["phases"][0]["status"] == "at_gate"
-    client.post(f"{project}/approvals/{aid}/decide", json={"outcome": "approve"})
+    seen = client.get(f"{project}/discovery").json()["fingerprint"]
+    client.post(f"{project}/approvals/{aid}/decide", json={"outcome": "approve", "seen": seen})
     p = client.get("/v1/projects/demo").json()
     assert p["current_phase"] == "design" and [x["status"] for x in p["phases"]] == ["done", "active", "pending"]

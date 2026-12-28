@@ -35,7 +35,8 @@ from starlette.routing import Route
 from moshpit import audit, db
 from moshpit.api import (ApiError, CreateProject, WizardSource, create_project_from, list_project_rows,
                          overview_data, project_detail)
-from moshpit.flow import next_action, plan, po
+from moshpit.digest import signing_print
+from moshpit.flow import discovery, next_action, plan, po
 from moshpit.gates import approvals
 from moshpit.gates.routes import check_covers
 from moshpit.gates.errors import GateError, StepFailed
@@ -301,9 +302,15 @@ def install(app: FastAPI) -> MCPServer:
 
     @tool
     async def get_approval(project_id: str, approval_id: str) -> dict:
-        """One approval with its payload, answer and draft answer."""
+        """One approval with its payload, answer and draft answer. The Discovery gate also gives the brief, the
+        architecture and the estimate (`documents`) and their fingerprint (`seen`), which decide needs to approve it."""
         with conn() as c:
-            return approvals.get(c, project_id, approval_id)
+            a = approvals.get(c, project_id, approval_id)
+            seen = signing_print(c, project_id, approval_id)  # first: a write after it refuses the signature
+            if seen is not None:
+                p = dict(c.execute("SELECT * FROM project WHERE id = ?", (project_id,)).fetchone())
+                a = {**a, "seen": seen, "documents": discovery.signed_text(c, p)}
+            return a
 
     @tool
     async def draft_answer(ctx: Context, project_id: str, approval_id: str, text: str) -> dict:
@@ -319,11 +326,13 @@ def install(app: FastAPI) -> MCPServer:
 
     @tool
     async def decide(ctx: Context, project_id: str, approval_id: str, outcome: str, reason: str,
-                     note: str | None = None, answer: dict | str | list | None = None, covers: str | None = None) -> dict:
+                     note: str | None = None, answer: dict | str | list | None = None, covers: str | None = None,
+                     seen: dict[str, str] | None = None) -> dict:
         """Decide an approval: outcome approve, reject, answer (questions and stuck gates) or withdraw (a gate raised by mistake: no replan, nothing sent to anyone). Refused unless a human
         turned on mcp_can_decide for the project. A reason is required; it goes to the audit log with your name.
         `covers` (approve only) records a PO decision that answers the same narrow gates from now on, e.g.
-        "risky Bash(npm install*)" or "spec T-35": one command or one spec, no wider wildcards."""
+        "risky Bash(npm install*)" or "spec T-35": one command or one spec, no wider wildcards. To approve the
+        Discovery gate, pass the `seen` of get_approval, after you read its `documents`."""
         def work() -> dict:
             with conn() as c:
                 row = c.execute("SELECT mcp_can_decide FROM project WHERE id = ?", (project_id,)).fetchone()
@@ -349,7 +358,8 @@ def install(app: FastAPI) -> MCPServer:
                             fx["decision_error"] = e.message  # already cleaned up, short, no path
 
                 a = approvals.decide(c, app.state.bus, project_id, approval_id, outcome, decider_kind="mcp",
-                                     decider_id=caller_of(ctx), note=note, answer=answer, reason=reason, effects=effects)
+                                     decider_id=caller_of(ctx), note=note, answer=answer, reason=reason, effects=effects,
+                                     seen=seen)
             record(ctx, "decide", project_id, approval_id=approval_id, outcome=outcome, reason=reason, note=note,
                    answer=answer)
             return {**a, "effects": fx} if fx else a
