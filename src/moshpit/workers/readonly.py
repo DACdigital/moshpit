@@ -228,20 +228,22 @@ def _operands(spec: tuple[str, str, str, bool], args: list[str], glue: bool = Tr
     a value, exact long names, `-20` allowed), or None when one is not. A long option is matched by its whole name
     (git, rg and GNU programs take an abbreviation, so an abbreviation is refused); `--name=value` is checked as
     `--name`; a combined word (`-iO./x`) is split and each letter is checked, and the letter of a value takes the
-    rest of the word as its value."""
+    rest of the word as its value. Every word that starts with `-` must be on the list, also after a `--`, and after
+    one every word also counts as an operand."""
     flags, values, longs, numeric = spec
     names = set(longs.split())
     operands = 0
     skip = False  # the next word is the value of the last option
-    for k, w in enumerate(args):
+    ended = False  # a `--` was seen
+    for w in args:
         if w == "--":
-            operands += len(args) - k - 1
-            break
-        if w == "-" or not w.startswith("-"):
-            if skip:
-                skip = False
-            else:
-                operands += 1
+            ended, skip = True, False
+            continue
+        dash = w != "-" and w.startswith("-")
+        if ended or not dash and not skip:
+            operands += 1
+        if not dash:
+            skip = False
         elif w.startswith("--"):
             if w[2:].partition("=")[0] not in names:
                 return None
