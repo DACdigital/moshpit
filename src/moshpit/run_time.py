@@ -8,12 +8,17 @@ import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from itertools import pairwise
 
 from moshpit.command_kind import command_kind
 
 # BEHIND: a background command that only waits, which counts only while nothing else goes on.
 (LIMIT, WAIT, TESTS, COMMANDS, EDITING, WAITING_COMMAND, BACKGROUND, NO_RESULT, SERVER, TURN, BEHIND, PAUSED,
- IDLE) = range(13)
+ QUIET, IDLE) = range(14)
+_RECORDED = {LIMIT, WAIT, SERVER, PAUSED, IDLE}  # these keep their kind however long nothing is heard
+# No event for this long while a turn is on: the run is stopped. An open tool call may be quiet for OPEN_CALL_S.
+SILENT_STOP_S = 1800
+OPEN_CALL_S = 7200
 _TOOL_RANK = {"tests": TESTS, "commands": COMMANDS, "thinking": EDITING, "wait_ci": WAITING_COMMAND}
 _EDITING = {"Edit", "MultiEdit", "Write", "NotebookEdit"}
 _POLLS = {"BashOutput", "TaskOutput", "KillShell", "TaskStop"}
@@ -124,9 +129,11 @@ def flatten(start: int, end: int, intervals: list) -> list[tuple[int, int, str]]
 
 def split(started_at: str, ended_at: str, events: Iterable[tuple[str, str, dict]], waits: Sequence[Wait] = (),
           pauses: Sequence[tuple[str, str | None]] = (), *, project_commands: Sequence[list[str]] = (),
-          cut_by_restart: bool = False) -> list[tuple[int, int, str]]:
+          cut_by_restart: bool = False, gaps: Sequence[tuple[str, str]] = ()) -> list[tuple[int, int, str]]:
     """events: (ts, kind, payload) of the run in order. pauses: when the crew was paused (end None: still is).
-    cut_by_restart: the run was ended by the next server start, so after its last event moshpit was not running."""
+    cut_by_restart: the run was ended by the next server start, so after its last event moshpit was not running.
+    gaps: when the server did not run (the computer slept). That time is in no segment. Elsewhere, a turn or an open
+    call with no event for longer than the server lets pass is "unknown": nothing tells work from sleep there."""
     start, end = seconds(started_at), seconds(ended_at)
     # A call recovered from the transcript carries the time of the recovery, not of the call.
     rows = [(seconds(ts), k, p) for ts, k, p in events if p.get("source") != "transcript"]
@@ -142,4 +149,32 @@ def split(started_at: str, ended_at: str, events: Iterable[tuple[str, str, dict]
         intervals += [(x, y, WAIT, w.kind) for x, y in held]
     if cut_by_restart:
         intervals.append((rows[-1][0] if rows else start, end, SERVER, "server_stopped"))
-    return flatten(start, end, intervals) if end > start else []
+    if end <= start:
+        return []
+    slept = [(seconds(a), seconds(b)) for a, b in gaps]
+    times = sorted({start, end, *(t for t, _, _ in rows if start < t < end)})
+    for a, b in _quiet(times, tools, slept):
+        over = [(max(x, a), min(y, b), rank, kind) for x, y, rank, kind in intervals
+                if rank not in _RECORDED and x < b and y > a]
+        intervals = [(x2, y2, rank, kind) for x, y, rank, kind in intervals
+                     for x2, y2 in (((x, y),) if rank in _RECORDED else _without(x, y, a, b))]
+        intervals += [(x, y, QUIET, "unknown") for x, y, _, _ in over]
+    segments = flatten(start, end, intervals)
+    for a, b in slept:
+        segments = [(x2, y2, kind) for x, y, kind in segments for x2, y2 in _without(x, y, a, b)]
+    return segments
+
+
+def _without(x: int, y: int, a: int, b: int) -> list[tuple[int, int]]:
+    """What is left of x..y outside a..b."""
+    return [(p, q) for p, q in ((x, min(y, a)), (max(x, b), y)) if q > p]
+
+
+def _quiet(times: list[int], tools: list, slept: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """Stretches between two events that are longer, not counting recorded sleep, than the server lets pass."""
+    out = []
+    for a, b in pairwise(times):
+        awake = b - a - sum(max(0, min(b, y) - max(a, x)) for x, y in slept)
+        if awake > (OPEN_CALL_S if any(x < b and y > a for x, y, _, _ in tools) else SILENT_STOP_S):
+            out.append((a, b))
+    return out

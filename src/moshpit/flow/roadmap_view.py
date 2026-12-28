@@ -113,14 +113,18 @@ def build(conn: sqlite3.Connection, data_dir: Path | str, pid: str) -> dict:
         items = [_item(conn, data_dir, pid, it, n, looped, times) for n, it in enumerate(m["items"], 1)]
         done_n = sum(i["tasks_done"] + i["scenarios"]["pass"] for i in items)
         total_n = sum(i["tasks_total"] + sum(i["scenarios"].values()) for i in items)
+        kept = "goal" in m and not items  # kept for later: it takes no place in Now, Next, Later
         if m["status"] == "done":
             lane = "done"
+        elif kept:
+            lane = "later"
         else:
             lane = LANES[min(open_n, len(LANES) - 1)]
             open_n += 1
         unmet = [i for i in m["after"] if not plan.item_done(conn, pid, i)]
         phases.append({
             "id": m["id"], "name": m["name"], "position": position, "lane": lane, "after": m["after"],
+            "future": kept, "goal": m.get("goal"), "features": m.get("features", []),
             "blocked_by": [{"kind": "item", "ref": i, "text": f"after {i}"} for i in unmet], "items": items,
             "progress": {"tasks_done": sum(i["tasks_done"] for i in items),
                          "tasks_total": sum(i["tasks_total"] for i in items),

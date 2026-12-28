@@ -22,7 +22,7 @@ from tests.test_ui_mobile import PHONE, browser  # noqa: F401  (the browser fixt
 from tests.ui_demo import DEMO_ID, seed_demo
 from tests.ui_routes import close_page, pump
 from tests.ui_server import serve
-from tests.waiting import until
+from tests.waiting import WAIT_S, until
 
 DIST = Path(__file__).resolve().parents[1] / "ui" / "dist"
 DESKTOP = {"width": 1280, "height": 900}
@@ -458,7 +458,7 @@ def test_two_fast_clicks_on_load_older_send_one_request(browser, server, viewpor
         button.click()
         button.click(force=True)  # a second fast click while the first request is still in flight
         assert len(held) == 1, f"two fast clicks sent {len(held)} requests"
-        until(lambda: button.is_disabled(), "the Load older button is busy while it loads", wait_s=5, pump=pump(page))
+        until(lambda: button.is_disabled(), "the Load older button is busy while it loads", pump=pump(page))  # the usual wait (tests/waiting.py)
         for route in held:
             _serve_json(route, OLDER, None)
         event_row(page, 26).wait_for()
@@ -492,7 +492,7 @@ def test_a_failed_load_older_shows_the_error_and_can_be_tried_again(browser, ser
         page.wait_for_selector(ROWS)
         load_older(page).click()
         alert = page.locator("main.content").get_by_role("alert")
-        alert.wait_for(state="visible", timeout=8000)
+        alert.wait_for(state="visible", timeout=WAIT_S * 1000)  # the usual wait (tests/waiting.py)
         text = alert.text_content() or ""
         assert "Could not load older rows" in text and "the log did not answer" in text, f"the error says: {text!r}"
         assert page.locator(ROWS).count() == 3, "the failed load took the rows away"
@@ -515,7 +515,7 @@ def test_filters_that_match_nothing_say_so(browser, server, viewport):
     try:
         assert page.locator(ROWS).count() == TOTAL
         page.get_by_label("Search").fill("nothing-matches-this")
-        page.locator("main.content").get_by_text("No rows match").wait_for(state="visible", timeout=8000)
+        page.locator("main.content").get_by_text("No rows match").wait_for(state="visible", timeout=WAIT_S * 1000)  # the usual wait (tests/waiting.py)
         assert page.locator(ROWS).count() == 0, "the empty table is still on the page"
         assert shown(page) == f"0 of {TOTAL}"
         page.get_by_label("Search").fill("")

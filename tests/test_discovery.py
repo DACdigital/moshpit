@@ -649,11 +649,11 @@ def test_next_sign_when_the_phase_gate_is_open_and_wait_when_agents_run(flow):
     f.ok(f.post("/discovery/messages", {"text": "go"}), 202)
     f.until(lambda: stage(f) == "ready", "ready")
     n = f.until(lambda: (x := next_of(f))["action"]["kind"] == "sign" and x, "sign card before the gate")
-    assert n["action"]["title"] == "Sign the brief and architecture" and n["progress"]["done"] == 12
+    assert n["action"]["title"] == "Sign the brief, architecture and estimate" and n["progress"]["done"] == 12
     f.ok(f.post("/discovery/sign"), 201)
     n = next_of(f)
     assert n["action"]["kind"] == "sign" and n["action"]["count"] == 1 and n["action"]["screen"] == "discovery"
-    assert n["action"]["title"] == "Sign the brief and architecture" and n["waiting_on"] == "you"
+    assert n["action"]["title"] == "Sign the brief, architecture and estimate" and n["waiting_on"] == "you"
 
 
 def test_next_wait_while_agents_work(tmp_path, repo, monkeypatch):

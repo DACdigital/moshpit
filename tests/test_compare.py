@@ -147,6 +147,20 @@ def test_unknown_role_and_project(seeded):
     assert seeded.get("/v1/projects/zzz/compare").status_code == 404
 
 
+def test_median_run_time_leaves_out_time_in_which_the_server_did_not_run(seeded):
+    url = "/v1/projects/demo/compare?role=backend-dev"
+    median = by_id(seeded.get(url).json())["A-05"]["median_run_min"]
+    assert median > 0
+    c = db.connect(seeded.db_path)
+    c.execute("INSERT INTO server_gap (started, ended) VALUES ('2025-01-01T00:00:00+00:00', '2025-01-02T00:00:00+00:00')")
+    c.commit()
+    assert by_id(seeded.get(url).json())["A-05"]["median_run_min"] == median  # a gap that touches no run
+    c.execute("INSERT INTO server_gap (started, ended) VALUES ('2026-01-05T00:00:00+00:00', '2026-01-06T00:00:00+00:00')")
+    c.commit()
+    c.close()
+    assert by_id(seeded.get(url).json())["A-05"]["median_run_min"] == 0
+
+
 def _ins(c, pid, table, **kw):
     """One row in `table` of project `pid`, like the helper inside _seed."""
     kw = {"project_id": pid, **kw}

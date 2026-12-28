@@ -73,6 +73,17 @@ def test_a_pause_between_runs_is_shown_apart(client):  # noqa: F811
     assert (parts["crew_paused"], parts["unknown"]) == (20, 35)
 
 
+def test_a_recorded_sleep_is_a_server_stop_and_a_persons_wait_stays(client):  # noqa: F811
+    task(client, "T-1", "cancelled")
+    run(client, "B.1", "A-05", 0, 1000, "T-1")
+    segments(client, "B.1", (0, 200, "thinking"), (800, 1000, "thinking"))  # the sleep is in no segment
+    client.db.execute("INSERT INTO server_gap (started, ended) VALUES (?, ?)", (at(200), at(800)))
+    client.db.commit()
+    approval(client, "AP-1", "human", "approved", 500, 600)
+    parts = get(client)["parts"]
+    assert (parts["building"], parts["server_stopped"], parts["person"], parts["unknown"]) == (400, 500, 100, 0)
+
+
 def test_an_open_task_runs_to_now_and_a_running_run_is_not_known(client, monkeypatch):  # noqa: F811
     two_rounds(client, merged=False)
     run(client, "B.3", "A-05", 450, None, "T-1")

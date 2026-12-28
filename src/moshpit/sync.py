@@ -4,6 +4,7 @@ import hashlib
 import json
 import logging
 import sqlite3
+from collections.abc import Callable
 from pathlib import Path
 
 from moshpit import audit, commands, db
@@ -116,25 +117,27 @@ def _as_committed(repo: Path, commit: str | None, d: Definition) -> set[str]:
 
 
 def sync_project(conn: sqlite3.Connection, repo_path: Path | str, actor_id: str = "local",
-                 definition: Definition | None = None) -> str:
+                 definition: Definition | None = None, check: Callable[[Path, str], None] | None = None) -> str:
     """Create or refresh the project rows from files. Raises LoadError and changes nothing on bad files.
 
     Runtime state (phase status, agent runtime columns, project counters) is kept.
     The database write lock is held from before the files are read, so a prompt edit (which commits a file and then its
     row under the same lock) is never undone by files that were read before it.
+    `check` gets the repo and the main branch that would be stored, and raises to refuse: nothing is written then.
     """
     own = not conn.in_transaction
     if own:
         db.begin_write(conn)
     try:
-        return _sync(conn, repo_path, actor_id, definition)
+        return _sync(conn, repo_path, actor_id, definition, check)
     except BaseException:
         if own:
             conn.rollback()
         raise
 
 
-def _sync(conn: sqlite3.Connection, repo_path: Path | str, actor_id: str, definition: Definition | None) -> str:
+def _sync(conn: sqlite3.Connection, repo_path: Path | str, actor_id: str, definition: Definition | None,
+          check: Callable[[Path, str], None] | None) -> str:
     repo = Path(repo_path).resolve()
     committed: list[str | None] = []  # what main holds; one entry once it was read
     known = conn.execute("SELECT main_branch FROM project WHERE repo_path = ?", (str(repo),)).fetchone()
@@ -149,6 +152,8 @@ def _sync(conn: sqlite3.Connection, repo_path: Path | str, actor_id: str, defini
     if why := check_worktree_dir(repo, p.worktree_dir):  # also for a definition that came in without the loader
         raise LoadError([f"project.yaml: worktree_dir: {why}"])
     main_branch = pinned or p.main_branch
+    if check:
+        check(repo, main_branch)
     ts = now()
     commit = head_commit(repo)
     committed_files = _as_committed(repo, commit, d)
