@@ -264,7 +264,6 @@ class FlowService:
         self._push_locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
         self._post_locks: dict[tuple[str, str], list] = {}  # (project, task) -> [post lock, users]; pruned when the last user leaves
         self._po_restarts: dict[tuple[str, str], int] = {}
-        self.cards_lock = asyncio.Lock()  # see chat_apply
         self._notes_lock = asyncio.Lock()  # one delivery at a time: a note reaches one planner
         self._note_starts: dict[str, int] = {}
         self._build_notices: set[tuple[str, str]] = set()  # (project, words) of a Build-start notice being sent
@@ -401,7 +400,8 @@ class FlowService:
                 return rid
         return None
 
-    async def _start(self, pid: str, role: str, prompt: str, ref: str | None = None) -> dict:
+    async def _start(self, pid: str, role: str, prompt: str, ref: str | None = None,
+                     on_run_id: Callable[[str], None] | None = None) -> dict:
         with self.conn() as c:
             agent = self.pick_agent(c, pid, role)
             repo = self.project(c, pid)["repo_path"]
@@ -410,7 +410,7 @@ class FlowService:
             prompt += "\n\n" + block
         try:
             return await self.get_mgr().start_phase_run(pid, agent, prompt, actor_id=self.actor,
-                                                        refs=[ref] if ref else None)
+                                                        refs=[ref] if ref else None, on_run_id=on_run_id)
         except RunError as e:
             raise GateError(e.status, e.code, e.message)
 
@@ -1768,10 +1768,13 @@ class FlowService:
     def replan_state(self, c, pid: str) -> dict | None:
         """The replan that runs now (proposal, planner agent, items it changes), read from the database."""
         try:
-            queued = {e.run_id for e in self.get_mgr().queue if e.project_id == pid}
+            coming = self.get_mgr().coming(pid)
         except AttributeError:  # no run manager (a bare service)
-            queued = set()
-        return replan.running(c, pid, queued)
+            coming = {}
+        return replan.running(c, pid, coming)
+
+    def coming_runs(self, pid: str) -> dict[str, str | None]:
+        return self.get_mgr().coming(pid)
 
     def plan_writer(self, c, pid: str) -> dict | None:
         """Who writes the plan now: {"agent_id", "proposal"} of the planner that is replanning for a proposal, or of
@@ -1797,13 +1800,11 @@ class FlowService:
             st = self.replan_state(c, pid)
             if st and st["agent_id"] != agent_id:  # only the planner of the replan writes the plan
                 self.refuse_during_replan(c, pid, "plan_write")
-            card = chat_apply.card_of_run(c, pid, agent_id, run_id)
+            card = chat_apply.card_of_run(c, pid, run_id)
+            if card:
+                chat_apply.refuse_beyond(c, pid, card[1], plan_doc)
             res = plan.write_plan(c, self.bus, self.project(c, pid), plan_doc, agent_id=agent_id,
                                   scope=chat_apply.scope(card[1]) if card else None)
-            if card:
-                audit.record(c, pid, chat_apply.WRITTEN, "approval", card[0], {"run_id": run_id}, actor_type="agent",
-                             actor_id=agent_id)
-                c.commit()
         return (f"ok. Created {len(res['tasks'])} task(s): " + ", ".join(t["task_id"] for t in res["tasks"]) +
                 ". Each has a spec gate; the human approves the specs."
                 + (f" Cancelled the replaced task(s): {', '.join(res['cancelled'])}." if res["cancelled"] else ""))
@@ -4703,15 +4704,16 @@ class FlowService:
             f" {', '.join(later)} is being built: the planner gets your note for it again when that build ends." if later
             else "")
 
-    async def task_cancel(self, pid: str, agent_id: str, tid: str, reason: str) -> str:
+    async def task_cancel(self, pid: str, agent_id: str, tid: str, reason: str, run_id: str | None = None) -> str:
         with self.conn() as c:
+            mine = chat_apply.card_of_run(c, pid, run_id)
             st = self.replan_state(c, pid)
-            aid = st["proposal"] if st else replan.starting(c, pid, agent_id)  # the planner may be quicker than the run row
+            # the planner may be quicker than the run row
+            aid = mine[0] if mine else st["proposal"] if st else replan.starting(c, pid, agent_id)
             if not aid:
                 raise GateError(409, "NO_REPLAN", "tasks are cancelled only during a replan for an accepted proposal")
             t = tasks.get(c, pid, tid)
-            card = approvals.get(c, pid, aid)["payload"].get("card")
-            if card and t["item_id"] not in chat_apply.scope(card).items:
+            if approvals.get(c, pid, aid)["payload"].get("card") and (not mine or t["item_id"] not in chat_apply.cuts(mine[1])):
                 raise GateError(409, "OUT_OF_SCOPE", f"{tid} is a task of an item outside what was accepted")
             if t["status"] in ("building", "review"):
                 raise GateError(409, "TASK_ACTIVE", f"{tid} is {t['status']}; ask the lead to stop it first")

@@ -1431,6 +1431,13 @@ class RunManager:
         """The queued and still launching runs: not started yet, not dropped either."""
         return {e.run_id for e in [*self.queue, *self._starting.values()] if e.project_id == pid}
 
+    def coming(self, pid: str) -> dict[str, str | None]:
+        """The runs without a running row that are still to work: queued, launching, and one that is handing over and
+        whose next run is not queued yet. {run id: the run it goes on from, or None}."""
+        out = {e.run_id: e.resumed_from or e.handoff_from for e in [*self.queue, *self._starting.values()]
+               if e.project_id == pid}
+        return out | {run_id: None for p, run_id in self._handing if p == pid}
+
     def turn_active(self, pid: str, run_id: str) -> bool:
         lv = self.live.get((pid, run_id))
         return bool(lv and lv.turn_active)
@@ -4085,7 +4092,7 @@ class _Tools:
     async def task_cancel(self, task_id: str, reason: str) -> str:
         if self.lv.role_id != "planner":
             raise PermissionError("only the planner cancels tasks, during a replan")
-        return await self._flow().task_cancel(self.lv.project_id, self.lv.agent_id, task_id, reason)
+        return await self._flow().task_cancel(self.lv.project_id, self.lv.agent_id, task_id, reason, self.lv.run_id)
 
     async def answer(self, approval_id: str, answer: str, reason: str) -> str:
         self._lead_only()

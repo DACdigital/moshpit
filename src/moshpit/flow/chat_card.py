@@ -2,6 +2,7 @@
 that only a person decides. The card is made by `chat_change` from moshpit's own data. No agent tool yet."""
 
 import sqlite3
+from typing import cast
 
 from moshpit import db
 from moshpit.events import EventBus
@@ -50,5 +51,4 @@ def propose(conn: sqlite3.Connection, bus: EventBus, project: dict, *, agent_id:
                                payload={"kind": "change", "title": title, "why": why, "effect_cost": cost,
                                         "effect_risk": risk, "changes": _summary(card), "chat": message_id,
                                         "card": card, "seen": seen})
-    assert res.approval  # no gate rule changes who decides a proposal
-    return res.approval
+    return cast(dict, res.approval)  # no gate rule changes who decides a proposal

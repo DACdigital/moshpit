@@ -8,6 +8,7 @@ whose planner could not start leaves no such row and blocks nothing."""
 import json
 import re
 import sqlite3
+from collections.abc import Mapping
 from datetime import UTC, datetime
 
 from moshpit.flow import advisor
@@ -27,9 +28,24 @@ def named_items(conn: sqlite3.Connection, pid: str, note: str) -> list[str]:
     return hit or ids
 
 
-def running(conn: sqlite3.Connection, pid: str, queued: set[str] | frozenset[str] = frozenset()) -> dict | None:
-    """{"proposal", "run_id", "agent_id", "items"} of the replan that is running now, or None.
-    `queued` holds the ids of planner runs that wait for a seat (they have no run row yet)."""
+def alive(conn: sqlite3.Connection, pid: str, run_id: str | None, coming: Mapping[str, str | None]) -> bool:
+    """Is the run, or one that goes on from it by a handoff or a resume, still at work? `coming` is what the run
+    manager holds without a running row: {run id: the run it goes on from, or None}."""
+    line, new = {run_id}, {run_id}
+    while new:
+        marks = ",".join("?" * len(new))
+        found = {r[0] for r in conn.execute(f"SELECT id FROM run WHERE project_id = ? AND (handoff_from IN ({marks})"
+                                            f" OR resumed_from IN ({marks}))", (pid, *new, *new))}
+        found |= {later for later, before in coming.items() if before in new}
+        new = found - line
+        line |= new
+    marks = ",".join("?" * len(line))
+    return bool(line & set(coming)) or conn.execute(
+        f"SELECT 1 FROM run WHERE project_id = ? AND status = 'running' AND id IN ({marks})", (pid, *line)).fetchone() is not None
+
+
+def running(conn: sqlite3.Connection, pid: str, coming: Mapping[str, str | None] | None = None) -> dict | None:
+    """{"proposal", "run_id", "agent_id", "items"} of the replan that is running now, or None (see `alive`)."""
     rows = conn.execute("SELECT object_id, detail FROM audit_event WHERE project_id = ? AND action = ?"
                         " ORDER BY id DESC LIMIT ?", (pid, ACTION, LOOKBACK)).fetchall()
     for r in rows:
@@ -37,8 +53,7 @@ def running(conn: sqlite3.Connection, pid: str, queued: set[str] | frozenset[str
         appr = conn.execute("SELECT status FROM approval WHERE project_id = ? AND id = ?", (pid, aid)).fetchone()
         if not appr or appr["status"] != "approved" or advisor.applied(conn, pid, aid):
             continue
-        run = conn.execute("SELECT status FROM run WHERE project_id = ? AND id = ?", (pid, d.get("run_id"))).fetchone()
-        if (run["status"] == "running") if run else d.get("run_id") in queued:
+        if alive(conn, pid, d.get("run_id"), coming or {}):
             return {"proposal": aid, "run_id": d.get("run_id"), "agent_id": d.get("agent_id"),
                     "items": d.get("items") or []}
     return None
