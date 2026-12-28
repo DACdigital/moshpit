@@ -90,6 +90,7 @@ export function PassCard({ a, d, pid, onDone, readOnly }: { a: Approval; d: Proj
   const latest = useRef(a)  // the list may reload while a call runs: what is marked is the newest `a`
   latest.current = a
   const open = a.status === 'open'
+  const signs = a.gate === 'phase' && a.payload?.phase_id === 'discovery'  // signed where the text is read
   const opts: string[] = Array.isArray(a.payload?.options) ? a.payload.options.map(String) : []
   const go = async (fn: () => Promise<unknown>) => { await act.run(async () => { await fn(); setSentFor(latest.current) }); onDone() }
   // From the approval itself, so it shows after a reload, in another tab and for another person.
@@ -155,7 +156,9 @@ export function PassCard({ a, d, pid, onDone, readOnly }: { a: Approval; d: Proj
               </div>
             )}
             <div className="acts">
-              {a.gate === 'stuck'
+              {signs
+                ? <Link className="btn btn-go" to={`/p/${pid}/discovery`}><Icon name="pen" />Read and sign</Link>
+                : a.gate === 'stuck'
                 ? <button className="btn btn-go" disabled={busy || !answer.trim()} onClick={() => go(() => api.decide(pid, a.id, 'answer', undefined, answer.trim()))}><Icon name="send" />Answer</button>
                 : <button className="btn btn-go" disabled={busy || (remember && !covers.trim())} onClick={() => go(() => api.decide(pid, a.id, 'approve', undefined, undefined, remember ? covers.trim() : undefined))}><Icon name="check" />Approve</button>}
               <button className="btn btn-no" disabled={busy} onClick={() => setDlg('reject')}><Icon name="x" />Reject</button>

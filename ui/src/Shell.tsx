@@ -194,6 +194,7 @@ export default function Shell() {
     ['crew', 'users', 'Crew', 'The band'],
     ['compare', 'compare', 'Compare', 'Side by side'],
     ['time', 'activity', 'Time', 'Stage time'],
+    ['reviews', 'trophy', 'Reviews', 'The verdict'],
     ['roadmap', 'list', 'Roadmap', 'The setlist order'],
     ['outcomes', 'play', 'Outcomes', 'The live show'],
     ['runs', 'activity', 'Runs', 'Sets'],
