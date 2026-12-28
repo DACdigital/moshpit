@@ -5,7 +5,7 @@ import { useAsync } from '../hooks'
 import { Icon } from '../lib/avatar'
 import { useProject } from '../Shell'
 import '../roadmap.css'
-import { FutureCard, FutureForm } from './FutureMilestone'
+import { FutureCard, FutureForm, PlanBox } from './FutureMilestone'
 import { RoadmapViews } from './OrderView'
 import StructuredDraft from './RoadmapDraft'
 import { Empty, ErrorBox, Guard, PageHead } from '../ui'
@@ -21,6 +21,10 @@ export default function Roadmap() {
   const [rev, setRev] = useState(0)
   const [form, setForm] = useState<{ m: RoadmapPhase | null } | null>(null)
   const closeForm = useCallback(() => setForm(null), [])
+  const [planning, setPlanning] = useState<RoadmapPhase | null>(null)
+  const closePlan = useCallback(() => setPlanning(null), [])
+  const nextQ = useAsync(() => (pid ? api.next(pid) : Promise.resolve(null)), [pid, rev], tick)
+  const planMore = nextQ.data?.action.do === 'plan_more'
   const [move, setMove] = useState<Move | null>(null)
   const [reason, setReason] = useState('')
   const [busy, setBusy] = useState(false)
@@ -66,6 +70,8 @@ export default function Roadmap() {
         {canKeep && <button type="button" className="btn btn-line btn-sm" onClick={() => setForm({ m: null })}><Icon name="plus" />Add a milestone</button>}
       </div>
       {form && <FutureForm pid={pid} m={form.m} onClose={closeForm} onSaved={() => { setForm(null); setRev((n) => n + 1) }} />}
+      {planning && <PlanBox pid={pid} m={planning} onClose={closePlan}
+        onStarted={(said) => { setPlanning(null); setWarn([]); setDone(said); setRev((n) => n + 1) }} />}
       {done && <div className="note" role="status">{done}{warn.map((w, i) => <div key={i}>Note: {w}</div>)}</div>}
       <Guard loading={q.loading} error={q.error} what="the roadmap">
         {phases.length === 0
@@ -83,6 +89,7 @@ export default function Roadmap() {
               <h2 id="later-h">Not planned yet</h2>
               <div className="later-grid">{kept.map((m, i) => (
                 <FutureCard key={m.id} m={m} next={i === 0 && !planned.some((p) => p.lane === 'next')} onEdit={() => setForm({ m })}
+                  onPlan={planMore ? () => { setDone(null); setPlanning(m) } : undefined}
                   onDrop={(e) => onDrop('milestone', m.id, m.name, m.position, e)}
                   movers={kept.length > 1 && <Mover label={m.name} first={i === 0} last={i === kept.length - 1}
                     up={() => ask({ kind: 'milestone', id: m.id, position: kept[i - 1].position, reason: '', label: m.name })}

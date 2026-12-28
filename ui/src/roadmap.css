@@ -68,6 +68,8 @@
 .roadmap .future > .row { margin-top: auto; }
 .roadmap .future > .row .btn { min-height: 44px; }
 
+.modal .row .start { margin-right: auto; } /* Remove stands apart from Cancel and Save */
+
 /* The two views, and the order of the open tasks. */
 .views { display: flex; gap: 6px; margin-bottom: 14px; }
 .views .btn { min-height: 44px; text-decoration: none; }

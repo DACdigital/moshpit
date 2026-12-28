@@ -451,7 +451,7 @@ export const api = {
   designRequestChanges: (pid: string, note?: string) => post<unknown>(`${P(pid)}/design/request-changes`, { note }),
   designApprove: (pid: string, version?: number) => post<unknown>(`${P(pid)}/design/approve`, { version }),
 
-  planningStart: (pid: string, note?: string) => post<unknown>(`${P(pid)}/planning/start`, note ? { note } : undefined),
+  planningStart: (pid: string, note?: string) => post<{ id: string; status?: string; state?: string; exit_reason?: string | null }>(`${P(pid)}/planning/start`, note ? { note } : undefined),
   dispatch: (pid: string) => post<{ started: unknown[]; waiting: { task_id: string; code: string; reason: string }[] }>(`${P(pid)}/build/dispatch`),
   syncProject: (pid: string) => post<unknown>(`${P(pid)}/sync`),
   askForSpec: (pid: string, item: string) => post<{ outcome: 'pending' | 'approved' | 'denied' }>(`${P(pid)}/specs/${encodeURIComponent(item)}/ask`),

@@ -1,13 +1,13 @@
 import { useState, type DragEvent, type ReactNode } from 'react'
-import { api, type FutureBody, type RoadmapPhase } from '../api'
+import { api, errText, type FutureBody, type RoadmapPhase } from '../api'
 import { Confirm, ErrorBox, Modal } from '../ui'
 
 const MAX_FEATURES = 10
 const MAX_FEATURE = 200
 
 /** A milestone kept for later: a name, a goal and rough features. `movers` and `children` are the page's reorder controls. */
-export function FutureCard({ m, next, onEdit, movers, children, onDrop }: {
-  m: RoadmapPhase; next: boolean; onEdit: () => void; movers?: ReactNode; children?: ReactNode; onDrop: (e: DragEvent) => void
+export function FutureCard({ m, next, onEdit, onPlan, movers, children, onDrop }: {
+  m: RoadmapPhase; next: boolean; onEdit: () => void; onPlan?: () => void; movers?: ReactNode; children?: ReactNode; onDrop: (e: DragEvent) => void
 }) {
   return (
     <article className="card future" aria-label={`${m.id} ${m.name}`} onDragOver={(e) => e.preventDefault()} onDrop={onDrop}>
@@ -21,8 +21,49 @@ export function FutureCard({ m, next, onEdit, movers, children, onDrop }: {
       <p>{m.goal}</p>
       {m.features && m.features.length > 0 && <ul>{m.features.map((f, i) => <li key={i}>{f}</li>)}</ul>}
       {children}
-      <div className="row"><button type="button" className="btn btn-line btn-sm" onClick={onEdit}>Edit</button></div>
+      <div className="row wrap">
+        <button type="button" className="btn btn-line btn-sm" onClick={onEdit}>Edit</button>
+        {onPlan && <button type="button" className="btn btn-line btn-sm" onClick={onPlan}>Plan this now</button>}
+      </div>
     </article>
+  )
+}
+
+/** "Plan more work" filled in from a kept card. The card leaves only once the planner is running: a refused, failed or
+ * queued start keeps it. `onClose` must not change between renders. */
+export function PlanBox({ pid, m, onClose, onStarted }: { pid: string; m: RoadmapPhase; onClose: () => void; onStarted: (said: string) => void }) {
+  const [note, setNote] = useState(() => [m.name, m.goal, ...(m.features ?? []).map((f) => `- ${f}`)].join('\n'))
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState<unknown>(null)
+  const send = async () => {
+    setBusy(true); setErr(null)
+    try {
+      const run = await api.planningStart(pid, note.trim())
+      if (run.status === 'failed') throw new Error(`The planner did not start: ${run.exit_reason ?? 'see Runs'}`)
+      if (run.state === 'queued') {
+        onStarted(`The planner is queued and starts when a slot is free. ${m.name} stays here: remove it with Edit once the plan has it.`)
+        return
+      }
+    } catch (e) { setErr(e); setBusy(false); return }
+    try {
+      await api.removeFuture(pid, m.id)
+      onStarted(`The planner started on ${m.name}.`)
+    } catch (e) { onStarted(`The planner started on ${m.name}, but its card could not be removed: ${errText(e)}`) }
+  }
+  return (
+    <Modal title={`Plan ${m.id} now`} onClose={onClose}>
+      <form onSubmit={(e) => { e.preventDefault(); void send() }}>
+        <div className="field">
+          <label htmlFor="fm-plan">What do you want planned?</label>
+          <textarea id="fm-plan" rows={8} maxLength={8000} value={note} disabled={busy} onChange={(e) => setNote(e.target.value)} />
+        </div>
+        {err ? <ErrorBox error={err} /> : null}
+        <div className="row">
+          <button type="button" className="btn btn-line" onClick={onClose}>Cancel</button>
+          <button type="submit" className="btn btn-go" disabled={busy || !note.trim()}>Plan more work</button>
+        </div>
+      </form>
+    </Modal>
   )
 }
 
@@ -72,7 +113,7 @@ export function FutureForm({ pid, m, onClose, onSaved }: { pid: string; m: Roadm
         {err ? <ErrorBox error={err} what="Not saved." /> : null}
         {!m && <p className="meta">For later costs nothing: no agent works on it.</p>}
         <div className="row">
-          {m && <button type="button" className="btn btn-line" disabled={busy} onClick={() => setRemoving(true)}>Remove</button>}
+          {m && <button type="button" className="btn btn-line start" disabled={busy} onClick={() => setRemoving(true)}>Remove</button>}
           <button type="button" className="btn btn-line" onClick={onClose}>Cancel</button>
           <button type="submit" className="btn btn-go" disabled={!ready}>{m ? 'Save' : 'Keep for later'}</button>
         </div>

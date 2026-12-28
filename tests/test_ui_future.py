@@ -195,3 +195,69 @@ def test_the_cards_fit_the_width(site, page, width):
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
     for name in ("Add a milestone", "Edit"):
         assert page.get_by_role("button", name=name, exact=True).first.bounding_box()["height"] >= 44
+
+
+def test_remove_stands_apart_at_the_left(site, page):
+    f, url = site
+    keep(f, "Search")
+    for width in (390, 1280):
+        page.set_viewport_size({"width": width, "height": 900})
+        page.goto(url)
+        button(card(page, "M3 Search"), "Edit").click()
+        dialog = page.get_by_role("dialog", name="Change M3")
+        field, remove, cancel = (x.bounding_box() for x in (dialog.get_by_label("Name"), button(dialog, "Remove"),
+                                                              button(dialog, "Cancel")))
+        assert abs(remove["x"] - field["x"]) < 2
+        assert cancel["x"] - (remove["x"] + remove["width"]) >= 24
+        button(dialog, "Cancel").click()
+
+
+def all_built(f, url, page, answer, sent):
+    """A kept card on a page that offers Plan more work, and a planner start that answers `answer`."""
+    keep(f, "Search", features=["By word", "By customer"])
+    change(f, "UPDATE task SET status = 'done'")
+
+    def start(route):
+        sent.append(route.request.post_data_json)
+        route.fulfill(status=answer[0], json=answer[1])
+
+    page.route("**/planning/start", start)
+    page.goto(url)
+    button(card(page, "M3 Search"), "Plan this now").click()
+    return page.get_by_role("dialog", name="Plan M3 now")
+
+
+def test_plan_this_now_sends_the_edited_text_and_the_card_leaves(site, page):
+    f, url = site
+    sent = []
+    dialog = all_built(f, url, page, (201, {"id": "A-1.1", "status": "running"}), sent)
+    box = dialog.get_by_label("What do you want planned?")
+    assert box.input_value() == f"Search\n{GOAL}\n- By word\n- By customer"
+    box.fill("Search, by word only")
+    button(dialog, "Plan more work").click()
+    card(page, "M3 Search").wait_for(state="detached")
+    page.get_by_role("status").get_by_text("The planner started on Search.").wait_for()
+    assert sent == [{"note": "Search, by word only"}]
+    assert names(f) == []
+
+
+@pytest.mark.parametrize("answer, said", [
+    ((409, {"error": {"code": "AGENT_BUSY", "message": "a planner is already at work"}}), "a planner is already at work"),
+    ((201, {"id": "A-1.1", "status": "failed", "exit_reason": "no seat"}), "The planner did not start: no seat"),
+    ((201, {"id": "A-1.1", "status": "running", "state": "queued"}), "The planner is queued"),  # as get_run says it
+], ids=["refused", "failed", "queued"])
+def test_the_card_stays_when_planning_did_not_start(site, page, answer, said):
+    f, url = site
+    dialog = all_built(f, url, page, answer, [])
+    button(dialog, "Plan more work").click()
+    page.get_by_text(said).wait_for()
+    card(page, "M3 Search").wait_for()
+    assert names(f) == ["Search"]
+
+
+def test_plan_this_now_waits_for_the_offer_to_plan_more(site, page):
+    f, url = site
+    keep(f, "Search")  # the plan's tasks are still open
+    page.goto(url)
+    button(card(page, "M3 Search"), "Edit").wait_for()
+    assert button(page, "Plan this now").count() == 0
