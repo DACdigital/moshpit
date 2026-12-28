@@ -7,6 +7,7 @@ This module has no agent logic; flow/service.py drives the stages and talks to t
 
 import hashlib
 import json
+import logging
 import re
 import sqlite3
 from collections.abc import Iterator
@@ -15,14 +16,17 @@ from pathlib import Path
 
 import yaml
 
-from moshpit import audit, db
+from moshpit import audit, db, seats
 from moshpit.flow import roadmap_draft
 from moshpit.flow.gitio import REPO_LOCK, clean_error, commit_paths, restore_file, snapshot
-from moshpit.privacy import scrub_data, scrub_paths
+from moshpit.privacy import NEUTRAL, scrub_data, scrub_paths
 from moshpit.project_types import DEFAULT_TYPES, as_list, dump_stored, parse_stored
 from moshpit.gates.errors import GateError
+from moshpit.integrations.config import ConfigError
 from moshpit.loader import Discovery as DiscoveryDef
 from moshpit.safe_read import ReadError, read_text_safe, write_bytes_under, write_new_under
+
+log = logging.getLogger(__name__)
 
 # key: (title, required). Keys are unique across both documents.
 BRIEF = {
@@ -265,6 +269,21 @@ def update_section(conn: sqlite3.Connection, bus, project: dict, section: str, t
     conn.commit()
     publish(bus, pid, "discovery", stage=state(conn, project)["stage"], section=section, doc=doc, complete=done)
     return get_doc(conn, project, doc)
+
+
+def fill_decision_owner(conn: sqlite3.Connection, bus, project: dict, data_dir: Path | str | None, maker: str) -> None:
+    """Write who decides into the brief of a new project: the project owner (the `label` seat), else `maker`, the
+    one who made the project. The person can change it in the brief. A brief that cannot be written is left as it
+    is: the project exists already, and the page shows the section as open."""
+    try:
+        name = seats.for_project(conn, data_dir, project["id"])["label"]["name"]
+    except ConfigError:  # shown on the project page as its config error
+        name = None
+    text = " ".join((name or ("The person who made this project" if maker == NEUTRAL else maker)).split())
+    try:
+        update_section(conn, bus, project, "owner", text, True, actor_type="moshpit", actor_id="moshpit")
+    except (GateError, ReadError, OSError) as e:
+        log.warning("the decision owner of project '%s' was not written: %s", project["id"], clean_error(e, project["repo_path"]))
 
 
 def _as_read(text: str) -> str:

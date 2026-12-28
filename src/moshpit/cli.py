@@ -283,6 +283,15 @@ def main(argv: list[str] | None = None) -> int:
         conn = db.connect(path)
         # a definition written just now is on the main branch; one that was there has to be
         pid = sync_project(conn, repo) if wrote else sync_project(conn, repo, check=check_committed)
+        if wrote:
+            import os
+
+            from moshpit.flow import discovery
+            from moshpit.integrations import config
+            from moshpit.privacy import neutral_actor
+
+            discovery.fill_decision_owner(conn, None, {"id": pid, "repo_path": str(repo)}, config.data_dir_of(conn),
+                                          neutral_actor(os.environ.get("MOSHPIT_ACTOR")))
         if wrote:  # said only once the files are written, committed and registered
             print(f"wrote {repo / '.moshpit'}")
         print(f"project '{pid}' registered in {path}")

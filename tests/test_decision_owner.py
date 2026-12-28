@@ -39,15 +39,16 @@ def brief_of(f) -> dict:
     ("sam", None, "sam"),
     ("sam", {"label": {"kind": "human", "name": "Kim Example"}}, "Kim Example"),
     (None, {"label": {"kind": "external", "name": "Kim Example"}}, "Kim Example"),
+    (None, {"label": {"kind": "human", "name": "Kim\n## Scope"}}, "Kim ## Scope"),  # one line, never a heading
     ("sam", {"label": {"kind": "nobody"}}, "sam"),  # a broken seats section does not stop the project
-], ids=["no name", "the maker", "project owner", "outside project owner", "broken seats"])
+], ids=["no name", "the maker", "project owner", "outside project owner", "two-line name", "broken seats"])
 def test_a_new_project_has_its_decision_owner_and_no_question(tmp_path, repo, monkeypatch, actor, seats, expected):
     if actor:
         monkeypatch.setenv("MOSHPIT_ACTOR", actor)
     else:
         monkeypatch.delenv("MOSHPIT_ACTOR", raising=False)
 
-    for client, f in made(tmp_path, repo, monkeypatch, seats):
+    for _client, f in made(tmp_path, repo, monkeypatch, seats):
         owner = owner_of(brief_of(f))
         asked = f.ok(f.get("/approvals"))["items"]
 
