@@ -534,6 +534,13 @@ async def retry_review(pid: str, tid: str, request: Request):
     return await f.retry_review(pid, tid, by="human", actor_id=f.actor)
 
 
+@router.post("/tasks/{tid}/restart", dependencies=PERSON)
+async def restart_task(pid: str, tid: str, request: Request):
+    """Start again a stuck task that no approval, review retry or resume takes on."""
+    f = _flow(request)
+    return await f.restart_stuck(pid, tid, actor_id=f.actor)
+
+
 class Reason(BaseModel):
     reason: str = ""
 
