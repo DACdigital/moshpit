@@ -41,19 +41,22 @@ def test_ticked_notes_reach_the_planner_and_are_marked_taken(flow, headers):  # 
     run = flow.ok(plan(flow, headers, note="and export to CSV", note_ids=[first, second, first]), 201)
     flow.until(lambda: prompts(flow), "the planner's prompt")
     got = prompts(flow)[0]
-    assert "and export to CSV\n\nThe person's notes:\n- add a cancel link\n  to the e-mail\n- show prices with VAT" in got
+    assert (f"and export to CSV\n\nThe person's notes:\n- note {first}: add a cancel link\n  to the e-mail\n"
+            f"- note {second}: show prices with VAT") in got
     assert "not ticked" not in got and got.count("cancel link") == 1
-    assert state(flow) == {"add a cancel link\nto the e-mail": True, "show prices with VAT": True, "not ticked": False}
+    assert state(flow) == {"add a cancel link\nto the e-mail": True, "show prices with VAT": True, "not ticked": False,
+                           "and export to CSV": True}
     assert [r["taken_run"] for r in flow.sql("SELECT taken_run FROM feedback_note WHERE taken_at IS NOT NULL")] == [
-        run["id"]] * 2
+        run["id"]] * 3
     rows = flow.sql("SELECT * FROM audit_event WHERE action = 'took note into planning'")
-    assert sorted(a["object_id"] for a in rows) == sorted([first, second])
+    assert {first, second} < {a["object_id"] for a in rows}
 
 
 def test_ticked_notes_alone_are_enough(flow):  # noqa: F811
-    flow.ok(plan(flow, note_ids=[note(flow, "only this")]), 201)
+    nid = note(flow, "only this")
+    flow.ok(plan(flow, note_ids=[nid]), 201)
     flow.until(lambda: prompts(flow), "the planner's prompt")
-    assert "The person's notes:\n- only this" in prompts(flow)[0]
+    assert f"The person's notes:\n- note {nid}: only this" in prompts(flow)[0]
 
 
 def test_a_start_that_fails_leaves_the_notes_open(flow):  # noqa: F811
@@ -81,10 +84,19 @@ def test_a_note_that_is_not_open_here_starts_nothing(flow, why):  # noqa: F811
 
 def test_notes_too_long_together_start_nothing(flow):  # noqa: F811
     ids = [note(flow, str(n) * 2000) for n in range(4)]
-    r = plan(flow, note_ids=ids)
+    r = plan(flow, note="x", note_ids=ids)
     assert r.status_code == 422 and r.json()["error"]["code"] == "NOTES_TOO_LONG"
     assert "tick fewer notes or write less" in r.json()["error"]["message"]
     assert not prompts(flow) and not any(state(flow).values())
+
+
+def test_only_the_persons_words_count_for_the_length(flow):  # noqa: F811
+    run = flow.ok(plan(flow, note="x" * 8000), 201)
+    [typed] = listed(flow)
+    flow.ok(act(flow, typed["id"], "put-back"))
+    assert plan(flow, note="y", note_ids=[typed["id"]]).status_code == 422
+    flow.until(lambda: prompts(flow) and not flow.c.app.state.runs.turn_active("demo", run["id"]), "the planner's turn is over")
+    flow.ok(plan(flow, note_ids=[typed["id"]]), 201)
 
 
 def test_a_note_of_a_planner_that_failed_can_be_put_back_and_sent_again(flow):  # noqa: F811
@@ -100,7 +112,7 @@ def test_a_note_of_a_planner_that_failed_can_be_put_back_and_sent_again(flow):  
     flow.ok(act(flow, nid, "put-back"))
     flow.ok(plan(flow, note_ids=[nid]), 201)
     flow.until(lambda: len(prompts(flow)) == 2, "the second planner's prompt")
-    assert "- send me again" in prompts(flow)[1]
+    assert f"- note {nid}: send me again" in prompts(flow)[1]
 
 
 def test_one_start_takes_at_most_100_notes(flow):  # noqa: F811

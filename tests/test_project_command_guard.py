@@ -36,6 +36,8 @@ RUNNER_INTERNAL_ALLOWED = {("flow/mobilecheck.py", "run_project", "moshpit.sandb
                            ("flow/mobilecheck.py", "drive", "moshpit.sandbox.spawn_group"),
                            ("flow/mobilecheck.py", "drive", "moshpit.sandbox.run_host_group"),
                            ("flow/render_driver.py", "drive", "moshpit.sandbox.spawn_group"),
+                           # the builder's browser: its caller gives it the accepted start command
+                           ("flow/browser.py", "start", "moshpit.sandbox.start_beside"),
                            # the fetch of an existing project, with the person's own access
                            ("flow/attach_fetch.py", "_run", "moshpit.gitsafe.run_as_person"),
                            ("gitsafe.py", "_spawn", "moshpit.sandbox.run_host_group"),
