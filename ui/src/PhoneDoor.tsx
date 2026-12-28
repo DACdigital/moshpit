@@ -5,6 +5,7 @@ import { ErrorBox, Loading, Toast, useAction } from './ui'
 
 const LINK = /^#\/phone\/([^/]+)$/  // what the computer's QR code opens
 const codeInLink = () => LINK.exec(location.hash)?.[1] ?? null
+/** Once signed in the app does this: its router replaces an address it does not know. */
 const clearLink = () => { if (codeInLink()) history.replaceState(null, '', '#/') }
 
 /** A name to start from. Browsers no longer tell the model of an Android phone, so this is mostly the kind. */
@@ -29,7 +30,7 @@ function Door({ children }: { children: ReactNode }) {
     setState({ at: 'asking' })
     if (!phoneKey()) return signIn()  // the cookie alone cannot write
     api.thisPhone()
-      .then(() => { clearLink(); setState({ at: 'in' }) })
+      .then(() => setState({ at: 'in' }))
       .catch((e) => (e instanceof ApiError && e.status === 401 ? signIn() : setState({ at: 'failed', error: e })))
   }, [])
   useEffect(ask, [ask])
@@ -56,7 +57,7 @@ function Door({ children }: { children: ReactNode }) {
         {state.at === 'failed' && <ErrorBox error={state.error} action={<button className="btn btn-line" onClick={ask}>Try again</button>} />}
         {state.at === 'out' && <SignedOut why={state.why} />}
         {state.at === 'code' && <SignIn code={state.code}
-          onIn={() => { clearLink(); setFresh(true); setState({ at: 'in' }) }}
+          onIn={() => { setFresh(true); setState({ at: 'in' }) }}
           onRefused={(why) => { clearLink(); setState({ at: 'out', why }) }} />}
       </main>
     </>

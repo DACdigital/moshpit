@@ -199,3 +199,49 @@ def test_end_all_phones(world):
     computer.get_by_role("button", name="End all phones").click()
     computer.get_by_text("No phone is signed in.").wait_for()
     assert computer.get_by_role("button", name="End all phones").count() == 0 and fits(computer)
+
+
+def test_a_code_that_is_over_disappears_and_a_new_one_can_be_made(world):
+    computer = world.open("about:blank", 1280)
+    computer.clock.install()
+    computer.goto(f"{world.computer}/#/phones")
+    computer.get_by_role("button", name="New code").click()
+    computer.get_by_text("Works once").wait_for()
+    first = computer.get_by_label("Link for the phone").inner_text()
+    computer.clock.fast_forward(phones.CODE_LIFE * 1000 + 2000)
+    computer.get_by_text("This code is over").wait_for()
+    assert computer.get_by_role("img", name="QR code of the link").count() == 0
+    assert computer.get_by_label("Link for the phone").count() == 0
+    with computer.expect_response("**/v1/phones/code") as made:
+        computer.get_by_role("button", name="New code").click()
+    assert made.value.json()["link"] != first
+
+
+def test_a_server_that_does_not_answer_is_not_called_a_missing_sign_in(world):
+    phone = signed_in(world)
+    phone.route("**/v1/phone", lambda route: route.abort())
+    phone.reload()
+    again = phone.get_by_role("button", name="Try again")
+    again.wait_for()
+    assert phone.get_by_role("heading", name=NOT_IN).count() == 0
+    phone.unroute("**/v1/phone")
+    again.click()
+    phone.get_by_role("button", name="Kill the amps").wait_for()
+
+
+def test_the_github_look_is_on_for_a_phone(world):
+    page = world.open(new_link(world)[1], 390)
+    page.get_by_role("button", name="Sign in this phone").click()
+    page.get_by_text("This phone is signed in.").wait_for()
+
+    def answer(route):
+        r = route.fetch()
+        route.fulfill(response=r, json=r.json() | {"github_main": {"ahead": 2, "looked": True}})
+    page.route("**/next", answer)
+    page.goto(f"{world.phone}/#/p/{DEMO_ID}")
+    look = page.get_by_role("button", name="Look at GitHub now")
+    look.wait_for()
+    assert look.is_enabled()
+    with page.expect_response("**/github-main/look") as looked:
+        look.click()
+    assert looked.value.status not in (401, 403)
