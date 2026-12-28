@@ -121,6 +121,16 @@ def test_detail_shows_configuration(api):
     assert d["worktree"] is None and d["session"] is None
 
 
+def test_the_step_is_shown_and_cleaned(api):
+    """The card cuts a step of several lines to what it shows; the dialog shows the whole of it, cleaned like
+    every other text of the answer."""
+    _sql(api, "UPDATE agent SET step = ? WHERE project_id = 'demo' AND id = 'A-05'", "checking the shelf labels")
+    assert detail(api)["step"] == "checking the shelf labels"
+    _sql(api, "UPDATE agent SET step = ? WHERE project_id = 'demo' AND id = 'A-05'",
+         "API_TOKEN=fakevalue\nwhile the shelf count runs")
+    assert detail(api)["step"] == "API_TOKEN=<secret>\nwhile the shelf count runs"
+
+
 def test_detail_shows_the_prompt_without_secrets(api):
     d = detail(api)
     prompt = d["prompt"]
