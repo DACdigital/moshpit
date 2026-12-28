@@ -58,7 +58,7 @@ const SETUP_REACH = "This command also runs on an agent's changes before anyone 
 export const UNASKED = 'Builders then run exactly this command without asking you, and files in the task folder can change what it does.'
 
 // Said on the start command, before the yes and after it: an earlier yes counts too.
-const START_RUNS = 'moshpit runs this command in its sandbox when it checks the merge of a task that changes the UI. With agent_browser switched on in .moshpit/project.yaml, builders of such a task also run it while they build, without asking you, and files in the task folder can change what it does. A start command that does not work can stop a merge.'
+const START_RUNS = 'moshpit runs this command in its sandbox when it checks the merge of a task that changes the UI. Builders of such a task also run it while they build, without asking you, and files in the task folder can change what it does (agent_browser: false in .moshpit/project.yaml stops that). A start command that does not work can stop a merge.'
 
 /** A button to the commands, on a card whose text sends the operator there. */
 export function ToCommands({ detail, listed }: { detail?: string; listed: boolean }) {
