@@ -1,5 +1,5 @@
-"""Ctrl-C in the server's terminal always stops the server: no agent CLI, forge tool or git push that it starts can reach
-that terminal. One that can may switch its signals off, and Ctrl-C is then a plain character. Real pseudo-terminals."""
+"""Ctrl-C in the server's terminal always stops the server: no agent CLI, forge tool or git push that it starts gets
+that terminal. One that has it may switch its signals off, and Ctrl-C is then a plain character. Real pseudo-terminals."""
 
 import asyncio
 import contextlib
@@ -7,6 +7,7 @@ import fcntl
 import logging
 import os
 import pty
+import shutil
 import subprocess
 import sys
 import threading
@@ -15,6 +16,7 @@ from pathlib import Path
 
 import pytest
 
+from moshpit.workers import runspace
 from moshpit.workers.claude import ClaudeAdapter, stage_wrapper
 from tests.waiting import until
 
@@ -28,10 +30,11 @@ signal.signal(signal.SIGINT, signal.default_int_handler)
 # The real `moshpit serve`, with argv[1] as the CLI. At its start it asks that CLI for the usage of the seat; with "run" it
 # also starts a run in a folder.
 SERVER = IN_TERMINAL + """
-import asyncio, moshpit, moshpit.api
+import asyncio, os, moshpit, moshpit.api
 from moshpit.workers import claude
 from moshpit.workers.base import RunSpec
 cli, folder, how = sys.argv[1:]
+open(folder + "/terminal", "w").write(os.ttyname(0))
 claude.resolve_cli = lambda: cli
 make = moshpit.api.create_app
 def create_app(*args, **kw):
@@ -55,7 +58,12 @@ flock -s 9
 (stty -isig -icanon -echo </dev/tty) 2>/dev/null
 stty -isig -icanon -echo <&2 2>/dev/null
 printf 'a word \\033[31mfrom the CLI\\n' >&2
-[ "$PWD" = '{folder}/work' ] && touch '{folder}/run' || touch '{folder}/usage'
+if [ "$PWD" = '{folder}/work' ]; then
+    stty -isig -icanon -echo -F "$(cat '{folder}/terminal')" 2>/dev/null
+    touch '{folder}/run'
+else
+    touch '{folder}/usage'
+fi
 exec cat >/dev/null
 """
 
@@ -135,6 +143,7 @@ def _free(path: Path) -> bool:
 
 @pytest.mark.parametrize("how", ["run", "usage"])
 def test_ctrl_c_stops_the_server_whatever_the_cli_does_to_terminals(tmp_path, terminal, how):
+    assert shutil.which("bwrap") and shutil.which("socat"), "a run needs bubblewrap and socat on the PATH"
     (tmp_path / "work").mkdir()
     server = terminal(SERVER, _program(tmp_path / "claude", CLI.format(folder=tmp_path)), str(tmp_path), how)
     until(lambda: (tmp_path / how).exists(), "the CLI tried", observe=lambda: server.shown[-300:])
@@ -164,6 +173,29 @@ def test_the_cli_leads_a_session_under_the_pid_that_moshpit_knows(tmp_path):
         assert seen == [pid, pid], leads
     _, seen = ids(["bwrap", "--dev-bind", "/", "/", "--ro-bind", "/dev/null", "/usr/bin/setsid", *wrapper], False)
     assert len(seen) == 2
+
+
+# Host devices that a run keeps, and one that it does not get. Made here, so the test does not depend on the machine.
+KEPT = ["/dev/dri/card0", "/dev/dxg", "/dev/kfd", "/dev/kvm", "/dev/nvidia0", "/dev/nvidiactl", "/dev/shm/kept"]
+DEVICES = """#!/bin/sh
+ls {kept} /dev/other 2>/dev/null | tr '\\n' ' '
+echo
+ls /dev/pts
+{python} -c 'import os, pty; print(os.ttyname(pty.openpty()[1]))'
+"""
+
+
+@pytest.mark.parametrize("uid", [0, 1000], ids=["root", "not root"])
+def test_a_run_has_terminals_of_its_own_and_the_devices_it_may_need(tmp_path, uid):
+    cli = _program(tmp_path / "cli", DEVICES.format(kept=" ".join(KEPT), python=sys.executable))
+    env = {"MOSHPIT_CHILD_CLI": cli, "MOSHPIT_CHILD_KEEP": "PATH", "PATH": os.environ["PATH"],
+           "MOSHPIT_CHILD_NS": str(runspace.launcher())}
+    host = [arg for device in [*KEPT, "/dev/other"] for arg in ("--dev-bind", "/dev/null", device)]
+    ran = subprocess.run(
+        ["bwrap", "--unshare-user", "--uid", str(uid), *(() if uid else ("--cap-add", "ALL")), "--dev-bind", "/", "/", "--dev", "/dev",
+         *host, "--dev-bind", "/dev/pts", "/dev/pts", "/bin/sh", stage_wrapper(tmp_path / "data")],
+        env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+    assert ran.stdout.splitlines() == [" ".join(KEPT) + " ", "ptmx", "/dev/pts/0"], ran.stderr
 
 
 @pytest.mark.parametrize("call", TOOLS.values(), ids=TOOLS)
@@ -198,8 +230,8 @@ def _said(caplog, *lines: str) -> list[str]:
 
 
 def test_what_the_cli_says_is_shown_as_plain_text(caplog):
-    [shown] = _said(caplog, "no \x1b]0;login\x07 with sk-\x1b[0mant-FAKE0123456789abcdefghijklmnop\r")
-    assert shown.isprintable() and "login" in shown and "FAKE0123456789" not in shown
+    [shown] = _said(caplog, "no \x1b]0;login\x07 with sk-\x1b[0mant-FAKE0123456789abcdefghijklmnop, password=FAKE-word\r")
+    assert shown.isprintable() and "login" in shown and "FAKE" not in shown
 
 
 def test_a_cli_that_says_very_much_does_not_fill_the_log(caplog):
