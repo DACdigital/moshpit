@@ -161,6 +161,16 @@ def test_an_empty_decision_owner_stays_open(tmp_path, repo):
     assert owner_of(brief)["complete"] is False
 
 
+def test_a_brief_with_more_than_the_owner_is_not_marked_complete(tmp_path, repo):
+    write_template(repo, "Demo", "demo", brief="## Goal\n\ng\n\n## Decision owner\n\nKim\n")
+
+    assert main(["init", str(repo), "--db", str(tmp_path / "db" / "c.db")]) == 0
+
+    conn = db.connect(tmp_path / "db" / "c.db")
+    brief = discovery.get_doc(conn, {"id": "demo", "repo_path": str(repo)}, "brief")
+    assert (owner_of(brief)["text"], owner_of(brief)["complete"]) == ("Kim", False)
+
+
 def test_the_question_bank_does_not_ask_who_decides_or_how_fast():
     for ptype in discovery.read_bank():
         groups = [g for role in ("analyst", "architect") for g in ptype[role]]
