@@ -236,7 +236,7 @@ def _operands(spec: tuple[str, str, str, bool], args: list[str], glue: bool = Tr
     skip = False  # the next word is the value of the last option
     ended = False  # a `--` was seen
     for w in args:
-        if w == "--":
+        if w == "--" and not ended:
             ended, skip = True, False
             continue
         dash = w != "-" and w.startswith("-")
@@ -244,6 +244,8 @@ def _operands(spec: tuple[str, str, str, bool], args: list[str], glue: bool = Tr
             operands += 1
         if not dash:
             skip = False
+        elif w == "--":
+            pass  # a later one is only an operand
         elif w.startswith("--"):
             if w[2:].partition("=")[0] not in names:
                 return None
