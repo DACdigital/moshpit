@@ -23,7 +23,7 @@ import http.server, sys
 FORM = '''<title>Form</title><h1>Sign up</h1><form action="/done"><label>Name <input name="name"></label>
 <input type="password" id="secret"><button>Send</button></form>
 <input type="file" id="upload"><label for="upload">Attach</label><button>Twin</button><button>Twin</button>
-<button id="popup" onclick="window.open('/done?name=popup')">New window</button>
+<button id="popup" onclick="w=window.open('/done?name=popup');setInterval(()=>{if(w.closed)out.textContent='window closed'},50)">New window</button><p id="out"></p>
 <a href="http://127.0.0.1:1/">Away</a> <a href="http://192.0.2.1/">Outside</a> <a href="/file" download>Get</a>'''
 class Page(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
@@ -107,6 +107,7 @@ def test_a_page_outside_the_app_is_never_shown(shared, link):
 def test_a_new_window_and_a_download_change_nothing(shared):
     shared.open("/")
     shared.click("#popup")
+    until(lambda: "window closed" in shared.read()[1], "the new window to be closed")
     shared.click("text=Get")
     url, text = shared.read()
     assert url.endswith(":4173/") and "Sign up" in text
@@ -168,10 +169,22 @@ def test_an_app_that_does_not_start_is_said(wt, monkeypatch, command, reason):
     assert e.value.reason == reason
 
 
+def test_a_browser_that_does_not_start_is_said(wt):
+    with pytest.raises(browser.BrowserError) as e:
+        browser.Browser.start(["python3", "app.py", "{port}"], URL, cwd=wt, chrome=sys.executable)
+    assert e.value.reason == "the browser did not start"
+
+
 @pytest.mark.parametrize("url", ["http://example.com:{port}/", "https://127.0.0.1:{port}/", "http://127.0.0.1:80/"])
 def test_an_address_that_is_not_the_apps_starts_nothing(wt, url):
-    with pytest.raises(browser.BrowserError):
+    with pytest.raises(browser.BrowserError, match="not usable"):
         browser.Browser.start(["true"], url, cwd=wt, chrome=sys.executable)
+
+
+def test_a_box_that_is_refused_is_said(wt):
+    with pytest.raises(browser.BrowserError) as e:
+        browser.Browser.start(["true"], URL, cwd=wt, chrome=sys.executable, app_hide=[wt])
+    assert e.value.reason.startswith("a bind source was refused")
 
 
 # a box that was taken over ------------------------------------------------------------------------------
@@ -219,7 +232,7 @@ def test_a_wrong_reply_closes_the_session(fake, line):
     session = fake(line)
     with pytest.raises(browser.BrowserError, match="wrong reply"):
         session.read()
-    with pytest.raises(browser.BrowserError):
+    with pytest.raises(browser.BrowserError, match="ended"):  # closed: nothing more is asked of that box
         session.read()
 
 
