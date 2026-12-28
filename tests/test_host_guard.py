@@ -93,11 +93,16 @@ def client(app):
 
 
 @pytest.mark.parametrize("host", [
-    "localhost", "localhost:8765", "LocalHost:1", "127.0.0.1", "127.0.0.1:8765", "192.168.1.20:8797", "10.0.0.5",
-    "[::1]", "[::1]:8765", "[fe80::1]:8797", "203.0.113.7:8797",
+    "localhost", "localhost:8765", "LocalHost:1", "127.0.0.1", "127.0.0.1:8765", "127.0.0.2", "[::1]", "[::1]:8765",
 ])
-def test_localhost_and_a_literal_ip_address_are_answered(client, host):
+def test_localhost_and_a_loopback_address_are_answered_on_the_computers_side(client, host):
     assert client.get("/v1/health", headers={"host": host}).status_code == 200
+
+
+@pytest.mark.parametrize("host", ["192.168.1.20:8797", "10.0.0.5", "[fe80::1]:8797", "203.0.113.7:8797"])
+def test_a_literal_ip_address_goes_on_to_the_sign_in_on_the_phones_side(client, host):
+    r = client.get("http://192.168.1.20:8797/v1/health", headers={"host": host, "origin": f"http://{host}"})
+    assert (r.status_code, r.json()["error"]["code"]) == (401, "PHONE_NOT_SIGNED_IN")
 
 
 @pytest.mark.parametrize("host", [
@@ -148,7 +153,7 @@ def _raw_status(app, headers):
 
 @pytest.mark.parametrize(("host", "origin"), [
     ("127.0.0.1:8765", "http://127.0.0.1:8765"), ("localhost:8765", "http://localhost:8765"),
-    ("192.168.1.20:8797", "http://192.168.1.20:8797"), ("[::1]:8765", "http://[::1]:8765"),
+    ("[::1]:8765", "http://[::1]:8765"),
     ("127.0.0.1", "http://127.0.0.1:80"), ("LOCALHOST:8765", "http://localhost:8765"),
     ("[0:0:0:0:0:0:0:1]:8765", "http://[::1]:8765"),  # two spellings of one address
 ])

@@ -1,9 +1,10 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, NavLink, Outlet, useLocation, useMatch, useNavigate } from 'react-router-dom'
-import { api, errText, STOPPED_EVENT, type MeterSeat, type MeterWindow, type ProjectDetail, type SeatHolder, type SeatName } from './api'
+import { api, errText, ON_COMPUTER, STOPPED_EVENT, type MeterSeat, type MeterWindow, type ProjectDetail, type SeatHolder, type SeatName } from './api'
 import { useAsync, useCardFonts, useProjectEvents } from './hooks'
 import { Icon, Logo, Sprite } from './lib/avatar'
 import { useStore, PHASE_FUN } from './store'
+import { SignOut } from './PhoneDoor'
 import { Confirm, Loading, Time, Toast } from './ui'
 import { agentWords } from './lib/counts'
 import { NoteDialog } from './screens/Notes'
@@ -249,7 +250,10 @@ export default function Shell() {
             ))}
           </nav>
           <div className="grow" />
-          <div className="foot">Full metal control room.<br />Local only, 127.0.0.1.{overview?.version && <><br /><span className="ver">moshpit v{overview.version}</span></>}</div>
+          {ON_COMPUTER
+            ? <nav className="nav" aria-label="This computer"><NavLink to="/phones" className={({ isActive }) => (isActive ? 'on' : '')} title="Use moshpit on your phone"><Icon name="phone" />Phones</NavLink></nav>
+            : <SignOut onError={(text) => setToast({ kind: 'err', text })} />}
+          <div className="foot">Full metal control room.<br />This computer and signed-in phones.{overview?.version && <><br /><span className="ver">moshpit v{overview.version}</span></>}</div>
         </aside>
 
         {menu && <div className="side-scrim" onClick={() => setMenu(false)} aria-hidden="true" />}
