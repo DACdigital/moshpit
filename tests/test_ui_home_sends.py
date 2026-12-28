@@ -4,6 +4,7 @@ installs chromium)."""
 
 import asyncio
 
+import httpx
 import pytest
 
 from tests.command_store import set_command
@@ -41,6 +42,9 @@ def sends(tmp_path, repo, monkeypatch):
     app.state.flow.dispatcher.tick_s = 0
     with serve(app) as base:
         yield base, e, app
+        with httpx.Client(base_url=f"{base}/v1/projects/demo", trust_env=False) as client:
+            for run in e.q("SELECT id FROM run WHERE project_id = 'demo' AND status = 'running'"):
+                client.post(f"/runs/{run['id']}/stop")  # an agent still at work would keep the server from stopping
     e.close()
 
 
