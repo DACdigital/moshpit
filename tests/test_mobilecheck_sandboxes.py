@@ -37,7 +37,7 @@ routed = {line.split()[0] for line in open("/proc/net/route").readlines()[1:]}
 routed |= {line.split()[-1] for line in open("/proc/net/ipv6_route")}  # a tunnel module's interface has no route
 with open("seen.json", "w") as f:
     json.dump({"processes": seen, "fds": fds, "caps": status.split("CapEff:")[1].split()[0],
-               "routed": sorted(routed - {"lo"})}, f)
+               "routed": sorted(routed - {"lo"}), "moshpit": os.path.exists(sys.argv[2])}, f)
 import http.server
 http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), http.server.SimpleHTTPRequestHandler).serve_forever()
 """
@@ -48,7 +48,7 @@ def test_the_app_sees_only_its_own_processes_and_descriptors(tmp_path, monkeypat
     wt.mkdir()
     (wt / "app.py").write_text(APP)
     monkeypatch.setattr(mobilecheck, "find_chrome", lambda: shutil.which("true"))  # no browser: the check says so
-    spec = {"start": ["python3", "app.py", "{port}"],
+    spec = {"start": ["python3", "app.py", "{port}", sandbox.__file__],  # a file of moshpit's own source
             "config": {"url": "http://127.0.0.1:{port}/", "paths": ["/"]}, "viewports": ["phone"]}
     r = mobilecheck.run_project(spec, wt, timeout=30)
     assert r["status"] == "skipped" and "the browser did not start" in r["message"], r
@@ -56,6 +56,7 @@ def test_the_app_sees_only_its_own_processes_and_descriptors(tmp_path, monkeypat
     assert not [line for line in seen["processes"] if "mobilecheck" in line]
     assert seen["fds"]["0"] == "/dev/null" and set(seen["fds"]) == {"0", "1", "2"}, seen["fds"]
     assert seen["routed"] == [] and int(seen["caps"], 16) == 0
+    assert seen["moshpit"] is False  # moshpit's trees are bound for the checker alone
 
 
 @pytest.mark.parametrize("output", [
@@ -96,7 +97,7 @@ finally:
 
 def _beside(app, check, cwd, timeout=30):
     return sandbox.run_beside(app, check, lambda job: [sys.executable, "-I", "-c", LAUNCH, json.dumps(job)],
-                              kind="mobile", cwd=cwd, timeout=timeout, ro=sandbox.python_runtime())
+                              kind="mobile", cwd=cwd, timeout=timeout, check_ro=sandbox.python_runtime())
 
 
 def test_the_check_reaches_the_app_and_shares_nothing_else_with_it(tmp_path, real_home):
@@ -168,7 +169,7 @@ def test_what_is_refused_starts_nothing_and_leaves_nothing_open(tmp_path, monkey
     elif why == "no sandbox":
         monkeypatch.setattr(sandbox, "available", lambda: (False, "no sandbox here"))
     elif why == "bind":
-        kw["ro"] = [tmp_path / "link"]
+        kw["app_ro"] = [tmp_path / "link"]
     else:
         monkeypatch.setattr(neutral, "_data_dir", tmp_path / "link" / "data")
         (tmp_path / "link" / "data").mkdir()

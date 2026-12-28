@@ -12,6 +12,8 @@ https://github.com/user-attachments/assets/085ecb60-b979-4f6c-b10a-32c5f4d47dc4
 
 ## Install and run
 
+moshpit has no login of its own: run it only where you trust every person and program that can reach it.
+
 You need:
 
 - Python 3.12 and [uv](https://docs.astral.sh/uv/).
