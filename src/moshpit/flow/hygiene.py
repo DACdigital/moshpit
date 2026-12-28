@@ -86,6 +86,11 @@ def task_evidence_on(project: dict) -> bool:
     return _project_yaml(project, "task_evidence") is True
 
 
+def agent_browser_on(project: dict) -> bool:
+    """May the builders of UI tasks use a browser (`agent_browser` in .moshpit/project.yaml)? Off unless it says so."""
+    return _project_yaml(project, "agent_browser") is True
+
+
 def ai_attribution_on(project: dict) -> bool:
     """May the workers' commits carry AI attribution? Only when the project says so (`hygiene.ai_attribution`), and
     never while the rule that blocks it is on."""

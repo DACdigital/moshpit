@@ -19,7 +19,7 @@ from typing import Any, Callable, cast
 
 import anyio
 
-from moshpit import audit, commands, db, prompt_edit, role_edit, stops
+from moshpit import audit, commands, db, notes as feedback, prompt_edit, role_edit, stops
 from moshpit.events import append_run_event
 from moshpit.flow.dispatcher import Dispatcher
 from moshpit.flow import acceptance, advisor, attach, autopilot, buildstart, chat_apply, chat_delivery, checks, codemap, deps, design, discovery, discovery_next, forge_flow, github_main, hygiene, lead_chat, merge, merge_guard, mobilecheck, order, plan, plan_scope, po, replan, retry, reviewed, sources, stall, start_queue, takeover, testline
@@ -30,7 +30,7 @@ from moshpit.workers import runspace
 from moshpit.worktree import review_key
 from moshpit.marks import from_person, unmark
 from moshpit.privacy import agent_text, error_block, expand_home, neutral_actor, scrub_paths, short_reason, safe_text
-from moshpit.digest import cut_words, lead_prompt
+from moshpit.digest import cut_words, lead_prompt, requests_text
 from moshpit.gates import approvals, tasks
 from moshpit.gates.engine import load_policy
 from moshpit.gates.errors import GateError, StepFailed
@@ -1747,6 +1747,10 @@ class FlowService:
                        f"leave it out, it is kept as it is. {plan_scope.RESEND}"]
             if not current and (asked := self._asked_and_open(c, pid)):  # answered ones are among the decisions
                 prompt += ["", "Questions a planner asked before that have no answer yet:"] + asked
+            earlier, _ = requests_text(c, pid)
+            if earlier:
+                prompt += ["", f"What the person asked for before in Plan more work, newest first. {feedback.WINS} A spec "
+                           "made for one of them says so, as \"Source: note <id>\"."] + [f"- {line}" for line in earlier]
             for x in replan.for_answers(c, pid):
                 if x["state"] == replan.ENDED:  # the planner that got it wrote no plan
                     prompt += ["", f"{replan.answer_head(x['approval'], x['decision'])} The lead's note: {x['note']}"]
@@ -1892,7 +1896,7 @@ class FlowService:
         """Is a process of an earlier run of this task still alive? It could change what is read now."""
         with self.conn() as c:
             folder = tasks.get(c, pid, tid).get("worktree_path")
-        return await self.get_mgr().adapter.held(folder, review_key(folder)) if folder else False
+        return await self.get_mgr().held(folder, review_key(folder)) if folder else False
 
     async def _push_task(self, pid: str, tid: str, run_id: str, sha: str | None = None) -> None:
         def commit() -> str | None:
@@ -2961,6 +2965,8 @@ class FlowService:
             setup = self._steers_tests(p, t, main_sha, head_sha)
             desc = (t["description"] or "").split("\n\nSpec: ")[0].strip()
             built = task_evidence.view(c, p, t)
+            browsed = (task_evidence.browser_mark(task_evidence.task_log(c, pid, tid))
+                       if hygiene.agent_browser_on(p) and mobilecheck.is_frontend(t) else None)
             siblings = [f"{s['id']} ({s['title']}): {(s['description'] or '').split(chr(10))[0][:160]}" for s in c.execute(
                 "SELECT id, title, description FROM task WHERE project_id = ? AND item_id = ? AND id != ?"
                 " AND status != 'cancelled' ORDER BY rowid", (pid, t["item_id"], tid))] if t["item_id"] else []
@@ -2969,6 +2975,7 @@ class FlowService:
                   f"(the {p['main_branch']} branch). "
                   f"See the diff with `git diff {main_sha}...{head_sha}`.\n{spec}Checks: {summary}.\n"
                   f"{task_evidence.for_reviewer(built)}\n"
+                  + (f"The builder's browser: {browsed}.\n" if browsed else "")
                   + ("The tests are not run on this branch: they need the code, and run at its merge check after "
                      "the code is merged. Judge them by reading them against the approved scenarios, never against "
                      "the code: a test that asks for something else than its scenario is blocking. That they fail now "
@@ -4121,7 +4128,8 @@ class FlowService:
         q, ctx, opts = po.check_question(question, context, options)
         with self.conn() as c:
             p = self.project(c, pid)
-            known = po.find_answer(p["repo_path"], q)
+            asked = feedback.requests(c, pid)
+            known = po.find_answer(p["repo_path"], q, asked_at=asked[0]["taken_at"] if asked else None)
             if known:
                 return {"known": known}
             open_ = next((a for a in approvals.list_approvals(c, pid, "open")
@@ -4161,8 +4169,10 @@ class FlowService:
         asked = f"{a['agent_id'] or 'moshpit'}" + (f" on {a['task_id']}" if a["task_id"] else "") + \
             (", blocking" if pl.get("blocking") else "")
         row = ({"by": by}, "agent" if a["decider_kind"] == "lead" else "human", a["decided_by"] or self.actor)
-        did, failed = self._gate_decision(c, p, a, pl.get("question") or a["title"], answer, row=row, by=by,
-                                          asked_by=asked, context=pl.get("context") or "", note=a["decision_note"] or "")
+        question = pl.get("question") or a["title"]
+        did, failed = self._gate_decision(c, p, a, question, answer, row=row, by=by,
+                                          asked_by=asked, context=pl.get("context") or "", note=a["decision_note"] or "",
+                                          replaces=po.answers_of_lead(p["repo_path"], question))
         changes = bool(a["decision_note"]) or \
             (a["status"] == "answered" and answer.strip() != (pl.get("recommendation") or "").strip())
         self._person_answer_lifts(c, p, a["agent_id"], self._person(a), changes)
@@ -4885,9 +4895,11 @@ class FlowService:
             raise GateError(409, "PROPOSAL_APPLIED", f"{aid} is already applied")
         return a
 
-    def _brief_source(self, c, pid: str, aid: str) -> None:
-        """What the brief may be changed for: a proposal that a person accepted and that is not applied, or a gate of
-        this project that the person approved or answered."""
+    def _brief_source(self, c, pid: str, aid: str) -> str:
+        """What the brief may be changed for: a proposal that a person accepted and that is not applied, a gate of
+        this project that the person approved or answered, or a note they took into a plan. Returns its audit type."""
+        if feedback.is_request(c, pid, aid):
+            return "feedback_note"
         a = approvals.get(c, pid, aid)
         if a["gate"] == "proposal":
             if self._approved_proposal(c, pid, aid)["decider_kind"] != "human":
@@ -4902,14 +4914,15 @@ class FlowService:
         elif a["decider_kind"] != "human" or a["status"] not in ("approved", "answered"):
             raise GateError(409, "NOT_A_SOURCE", f"{aid} is not a decision of the person: give an accepted proposal, "
                                                  "or a gate the person approved or answered")
+        return "approval"
 
     async def brief_amend(self, pid: str, agent_id: str, aid: str, section: str, text: str) -> str:
         with self.conn() as c:
             db.begin_write(c)  # nobody changes the source before the brief is written
-            self._brief_source(c, pid, aid)
+            source = self._brief_source(c, pid, aid)
             p = self.project(c, pid)
             discovery.update_section(c, self.bus, p, section, text, None, actor_type="agent", actor_id=agent_id)
-            audit.record(c, pid, "amended brief", "approval", aid, {"section": section}, actor_type="agent",
+            audit.record(c, pid, "amended brief", source, aid, {"section": section}, actor_type="agent",
                          actor_id=agent_id)
             c.commit()
         return f"ok. Section {section} rewritten for {aid}."

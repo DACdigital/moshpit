@@ -154,6 +154,7 @@ CREATE TABLE IF NOT EXISTS task (
   created_by TEXT NOT NULL,
   created_at TEXT NOT NULL,
   owns TEXT,  -- JSON list of the files and folders the task changes
+  covers TEXT,  -- JSON list of the acceptance criteria numbers the task builds; NULL: not known (schema 46)
   pr_number INTEGER,  -- the forge flow: pull request number and link, last good step, last failed step, merge claim time
   pr_url TEXT,
   forge_state TEXT,
@@ -344,6 +345,7 @@ CREATE TABLE IF NOT EXISTS roadmap_item (
   spec_path TEXT NOT NULL,
   after_items TEXT,  -- JSON list of item ids that must be done before any task of this item starts (schema 7)
   human_done INTEGER NOT NULL DEFAULT 0,  -- 1: done only when a human marks it (item_mark), not when its tasks are
+  criteria_names TEXT,  -- JSON object: criterion number to the planner's short name (schema 46)
   PRIMARY KEY (project_id, id)
 );
 
@@ -681,7 +683,7 @@ CREATE TABLE IF NOT EXISTS feedback_note (
 );
 CREATE INDEX IF NOT EXISTS feedback_note_project ON feedback_note (project_id);
 
--- Phone sign-in (schema 47, phones.py). Times are seconds since 1970. No secret is here, only its SHA-256.
+-- Phone sign-in (schema 48, phones.py). Times are seconds since 1970. No secret is here, only its SHA-256.
 -- phone_code and phone_address have at most one row. The row of a phone that ended is deleted.
 CREATE TABLE IF NOT EXISTS phone_code (
   id INTEGER PRIMARY KEY CHECK (id = 1),
