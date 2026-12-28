@@ -23,6 +23,7 @@ import Audit from './screens/Audit'
 import Crew from './screens/Crew'
 import Compare from './screens/Compare'
 import Time from './screens/Time'
+import Notes from './screens/Notes'
 import Reviews from './screens/Reviews'
 import Phones from './screens/Phones'
 import './base.css'
@@ -37,6 +38,8 @@ createRoot(document.getElementById('root')!).render(
             <Route path="/" element={<Home />} />
             <Route path="/new" element={<Wizard />} />
             <Route path="/phones" element={<Phones />} />
+            <Route path="/notes" element={<Notes />} />
+            <Route path="/p/:pid/notes" element={<Notes />} />
             <Route path="/p/:pid" element={<ProjectHome />} />
             <Route path="/p/:pid/approvals" element={<Approvals />} />
             <Route path="/p/:pid/spec-review" element={<SpecReview />} />

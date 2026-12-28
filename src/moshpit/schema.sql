@@ -667,7 +667,21 @@ CREATE TABLE IF NOT EXISTS server_gap (
   ended TEXT NOT NULL
 );
 
--- Phone sign-in (schema 46, phones.py). Times are seconds since 1970. No secret is here, only its SHA-256.
+-- The person's feedback notes (schema 46). Deleting keeps the row; taken_* say which planner start got the words.
+CREATE TABLE IF NOT EXISTS feedback_note (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES project(id),
+  text TEXT NOT NULL,
+  page TEXT NOT NULL,  -- the UI path the note was written on
+  author TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  taken_at TEXT,
+  taken_run TEXT,
+  deleted_at TEXT
+);
+CREATE INDEX IF NOT EXISTS feedback_note_project ON feedback_note (project_id);
+
+-- Phone sign-in (schema 47, phones.py). Times are seconds since 1970. No secret is here, only its SHA-256.
 -- phone_code and phone_address have at most one row. The row of a phone that ended is deleted.
 CREATE TABLE IF NOT EXISTS phone_code (
   id INTEGER PRIMARY KEY CHECK (id = 1),
