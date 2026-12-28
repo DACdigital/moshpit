@@ -331,6 +331,20 @@ def _config(project: dict) -> dict:
         return {}
 
 
+def address(project: dict, port: int) -> str | None:
+    """The `url` of the project file with this port, for a person to open: only an http address of this computer that
+    takes the port."""
+    cfg = _config(project).get("mobile_check")
+    url = str(cfg.get("url") or "") if isinstance(cfg, dict) else ""
+    if "{port}" not in url:
+        return None
+    try:
+        base, _ = _urls({"url": url}, port)
+    except ValueError:
+        return None
+    return base if urlparse(base).scheme in ("http", "https") else None
+
+
 def is_frontend(task: dict) -> bool:
     owns = task.get("owns") or []
     if isinstance(owns, str):

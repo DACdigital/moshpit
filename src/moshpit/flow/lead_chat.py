@@ -71,7 +71,7 @@ def numbers(conn: sqlite3.Connection, data_dir: Path, pid: str) -> dict:
         "scenarios": {"pass": sum(p["progress"]["scenarios_pass"] for p in phases),
                       "total": sum(p["progress"]["scenarios_total"] for p in phases)},
         "waiting_for_person": conn.execute("SELECT COUNT(*) FROM approval WHERE project_id = ? AND status = 'open'"
-                                           " AND mode != 'lead'", (pid,)).fetchone()[0],
+                                           " AND mode = 'human'", (pid,)).fetchone()[0],  # as the menu badge counts
         "stuck": [r[0] for r in conn.execute("SELECT id FROM task WHERE project_id = ? AND status = 'stuck'"
                                              " ORDER BY rowid", (pid,))],
     }

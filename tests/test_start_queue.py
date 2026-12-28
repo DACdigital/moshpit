@@ -135,7 +135,7 @@ def test_a_review_with_no_reviewer_starts_when_a_reviewer_is_added(flow):
     f.until(lambda: [r["kind"] for r in rows(f)] == ["review"], "review queued for no agent")
     assert not reviews
     f.ok(f.post("/agents", {"role": "reviewer", "stage_name": "Late reviewer"}), 201)
-    f.until(lambda: reviews, "review started by the new agent", wait_s=3)
+    f.until(lambda: reviews, "review started by the new agent")
     f.until(lambda: rows(f) == [], "queue empty")
     assert f.task(tid)["status"] == "review"
 
@@ -156,7 +156,7 @@ def test_a_review_with_no_reviewer_starts_when_the_project_sync_activates_one(fl
     f.until(lambda: [r["kind"] for r in rows(f)] == ["review"], "review queued for no agent")
     assert not reviews
     f.ok(f.post("/sync"))  # the files still say the reviewer is active
-    f.until(lambda: reviews, "review started by the sync", wait_s=3)
+    f.until(lambda: reviews, "review started by the sync")
     f.until(lambda: rows(f) == [], "queue empty")
     assert f.task(tid)["status"] == "review"
 

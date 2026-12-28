@@ -140,7 +140,7 @@ def test_stopping_the_run_around_the_script_stops_the_check_too(tmp_path, how):
 
         outer.wait(timeout=30)
 
-        until(lambda: not alive(int(pid_file.read_text())), "the check is gone", wait_s=10)
+        until(lambda: not alive(int(pid_file.read_text())), "the check is gone")
     finally:
         if outer.poll() is None:
             outer.kill()
@@ -269,7 +269,7 @@ def test_a_child_started_by_a_hanging_test_is_killed_with_it(repo, capsys, monke
     pids = [int(p) for p in pid_file.read_text().split()]
     assert pids  # the test did start its child
     try:
-        until(lambda: not any(alive(p) for p in pids), "the test's child process is gone", wait_s=5)
+        until(lambda: not any(alive(p) for p in pids), "the test's child process is gone")
     except AssertionError:
         pass  # the check below names the leftover pids
     leftover = [p for p in pids if alive(p)]

@@ -14,7 +14,7 @@ type Tab = 'brief' | 'architecture' | 'estimate' | 'challenge' | 'verdict'
 const TABS: [Tab, string][] = [['brief', 'Brief'], ['architecture', 'Architecture'], ['estimate', 'Estimate'], ['challenge', 'Challenge'], ['verdict', 'Verdict']]
 
 /** Copy with a fallback: navigator.clipboard is missing when the app is served over plain HTTP. */
-async function copy(text: string) {
+export async function copy(text: string) {
   if (navigator.clipboard) return navigator.clipboard.writeText(text).then(() => true)
   const box = document.body.appendChild(document.createElement('textarea'))
   box.value = text
@@ -303,7 +303,7 @@ export default function Discovery() {
           </section>
 
           <div className="stack">
-            <SourcesCard pid={pid!} items={disc?.sources ?? []} kinds={kinds.data?.kinds ?? []} fetching={!!disc?.runs?.fetcher} onChange={reload} />
+            <SourcesCard key={pid} pid={pid!} items={disc?.sources ?? []} kinds={kinds.data?.kinds ?? []} fetching={!!disc?.runs?.fetcher} onChange={reload} />
             <section className="card">
               <div className="tabs" role="tablist">
                 {TABS.map(([k, label]) => <button key={k} role="tab" aria-selected={tab === k} onClick={() => setTab(k)}>{label}</button>)}
@@ -358,7 +358,7 @@ export default function Discovery() {
                 </div>
                 {stage !== 'not_started' && <button className={`btn ${notBest ? 'btn-go btn-big' : 'btn-line'}`} disabled={back.busy} onClick={() => setBackAsk(true)}><Icon name="undo" />Send back to fix</button>}
                 {!gate ? <button className={`btn ${notBest ? 'btn-line' : 'btn-go btn-big'}`} disabled={!bothReady || sign.busy} onClick={() => setSignAsk(true)}><Icon name="pen" />{disc?.verdict?.best === false ? 'Sign anyway' : 'Sign it'}</button>
-                  : gate.mode === 'human' && <button className="btn btn-go btn-big" disabled={!!unread || approve.busy} onClick={doApprove}><Icon name="check" />{unread ? `Open ${unread[1]} first` : 'Approve'}</button>}
+                  : gate.mode === 'human' && <button className="btn btn-go btn-big" disabled={!!unread || approve.busy || !!refused} onClick={doApprove}><Icon name="check" />{unread ? `Open ${unread[1]} first` : 'Approve'}</button>}
               </div>
               {notBest && <div className="note" style={{ marginTop: 8 }}>The lead says not yet: {disc!.verdict!.summary?.slice(0, 300)} Send it back with what to fix: the analyst and the architect update their documents and challenge each other again.</div>}
               {sign.error && <div style={{ marginTop: 8 }}><ErrorBox error={sign.error} /></div>}

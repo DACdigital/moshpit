@@ -10,6 +10,7 @@ from moshpit.workers.base import Decision
 from tests.fakes import init_msg, result_msg
 from tests.test_runs import env, hang_behavior, run  # noqa: F401  (env is a fixture)
 from tests.test_stop_all_starts import flow_of
+from tests.waiting import WAIT_S
 
 
 async def idle(client, text):
@@ -58,7 +59,7 @@ def test_a_run_that_is_being_stopped_takes_no_message(env, how, turn):  # noqa: 
         begun, release = held(env, "disconnect" if turn == "idle" else "interrupt")
         stop = asyncio.create_task(env.mgr.stop_role("demo", "backend-dev") if how == "the role" else
                                    env.mgr.stop("demo", run_id, by_moshpit=how == "moshpit"))
-        await asyncio.wait_for(begun.wait(), 10)
+        await asyncio.wait_for(begun.wait(), WAIT_S)  # the usual wait (tests/waiting.py)
         await refused(env, run_id)
         release.set()
         await stop
@@ -76,7 +77,7 @@ def test_a_run_that_is_stopped_for_taking_too_long_takes_no_message(env):  # noq
         flow = flow_of(env)
         flow.wait_run_s = 0.05
         ending = asyncio.create_task(flow._wait_run_end("demo", run_id))  # the step after a builder that said done
-        await asyncio.wait_for(begun.wait(), 10)
+        await asyncio.wait_for(begun.wait(), WAIT_S)  # the usual wait (tests/waiting.py)
         await refused(env, run_id)
         release.set()
         await ending
@@ -92,7 +93,7 @@ def test_a_run_that_is_ended_for_silence_takes_no_message(env):  # noqa: F811
         begun, release = held(env, "interrupt")
         env.now += 31 * 60
         ending = asyncio.create_task(env.mgr.end_silent())
-        await asyncio.wait_for(begun.wait(), 10)
+        await asyncio.wait_for(begun.wait(), WAIT_S)  # the usual wait (tests/waiting.py)
         await refused(env, run_id)
         with pytest.raises(RunError) as e:  # not only a person's: what moshpit or a tool sends would be lost too
             await env.mgr.send_message("demo", run_id, "one more thing")
@@ -111,7 +112,7 @@ def test_a_run_denied_at_the_stuck_gate_takes_no_message(env):  # noqa: F811
     async def go():
         first = await env.mgr.start_run("demo", "A-05", env.task())
         begun, release = held(env, "disconnect")
-        await asyncio.wait_for(begun.wait(), 10)
+        await asyncio.wait_for(begun.wait(), WAIT_S)  # the usual wait (tests/waiting.py)
         await refused(env, first["id"])
         release.set()
 
@@ -126,12 +127,12 @@ def test_a_run_that_begins_to_close_during_a_redirect_leaves_the_text_with_the_s
         run_id = await working(env)
         begun, release = held(env, "interrupt")
         redirect = asyncio.create_task(env.mgr.redirect("demo", run_id, "one more thing", person=True))
-        await asyncio.wait_for(begun.wait(), 10)
+        await asyncio.wait_for(begun.wait(), WAIT_S)  # the usual wait (tests/waiting.py)
         if how == "it took too long":
             flow = flow_of(env)
             flow.wait_run_s = 0.05
             ending = asyncio.create_task(flow._wait_run_end("demo", run_id))
-            await env.until(lambda: env.mgr.live[("demo", run_id)].ending, 15)
+            await env.until(lambda: env.mgr.live[("demo", run_id)].ending)
         elif how == "it went silent":
             env.now += 31 * 60
             ending = asyncio.create_task(env.mgr.end_silent())
@@ -162,9 +163,9 @@ def test_a_run_that_ends_altogether_during_a_redirect_says_the_text_was_not_sent
         run_id = await working(env)
         begun, release = held(env, "interrupt")
         redirect = asyncio.create_task(env.mgr.redirect("demo", run_id, "one more thing", person=True))
-        await asyncio.wait_for(begun.wait(), 10)
+        await asyncio.wait_for(begun.wait(), WAIT_S)  # the usual wait (tests/waiting.py)
         crash.set()
-        await env.until(lambda: not env.mgr.live, 15)
+        await env.until(lambda: not env.mgr.live)
         release.set()
         with pytest.raises(RunError) as e:
             await redirect

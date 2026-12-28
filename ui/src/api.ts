@@ -66,15 +66,25 @@ export type Autonomy = 'supervised' | 'autonomous'
 export interface PhaseInfo { id: string; name: string; fun?: string; status?: 'done' | 'active' | 'todo' | string }
 export interface Progress { done: number; total: number; label?: string }
 export interface NextAction {
-  kind: string; title: string; detail?: string; screen: string | null; count?: number; primary: string | null; item?: string; retry_task?: string; replan?: boolean; retry_item?: string; waive_item?: string
+  kind: string; title: string; detail?: string; screen: string | null; count?: number; primary: string | null; item?: string; retry_task?: string; restart_task?: string; replan?: boolean; retry_item?: string; waive_item?: string
   do?: 'plan' | 'plan_more' | 'dispatch' | 'sync' | 'spec_gate'  // what the card's button does itself
   also?: { do: 'plan'; primary: string }  // a second button
 }
 export interface StalledTask { id: string; title: string; status: string; minutes: number; hint: string }
 export type Unchecked = { text: string; crew: boolean }
 
+/** All tasks are done: what was built, what the lead decided, and the accepted start command to copy. */
+export interface Done {
+  tasks: { id: string; title: string; pr_number: number | null; pr_url: string | null }[]
+  decisions: { id: string; question: string; answer: string }[]  // the lead's, newest first
+  signed: string[]; try_it: TryIt | null
+}
+
+export interface TryIt { command: string; address: string | null; folder: string }
+
 export interface Next {
   phase: string; phases: PhaseInfo[]; progress: Progress; action: NextAction; waiting_on?: string
+  done?: Done | null
   stalled?: StalledTask[]
   not_pushed?: { id: string; title: string; text: string }[]  // the last push of the task branch did not happen
   pr_note?: string | null  // supervised, and autonomous mode would open pull requests
@@ -174,7 +184,6 @@ export interface TimeStats {
   previous: { crew: TimeFigures } | null
 }
 export interface TaskTimes { state: 'merged' | 'open' | 'end_unknown' | 'no_data'; started: string | null; merged: string | null; parts: Record<string, number> | null }
-export interface Task { id: string; title: string; status: string; agent_id?: string | null; role_id?: string | null; phase_id: string }
 
 export interface Approval {
   id: string; gate: string; title: string; task_id?: string | null; agent_id?: string | null; run_id?: string | null
@@ -204,7 +213,10 @@ export type RoadmapPhase = {
   id: string; name: string; position: number; lane: 'now' | 'next' | 'later' | 'done'; after: string[]; blocked_by: RoadmapBlocker[]
   progress: { tasks_done: number; tasks_total: number; scenarios_pass: number; scenarios_total: number; pct: number }
   items: RoadmapItem[]
+  /** Kept for later: no items and no tasks yet. */
+  future: boolean; goal?: string | null; features?: string[]
 }
+export type FutureBody = { name: string; goal: string; features: string[] }
 /** The architect's draft from discovery, as plain-text blocks. Only present while the planner has no roadmap. */
 export type RoadmapDraft = { blocks: { kind: 'heading' | 'bullet' | 'paragraph'; text: string }[] }
 /** The architect's structured draft (agent text: show it as text only). Preferred over `draft` when present. */
@@ -263,6 +275,8 @@ export interface DocBlock { sections: Section[]; required_total: number; require
 export interface EstimateTask { id: string; title: string; role: string; hours: number; priority: string; input?: string; output?: string; refs?: string[]; blocker?: string | null; assumption?: string | null }
 export interface EstimateEpic { id: string; title: string; conditional?: boolean; tasks: EstimateTask[] }
 export interface Estimate { epics: EstimateEpic[]; totals?: Record<string, any>; problems?: string[] }
+export interface SessionInfo { id: string; title: string | null; started: string | null; ended: string | null; branch: string | null; bytes: number; live: boolean }
+export interface ImportItem { id: string; state: 'waiting' | 'running' | 'done' | 'failed'; reason: string | null; source: string | null }
 export type SourceKind = string
 export interface SourceKindInfo { id: string; name: string; hint: string; hosts?: string[]; host_words?: string[]; via?: string; server?: string; builtin?: boolean; auto?: boolean }
 export interface SourceDraft { kind: SourceKind; ref: string; note?: string; text?: string }
@@ -277,6 +291,11 @@ export interface Discovery {
   challenge?: { ba_on_architecture?: Challenge | string; architect_on_brief?: Challenge | string } | null
   verdict?: { best?: boolean; summary?: string; tradeoffs?: string[] } | null
   material?: { name: string; size: number }[]; runs?: Record<string, string | null>; sources?: SourceInfo[]
+}
+export interface LeadChatNumbers { phase: string; tasks: Record<string, number>; scenarios: { pass: number; total: number }; waiting_for_person: number; stuck: string[] }
+export interface LeadChatMessage {
+  id: string; who: 'person' | 'lead'; text: string; at: string; reply_to: string | null; run_id: string | null
+  state: 'saved' | 'with_lead' | 'answered' | null; no_answer: boolean; numbers: LeadChatNumbers | null
 }
 export interface DiscoveryMessage {
   id: string; run_id?: string; from: 'human' | 'agent'; role?: string; agent_id?: string; text: string; type?: string
@@ -335,8 +354,12 @@ export const api = {
   waiveAcceptance: (pid: string, item: string, note: string) => post<unknown>(`${P(pid)}/acceptance/items/${encodeURIComponent(item)}/waive`, { note }),
   retryScenarios: (pid: string, item: string) => post<unknown>(`${P(pid)}/acceptance/items/${encodeURIComponent(item)}/retry`, {}),
   retryReview: (pid: string, tid: string) => post<unknown>(`${P(pid)}/tasks/${encodeURIComponent(tid)}/retry-review`, {}),
+  restartTask: (pid: string, tid: string) => post<unknown>(`${P(pid)}/tasks/${encodeURIComponent(tid)}/restart`, {}),
   roadmapView: (pid: string) => get<RoadmapView>(`${P(pid)}/roadmap/view`),
   reorderRoadmap: (pid: string, b: ReorderBody) => put<{ decision: string; order: string[]; warnings: string[] }>(`${P(pid)}/roadmap/order`, b),
+  addFuture: (pid: string, b: FutureBody) => post<{ id: string }>(`${P(pid)}/roadmap/future`, b),
+  editFuture: (pid: string, mid: string, b: FutureBody) => put<{ id: string }>(`${P(pid)}/roadmap/future/${encodeURIComponent(mid)}`, b),
+  removeFuture: (pid: string, mid: string) => req<{ id: string }>('DELETE', `${P(pid)}/roadmap/future/${encodeURIComponent(mid)}`),
   taskOrder: (pid: string) => get<OrderList>(`${P(pid)}/roadmap/order`),
   moveTask: (pid: string, b: TaskMove) => post<{ order: string[]; version: number; moved: string[] }>(`${P(pid)}/roadmap/order/move`, b),
   meter: () => get<{ seats: MeterSeat[] }>('/v1/usage/meter'),
@@ -347,7 +370,6 @@ export const api = {
   waitingApprovals: (pid: string) =>
     get<{ items: Approval[] }>(`${P(pid)}/approvals${q({ waiting: 'true', inbox: 'false' })}`),
   inbox: (pid: string) => get<Inbox>(`${P(pid)}/inbox`),
-  decisions: (pid: string) => get<{ items: Decision[] }>(`${P(pid)}/decisions`),
   overrideDecision: (pid: string, did: string, answer: string, note?: string) =>
     post<unknown>(`${P(pid)}/decisions/${encodeURIComponent(did)}/override`, { answer, note: note || '' }),
   advisor: (pid: string) => get<AdvisorState>(`${P(pid)}/advisor`),
@@ -377,7 +399,6 @@ export const api = {
   reverse: (pid: string, aid: string, note?: string) => post<Approval>(`${P(pid)}/approvals/${aid}/reverse`, { note }),
   takeOver: (pid: string, aid: string) => post<Approval>(`${P(pid)}/approvals/${aid}/take-over`),
 
-  autonomy: (pid: string) => get<{ autonomy: Autonomy }>(`${P(pid)}/autonomy`),
   setAutonomy: (pid: string, autonomy: Autonomy) => put<unknown>(`${P(pid)}/autonomy`, { autonomy }),
   audit: (pid: string, cursor?: number | null, limit = 100) =>
     get<{ items: AuditEvent[]; nextCursor: number | null }>(`${P(pid)}/audit${q({ cursor, limit })}`),
@@ -389,7 +410,6 @@ export const api = {
     post<unknown>(`${P(pid)}/appraisals/${encodeURIComponent(rid)}/proposals/${section}/${item}`, b),
   startReview: (pid: string, subject: string, period: ReviewPeriod) => post<Review>(`${P(pid)}/appraisals`, { subject, period }),
   taskTime: (pid: string, tid: string) => get<TaskTimes>(`${P(pid)}/tasks/${encodeURIComponent(tid)}/time`),
-  tasks: (pid: string, status?: string) => get<{ items: Task[] }>(`${P(pid)}/tasks${q({ status })}`),
 
   usageRoles: (pid: string, since?: string) => get<RoleUsage>(`${P(pid)}/usage/roles${q({ since })}`),
   runs: (pid: string, status?: string) => get<{ items: RunSummary[] }>(`${P(pid)}/runs${q({ status })}`),
@@ -402,6 +422,8 @@ export const api = {
   runResume: (pid: string, rid: string) => post<RunDetail>(`${P(pid)}/runs/${encodeURIComponent(rid)}/resume`),
 
   discovery: (pid: string) => get<Discovery>(`${P(pid)}/discovery`),
+  leadChat: (pid: string) => get<{ items: LeadChatMessage[]; lead: boolean }>(`${P(pid)}/chat/messages`),
+  leadSend: (pid: string, text: string) => post<LeadChatMessage>(`${P(pid)}/chat/messages`, { text }),
   discoveryMessages: (pid: string) => get<{ items: DiscoveryMessage[]; pending_questions: Approval[] }>(`${P(pid)}/discovery/messages`),
   discoverySend: (pid: string, text: string, to: 'analyst' | 'architect' | 'both', replaces?: string) =>
     post<{ started: string[]; run_ids: Record<string, string> }>(`${P(pid)}/discovery/messages`, { text, to, replaces }),
@@ -409,6 +431,9 @@ export const api = {
   discoveryMaterial: (pid: string, file: File) =>
     req<{ name: string; size: number; path: string }>('POST', `${P(pid)}/discovery/material?filename=${encodeURIComponent(file.name)}`,
       undefined, file, { 'Content-Type': file.type || 'application/octet-stream' }),
+  sessions: (pid: string) => get<{ items: SessionInfo[] }>(`${P(pid)}/discovery/sessions`),
+  sessionImport: (pid: string) => get<{ items: ImportItem[] }>(`${P(pid)}/discovery/sessions/import`),
+  sessionImportStart: (pid: string, ids: string[]) => post<{ items: ImportItem[] }>(`${P(pid)}/discovery/sessions/import`, { ids }),
   sources: (pid: string) => get<{ items: SourceInfo[]; kinds: SourceKindInfo[] }>(`${P(pid)}/discovery/sources`),
   sourceKinds: () => get<SourceKindInfo[]>('/v1/source-kinds'),
   source: (pid: string, sid: string) => get<SourceInfo & { content: string }>(`${P(pid)}/discovery/sources/${encodeURIComponent(sid)}`),
@@ -429,7 +454,7 @@ export const api = {
   designRequestChanges: (pid: string, note?: string) => post<unknown>(`${P(pid)}/design/request-changes`, { note }),
   designApprove: (pid: string, version?: number) => post<unknown>(`${P(pid)}/design/approve`, { version }),
 
-  planningStart: (pid: string, note?: string) => post<unknown>(`${P(pid)}/planning/start`, note ? { note } : undefined),
+  planningStart: (pid: string, note?: string) => post<{ id: string; status?: string; state?: string; exit_reason?: string | null }>(`${P(pid)}/planning/start`, note ? { note } : undefined),
   dispatch: (pid: string) => post<{ started: unknown[]; waiting: { task_id: string; code: string; reason: string }[] }>(`${P(pid)}/build/dispatch`),
   syncProject: (pid: string) => post<unknown>(`${P(pid)}/sync`),
   askForSpec: (pid: string, item: string) => post<{ outcome: 'pending' | 'approved' | 'denied' }>(`${P(pid)}/specs/${encodeURIComponent(item)}/ask`),

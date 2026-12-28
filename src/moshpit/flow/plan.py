@@ -3,7 +3,7 @@
 import json
 import re
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import yaml
@@ -171,6 +171,11 @@ def _check(plan: dict, roles: dict[str, str], kept: set[str], closed: set[str]) 
     _check_owners(ms, kept)
 
 
+def waits_in_a_loop(ms: list[dict]) -> set[str]:
+    """Items that wait for themselves through other items: none of them would ever start."""
+    return {iid for iid, seen in _waits_for(ms).items() if iid in seen}
+
+
 def _norm(path: str) -> str:
     return path.strip().strip("/").removeprefix("./")
 
@@ -201,10 +206,11 @@ def _waits_for(ms: list[dict]) -> dict[str, set[str]]:
     return out
 
 
-def _check_owners(ms: list[dict], kept: set[str] | frozenset[str] = frozenset()) -> None:
-    """Tasks of different items that own the same files must be ordered with after. Tasks of one item that
-    share files run in plan order (moshpit holds the later ones). Of a kept item only the open tasks count, and two
-    kept items are not compared: the plan changes neither."""
+def file_clashes(ms: list[dict], kept: set[str] | frozenset[str] = frozenset()
+                 ) -> Iterator[tuple[str, dict, str, dict, list[str]]]:
+    """(item, task, item, task, paths) for every two tasks of different items that own the same files while neither
+    item waits for the other. Tasks of one item that share files run in plan order (moshpit holds the later ones).
+    Of a kept item only the open tasks count, and two kept items are not compared: the plan changes neither."""
     waits = _waits_for(ms)
     tasks_ = [(str(it["id"]), t) for m in ms for it in m.get("items") or [] for t in it["tasks"]
               if str(it["id"]) not in kept or t["status"] not in ("done", "cancelled")]
@@ -214,9 +220,15 @@ def _check_owners(ms: list[dict], kept: set[str] | frozenset[str] = frozenset())
                 continue
             both = overlaps(ta.get("owns") or [], tb.get("owns") or [])
             if both:
-                raise GateError(422, "OWNERS_CLASH", f"tasks '{ta['title']}' ({ia}) and '{tb['title']}' ({ib}) both own "
-                                f"{', '.join(both)}, and neither item waits for the other. Give one task the files, or "
-                                f"add after: [{ia}] to {ib} (foundation first)")
+                yield ia, ta, ib, tb, both
+
+
+def _check_owners(ms: list[dict], kept: set[str] | frozenset[str] = frozenset()) -> None:
+    """Tasks of different items that own the same files must be ordered with after."""
+    for ia, ta, ib, tb, both in file_clashes(ms, kept):
+        raise GateError(422, "OWNERS_CLASH", f"tasks '{ta['title']}' ({ia}) and '{tb['title']}' ({ib}) both own "
+                        f"{', '.join(both)}, and neither item waits for the other. Give one task the files, or "
+                        f"add after: [{ia}] to {ib} (foundation first)")
 
 
 def _check_after(after, items: set[str], own: set[str], where: str) -> None:
