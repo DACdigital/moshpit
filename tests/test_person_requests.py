@@ -217,15 +217,20 @@ def test_a_new_answer_to_the_question_replaces_the_old_ones_of_the_lead(flow, ol
     assert {d["replaced_by"] for d in po.list_decisions(flow.repo)[1:]} == {po.list_decisions(flow.repo)[0]["id"]}
 
 
-def test_a_new_answer_leaves_other_questions_and_the_persons_own_answers(flow):  # noqa: F811
-    app = flow.c.app.state.flow
-    with app.conn() as c:
-        po.add(c, app.project(c, "demo"), "Is a phone app in scope?", "No phone app", by="lead (autonomous)")
-        c.commit()
+def test_a_new_answer_leaves_every_other_decision_as_it_is(flow):  # noqa: F811
     aid = asked_again(flow)["approval"]["id"]
-    answered(flow, "human")  # said while the question was open
+    app = flow.c.app.state.flow
+    with app.conn() as c:  # all said while the question is open
+        p = app.project(c, "demo")
+        lead = "lead (autonomous)"
+        po.add(c, p, "Is a phone app in scope?", "No phone app", by=lead)
+        po.add(c, p, Q, "Turned down", kind="proposal rejected", by=lead)
+        changed = po.add(c, p, Q, "No", by=lead)["id"]
+        own = po.add(c, p, Q, "Not now", by="human", replaces=changed)["id"]
+        c.commit()
     flow.ok(flow.decide(aid, "answer", answer="Yes, in scope"))
-    assert live(flow) == [(False, "Yes, in scope"), (False, "No, out of scope"), (True, "No phone app")]
+    assert live(flow) == [(False, "Yes, in scope"), (False, "Not now"), (True, "Turned down"), (True, "No phone app")]
+    assert po.get(flow.repo, changed)["replaced_by"] == own
 
 
 # a source for the brief ---------------------------------------------------------------------------------
