@@ -172,12 +172,25 @@ def test_a_merge_by_hand_is_not_taken_for_the_whole_change(f, by_hand):
     assert "their product" in on_main(f, ".moshpit/scenarios/R-0.md")
 
 
-def test_what_the_test_task_must_repair_is_sent_to_the_test_task(f):
-    writes(f, KEPT | {f"{FOLDER}/requirements.txt": "requests\n"})
+@pytest.mark.parametrize("extra,newer,said", [
+    ({f"{FOLDER}/requirements.txt": "requests\n"}, {}, "cannot go to main"),
+    ({}, {f"{FOLDER}/test_more.py": "# added on main since\n"}, "merge main into its branch"),
+], ids=["a file that may not go", "newer files on main"])
+def test_what_the_test_task_must_repair_is_sent_to_the_test_task(f, extra, newer, said):
+    writes(f, KEPT | extra)
+    if newer:  # main moves while the test task writes the change, after it took main (the script merges it)
+        write = f.script.on["test-agent"]
+
+        async def then_main_moves(client, text, tools):
+            await write(client, text, tools)  # it takes main first
+            if "wanted change" in text and not os.path.exists(f.repo / FOLDER / "test_more.py"):
+                commit_in(f.repo, newer, "R-0 gets another file")
+
+        f.script.on["test-agent"] = then_main_moves
     f.c.app.state.flow.auto_merge_request = True  # as in a real project: nobody asks for the merge by hand
     order(f, by="person")
-    f.until(lambda: [t for r, t in f.script.calls if r == "test-agent" and "cannot go to main" in t], "told")
-    assert not [t for r, t in f.script.calls if r != "test-agent" and "cannot go to main" in t]
+    f.until(lambda: [t for r, t in f.script.calls if r == "test-agent" and said in t], "told")
+    assert not [t for r, t in f.script.calls if r != "test-agent" and said in t]
 
 
 def test_tests_of_the_same_name_in_two_classes_are_both_listed(f):
