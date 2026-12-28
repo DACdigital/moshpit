@@ -1,9 +1,9 @@
-"""Task creation and state transitions (docs/spec/data-model.md, Task state machine)."""
+"""Task state transitions and checks (docs/spec/data-model.md, Task state machine)."""
 
 import json
 import sqlite3
 
-from moshpit import audit, db
+from moshpit import audit
 from moshpit.flow.paths import normalise_owns, normalise_stored
 from moshpit.gates.errors import GateError
 
@@ -70,20 +70,6 @@ def check_new_task(conn: sqlite3.Connection, project_id: str, role: str | None, 
                         "owns overlap with open tasks: " + "; ".join(f"{t} ({', '.join(p)})" for t, p in clashes),
                         [f"{t}: {', '.join(p)}" for t, p in clashes])
     return owns
-
-
-def create_task(conn: sqlite3.Connection, project_id: str, title: str, *, actor_id: str,
-                phase_id: str | None = None) -> str:
-    """Small helper for callers without the API: a task in `backlog` in the current phase."""
-    phase = phase_id or conn.execute("SELECT current_phase FROM project WHERE id = ?",
-                                     (project_id,)).fetchone()[0]
-    tid = f"T-{db.next_id(conn, project_id, 'task')}"
-    conn.execute(
-        "INSERT INTO task (project_id, id, uid, phase_id, title, branch, created_by, created_at)"
-        " VALUES (?,?,?,?,?,?,?,?)",
-        (project_id, tid, db.new_uid(), phase, title, f"task/{tid}", actor_id, db.now()))
-    conn.commit()
-    return tid
 
 
 def _has_approved(conn, project_id: str, task_id: str, gate: str) -> bool:

@@ -9,11 +9,19 @@ from pathlib import Path
 import pytest
 
 from moshpit import db
+from tests.waiting import WAIT_S
 from tools import tmpfolder
 
 # Git isolation for the whole session: fake global identity, no system config, scratch cwd, and a guard on the
 # real repo's .git/config. See tests/git_isolation.py.
 pytest_plugins = ["tests.git_isolation"]
+
+try:
+    from playwright.sync_api import expect
+except ImportError:  # the UI tests then skip
+    pass
+else:  # Playwright's own limit is 5 s, which a loaded machine exceeds: expect() waits like the other waits
+    expect.set_options(timeout=WAIT_S * 1000)
 
 VERSION_TIMEOUT = 5  # seconds for one `--version` call
 VERSION_TOOLS = (

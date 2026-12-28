@@ -4,9 +4,10 @@ import pytest
 
 from moshpit import audit
 from moshpit.flow import next_action
-from moshpit.gates import approvals, tasks
+from moshpit.gates import approvals
 from tests.autopilot_world import SWITCH, decide, design_gate, design_project, screen
 from tests.test_approvals import set_rules
+from tests import task_helpers as tasks
 
 OFFERS = {"start_design", "review_design", "plan"}
 

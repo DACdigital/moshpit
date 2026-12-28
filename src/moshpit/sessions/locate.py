@@ -171,7 +171,8 @@ def _metadata(head: bytes, tail: bytes, drop_tail_first: bool) -> tuple[str | No
                                                                         str | None]:
     """(started, ended, branch, title) from the complete lines of the two chunks: `timestamp` first seen is
     started and last seen is ended, branch is the last `gitBranch`, title the last string `customTitle` of a
-    `custom-title` object cut to TITLE_MAX_CHARS. Other lines are skipped: invalid JSON, invalid UTF-8, not an
+    `custom-title` object, else the last string `aiTitle` of an `ai-title` object; branch and title are cut to
+    TITLE_MAX_CHARS. Other lines are skipped: invalid JSON, invalid UTF-8, not an
     object, nested too deep to parse. `drop_tail_first` drops the first line of a tail chunk that starts
     mid-file (a partial line). When the tail window holds no complete line (the file's last line is longer
     than TAIL_BYTES), the last-seen values stay None rather than the stale head values."""
@@ -179,6 +180,7 @@ def _metadata(head: bytes, tail: bytes, drop_tail_first: bool) -> tuple[str | No
     ended: str | None = None
     branch: str | None = None
     title: str | None = None
+    ai_title: str | None = None
     head_lines = _complete_lines(head, False)
     tail_lines = _complete_lines(tail, drop_tail_first)
     for lines in (head_lines, tail_lines):
@@ -198,13 +200,16 @@ def _metadata(head: bytes, tail: bytes, drop_tail_first: bool) -> tuple[str | No
                 branch = gb
             if obj.get("type") == "custom-title" and isinstance(obj.get("customTitle"), str):
                 title = obj["customTitle"]
+            if obj.get("type") == "ai-title" and isinstance(obj.get("aiTitle"), str):
+                ai_title = obj["aiTitle"]
     if tail and drop_tail_first and not tail_lines:
         # the file's last line is longer than the whole tail window: the last-seen values are unknown,
         # head values would be stale
         ended = None
         branch = None
-        title = None
-    return started, ended, branch, title[:TITLE_MAX_CHARS] if title is not None else None
+        title = ai_title = None
+    return (started, ended, None if branch is None else branch[:TITLE_MAX_CHARS],
+            (title or ai_title or "")[:TITLE_MAX_CHARS] or None)
 
 
 def _complete_lines(chunk: bytes, drop_first: bool) -> list[bytes]:
