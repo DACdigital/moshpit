@@ -179,6 +179,24 @@ def test_nothing_is_run_after_a_persons_stop(build_api):
         assert len(camera.asked) == 1
 
 
+@pytest.mark.parametrize("case", ["not in review", "no report to take pages from"])
+def test_a_task_with_nothing_to_picture_is_left_alone(build_api, case):
+    client, f = build_api()
+    with client:
+        camera = Camera()
+        set_up(f, camera)
+        tid, _ = build(f)
+        picture_store.save(f.c.app.state.runs.data_dir, "demo", tid, Taken("0" * 40), "2026-01-01")  # of another commit
+        f.until(lambda: f.task(tid)["status"] != "review", "the review is over")
+        if case != "not in review":
+            back_in_review(f, tid)
+            with f.c.app.state.flow.conn() as c:
+                c.execute("DELETE FROM run_event WHERE json_extract(payload, '$.event') = 'done'")
+                c.commit()
+        f.c.portal.call(f.c.app.state.flow.picture_task, "demo", tid)
+        assert len(camera.asked) == 1 and kept(f, tid)["commit"] == "0" * 40
+
+
 def test_a_failure_of_the_pictures_does_not_stop_the_review(build_api):
     client, f = build_api()
     with client:
