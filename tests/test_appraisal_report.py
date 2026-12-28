@@ -222,3 +222,50 @@ def test_a_review_of_one_agent_has_no_mvp():
         appraisal_report.check_report(REPORT, handed)
     one = {k: v for k, v in REPORT.items() if k != "mvp"}
     assert appraisal_report.check_report(one, handed)["mvp"] is None
+
+
+def with_stops():
+    picked = [entry("m1", at=1), entry("m2", at=2), {**entry("q1", "A-06", at=3), "stop": True},
+              {**entry("b1", "A-07", at=4), "stop": True}, entry("g1", good=True, at=5), entry("g2", good=True, at=6)]
+    return appraisal_report.data_block(numbers(), picked, "crew", lead="A-09")
+
+
+def crew_problem(**changes):
+    return {"agent": "crew", "title": "Stopped twice", "text": "An old test stopped the project.",
+            "evidence": ["q1", "b1"], "proposal": {"kind": "none", "reason": "The process, not one agent."}, **changes}
+
+
+def test_a_stop_is_marked_and_a_problem_may_name_the_whole_crew():
+    handed = with_stops()
+    assert [r["kind"] for r in lines(handed)] == ["mistake", "mistake", "stop", "stop", "good work", "good work"]
+    for cited in (["q1", "b1"], ["b1"]):  # one stop is real enough
+        sent = {**REPORT, "problems": [crew_problem(evidence=cited)]}
+        assert appraisal_report.check_report(sent, handed)["problems"][0]["agent"] == "crew"
+
+
+def test_the_lead_may_be_named_for_stops_of_others():
+    sent = {**REPORT, "problems": [{**PROBLEM, "agent": "A-09", "evidence": ["q1", "b1"]}]}
+    assert appraisal_report.check_report(sent, with_stops())["problems"][0]["agent"] == "A-09"
+
+
+@pytest.mark.parametrize(("problem", "word"), [
+    (crew_problem(evidence=["q1", "m1"]), "m1"),
+    (crew_problem(evidence=[]), "at least 1"),
+    (crew_problem(proposal=PROPOSAL), "kind none"),
+    ({**PROBLEM, "evidence": ["q1", "b1"]}, "q1")], ids=["not-a-stop", "nothing", "a-change", "builder-not-named"])
+def test_what_a_problem_of_the_crew_may_not_do(problem, word):
+    with pytest.raises(ValueError, match=word):
+        appraisal_report.check_report({**REPORT, "problems": [problem]}, with_stops())
+
+
+@pytest.mark.parametrize("part", ["great", "mvp"])
+def test_only_a_problem_names_the_whole_crew(part):
+    sent = changed((part, 0, "agent") if part == "great" else (part, "agent"), "crew")
+    with pytest.raises(ValueError, match="agent must be one of"):
+        appraisal_report.check_report(sent, with_stops())
+
+
+def test_a_review_of_one_agent_has_no_problem_of_the_crew():
+    handed = appraisal_report.data_block(numbers(), [{**entry("q1"), "stop": True}], "A-05", lead="A-09")
+    with pytest.raises(ValueError, match="agent must be one of"):
+        appraisal_report.check_report({"summary": "s", "problems": [crew_problem(evidence=["q1"])], "great": []}, handed)
