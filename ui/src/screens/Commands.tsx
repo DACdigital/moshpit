@@ -8,7 +8,7 @@ import { ErrorBox, useAction } from '../ui'
 const ODD = /([^\x20-\x7E])/gu
 // Of those, only a character that shows on its own is also printed: not a blank, a control or a combining mark.
 const SHOWN = /^(?!\p{Default_Ignorable_Code_Point})[\p{L}\p{N}\p{P}\p{S}]$/u
-// An ASCII letter with an accent, or one of the few letters that carry an accent without combining marks.
+// An ASCII letter with an accent, or one of a few Latin letters that do not split into a letter and an accent.
 const ACCENTED = (c: string) => c === c.normalize('NFC') && /^[a-z]\p{M}+$/iu.test(c.normalize('NFD'))
   || /^[łŁđĐøØßæÆœŒþÞðÐ]$/.test(c)
 
