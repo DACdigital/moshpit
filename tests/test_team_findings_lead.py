@@ -8,10 +8,11 @@ import pytest
 
 from moshpit.digest import build_digest
 from moshpit.flow import team_findings
-from moshpit.workers.mcp import build_tools, tool_names
+from moshpit.workers.mcp import build_tools
 from tests.flow_env import BAD_ADD, PLAN, commit_in
 from tests.test_stuck_review import build_flow  # noqa: F401  (a fixture)
 from tests.test_team_findings_read import add, commit, store  # noqa: F401  (store is a fixture)
+from tests.tool_helpers import tool_names
 
 TOOLS = {"moshpit_findings_list", "moshpit_finding_drop"}
 

@@ -668,3 +668,17 @@ CREATE TABLE IF NOT EXISTS server_gap (
   started TEXT NOT NULL,
   ended TEXT NOT NULL
 );
+
+-- The person's feedback notes (schema 46). Deleting keeps the row; taken_* say which planner start got the words.
+CREATE TABLE IF NOT EXISTS feedback_note (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES project(id),
+  text TEXT NOT NULL,
+  page TEXT NOT NULL,  -- the UI path the note was written on
+  author TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  taken_at TEXT,
+  taken_run TEXT,
+  deleted_at TEXT
+);
+CREATE INDEX IF NOT EXISTS feedback_note_project ON feedback_note (project_id);

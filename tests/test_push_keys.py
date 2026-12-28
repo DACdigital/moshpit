@@ -221,6 +221,9 @@ def test_the_check_beside_a_command_does_not_start(tmp_path, monkeypatch):
 
     assert r.limit == "unavailable" and "other.push must be a mapping" in r.reason
 
+    with pytest.raises(sandbox.BesideError, match="other.push must be a mapping"):
+        sandbox.start_beside(["true"], ["true"], cwd=tmp_path / "work", kind="test")
+
 
 def test_the_home_page_data_carries_the_problem(tmp_path, repo, monkeypatch):
     client, _ = make_api(tmp_path, repo, monkeypatch)

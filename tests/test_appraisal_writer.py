@@ -11,11 +11,12 @@ from moshpit.gates.errors import GateError
 from moshpit.runs.manager import RunError
 from moshpit.sync import sync_project
 from moshpit.workers.claude import ClaudeAdapter
-from moshpit.workers.mcp import build_tools, tool_names
+from moshpit.workers.mcp import build_tools
 from tests.fakes import FakeSDK
 from tests.test_claude_adapter import collect, spec
 from tests.test_po import PLAN2
 from tests.test_worker_mcp import Recorder
+from tests.tool_helpers import tool_names
 
 REPORT = "mcp__moshpit__moshpit_review_write"
 OTHER_TOOLS = [("Read", {"file_path": "README.md"}), ("Grep", {"pattern": "x"}), ("Glob", {"pattern": "*"}),
