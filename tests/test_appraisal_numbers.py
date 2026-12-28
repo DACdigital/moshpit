@@ -164,3 +164,68 @@ def test_a_stored_findings_list_in_a_wrong_form_gives_the_summary(client, stored
         findings=stored, created_at=at(DAY + 100))
     found = appraisal_numbers.evidence(client.db, "demo", T + DAY, T + 2 * DAY)
     assert [e["text"] for e in found] == ["see above"]
+
+
+def moved(c, uid, tid, when, to, note=None):
+    add(c, "audit_event", uid=uid, ts=at(when), actor_type="moshpit", actor_id="moshpit", action="changed task status",
+        object_type="task", object_id=tid, detail=json.dumps({"to": to, "note": note}), created_at=at(when))
+
+
+def merge_failed(c, uid, tid, when, reason="acceptance_fail", action="merge check failed"):
+    add(c, "audit_event", uid=uid, ts=at(when), actor_type="moshpit", actor_id="moshpit", action=action,
+        object_type="task", object_id=tid, detail=json.dumps({"ok": False, "reason": reason}), created_at=at(when))
+
+
+def asked(c, aid, agent, tid, when, answered=None, gate="stuck", mode="human", by="human", **payload):
+    add(c, "approval", id=aid, uid=aid, gate=gate, title=f"which test is right {aid}", agent_id=agent, task_id=tid,
+        payload=json.dumps(payload or {"question": "which?"}), configured_mode=mode, mode=mode,
+        status="answered" if answered else "open", decider_kind=by if answered else None,
+        decided_at=None if answered is None else at(answered), created_at=at(when))
+
+
+def stops(c):
+    found = appraisal_numbers.evidence(c.db, "demo", T + DAY, T + 2 * DAY)
+    return {e["id"]: (e["agent_id"], e["task_id"], e["text"]) for e in found if not e["good"]}
+
+
+def test_the_evidence_holds_both_stops_of_a_run_that_two_things_stopped(client):  # noqa: F811
+    # one task parked for a question to a person, one stuck after failed merge checks
+    task(client, "T-1")
+    done(client, "T-2", "A-07", DAY + 900)
+    client.db.execute("UPDATE task SET agent_id = 'A-05' WHERE id = 'T-1'")
+    asked(client, "AP-1", "A-05", "T-1", DAY + 100, answered=DAY + 700)
+    for n in (1, 2, 3):
+        merge_failed(client, f"m{n}", "T-2", DAY + 200 + n)
+    moved(client, "s1", "T-2", DAY + 300, "stuck", "the acceptance tests failed 3 times")
+    moved(client, "s2", "T-2", DAY + 800, "building")
+    check(client, "r1", "T-2", "pass", DAY + 850)
+    found = stops(client)
+    assert found["question:AP-1"] == ("A-05", "T-1", "question to a person, the project waited 10 min: which test is right AP-1")
+    assert found["blocked:s1"] == ("A-07", "T-2", "the task became stuck: the acceptance tests failed 3 times")
+    assert [found[f"merge:m{n}"] for n in (1, 2, 3)] == [("A-07", "T-2", "merge check failed: acceptance_fail")] * 3
+    assert "blocked:s2" not in found
+    entries = appraisal_numbers.evidence(client.db, "demo", T + DAY, T + 2 * DAY)
+    assert "green:T-2" not in {e["id"] for e in entries}  # not said of a task whose merge check failed
+
+
+def test_only_a_question_that_went_to_a_person_is_a_stop(client):  # noqa: F811
+    task(client, "T-1")
+    client.db.execute("UPDATE task SET agent_id = 'A-05' WHERE id = 'T-1'")
+    asked(client, "AP-1", "A-05", "T-1", DAY + 100, gate="question", mode="lead", by="lead", answered=DAY + 160)
+    asked(client, "AP-2", "A-05", "T-1", DAY + 100, gate="question", mode="lead", by="human", answered=DAY + 160)
+    asked(client, "AP-3", None, "T-1", DAY + 200)  # still waiting; nobody named: the task's builder
+    asked(client, "AP-4", "A-05", "T-1", DAY + 300, gate="stuck", note="gave up")  # not a question
+    found = stops(client)
+    assert sorted(k for k in found if k.startswith("question:")) == ["question:AP-2", "question:AP-3"]
+    assert found["question:AP-3"] == ("A-05", "T-1", "question to a person, still waiting: which test is right AP-3")
+
+
+def test_stops_before_the_period_are_left_out_and_old_merge_failures_still_deny_green(client):  # noqa: F811
+    done(client, "T-1", "A-05", DAY + 500)
+    merge_failed(client, "m1", "T-1", 100)
+    merge_failed(client, "m2", "T-9", DAY + 100)  # a task nobody built: nobody's stop
+    asked(client, "AP-2", None, None, DAY + 100)
+    moved(client, "s1", "T-1", 100, "stuck", "old")
+    asked(client, "AP-1", "A-05", "T-1", 100)
+    check(client, "r1", "T-1", "pass", DAY + 400)
+    assert appraisal_numbers.evidence(client.db, "demo", T + DAY, T + 2 * DAY) == []

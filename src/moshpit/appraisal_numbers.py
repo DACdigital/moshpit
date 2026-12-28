@@ -107,6 +107,40 @@ def _findings(stored: str) -> list[dict]:
     return [f for f in found if isinstance(f, dict)] if isinstance(found, list) else []
 
 
+def _stops(c: sqlite3.Connection, pid: str, tasks: dict[str, sqlite3.Row], root: str, since: int, until: int,
+           out: list[dict]) -> set[str]:
+    """Adds to `out` what held the project up in the period: a task that became stuck, a failed merge check, a question
+    to a person. Returns every task whose merge check ever failed: "every check green" is not said of it."""
+
+    def add(eid: str, agent: str | None, tid: str | None, ts: int, text: str, link: str) -> None:
+        if since <= ts < until:
+            out.append({"id": eid, "good": False, "agent_id": agent, "task_id": tid, "at": ts, "text": text, "link": link})
+
+    refused = set()
+    for r in c.execute("SELECT uid, action, object_id, detail, created_at FROM audit_event WHERE project_id = ? AND"
+                       " object_type = 'task' AND action IN ('changed task status', 'merge check failed')", (pid,)):
+        tid, detail, ts = r["object_id"], json.loads(r["detail"] or "{}"), run_time.seconds(r["created_at"])
+        merge = r["action"] == "merge check failed"
+        if merge:
+            refused.add(tid)
+        if tid in tasks and (merge or detail.get("to") == "stuck"):
+            text = (f"merge check failed: {detail.get('reason')}" if merge
+                    else f"the task became stuck: {detail.get('note') or 'no reason recorded'}")
+            add(f"{'merge' if merge else 'blocked'}:{r['uid']}", tasks[tid]["agent_id"], tid, ts, text,
+                f"{root}/outcomes?task={quote(tid, safe='')}")
+
+    for r in c.execute("SELECT id, task_id, agent_id, title, created_at, decided_at FROM approval WHERE project_id = ?"
+                       f" AND (gate = 'question' OR gate = 'stuck' AND NOT ({compare.STUCK}))"
+                       " AND (mode = 'human' OR decider_kind = 'human')", (pid,)):
+        ts = run_time.seconds(r["created_at"])
+        waited = (f"the project waited {(run_time.seconds(r['decided_at']) - ts) // 60} min" if r["decided_at"]
+                  else "still waiting")
+        builder = tasks[r["task_id"]]["agent_id"] if r["task_id"] in tasks else None
+        add(f"question:{r['id']}", r["agent_id"] or builder, r["task_id"], ts,
+            f"question to a person, {waited}: {r['title']}", f"{root}/approvals")
+    return refused
+
+
 def evidence(c: sqlite3.Connection, pid: str, since: int | None, until: int) -> list[dict]:
     """The mistakes and the good work of the period, oldest first. Each entry: id (stable), good, agent_id, role_id,
     task_id, at (seconds), text and link (a path of the UI). Only work of an agent of the crew, not of the writer."""
@@ -156,9 +190,10 @@ def evidence(c: sqlite3.Connection, pid: str, since: int | None, until: int) -> 
             out.append({"id": f"stuck:{r['id']}", "good": False, "agent_id": r["agent_id"], "task_id": r["task_id"],
                         "at": ts, "text": r["title"], "link": f"{root}/approvals"})
 
+    refused = _stops(c, pid, tasks, root, since, until, out)
     finished = time_api._done_tasks(c, pid)
     for tid, rows in results.items():
-        if tid in finished and all(r["outcome"] == "pass" for r in rows):
+        if tid in finished and tid not in refused and all(r["outcome"] == "pass" for r in rows):
             add(f"green:{tid}", True, tid, finished[tid], f"done with every check green: {tasks[tid]['title']}")
     out = [{**e, "role_id": roles.get(e["agent_id"])} for e in out]
     # no role: nobody's, or of an agent that left the crew, for whom nothing can be proposed
