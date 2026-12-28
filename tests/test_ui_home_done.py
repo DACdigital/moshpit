@@ -77,7 +77,7 @@ def test_what_was_built_and_the_newest_three_decisions(browser, served, viewport
     lead.get_by_text("The lead also signed Discovery and Design for you.").wait_for()
     assert lead.get_by_role("button", name="D-").count() == 5
     assert page.get_by_role("region", name="Try it").count() == 0  # no start command was accepted
-    assert page.get_by_role("button", name="Give feedback").count() == 0
+    assert page.get_by_role("button", name="Give feedback").count() == 1
     assert fits(page)
     close_page(page)
 
