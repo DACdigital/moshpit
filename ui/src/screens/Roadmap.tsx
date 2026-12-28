@@ -1,10 +1,11 @@
-import { useState } from 'react'
+import { useCallback, useState } from 'react'
 import { Navigate } from 'react-router-dom'
 import { api, type ReorderBody, type RoadmapDraft, type RoadmapItem, type RoadmapPhase } from '../api'
 import { useAsync } from '../hooks'
 import { Icon } from '../lib/avatar'
 import { useProject } from '../Shell'
 import '../roadmap.css'
+import { FutureCard, FutureForm } from './FutureMilestone'
 import { RoadmapViews } from './OrderView'
 import StructuredDraft from './RoadmapDraft'
 import { Empty, ErrorBox, Guard, PageHead } from '../ui'
@@ -16,8 +17,10 @@ type Move = ReorderBody & { label: string }
 /** The roadmap: phases in order (Now, Next, Later), priority inside each, what waits for what. No calendar.
  * Progress is tasks done plus scenarios passed. The PO reorders; each move is recorded as a decision. */
 export default function Roadmap() {
-  const { pid, tick } = useProject()
+  const { pid, tick, detail } = useProject()
   const [rev, setRev] = useState(0)
+  const [form, setForm] = useState<{ m: RoadmapPhase | null } | null>(null)
+  const closeForm = useCallback(() => setForm(null), [])
   const [move, setMove] = useState<Move | null>(null)
   const [reason, setReason] = useState('')
   const [busy, setBusy] = useState(false)
@@ -29,6 +32,9 @@ export default function Roadmap() {
   const phases = q.data?.phases ?? []
   const draft = q.data?.draft ?? null
   const structured = q.data?.draft_structured ?? null
+  const planned = phases.filter((p) => !p.future)
+  const kept = phases.filter((p) => p.future)
+  const canKeep = detail?.current_phase === 'build' && planned.some((p) => p.items.length > 0)
 
   const ask = (m: Move) => { setMove(m); setReason(''); setErr(null); setDone(null); setWarn([]) }
   const save = async () => {
@@ -55,7 +61,11 @@ export default function Roadmap() {
   return (
     <>
       <PageHead title="Roadmap" sub="Phases and priority. No dates." />
-      <RoadmapViews pid={pid} on="timeline" />
+      <div className="roadmap-bar">
+        <RoadmapViews pid={pid} on="timeline" />
+        {canKeep && <button type="button" className="btn btn-line btn-sm" onClick={() => setForm({ m: null })}><Icon name="plus" />Add a milestone</button>}
+      </div>
+      {form && <FutureForm pid={pid} m={form.m} onClose={closeForm} onSaved={() => { setForm(null); setRev((n) => n + 1) }} />}
       {done && <div className="note" role="status">{done}{warn.map((w, i) => <div key={i}>Note: {w}</div>)}</div>}
       <Guard loading={q.loading} error={q.error} what="the roadmap">
         {phases.length === 0
@@ -64,10 +74,25 @@ export default function Roadmap() {
             : draft
             ? <Draft draft={draft} />
             : <Empty icon="list" title="No roadmap yet">When the planner has written the plan, its phases and their order show up here.</Empty>)
-          : <div className="stack roadmap">{phases.map((p, i) => (
-            <PhaseCard key={p.id} p={p} first={i === 0} last={i === phases.length - 1} move={move} reason={reason} busy={busy} err={err}
-              setReason={setReason} ask={ask} cancel={() => setMove(null)} save={save} onDrop={onDrop} />
-          ))}</div>}
+          : <div className="stack roadmap">
+            {planned.map((p, i) => (
+              <PhaseCard key={p.id} p={p} before={planned[i - 1]} after={planned[i + 1]} move={move} reason={reason} busy={busy} err={err}
+                setReason={setReason} ask={ask} cancel={() => setMove(null)} save={save} onDrop={onDrop} />
+            ))}
+            {kept.length > 0 && <section className="later" aria-labelledby="later-h">
+              <h2 id="later-h">Not planned yet</h2>
+              <div className="later-grid">{kept.map((m, i) => (
+                <FutureCard key={m.id} m={m} next={i === 0 && !planned.some((p) => p.lane === 'next')} onEdit={() => setForm({ m })}
+                  onDrop={(e) => onDrop('milestone', m.id, m.name, m.position, e)}
+                  movers={kept.length > 1 && <Mover label={m.name} first={i === 0} last={i === kept.length - 1}
+                    up={() => ask({ kind: 'milestone', id: m.id, position: kept[i - 1].position, reason: '', label: m.name })}
+                    down={() => ask({ kind: 'milestone', id: m.id, position: kept[i + 1].position, reason: '', label: m.name })} />}>
+                  {move?.kind === 'milestone' && move.id === m.id &&
+                    <ReasonForm move={move} reason={reason} busy={busy} err={err} setReason={setReason} cancel={() => setMove(null)} save={save} />}
+                </FutureCard>
+              ))}</div>
+            </section>}
+          </div>}
       </Guard>
     </>
   )
@@ -93,12 +118,12 @@ function Draft({ draft }: { draft: RoadmapDraft }) {
 }
 
 type CardProps = {
-  p: RoadmapPhase; first: boolean; last: boolean; move: Move | null; reason: string; busy: boolean; err: unknown
+  p: RoadmapPhase; before?: RoadmapPhase; after?: RoadmapPhase; move: Move | null; reason: string; busy: boolean; err: unknown
   setReason: (s: string) => void; ask: (m: Move) => void; cancel: () => void; save: () => void
   onDrop: (kind: 'milestone' | 'item', id: string, label: string, position: number, e: React.DragEvent, phase?: string) => void
 }
 
-function PhaseCard({ p, first, last, move, reason, busy, err, setReason, ask, cancel, save, onDrop }: CardProps) {
+function PhaseCard({ p, before, after, move, reason, busy, err, setReason, ask, cancel, save, onDrop }: CardProps) {
   const pr = p.progress
   const mine = move?.kind === 'milestone' && move.id === p.id
   return (
@@ -108,9 +133,9 @@ function PhaseCard({ p, first, last, move, reason, busy, err, setReason, ask, ca
         <span className="pill cyan">{LANE[p.lane]}</span>
         <h2 className="t">{p.name}</h2>
         <span className="grow" />
-        <Mover label={p.name} first={first} last={last}
-          up={() => ask({ kind: 'milestone', id: p.id, position: p.position - 1, reason: '', label: p.name })}
-          down={() => ask({ kind: 'milestone', id: p.id, position: p.position + 1, reason: '', label: p.name })} />
+        <Mover label={p.name} first={!before} last={!after}
+          up={() => before && ask({ kind: 'milestone', id: p.id, position: before.position, reason: '', label: p.name })}
+          down={() => after && ask({ kind: 'milestone', id: p.id, position: after.position, reason: '', label: p.name })} />
       </div>
       <div className="rbar" role="progressbar" aria-valuenow={pr.pct} aria-valuemin={0} aria-valuemax={100}
         aria-label={`${p.name} progress`}><i style={{ width: `${pr.pct}%` }} /></div>
