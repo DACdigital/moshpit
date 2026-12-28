@@ -15,7 +15,7 @@ import time
 from dataclasses import dataclass, field
 
 from moshpit import audit, commands, db, models, seat, stops
-from moshpit.flow import order, plan, stall
+from moshpit.flow import order, plan, replan, stall
 from moshpit.gates.errors import GateError
 from moshpit.runs.manager import RunError, local_target, resolve_setup
 
@@ -181,6 +181,9 @@ class Dispatcher:
             held = plan.task_hold(c, pid, t)
             if held:
                 row["reason"] = f"waits for {', '.join(held)}"
+                continue
+            if why := replan.answer_hold(c, pid, t["item_id"]):
+                row["reason"] = why
                 continue
             if t["id"] in gated:
                 row["reason"] = "has an open gate"

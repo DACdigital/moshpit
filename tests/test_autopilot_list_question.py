@@ -479,3 +479,20 @@ def test_at_the_sixth_run_a_persons_answer_counts_although_the_lead_still_has_on
     until(lambda: planners(p.f) == 7, "no planner after both answers", wait_s=30)
     p.quiet()
     assert not p.stands()
+
+
+def test_a_replan_for_an_answer_starts_no_planner_while_a_give_up_stands(lead):
+    p = lead
+    p.f.c.portal.call(autopilot.give_up, p.f.c.app.state.flow, "demo", "planning", "the planner failed", 3)
+    p.f.ok(p.f.c.put(f"{p.f.p}/autonomy", json={"autonomy": "autonomous"}))  # only there a give-up holds the note
+    flow = p.f.c.app.state.flow
+    aid = flow.ask_po("demo", "A-01", "A-01.1", None, "lead", "Which size?", "", [], "small", False, "legal")["approval"]["id"]
+    p.f.ok(p.f.decide(aid, "answer", answer="large"))
+    p.f.c.portal.call(flow.replan, "demo", "A-01", aid, "Use the large size.")
+    p.quiet()
+    p.go_on()
+    p.quiet()
+    assert planners(p.f) == 0 and p.stands()
+
+    p.f.ok(p.f.post("/planning/start"), 201)  # the person's own start takes the note along
+    until(lambda: any("Use the large size." in t for _, t in p.told), "the planner has the note")
