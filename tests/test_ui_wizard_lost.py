@@ -1,9 +1,9 @@
-"""The new-project wizard when the answer to "Create and start Discovery" never comes, at phone and desktop widths:
-the button stops spinning and says the answer did not come, the project opens once it exists for the same folder,
-and an "already exists" message links to that project. The auto-open ends when the person edits the form or leaves
-the wizard, and a lookup that answers after the edit brings no alert or link back; the looking itself is bounded
-(a hung lookup is abandoned, the ticks do not pile them up) and matches on the server's terms (the id its name
-makes and the real path of the folder, not only the typed text).
+"""The new-project wizard when the answer to "Create and start Discovery" never comes, or the server says the
+project already exists, at phone and desktop widths: the button stops spinning and says what happened, and when the
+server's project list shows a project for the folder that was entered or for the same name, the message offers it as
+a link — "Open the project <name>" with the folder it found named in the line — and the person opens it. Nothing
+navigates by itself: no page jumps while the person types or while the button says "Creating", and a lookup that
+answers late belongs to the press that started it, so it never adds a link to a later press's message.
 
 Skipped when playwright, a browser or ui/dist is missing (CI builds the UI and installs chromium)."""
 
@@ -19,6 +19,7 @@ from tests.waiting import until
 NAME = "Invoice reconciler"
 SLUG = "invoice-reconciler"
 LOST = "The answer did not come"
+LINK = "Open the project Invoice reconciler"
 
 SIZES = {"phone": {"width": 390, "height": 844}, "desktop": {"width": 1280, "height": 800}}
 
@@ -46,12 +47,18 @@ def create_button(page):
     return page.get_by_role("button", name="Create and start Discovery")
 
 
-def make_project(base, repo):
+def make_project(base, repo, name=NAME):
     """Create the project behind the browser's back, the way a request that already landed would have."""
-    r = httpx.post(f"{base}/v1/projects", json={"name": NAME, "repo_path": repo, "create_repo": True,
+    r = httpx.post(f"{base}/v1/projects", json={"name": name, "repo_path": repo, "create_repo": True,
                                                 "project_type": ["generic"]}, timeout=30)
     assert r.status_code == 201, r.text
     return r.json()
+
+
+def project_json(repo, name=NAME, pid=SLUG):
+    """A project-list answer holding this project, for a held lookup to be released with."""
+    return ('{"items": [{"id": "%s", "name": "%s", "repo_path": "%s", "current_phase": "discovery"}]}'
+            % (pid, name, repo))
 
 
 @pytest.mark.parametrize("size", list(SIZES))
@@ -87,18 +94,20 @@ def test_a_dropped_connection_says_the_answer_did_not_come(browser, app, size):
 
 
 @pytest.mark.parametrize("size", list(SIZES))
-def test_when_the_connection_comes_back_it_opens_the_project_of_the_same_folder(browser, app, size):
-    """After the lost answer, the project may well exist (the request landed before the drop). Once the connection
-    is back the wizard finds it for the same folder and opens it, without the person pressing anything."""
+def test_when_the_connection_comes_back_the_lost_project_is_offered_as_a_link(browser, app, size):
+    """After the lost answer the project may well exist (the request landed before the drop). When the lookup finds
+    it the wizard offers it as a link — it does not open it by itself: the person stays on the wizard until they
+    click, and the link names the folder it found."""
     base, repo, tmp_path = app
     ctx = browser.new_context(viewport=SIZES[size])
     page = ctx.new_page()
+    held_post, held_get = [], []
 
     def hold(route):
         if route.request.method == "POST":
-            pass  # held: the answer does not come
+            held_post.append(route)  # the press never lands
         else:
-            route.continue_()
+            held_get.append(route)  # the lookup of the project waits
 
     try:
         page.route("**/v1/projects", hold)
@@ -108,12 +117,23 @@ def test_when_the_connection_comes_back_it_opens_the_project_of_the_same_folder(
         page.get_by_role("button", name="Creating").wait_for()
         page.context.set_offline(True)
         page.get_by_role("alert").filter(has_text=LOST).wait_for()
-        make_project(base, repo)  # the request had landed: the project exists
-        page.context.set_offline(False)
-        until(lambda: f"/p/{SLUG}/discovery" in page.url, "the project opened after the reconnect",
+        until(lambda: held_get, "the wizard never looked for the lost project", observe=lambda: len(held_get),
+              pump=pump(page))
+        make_project(base, repo)  # the request had landed: the project exists for the typed folder
+        page.context.set_offline(False)  # the connection is back
+        for route in held_get:
+            route.continue_()  # the lookup answers with the project that is now there
+        # the link is offered, with the folder it found named in the line
+        page.get_by_role("link", name=LINK).wait_for(timeout=15000)
+        page.get_by_role("alert").filter(has_text=repo).wait_for()
+        # nothing navigates by itself: the person is still on the wizard
+        assert page.url.endswith("/#/new"), page.url
+        page.screenshot(path=str(tmp_path / f"wizard-lost-link-{size}.png"))
+        # the person opens it: the press carried a first message, so the link leads to Discovery
+        page.get_by_role("link", name=LINK).click()
+        until(lambda: page.url.endswith(f"/p/{SLUG}/discovery"), "the project opened from the link",
               observe=lambda: page.url, pump=pump(page))
         page.locator(".top > .ttl", has_text=NAME).wait_for()
-        page.screenshot(path=str(tmp_path / f"wizard-reopened-{size}.png"))
     finally:
         close_page(page)
         ctx.close()
@@ -122,7 +142,7 @@ def test_when_the_connection_comes_back_it_opens_the_project_of_the_same_folder(
 @pytest.mark.parametrize("size", list(SIZES))
 def test_already_exists_links_to_that_project(browser, app, size):
     """The project exists for the folder (an earlier press landed): the "already exists" message offers a way on —
-    a link that opens that project."""
+    a link that names the project and the folder it found, and opens that project when the person clicks it."""
     base, repo, tmp_path = app
     make_project(base, repo)
     ctx = browser.new_context(viewport=SIZES[size])
@@ -132,8 +152,9 @@ def test_already_exists_links_to_that_project(browser, app, size):
         fill_wizard(page, repo)
         create_button(page).click()
         page.get_by_role("alert").filter(has_text="already exists").wait_for()
-        link = page.get_by_role("link", name="Open the project")
+        link = page.get_by_role("link", name=LINK)
         link.wait_for()
+        page.get_by_role("alert").filter(has_text=repo).wait_for()  # the folder is named in the line
         link.scroll_into_view_if_needed()  # the message and the link are below the fold on a phone
         page.screenshot(path=str(tmp_path / f"wizard-exists-link-{size}.png"))
         link.click()
@@ -145,101 +166,22 @@ def test_already_exists_links_to_that_project(browser, app, size):
         ctx.close()
 
 
-def make_other_project(base, repo):
-    """Create a project of another name for another folder behind the browser's back."""
-    r = httpx.post(f"{base}/v1/projects", json={"name": "Other thing", "repo_path": repo, "create_repo": True,
-                                                "project_type": ["generic"]}, timeout=30)
-    assert r.status_code == 201, r.text
-    return r.json()
-
-
-def settle_count(lst, page, stable=50):
-    """Wait until the length of `lst` stops growing: fake-clock timers fire far faster than Playwright dispatches
-    route handlers in real time, so a count read right after them is too low."""
-    last, same = -1, 0
-    while same < stable:
-        n = len(lst)
-        same = same + 1 if n == last else 0
-        last = n
-        pump(page)()
-    return last
-
-
-EDIT_ROWS = ["name-and-folder", "message", "step", "type", "limits"]
-
-
-def apply_edit(page, edit):
-    """Change one part of the filled-in wizard form, without pressing anything that submits."""
-    if edit == "name-and-folder":  # back to the first step and change the name and the folder
-        page.get_by_role("button", name="Back", exact=True).click()
-        page.get_by_role("button", name="Back", exact=True).click()
-        page.locator("#w-name").fill("Something else")
-        page.locator("#w-repo").fill("elsewhere")
-    elif edit == "message":
-        page.locator("#w-msg").fill("A different first message")
-    elif edit == "step":  # move to another step and change nothing else
-        page.get_by_role("button", name="Back", exact=True).click()
-    elif edit == "type":  # back to the second step and pick another project type (the server's list, not the fallback)
-        page.get_by_role("button", name="Back", exact=True).click()
-        page.locator(".types .opt", has_text="AI or machine learning").click()
-    else:  # "limits": back to the second step and change the agent limit
-        page.get_by_role("button", name="Back", exact=True).click()
-        page.locator("#w-agents").fill("3")
-
-
-@pytest.mark.parametrize("edit", EDIT_ROWS)
-def test_an_edit_of_the_form_ends_the_auto_open(browser, app, edit):
-    """The answer was lost and the person edits the form — a field or the step: the auto-open is over. When the
-    connection comes back the wizard must stay where the person is, with the message retracted, instead of opening
-    the project of the form that was just edited away."""
+def test_a_project_of_another_name_and_folder_is_not_offered(browser, app):
+    """The answer was lost and the only project the lookup finds is of another name for another folder: it is not the
+    project of the press, so no link is offered and the message stays — the person is not pointed at a stranger."""
     base, repo, tmp_path = app
+    other = str((tmp_path.parent / f"{tmp_path.name}-other-repo").resolve())
+    make_project(base, other, name="Other thing")  # a project of another name for another folder
     ctx = browser.new_context(viewport=SIZES["desktop"])
     page = ctx.new_page()
-    held = []
-
-    def hold(route):
-        if route.request.method == "POST":
-            held.append(route)  # never fulfilled: the answer does not come
-        else:
-            route.continue_()
-
-    try:
-        page.route("**/v1/projects", hold)
-        page.goto(f"{base}/#/new")
-        fill_wizard(page, repo)
-        create_button(page).click()
-        page.get_by_role("button", name="Creating").wait_for()
-        page.context.set_offline(True)  # the connection drops while the request waits
-        page.get_by_role("alert").filter(has_text=LOST).wait_for()
-        make_project(base, repo)  # the request had landed: the project exists for the typed folder
-        apply_edit(page, edit)
-        page.get_by_role("alert").filter(has_text=LOST).wait_for(state="detached", timeout=5000)
-        page.context.set_offline(False)  # the connection comes back: the auto-open must not start again
-        with pytest.raises(AssertionError):
-            until(lambda: "/p/" in page.url, "the wizard opened the edited-away project", wait_s=2,
-                  observe=lambda: page.url, pump=pump(page))
-        assert page.url.endswith("/#/new"), page.url
-        page.screenshot(path=str(tmp_path / f"wizard-edited-{edit}.png"))
-    finally:
-        close_page(page)
-        ctx.close()
-
-
-def test_an_edit_while_the_lookup_is_under_way_ends_it(browser, app):
-    """The connection comes back and the wizard looks — and the person types a new first message while the lookup
-    is under way: when the lookup answers, the wizard must not pull them to the project. The typed text stays."""
-    base, repo, tmp_path = app
-    ctx = browser.new_context(viewport=SIZES["desktop"])
-    page = ctx.new_page()
-    held_post, held_get, responses = [], [], []
+    held_post, held_get = [], []
 
     def hold(route):
         if route.request.method == "POST":
             held_post.append(route)
         else:
-            held_get.append(route)  # the lookup waits: the person edits while it is under way
+            held_get.append(route)  # the lookup waits
 
-    page.on("response", lambda r: responses.append(r.url))
     try:
         page.route("**/v1/projects", hold)
         page.goto(f"{base}/#/new")
@@ -248,19 +190,190 @@ def test_an_edit_while_the_lookup_is_under_way_ends_it(browser, app):
         page.get_by_role("button", name="Creating").wait_for()
         page.context.set_offline(True)
         page.get_by_role("alert").filter(has_text=LOST).wait_for()
-        make_project(base, repo)  # the request had landed: the project exists for the typed folder
-        page.context.set_offline(False)  # the connection is back: the wizard looks
-        until(lambda: held_get, "the lookup never started", observe=lambda: len(held_get), pump=pump(page))
-        page.locator("#w-msg").fill("A different first message")
-        page.get_by_role("alert").filter(has_text=LOST).wait_for(state="detached", timeout=5000)
+        until(lambda: held_get, "the wizard never looked for the lost project", observe=lambda: len(held_get),
+              pump=pump(page))
+        page.context.set_offline(False)
         for route in held_get:
-            route.continue_()
-        until(lambda: any(u.endswith("/v1/projects") for u in responses), "the lookup never answered",
-              observe=lambda: responses, pump=pump(page))
-        pump(page)()
-        assert "/p/" not in page.url, page.url
-        assert page.locator("#w-msg").input_value() == "A different first message"
-        page.screenshot(path=str(tmp_path / "wizard-edited-mid-lookup.png"))
+            route.fulfill(status=200, content_type="application/json", body=project_json(other, name="Other thing",
+                                                                                         pid="other-thing"))
+        # the answered lookup found only a stranger: no link, the message stays, nothing opened
+        with pytest.raises(AssertionError):
+            until(lambda: page.get_by_role("link", name=LINK).count() > 0,
+                  "a stranger project was offered as a link", wait_s=5,
+                  observe=lambda: page.get_by_role("link", name=LINK).count(), pump=pump(page))
+        assert page.url.endswith("/#/new"), page.url
+        page.get_by_role("alert").filter(has_text=LOST).wait_for()
+    finally:
+        close_page(page)
+        ctx.close()
+
+
+def test_the_same_name_on_another_folder_offers_a_link_that_names_its_folder(browser, app):
+    """Finding 1's probe: a project "Invoice reconciler" exists on folder A; the person presses the same name on
+    folder B and the answer is lost. The lookup finds A by its name, so a link is offered — but it names the folder A
+    was found on, not the folder B that was pressed, so the person sees which project it is and is not sent to a
+    stranger's Discovery. Nothing opens by itself."""
+    base, _, tmp_path = app
+    folder_a = str((tmp_path.parent / f"{tmp_path.name}-folder-a").resolve())
+    folder_b = str((tmp_path.parent / f"{tmp_path.name}-folder-b").resolve())
+    make_project(base, folder_a)  # the project exists on folder A
+    ctx = browser.new_context(viewport=SIZES["desktop"])
+    page = ctx.new_page()
+    held_post, held_get = [], []
+
+    def hold(route):
+        if route.request.method == "POST":
+            held_post.append(route)  # the press on folder B never lands
+        else:
+            held_get.append(route)  # the lookup waits
+
+    try:
+        page.route("**/v1/projects", hold)
+        page.goto(f"{base}/#/new")
+        fill_wizard(page, folder_b)  # the person presses the same name on folder B
+        create_button(page).click()
+        page.get_by_role("button", name="Creating").wait_for()
+        page.context.set_offline(True)
+        page.get_by_role("alert").filter(has_text=LOST).wait_for()
+        until(lambda: held_get, "the wizard never looked for the lost project", observe=lambda: len(held_get),
+              pump=pump(page))
+        page.context.set_offline(False)
+        for route in held_get:
+            route.fulfill(status=200, content_type="application/json", body=project_json(folder_a))
+        # the link comes (the name matches), naming the folder A it was found on — not the folder B that was pressed
+        page.get_by_role("link", name=LINK).wait_for(timeout=15000)
+        page.get_by_role("alert").filter(has_text=folder_a).wait_for()
+        # nothing opened by itself: the person is still on the wizard
+        assert page.url.endswith("/#/new"), page.url
+        page.screenshot(path=str(tmp_path / "wizard-same-name-other-folder.png"))
+    finally:
+        close_page(page)
+        ctx.close()
+
+
+@pytest.mark.parametrize("size", list(SIZES))
+def test_a_typed_folder_that_is_a_link_offers_the_project_of_its_target(browser, app, tmp_path, size):
+    """The person types a folder that is a symlink: the server keeps the real path of the target, so comparing the
+    typed text with the stored path never matches. The lookup finds the project by the id its name makes and offers
+    it as a link — naming the real folder it found — and the person opens it."""
+    base, _, tmp_path = app
+    target = str((tmp_path.parent / f"{tmp_path.name}-target-repo").resolve())
+    link = tmp_path.parent / f"{tmp_path.name}-link-repo"
+    link.symlink_to(target)
+    make_project(base, str(link))  # the server resolved the link and stored the target's real path
+    ctx = browser.new_context(viewport=SIZES[size])
+    page = ctx.new_page()
+    held_post, held_get = [], []
+
+    def hold(route):
+        if route.request.method == "POST":
+            held_post.append(route)
+        else:
+            held_get.append(route)
+
+    try:
+        page.route("**/v1/projects", hold)
+        page.goto(f"{base}/#/new")
+        fill_wizard(page, str(link))
+        create_button(page).click()
+        page.get_by_role("button", name="Creating").wait_for()
+        page.context.set_offline(True)
+        page.get_by_role("alert").filter(has_text=LOST).wait_for()
+        until(lambda: held_get, "the wizard never looked for the lost project", observe=lambda: len(held_get),
+              pump=pump(page))
+        page.context.set_offline(False)
+        for route in held_get:
+            route.fulfill(status=200, content_type="application/json", body=project_json(target))
+        # the typed link never equals the stored target, so the name match finds it; the real folder is named
+        page.get_by_role("link", name=LINK).wait_for(timeout=15000)
+        page.get_by_role("alert").filter(has_text=target).wait_for()
+        assert page.url.endswith("/#/new"), page.url
+        page.get_by_role("link", name=LINK).click()
+        until(lambda: page.url.endswith(f"/p/{SLUG}/discovery"), "the project of the typed link never opened",
+              wait_s=10, observe=lambda: page.url, pump=pump(page))
+        page.locator(".top > .ttl", has_text=NAME).wait_for()
+        page.screenshot(path=str(tmp_path / f"wizard-link-offered-{size}.png"))
+    finally:
+        close_page(page)
+        ctx.close()
+
+
+def test_an_edit_keeps_the_message_and_the_link_still_comes(browser, app):
+    """The answer was lost and the person edits the form while the lookup is under way: the message stays (it belongs
+    to the press, not to the form's current text), nothing jumps, and when the lookup answers the link comes — the
+    typed text is untouched."""
+    base, repo, tmp_path = app
+    ctx = browser.new_context(viewport=SIZES["desktop"])
+    page = ctx.new_page()
+    held_post, held_get = [], []
+
+    def hold(route):
+        if route.request.method == "POST":
+            held_post.append(route)
+        else:
+            held_get.append(route)  # the lookup waits: the person edits while it is under way
+
+    try:
+        page.route("**/v1/projects", hold)
+        page.goto(f"{base}/#/new")
+        fill_wizard(page, repo)
+        create_button(page).click()
+        page.get_by_role("button", name="Creating").wait_for()
+        page.context.set_offline(True)
+        page.get_by_role("alert").filter(has_text=LOST).wait_for()
+        until(lambda: held_get, "the wizard never looked for the lost project", observe=lambda: len(held_get),
+              pump=pump(page))
+        make_project(base, repo)  # the request had landed: the project exists for the typed folder
+        page.locator("#w-msg").fill("A different first message")  # the person edits while the lookup is under way
+        page.get_by_role("alert").filter(has_text=LOST).wait_for()  # the message stays
+        page.context.set_offline(False)  # the connection is back: the held lookup can now reach the server
+        for route in held_get:
+            route.continue_()  # the lookup answers
+        page.get_by_role("link", name=LINK).wait_for(timeout=15000)  # the link comes when the lookup answers
+        assert page.url.endswith("/#/new"), page.url  # and nothing jumped
+        assert page.locator("#w-msg").input_value() == "A different first message"  # the typed text stays
+        page.screenshot(path=str(tmp_path / "wizard-edit-keeps-link.png"))
+    finally:
+        close_page(page)
+        ctx.close()
+
+
+def test_a_late_lookup_does_not_link_a_later_press(browser, app):
+    """The nit: a slow lookup from an earlier press must not add its link to a later press's message. The first press
+    gets an "already exists" message and its lookup is held; the person presses again and gets a new message; when
+    the first lookup answers it belongs to the earlier press, so the later message stays without a link."""
+    base, repo, tmp_path = app
+    make_project(base, repo)  # the project exists: every press is answered "already exists"
+    ctx = browser.new_context(viewport=SIZES["desktop"])
+    page = ctx.new_page()
+    held_get = []
+
+    def hold(route):
+        if route.request.method == "GET":
+            held_get.append(route)  # the lookup of the link waits
+        else:
+            route.continue_()  # the press reaches the server: it answers 409 already exists
+
+    try:
+        page.route("**/v1/projects", hold)
+        page.goto(f"{base}/#/new")
+        fill_wizard(page, repo)
+        create_button(page).click()  # the first press
+        page.get_by_role("alert").filter(has_text="already exists").wait_for(timeout=5000)
+        until(lambda: len(held_get) == 1, "the first press never looked for the project",
+              observe=lambda: len(held_get), pump=pump(page))
+        create_button(page).click()  # the person presses again: a new message, a new lookup
+        until(lambda: len(held_get) == 2, "the second press never looked for the project",
+              observe=lambda: len(held_get), pump=pump(page))
+        page.get_by_role("alert").filter(has_text="already exists").wait_for(timeout=5000)
+        # release the FIRST press's lookup, answered with the project: it belongs to the earlier press
+        held_get[0].fulfill(status=200, content_type="application/json", body=project_json(repo))
+        # its link must not appear on the later press's message — a bounded window, longer than the lookup needs
+        with pytest.raises(AssertionError):
+            until(lambda: page.get_by_role("link", name=LINK).count() > 0,
+                  "the earlier press's lookup linked the later press's message", wait_s=5,
+                  observe=lambda: page.get_by_role("link", name=LINK).count(), pump=pump(page))
+        page.get_by_role("alert").filter(has_text="already exists").wait_for()  # the later message stays
     finally:
         close_page(page)
         ctx.close()
@@ -300,126 +413,6 @@ def test_the_wait_runs_out_while_online(browser, app):
         ctx.close()
 
 
-def test_leaving_the_wizard_ends_the_looking(browser, app):
-    """The person leaves the wizard while a lookup is under way (without touching a field): when the lookup
-    answers, the wizard must not pull them to the project — the leaving ended the looking. Nothing keeps looking
-    afterwards either: no tick, no 'online'-triggered look."""
-    base, repo, tmp_path = app
-    ctx = browser.new_context(viewport=SIZES["desktop"])
-    page = ctx.new_page()
-    page.clock.install()  # the 60 s wait is page time: jump over it instead of waiting for it
-    held_post, held_look, responses = [], [], []
-
-    def hold(route):
-        if route.request.method == "POST":
-            held_post.append(route)
-        else:
-            held_look.append(route)  # the lookup waits: the person leaves while it is under way
-
-    page.on("response", lambda r: responses.append(r.url))
-    try:
-        page.route("**/v1/projects", hold)
-        page.goto(f"{base}/#/new")
-        fill_wizard(page, repo)
-        create_button(page).click()
-        page.get_by_role("button", name="Creating").wait_for()
-        page.clock.fast_forward(61_000)  # the wait runs out: the answer is called lost, the wizard starts looking
-        until(lambda: held_look, "the looking never started", observe=lambda: len(held_look), pump=pump(page))
-        make_project(base, repo)  # the request had landed: the project exists for the typed folder
-        page.evaluate("location.hash = '#/'")  # the person leaves: a hash change, without a reload
-        for route in held_look:
-            route.continue_()
-        until(lambda: any(u.endswith("/v1/projects") for u in responses), "the lookup never answered",
-              observe=lambda: responses, pump=pump(page))
-        settle_count(held_look, page)
-        assert page.url.endswith("/#/"), page.url
-        assert "/p/" not in page.url, page.url
-        before = len(held_look)
-        page.clock.run_for(5_000)  # a tick period passes
-        settle_count(held_look, page)
-        page.context.set_offline(True)  # and the connection drops and comes back: 'online' fires
-        page.context.set_offline(False)
-        settle_count(held_look, page)
-        assert len(held_look) == before, f"the wizard kept looking after leaving ({len(held_look)} looks)"
-    finally:
-        close_page(page)
-        ctx.close()
-
-
-def test_a_project_on_another_folder_is_not_opened(browser, app):
-    """The answer was lost for one folder and a different project exists for another folder: the looking is for
-    the folder of the press — the other project must not be opened just because it is there."""
-    base, repo, tmp_path = app
-    other = str((tmp_path.parent / f"{tmp_path.name}-other-repo").resolve())
-    make_other_project(base, other)  # a project of another name for another folder
-    ctx = browser.new_context(viewport=SIZES["desktop"])
-    page = ctx.new_page()
-    held = []
-    responses = []
-
-    def hold(route):
-        if route.request.method == "POST":
-            held.append(route)
-        else:
-            route.continue_()  # the lookup answers: it finds only the other project
-
-    page.on("response", lambda r: responses.append(r.url))
-    try:
-        page.route("**/v1/projects", hold)
-        page.goto(f"{base}/#/new")
-        fill_wizard(page, repo)
-        create_button(page).click()
-        page.get_by_role("button", name="Creating").wait_for()
-        page.context.set_offline(True)
-        page.get_by_role("alert").filter(has_text=LOST).wait_for()
-        page.context.set_offline(False)  # the connection is back: the wizard looks
-        until(lambda: any(u.endswith("/v1/projects") for u in responses), "the lookup never answered",
-              observe=lambda: responses, pump=pump(page))
-        pump(page)()
-        assert page.url.endswith("/#/new"), page.url
-        page.get_by_role("alert").filter(has_text=LOST).wait_for()  # the message stays
-    finally:
-        close_page(page)
-        ctx.close()
-
-
-@pytest.mark.parametrize("size", list(SIZES))
-def test_a_typed_folder_that_is_a_link_opens_the_project_of_its_target(browser, app, tmp_path, size):
-    """The person types a folder that is a symlink: the server keeps the real path of the target, so comparing the
-    typed text with the stored path never matches. The looking finds the project by the id its name makes."""
-    base, _, _ = app
-    target = str((tmp_path.parent / f"{tmp_path.name}-target-repo").resolve())
-    link = tmp_path.parent / f"{tmp_path.name}-link-repo"
-    link.symlink_to(target)
-    ctx = browser.new_context(viewport=SIZES[size])
-    page = ctx.new_page()
-    held = []
-
-    def hold(route):
-        if route.request.method == "POST":
-            held.append(route)
-        else:
-            route.continue_()
-
-    try:
-        page.route("**/v1/projects", hold)
-        page.goto(f"{base}/#/new")
-        fill_wizard(page, str(link))
-        create_button(page).click()
-        page.get_by_role("button", name="Creating").wait_for()
-        page.context.set_offline(True)
-        page.get_by_role("alert").filter(has_text=LOST).wait_for()
-        make_project(base, str(link))  # the request had landed: the server stored the target's real path
-        page.context.set_offline(False)
-        until(lambda: f"/p/{SLUG}" in page.url, "the project of the typed link never opened", wait_s=10,
-              observe=lambda: page.url, pump=pump(page))
-        page.locator(".top > .ttl", has_text=NAME).wait_for()
-        page.screenshot(path=str(tmp_path / f"wizard-link-opened-{size}.png"))
-    finally:
-        close_page(page)
-        ctx.close()
-
-
 def test_already_exists_says_the_message_before_the_lookup_answers(browser, app):
     """The project already exists: the message must be shown at once — the lookup of the project to link to is a
     second request that must not hold the answer of the press. The link appears when the lookup answers."""
@@ -442,56 +435,11 @@ def test_already_exists_says_the_message_before_the_lookup_answers(browser, app)
         create_button(page).click()
         page.get_by_role("alert").filter(has_text="already exists").wait_for(timeout=5000)
         create_button(page).wait_for(timeout=5000)  # the button is usable while the lookup is still under way
-        assert page.get_by_role("link", name="Open the project").count() == 0, "the link came before its lookup"
+        assert page.get_by_role("link", name=LINK).count() == 0, "the link came before its lookup"
         for route in held_get:
             route.continue_()
-        page.get_by_role("link", name="Open the project").wait_for(timeout=5000)
+        page.get_by_role("link", name=LINK).wait_for(timeout=5000)
         page.screenshot(path=str(tmp_path / "wizard-exists-message-first.png"))
-    finally:
-        close_page(page)
-        ctx.close()
-
-
-def test_an_edit_after_the_exists_message_stops_the_coming_link(browser, app):
-    """The project already exists and the message is shown, but the lookup of the link is still under way and the
-    person edits the form: the message ends (the same rule as for a lost answer), and when the lookup answers it
-    must not bring an alert or a link back. The typed text stays."""
-    base, repo, tmp_path = app
-    make_project(base, repo)
-    ctx = browser.new_context(viewport=SIZES["desktop"])
-    page = ctx.new_page()
-    held_get = []
-    hold_lookup = False  # only the lookup of the link is held: the page's own refresh answers at once
-
-    def hold(route):
-        if route.request.method == "GET" and hold_lookup:
-            held_get.append(route)  # the lookup of the project to link to waits
-        else:
-            route.continue_()  # the press reaches the server: it answers 409 already exists
-
-    try:
-        page.route("**/v1/projects", hold)
-        page.goto(f"{base}/#/new")
-        fill_wizard(page, repo)
-        hold_lookup = True  # from the press on, a GET of the project list is the lookup of the link
-        create_button(page).click()
-        alert = page.get_by_role("alert").filter(has_text="already exists")
-        alert.wait_for(timeout=5000)
-        page.locator("#w-msg").fill("A different first message")  # the person edits: the message ends
-        alert.wait_for(state="detached", timeout=5000)
-        assert len(held_get) == 1, f"the lookup was not held: {len(held_get)} requests"
-        with page.expect_response(lambda r: r.url.endswith("/v1/projects"), timeout=5000):
-            for route in held_get:
-                route.continue_()
-        # the answered lookup must bring nothing back: no alert and no link — a bounded window, as above for a
-        # navigation that must not come; it is longer than the lookup needs to land
-        with pytest.raises(AssertionError):
-            until(lambda: page.get_by_role("alert").count() > 0
-                  or page.get_by_role("link", name="Open the project").count() > 0,
-                  "the answered lookup brought an alert or a link back after the edit", wait_s=5,
-                  observe=lambda: page.get_by_role("alert").count(), pump=pump(page))
-        assert page.locator("#w-msg").input_value() == "A different first message"
-        page.screenshot(path=str(tmp_path / "wizard-exists-edited-link-stopped.png"))
     finally:
         close_page(page)
         ctx.close()
@@ -526,9 +474,9 @@ def test_the_link_comes_only_when_the_lookup_finds_the_project(browser, app):
         with page.expect_response(lambda r: r.url.endswith("/v1/projects"), timeout=5000):
             held_get[0].fulfill(status=200, content_type="application/json", body='{"items": []}')
         with pytest.raises(AssertionError):
-            until(lambda: page.get_by_role("link", name="Open the project").count() > 0,
+            until(lambda: page.get_by_role("link", name=LINK).count() > 0,
                   "the lookup brought a link for a project it did not find", wait_s=5,
-                  observe=lambda: page.get_by_role("link", name="Open the project").count(), pump=pump(page))
+                  observe=lambda: page.get_by_role("link", name=LINK).count(), pump=pump(page))
         assert page.get_by_role("alert").filter(has_text="already exists").count() == 1
         page.screenshot(path=str(tmp_path / "wizard-exists-lookup-found-nothing.png"))
     finally:
@@ -570,9 +518,10 @@ def test_a_late_success_after_leaving_does_not_navigate(browser, app):
         ctx.close()
 
 
-def test_pressing_create_while_offline_says_nothing_was_created(browser, app):
-    """The device is offline when Create is pressed: no request can go out — the wizard must say that the request
-    did not go through, not that the project may have been created anyway."""
+def test_pressing_create_while_offline_sends_the_request_and_says_the_answer_did_not_come(browser, app):
+    """Finding 4: there is no browser-hint pre-check any more. The device is offline when Create is pressed, the
+    request still goes out, it cannot come back, and the message says the answer did not come — the project may have
+    been created anyway. It must not claim "Nothing was created": an earlier press may have landed."""
     base, repo, tmp_path = app
     ctx = browser.new_context(viewport=SIZES["desktop"])
     page = ctx.new_page()
@@ -581,42 +530,10 @@ def test_pressing_create_while_offline_says_nothing_was_created(browser, app):
         fill_wizard(page, repo)
         page.context.set_offline(True)
         create_button(page).click()
-        page.get_by_role("alert").filter(has_text="offline").wait_for(timeout=5000)
+        page.get_by_role("alert").filter(has_text=LOST).wait_for(timeout=8000)
         create_button(page).wait_for(timeout=5000)  # the button is usable again
+        assert page.get_by_text("Nothing was created").count() == 0, "the old offline claim is back"
         page.screenshot(path=str(tmp_path / "wizard-offline-press.png"))
-    finally:
-        close_page(page)
-        ctx.close()
-
-
-def test_the_looking_is_bounded_and_does_not_pile_up(browser, app):
-    """A lookup that never answers is abandoned after a bounded wait and the next tick tries again; while a lookup
-    is under way the ticks must not pile up new ones. On a half-dead connection the wizard issues a few looks, not
-    one every five seconds forever."""
-    base, repo, tmp_path = app
-    ctx = browser.new_context(viewport=SIZES["desktop"])
-    page = ctx.new_page()
-    page.clock.install()  # the 60 s wait and the 5 s ticks are page time: jump over them
-    held_post, held_get = [], []
-
-    def hold(route):
-        if route.request.method == "POST":
-            held_post.append(route)
-        else:
-            held_get.append(route)  # never answered: a half-dead connection
-
-    try:
-        page.route("**/v1/projects", hold)
-        page.goto(f"{base}/#/new")
-        fill_wizard(page, repo)
-        create_button(page).click()
-        page.get_by_role("button", name="Creating").wait_for()
-        page.clock.fast_forward(61_000)  # the wait runs out: the answer is called lost, the wizard starts looking
-        until(lambda: held_get, "the looking never started", observe=lambda: len(held_get), pump=pump(page))
-        page.clock.run_for(25_000)  # five ticks pass over a lookup that never answers (run_for fires every repetition)
-        last = settle_count(held_get, page)
-        # a retry happened (the hung lookup was abandoned) but the ticks did not pile looks up (a few, not six)
-        assert 2 <= last <= 3, f"the looking issued {last} requests over 25 s"
     finally:
         close_page(page)
         ctx.close()
