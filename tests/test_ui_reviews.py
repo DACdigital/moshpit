@@ -10,6 +10,7 @@ import pytest
 from moshpit import appraisal_decide, appraisal_store, db
 from tests.test_ui_compare import DIST, browser  # noqa: F401 - the browser fixture
 from tests.ui_demo import DEMO_ID, seed_demo
+from tests.ui_routes import close_page
 from tests.ui_server import serve
 
 SIZES = {"phone": {"width": 390, "height": 844}, "desktop": {"width": 1280, "height": 800}}
@@ -58,7 +59,9 @@ def server(tmp_path):
 @pytest.fixture(params=list(SIZES))
 def page(browser, request, server):  # noqa: F811 - after the server, so that it closes first
     ctx = browser.new_context(viewport=SIZES[request.param])
-    yield ctx.new_page()
+    page = ctx.new_page()
+    yield page
+    close_page(page)  # a route handler may still be in flight
     ctx.close()
 
 
