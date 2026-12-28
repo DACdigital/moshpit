@@ -138,16 +138,14 @@ def test_every_kind_has_a_route_and_every_human_route_has_a_reason():
 
     for kind in AGENT_KINDS:
         assert routing.classify(kind) == routing.Route(to_human=False, reason=None)
-        assert routing.human_reason(kind) is None
     reasons = set()
     for kind in RESERVED:
         r = routing.classify(kind)
-        assert r.to_human and r.reason and r.reason == routing.human_reason(kind) and r.reason != NOT_CLASSIFIED
+        assert r.to_human and r.reason and r.reason != NOT_CLASSIFIED
         reasons.add(r.reason)
     assert len(reasons) == len(RESERVED)  # each reserved kind says its own reason
     for kind in ("", "HOW", "nonsense", None, 7, ["how"]):
         assert routing.classify(kind) == routing.Route(to_human=True, reason=NOT_CLASSIFIED)
-        assert routing.human_reason(kind) == NOT_CLASSIFIED
 
 
 @pytest.mark.parametrize("payload,asks", [

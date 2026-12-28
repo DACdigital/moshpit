@@ -13,13 +13,14 @@ import pytest
 from moshpit import audit, commands
 from moshpit.events import EventBus
 from moshpit.flow import next_action, start_queue
-from moshpit.gates import approvals, questions, tasks
+from moshpit.gates import approvals, questions
 from moshpit.gates.errors import GateError
 from moshpit.runs.manager import RunError
 from moshpit.sync import sync_project
 from moshpit.template import write_template
 from tests.command_store import clear, set_command
 from tests.flow_env import BAD_ADD, GOOD_ADD, PLAN, builder, commit_in
+from tests import task_helpers as tasks
 
 OLD = "2020-01-01T00:00:00+00:00"
 

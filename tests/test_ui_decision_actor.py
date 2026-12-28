@@ -47,6 +47,10 @@ def server(tmp_path_factory):
         for by, _ in SIGNED:
             po.add(conn, project, f"Question by {by or 'nobody'}?", "Yes", by=by)
             conn.commit()
+        late = po.add(conn, project, "Question by the follow-up?", "Yes", by="human", approval_id="AP-900")
+        audit.record(conn, DEMO_ID, "late answer for the lead", "approval", "AP-900", {"decision": late["id"]})
+        audit.record(conn, DEMO_ID, "amended brief", "approval", "AP-900", {"section": "scope"})
+        conn.commit()
     finally:
         conn.close()
     with serve(create_app(path, ui_dist=DIST)) as base:
@@ -92,6 +96,20 @@ def test_a_decision_card_names_who_decided(browser, server):
             card = page.locator(".card", has_text=f"Question by {by or 'nobody'}?")
             card.wait_for()
             assert card.locator(".rl").nth(1).text_content().strip() == label
+    finally:
+        close_page(page)
+        ctx.close()
+
+
+@pytest.mark.parametrize("viewport", [PHONE, {"width": 1280, "height": 900}], ids=["phone", "desktop"])
+def test_a_decision_card_says_what_came_of_a_late_answer(browser, server, viewport):
+    ctx = browser.new_context(viewport=viewport)
+    page = ctx.new_page()
+    try:
+        page.goto(f"{server}/#/p/{DEMO_ID}/inbox")
+        card = page.locator(".card", has_text="Question by the follow-up?")
+        card.get_by_text("The lead was told. Brief changed: Scope.").wait_for()
+        assert page.get_by_text("The lead was told.", exact=False).count() == 1
     finally:
         close_page(page)
         ctx.close()
