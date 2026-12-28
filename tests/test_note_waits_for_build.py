@@ -433,3 +433,27 @@ def test_an_answer_waits_only_for_a_named_item_that_is_built(running, named, hel
     with f.c.app.state.flow.conn() as c:
         assert stall.noted_items(c, "demo") == held
     assert not [t for t in running.prompts if "While R-2 was being built" in t]
+
+
+def test_a_note_in_a_queued_planner_still_holds_the_item_when_the_answer_is_replaced(running, monkeypatch):
+    f, go = running.f, threading.Event()
+    flow, mgr = f.c.app.state.flow, f.c.app.state.runs
+    running.end_build()
+
+    async def busy(client, text, tools):
+        running.prompts.append(text)
+        await hold_open(go)
+
+    f.script.on["planner"] = busy
+    running.prompts.clear()
+    f.ok(f.post("/planning/start", {"note": "Look again at the plan."}), 201)
+    f.until(lambda: running.prompts, "a planner is busy")
+    answer_replan(running)
+    f.until(lambda: not flow.background, "the note is kept")
+    pending = mgr.pending_runs
+    monkeypatch.setattr(mgr, "pending_runs", lambda pid: pending(pid) | {"A-04.9"})  # the queued planner
+    flow._move_notes("demo", flow._waiting_notes("demo"), "A-04.9")  # its prompt has the note
+    override(f, "XML")
+    f.c.portal.call(flow.deliver_planner_notes, "demo")
+    assert open_answers(f) == [replan.AT_WORK]
+    go.set()
