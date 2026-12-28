@@ -257,17 +257,18 @@ def _fit(lines: list[str], room: int) -> tuple[list[str], int]:
 
 
 def _has_files(repo: Path | str) -> bool:
-    """The folder is a repository and holds something besides its `.git`: files are there to look at, even when no
-    inventory can be made of them. A bare repository has no working folder and a folder that is not a repository has
-    nothing git could list, so both stay silent."""
+    """The working folder holds a file that is not one of the papers, by the same rule as the listed path, so that a
+    repository of only papers stays silent when it cannot be read. The folder must be a repository (it has a `.git`):
+    a bare repository has no working folder and a folder that is not a repository has nothing git could list."""
     repo = Path(repo)
     if not (repo / ".git").exists():
         return False
-    try:
-        with os.scandir(repo) as entries:
-            return any(e.name != ".git" for e in entries)
-    except OSError:
-        return False
+    for root, dirs, files in os.walk(repo):
+        dirs[:] = [d for d in dirs if d != ".git"]  # the git folder is not the working tree
+        for name in files:
+            if not _NOT_CODE.fullmatch(os.path.relpath(os.path.join(root, name), repo)):
+                return True
+    return False
 
 
 def existing_code(repo: Path | str) -> str | None:
