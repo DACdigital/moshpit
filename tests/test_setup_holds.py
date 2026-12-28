@@ -6,7 +6,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from moshpit import sandbox
+from moshpit import audit, sandbox, stops
+from moshpit.flow import replan
 from tests.command_store import set_command
 from tests.test_dispatcher import ids, ready3  # noqa: F401 (the fixture)
 
@@ -61,3 +62,20 @@ def test_a_later_task_whose_item_is_replanned_while_setup_runs_is_not_started(wa
         r = f.ok(passing.result(30))
     assert [x["task_id"] for x in r["started"]] == [tasks[0]]
     assert {w["task_id"]: w["reason"] for w in r["waiting"]}[tasks[2]] == "its item is being replanned for P-1"
+
+
+def test_a_later_task_whose_item_waits_for_an_answers_replan_while_setup_runs_is_not_started(waiting_setup):
+    f, started, end = waiting_setup
+    tasks = ids(f)
+    with ThreadPoolExecutor(1) as pool:
+        passing = pool.submit(f.post, "/build/dispatcher/pass")
+        assert started.wait(20)
+        with f.c.app.state.flow.conn() as c:
+            audit.record(c, "demo", replan.ASKED, "approval", "AP-9", {"decision": "D-9", "note": "R-3", "items": ["R-3"]},
+                         actor_type="agent", actor_id="A-01")
+            stops.keep(c, "demo", "planner_note", ["demo", replan.answer_head("AP-9", "D-9")])  # kept with the ask
+            c.commit()
+        end.set()
+        r = f.ok(passing.result(30))
+    assert [x["task_id"] for x in r["started"]] == [tasks[0]]
+    assert "replanned for AP-9" in {w["task_id"]: w["reason"] for w in r["waiting"]}[tasks[2]]
