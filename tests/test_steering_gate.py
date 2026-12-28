@@ -7,9 +7,10 @@ import pytest
 
 from moshpit import audit
 from moshpit.flow import acceptance, po
-from moshpit.gates import approvals, tasks
+from moshpit.gates import approvals
 from moshpit.gates.autonomy import set_autonomy
 from moshpit.gates.errors import GateError
+from tests import task_helpers as tasks
 from tests.conftest import run_git
 from tests.autopilot_world import design_project
 from tests.flow_env import builder, commit_in
