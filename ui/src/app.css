@@ -530,7 +530,7 @@ pre.diff .del { color: var(--danger); }
   /* the page scrolls, not a box inside it, and the box for writing stays above the tab bar */
   .chat.lead { max-height: none; min-height: 0; border: 0; background: none; padding: 0; overflow: visible; }
   .chat.lead .log { padding: 0 0 130px; overflow: visible; }
-  .chat.lead .compose { position: fixed; left: 0; right: 0; bottom: calc(58px + env(safe-area-inset-bottom)); z-index: 70; }
+  .chat.lead .compose { position: fixed; left: 0; right: 0; bottom: calc(58px + env(safe-area-inset-bottom)); z-index: 70; padding-right: 80px; }  /* the note button floats at its right end */
   .chat.lead .compose .hint { display: none; }
   .chat.lead .compose textarea { min-height: 48px; }
   .legs { overflow-x: auto; }
