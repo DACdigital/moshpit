@@ -126,6 +126,7 @@ export interface ReviewProposal {
   agent: string; kind: 'role_text' | 'agent_text' | 'model' | 'task_mix' | 'none'; text: string | null; reason: string
   state: 'open' | 'accepted' | 'rejected'; approval_id: string | null; gate: 'waiting' | 'applied' | 'refused' | 'undone' | null
 }
+export type ReviewSection = 'great' | 'problems'
 export interface ReviewItem { agent: string; title: string; text?: string; why?: string; evidence: string[]; proposal: ReviewProposal | null }
 export interface ReviewFigures {
   tasks_done: number; first_pass: number | null; review_rounds: number | null; test_fail_rate: number | null; stuck: number
@@ -271,6 +272,7 @@ export interface SourceInfo {
   chars?: number; path?: string
 }
 export interface Discovery {
+  fingerprint?: Record<string, string>  // of the brief, the architecture and the estimate as this answer shows them
   stage: string; next: { actor: string; text: string; can_act: boolean }; signed?: { by?: string | null; kind?: string | null; at?: string | null } | null; project_type?: string[]; brief: DocBlock; architecture: DocBlock; estimate: Estimate | null
   challenge?: { ba_on_architecture?: Challenge | string; architect_on_brief?: Challenge | string } | null
   verdict?: { best?: boolean; summary?: string; tradeoffs?: string[] } | null
@@ -350,8 +352,8 @@ export const api = {
     post<unknown>(`${P(pid)}/decisions/${encodeURIComponent(did)}/override`, { answer, note: note || '' }),
   advisor: (pid: string) => get<AdvisorState>(`${P(pid)}/advisor`),
   askAdvisor: (pid: string, note?: string) => post<unknown>(`${P(pid)}/advisor`, { note: note || '' }),
-  decide: (pid: string, aid: string, outcome: 'approve' | 'reject' | 'answer' | 'withdraw', note?: string, answer?: unknown, covers?: string) =>
-    post<Approval & { stopped?: string }>(`${P(pid)}/approvals/${aid}/decide`, { outcome, note, answer, ...(covers ? { covers } : {}) })
+  decide: (pid: string, aid: string, outcome: 'approve' | 'reject' | 'answer' | 'withdraw', note?: string, answer?: unknown, covers?: string, seen?: Record<string, string>) =>
+    post<Approval & { stopped?: string }>(`${P(pid)}/approvals/${aid}/decide`, { outcome, note, answer, ...(covers ? { covers } : {}), ...(seen ? { seen } : {}) })
       .then((a) => {
         if (a.stopped) window.dispatchEvent(new CustomEvent(STOPPED_EVENT, { detail: a.stopped }))
         return a
@@ -383,6 +385,8 @@ export const api = {
   time: (pid: string, filters: { period: TimePeriod; role?: string; model?: string }) => get<TimeStats>(`${P(pid)}/time${q(filters)}`),
   reviews: (pid: string) => get<{ items: ReviewListed[] }>(`${P(pid)}/appraisals`),
   review: (pid: string, rid: string) => get<Review>(`${P(pid)}/appraisals/${encodeURIComponent(rid)}`),
+  decideProposal: (pid: string, rid: string, section: ReviewSection, item: number, b: { action: 'accept' | 'reject'; text?: string }) =>
+    post<unknown>(`${P(pid)}/appraisals/${encodeURIComponent(rid)}/proposals/${section}/${item}`, b),
   startReview: (pid: string, subject: string, period: ReviewPeriod) => post<Review>(`${P(pid)}/appraisals`, { subject, period }),
   taskTime: (pid: string, tid: string) => get<TaskTimes>(`${P(pid)}/tasks/${encodeURIComponent(tid)}/time`),
   tasks: (pid: string, status?: string) => get<{ items: Task[] }>(`${P(pid)}/tasks${q({ status })}`),
@@ -412,7 +416,7 @@ export const api = {
   sourceLinks: (pid: string, text: string, note = '') => post<{ added: SourceInfo[]; skipped: string[]; fetch: unknown; fetch_error?: string }>(`${P(pid)}/discovery/sources/links`, { text, note }),
   sourcesFetch: (pid: string) => post<unknown>(`${P(pid)}/discovery/sources/fetch`),
   sourceRetry: (pid: string, sid: string) => post<unknown>(`${P(pid)}/discovery/sources/${encodeURIComponent(sid)}/retry`),
-  discoverySection: (pid: string, key: string, b: { text?: string; complete?: boolean }) => put<unknown>(`${P(pid)}/discovery/sections/${key}`, b),
+  discoverySection: (pid: string, key: string, b: { text?: string; complete?: boolean }) => put<{ fingerprint: Record<string, string> }>(`${P(pid)}/discovery/sections/${key}`, b),
   discoveryChecks: (pid: string) => get<{ checks: Check[]; ok: boolean }>(`${P(pid)}/discovery/checks`),
   discoverySign: (pid: string) => post<unknown>(`${P(pid)}/discovery/sign`),
   discoverySendBack: (pid: string, note: string) => post<unknown>(`${P(pid)}/discovery/send-back`, { note }),
