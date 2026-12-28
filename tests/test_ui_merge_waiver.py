@@ -33,7 +33,8 @@ def test_a_person_lets_a_red_scenario_through_from_the_stuck_card(browser, two_i
         try:
             button = page.get_by_role("button", name="Ask to merge anyway")
             assert button.is_disabled()
-            assert "R-0 S1" in page.get_by_role("region", name="Merge T-1 with failing scenarios").inner_text()
+            card = page.get_by_role("region", name="Merge T-1 with failing scenarios").inner_text()
+            assert "R-0 S1 (already failing on main)" in card
             assert page.evaluate("document.scrollingElement.scrollWidth") <= viewport["width"]
             if shots := os.environ.get("SHOTS"):
                 page.screenshot(path=f"{shots}/card-{viewport['width']}.png", full_page=True)
@@ -41,7 +42,7 @@ def test_a_person_lets_a_red_scenario_through_from_the_stuck_card(browser, two_i
             button.click()
             said = page.get_by_text("A person let these scenarios of earlier items fail")
             said.wait_for()
-            assert f"R-0 S1 ({WHY})" in said.inner_text()
+            assert f"R-0 S1, already failing on main ({WHY})" in said.inner_text()
             assert page.evaluate("document.scrollingElement.scrollWidth") <= viewport["width"]
             if shots:
                 page.screenshot(path=f"{shots}/approval-{viewport['width']}.png", full_page=True)

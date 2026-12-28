@@ -66,7 +66,10 @@ export type Autonomy = 'supervised' | 'autonomous'
 export interface PhaseInfo { id: string; name: string; fun?: string; status?: 'done' | 'active' | 'todo' | string }
 export interface Progress { done: number; total: number; label?: string }
 /** Scenarios of an earlier item that a refused merge check named. */
-export interface Waivable { item: string; scenarios: string[] }
+export type WaiveReason = 'broke' | 'red' | 'not_run'
+export interface Waivable { item: string; reason: WaiveReason; scenarios: string[] }
+/** Why the merge check did not pass a scenario, as a person reads it. */
+export const WAIVE_REASON: Record<WaiveReason, string> = { broke: 'broken by this change', red: 'already failing on main', not_run: 'could not run' }
 
 export interface NextAction {
   kind: string; title: string; detail?: string; screen: string | null; count?: number; primary: string | null; item?: string; retry_task?: string; replan?: boolean; waivable?: Waivable[]; retry_item?: string; waive_item?: string

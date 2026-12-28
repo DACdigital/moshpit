@@ -589,7 +589,8 @@ def _side_effects_rejected(conn, bus, a: dict, actor_type: str, actor_id: str) -
 # ---- decide ----
 
 # What a merge gate can carry that only a person may decide
-MERGE_HUMAN_KEYS = ("dependency_files", "gates_changed", "config_changed", "mobile_checked", "test_setup", "github_main")
+MERGE_HUMAN_KEYS = ("dependency_files", "gates_changed", "config_changed", "mobile_checked", "test_setup", "github_main",
+                    "waived")
 LEAD_WHEN_AUTONOMOUS = ("mobile_checked", "test_setup")  # the lead's in an autonomous project, never automatic
 LEAD_REJECTIONS = 2  # design gates the lead may reject before the next one is the person's
 
@@ -616,7 +617,8 @@ def lead_rejects(conn, pid: str, phase: str) -> tuple[int, str | None]:
 
 def human_only(gate: str, payload: dict, autonomous: bool = False) -> bool:
     """A proposal the lead passed on, new dependencies (D-29), blocking PO questions, a design or Discovery gate after
-    the lead's rejections and a merge that changes the project's own setup (merge_guard.config_changes) always go to the
+    the lead's rejections, a merge with scenarios a person waived and a merge that changes the project's own setup
+    (merge_guard.config_changes) always go to the
     human (the PO), whatever the rules and the autonomy mode say. Only the human can decide them. A merge that went
     through the mobile check, or changes files that steer the test run, is the human's too, unless `autonomous` (the
     project is autonomous and the lead or moshpit asks): then it is the lead's.
