@@ -233,6 +233,25 @@ def test_the_address_for_phones_is_kept_and_taken_away(path, conn):
     assert phones.address(conn) is None
 
 
+def test_a_request_does_not_wait_for_another_writer(path, conn):
+    """The time of the last use and the clean-up can wait for a later request; who is signed in is still answered."""
+    old, new = _signed_in(conn, "Old"), _signed_in(conn, "New", at=AT + 20 * DAY)
+    later = AT + 40 * DAY
+    conn.execute("PRAGMA busy_timeout = 50")
+    writer = db.connect(path)
+    db.begin_write(writer)
+    try:
+        phones.used(conn, phones.check(conn, new.cookie, later), later)
+        assert phones.check(conn, old.cookie, later) is None
+        assert not conn.in_transaction
+    finally:
+        writer.rollback()
+        writer.close()
+    assert conn.execute("PRAGMA busy_timeout").fetchone()[0] == 50  # other writes of the connection wait as before
+    phones.used(conn, phones.check(conn, new.cookie, later), later)
+    assert [(p.name, p.last_used_at) for p in phones.listed(conn, later)] == [("New", later)]
+
+
 def test_the_code_is_behind_the_hash_of_the_link():
     assert phones.link("http://192.168.1.20:8765", "abc_-1") == "http://192.168.1.20:8765/#/phone/abc_-1"
 
