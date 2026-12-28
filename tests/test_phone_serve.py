@@ -69,6 +69,18 @@ def test_the_terminal_command_says_how_to_start_when_phones_cannot_connect(seen,
     assert code == 1 and START in said and "#/phone/" not in said
 
 
+def test_the_terminal_command_does_not_trust_another_program_on_the_port(seen):
+    for code, said in seen["another program"]:
+        assert code == 1 and "error: " in said and "Traceback" not in said
+    assert "another program answers" in seen["another program"][0][1]
+    assert "HTTP 500" in seen["another program"][2][1]
+
+
+def test_no_link_is_shown_for_an_address_that_another_device_can_have_now(seen):
+    code, said = seen["phone command, address gone"]
+    assert code == 1 and f"no longer has the address {ADDRESS}" in said and "#/phone/" not in said
+
+
 def test_a_restart_keeps_the_phone_signed_in(seen):
     assert seen["signed in after a restart"] == 200
 
@@ -93,10 +105,10 @@ def test_without_a_home_network_it_does_not_start(tmp_path, address, says):
 @pytest.mark.parametrize("address", ["0.0.0.0", "127.0.0.1", "8.8.8.8", "169.254.1.1", "100.64.0.1", "172.32.0.1", "::", "fd00::1",
                                      "::ffff:192.168.1.20", "my-computer", "192.168.1.20:80", "192.168.1", " "])
 def test_only_an_address_of_a_home_network_is_taken(address, tmp_path, capsys):
-    db = tmp_path / "data" / "m.db"
-    assert main(["serve", "--phone", address, "--db", str(db)]) == 1
+    path = tmp_path / "data" / "m.db"
+    assert main(["serve", "--phone", address, "--db", str(path)]) == 1
     assert "is not an address of a home network" in capsys.readouterr().err
-    assert not db.exists()
+    assert not path.exists()
 
 
 @pytest.mark.parametrize("address", ["10.0.0.7", "172.16.0.1", "172.31.255.1", "192.168.1.20"])

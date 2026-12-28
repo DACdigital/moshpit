@@ -5,6 +5,7 @@ of a home network and is the default route, so nothing listens on the real netwo
 Usage: python tests/own_network.py FOLDER ADDRESS|none"""
 
 import fcntl
+import http.server
 import json
 import os
 import pty
@@ -14,6 +15,7 @@ import socket
 import struct
 import subprocess
 import sys
+import threading
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -23,7 +25,7 @@ if __name__ == "__main__":
 
 from tests.waiting import until
 
-ADDRESS, NEIGHBOUR = "192.168.77.5", "192.168.77.6"
+ADDRESS, NEIGHBOUR = "192.168.77.5", "192.168.78.6"
 _MOSHPIT = [sys.executable, "-c", "import moshpit; moshpit.main()"]
 _SIOCADDRT, _SIOCSIFADDR = 0x890B, 0x8916
 
@@ -33,6 +35,7 @@ def _sockaddr(ip: str) -> bytes:
 
 
 def _give(ip: str, alias: int) -> None:
+    """The alias has this address and no other. On the loopback interface that is its whole network, x.x.x.0/24."""
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
         fcntl.ioctl(s, _SIOCSIFADDR, struct.pack("16s16s8x", f"lo:{alias}".encode(), _sockaddr(ip)))
 
@@ -58,6 +61,20 @@ def _http(url: str, method: str = "GET", body: dict | None = None, **headers: st
         return e.code, e.read().decode(), ""
     except urllib.error.URLError:
         return 0, "", ""
+
+
+class _Stranger(http.server.BaseHTTPRequestHandler):
+    """Another program on moshpit's port."""
+
+    said = (200, b"[]")
+
+    def do_POST(self) -> None:
+        self.send_response(self.said[0])
+        self.end_headers()
+        self.wfile.write(self.said[1])
+
+    def log_message(self, *args: object) -> None:
+        pass
 
 
 class Script:
@@ -90,7 +107,8 @@ class Script:
     def phone_command(self) -> list:
         """`moshpit phone` in a terminal: (exit code, what it printed)."""
         ours, theirs = pty.openpty()
-        p = subprocess.Popen([*_MOSHPIT, "phone", "--db", str(self.db)], stdin=theirs, stdout=theirs, stderr=theirs)
+        env = os.environ | {"http_proxy": "http://127.0.0.1:1"}  # nothing is there: the command asks this computer directly
+        p = subprocess.Popen([*_MOSHPIT, "phone", "--db", str(self.db)], stdin=theirs, stdout=theirs, stderr=theirs, env=env)
         os.close(theirs)
         said = b""
         while True:
@@ -103,6 +121,15 @@ class Script:
             said += part
         os.close(ours)
         return [p.wait(60), said.decode()]
+
+    def phone_command_beside(self, status: int, body: bytes) -> list:
+        _Stranger.said = (status, body)
+        with http.server.ThreadingHTTPServer(("127.0.0.1", self.port), _Stranger) as other:
+            threading.Thread(target=other.serve_forever, daemon=True).start()
+            try:
+                return self.phone_command()
+            finally:
+                other.shutdown()
 
 
 def with_a_network(s: Script) -> dict:
@@ -129,6 +156,8 @@ def with_a_network(s: Script) -> dict:
     server.kill()  # a crash: the address stays saved
     server.wait()
     seen["phone command after a crash"] = s.phone_command()
+    seen["another program"] = [s.phone_command_beside(200, b"[]"), s.phone_command_beside(200, b"<p>hello"),
+                               s.phone_command_beside(500, b"")]
     server = s.started()
     seen["plain, phone side"] = _http(s.phone + "/v1/health")[0]
     seen["plain, forwarded headers"] = _http(s.computer + "/v1/projects", **own, X_Forwarded_Proto="https")[0]
@@ -137,6 +166,10 @@ def with_a_network(s: Script) -> dict:
     seen["port in use"] = s.refused("--phone")
     s.stop(server)
     seen["not ours"] = s.refused("--phone", "10.1.2.3")
+    server = s.started("--phone", ADDRESS)
+    _give("192.168.79.9", 1)  # the computer gets another address while moshpit runs
+    seen["phone command, address gone"] = s.phone_command()
+    s.stop(server)
     return seen
 
 
