@@ -294,6 +294,11 @@ export interface Discovery {
   verdict?: { best?: boolean; summary?: string; tradeoffs?: string[] } | null
   material?: { name: string; size: number }[]; runs?: Record<string, string | null>; sources?: SourceInfo[]
 }
+export interface LeadChatNumbers { phase: string; tasks: Record<string, number>; scenarios: { pass: number; total: number }; waiting_for_person: number; stuck: string[] }
+export interface LeadChatMessage {
+  id: string; who: 'person' | 'lead'; text: string; at: string; reply_to: string | null; run_id: string | null
+  state: 'saved' | 'with_lead' | 'answered' | null; no_answer: boolean; numbers: LeadChatNumbers | null
+}
 export interface DiscoveryMessage {
   id: string; run_id?: string; from: 'human' | 'agent'; role?: string; agent_id?: string; text: string; type?: string
   questions?: { text: string; options?: unknown[] }[]; ts?: string; attachment?: { name: string }
@@ -418,6 +423,8 @@ export const api = {
   runResume: (pid: string, rid: string) => post<RunDetail>(`${P(pid)}/runs/${encodeURIComponent(rid)}/resume`),
 
   discovery: (pid: string) => get<Discovery>(`${P(pid)}/discovery`),
+  leadChat: (pid: string) => get<{ items: LeadChatMessage[]; lead: boolean }>(`${P(pid)}/chat/messages`),
+  leadSend: (pid: string, text: string) => post<LeadChatMessage>(`${P(pid)}/chat/messages`, { text }),
   discoveryMessages: (pid: string) => get<{ items: DiscoveryMessage[]; pending_questions: Approval[] }>(`${P(pid)}/discovery/messages`),
   discoverySend: (pid: string, text: string, to: 'analyst' | 'architect' | 'both', replaces?: string) =>
     post<{ started: string[]; run_ids: Record<string, string> }>(`${P(pid)}/discovery/messages`, { text, to, replaces }),

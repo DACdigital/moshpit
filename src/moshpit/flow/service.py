@@ -272,6 +272,7 @@ class FlowService:
         self._saving: list[str] = []  # the project of each screen being saved now: no design gate meanwhile
         self._po_sending: set[tuple[str, str]] = set()   # a rejected set on its way back to the po-agent
         self.chat_locks: dict[str, asyncio.Lock] = {}  # chat_delivery: one delivery at a time per project
+        self.chat_starting: set[str] = set()  # projects the chat is starting a lead for
         self._chat_turns: dict[tuple[str, str], int] = {}  # (project, lead run) -> the last turn counted
         self._po_notes: dict[tuple[str, str], str] = {}  # the PO's last reject note, kept for a restart
 

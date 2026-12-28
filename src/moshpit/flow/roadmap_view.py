@@ -107,7 +107,7 @@ def _item(conn, data_dir: Path | str, pid: str, it: dict, priority: int, looped:
 def build(conn: sqlite3.Connection, data_dir: Path | str, pid: str) -> dict:
     phases, open_n = [], 0
     milestones = plan.get_roadmap(conn, pid)["milestones"]
-    looped = plan.in_a_loop(milestones)
+    looped = plan.waits_in_a_loop(milestones)
     times = _times(conn, pid)
     for position, m in enumerate(milestones, 1):
         items = [_item(conn, data_dir, pid, it, n, looped, times) for n, it in enumerate(m["items"], 1)]

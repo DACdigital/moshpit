@@ -305,6 +305,12 @@ time { text-transform: none; }  /* "19 Dec 22:41", also inside the uppercase hea
 .delivery .row { justify-content: flex-end; }
 .compose { border-top: 1.5px dashed var(--seam-soft); padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; background: var(--panel); }
 .compose textarea { min-height: 60px; }
+/* the chat with the lead: one column, the box for writing beside its button */
+.chat.lead { max-width: 900px; }
+.chat.lead .c-in { display: flex; gap: 10px; align-items: flex-end; }
+.chat.lead .c-in textarea { flex: 1; }
+.chat.lead .rlb .band { color: inherit; }  /* not the colour of a card's text: this is a panel */
+.chat .looked { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 8px; }
 .doc .sec { padding: 10px 0; border-bottom: 1px dashed var(--seam-soft); }
 .doc .sec h4 { margin: 0 0 6px; display: flex; align-items: center; gap: 8px; font: 700 14px/1 var(--cond); letter-spacing: .1em; text-transform: uppercase; }
 .doc .sec .txt { white-space: pre-wrap; font-size: 14.5px; }
@@ -509,6 +515,12 @@ pre.diff .del { color: var(--danger); }
   .move { gap: 12px; padding: 16px; }
   .move h2 { font-size: 26px; }
   .chat { height: auto; min-height: 520px; max-height: 70vh; }  /* holds the empty chat, so nothing moves when it loads */
+  /* the page scrolls, not a box inside it, and the box for writing stays above the tab bar */
+  .chat.lead { max-height: none; min-height: 0; border: 0; background: none; padding: 0; overflow: visible; }
+  .chat.lead .log { padding: 0 0 130px; overflow: visible; }
+  .chat.lead .compose { position: fixed; left: 0; right: 0; bottom: calc(58px + env(safe-area-inset-bottom)); z-index: 70; }
+  .chat.lead .compose .hint { display: none; }
+  .chat.lead .compose textarea { min-height: 48px; }
   .legs { overflow-x: auto; }
   .leg { flex: none; }
   .steps { flex-wrap: wrap; }
