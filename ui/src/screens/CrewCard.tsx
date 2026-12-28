@@ -57,7 +57,7 @@ export function CrewCard({ a, d, onOpen }: { a: Agent; d: ProjectDetail; onOpen?
         </div>
         {stale && <div className="ln">No process is behind its run. Stop the run to clear this.</div>}
         {a.silent && <div className="ln">running, {a.silent}</div>}
-        {!stale && !isQueued(a) && a.step && a.step !== 'idle' && st && <div className="ln">{a.step}</div>}
+        {!stale && !isQueued(a) && a.step && a.step !== 'idle' && st && <div className="ln" title={a.step}>{a.step}</div>}
         {a.status === 'paused' && (a.step ?? '').startsWith(RESTART_STEP) && <ResumeButton a={a} pid={d.id} />}
       </div>
     </div>

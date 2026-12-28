@@ -1442,6 +1442,13 @@ class RunManager:
         """The queued and still launching runs: not started yet, not dropped either."""
         return {e.run_id for e in [*self.queue, *self._starting.values()] if e.project_id == pid}
 
+    def coming(self, pid: str) -> dict[str, str | None]:
+        """The runs without a running row that are still to work: queued, launching, and one that is handing over and
+        whose next run is not queued yet. {run id: the run it goes on from, or None}."""
+        out = {e.run_id: e.resumed_from or e.handoff_from for e in [*self.queue, *self._starting.values()]
+               if e.project_id == pid}
+        return out | {run_id: None for p, run_id in self._handing if p == pid}
+
     def turn_active(self, pid: str, run_id: str) -> bool:
         lv = self.live.get((pid, run_id))
         return bool(lv and lv.turn_active)
@@ -4101,7 +4108,7 @@ class _Tools:
     async def task_cancel(self, task_id: str, reason: str) -> str:
         if self.lv.role_id != "planner":
             raise PermissionError("only the planner cancels tasks, during a replan")
-        return await self._flow().task_cancel(self.lv.project_id, self.lv.agent_id, task_id, reason)
+        return await self._flow().task_cancel(self.lv.project_id, self.lv.agent_id, task_id, reason, self.lv.run_id)
 
     async def answer(self, approval_id: str, answer: str, reason: str) -> str:
         self._lead_only()
@@ -4269,10 +4276,10 @@ class _Tools:
         return await self._flow().doc_update(self.lv.project_id, self.lv.agent_id, "brief", section, text, complete)
 
     async def architecture_update(self, section: str, text: str | None, complete: bool | None,
-                                  test_command: str | None = None) -> str:
+                                  test_command: str | None = None, start_command: str | None = None) -> str:
         self._architect_only()
         return await self._flow().doc_update(self.lv.project_id, self.lv.agent_id, "architecture", section, text, complete,
-                                             test_command)
+                                             test_command, start_command)
 
     def _architect_only(self) -> None:
         if self.lv.role_id != "architect":
@@ -4327,7 +4334,7 @@ class _Tools:
         return await self._flow().design_write(self.lv.project_id, self.lv.agent_id, screen, html, title)
 
     async def plan_write(self, plan: dict) -> str:
-        out = await self._flow().plan_write(self.lv.project_id, self.lv.agent_id, plan)
+        out = await self._flow().plan_write(self.lv.project_id, self.lv.agent_id, plan, self.lv.run_id)
         self.lv.wrote_plan = self.lv.planned = True
         return out
 

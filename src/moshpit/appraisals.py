@@ -105,7 +105,7 @@ async def start(pid: str, body: Start, request: Request, c: sqlite3.Connection =
     _refuse_second(c, pid)
     entries = [{**e, "text": appraisal_report.excerpt(e["text"])} for e in handed.evidence.values()]
     aid = appraisal_store.add(c, *row, "running", actor, numbers,
-                              {"entries": entries, "agents": sorted(handed.agents),
+                              {"entries": entries, "agents": sorted(handed.agents), "lead": handed.lead,
                                **appraisal_decide.at_start(c, pid, handed.agents)})
     audit.record(c, pid, "asked for a review", "appraisal", aid, {"subject": body.subject, "period": body.period},
                  actor_id=actor)
@@ -134,7 +134,9 @@ def _count(db_path: str, pid: str, body: Start) -> tuple[int | None, int, dict, 
         since = _since(c, pid, body.subject, body.period, until)
         numbers = appraisal_numbers.numbers(c, pid, since, until)
         evidence = appraisal_numbers.evidence(c, pid, since, until)
-    handed = appraisal_report.data_block(numbers, evidence, body.subject)
+        lead = c.execute("SELECT a.id FROM agent a JOIN project p ON p.id = a.project_id AND p.lead_role = a.role_id"
+                         " WHERE p.id = ? ORDER BY a.def_status != 'active', a.id", (pid,)).fetchone()
+    handed = appraisal_report.data_block(numbers, evidence, body.subject, lead=lead["id"] if lead else None)
     if body.subject != "crew":
         numbers = {k: None if p is None else appraisal_report.of(p, body.subject) for k, p in numbers.items()}
     return since, until, numbers, handed
