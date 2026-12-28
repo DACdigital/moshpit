@@ -1,0 +1,123 @@
+"""What may reach main with a wanted change, and what a failed or repeated merge leaves behind."""
+
+import os
+from pathlib import Path
+
+import pytest
+
+from tests.flow_env import commit_in
+from tests.scenario_change_env import f  # noqa: F401 - the fixture
+from tests.test_acceptance_earlier import two_items  # noqa: F401 - the fixture it needs
+from tests.test_scenario_change_merge import (
+    FOLDER,
+    HELPER,
+    NEW_TESTS,
+    ZERO,
+    change,
+    merge,
+    on_main,
+    request,
+    second_scenario,
+    writes,
+)
+
+KEPT = {f"{FOLDER}/test_add.py": NEW_TESTS}
+
+
+def refused(f, r, *words):
+    assert r.status_code == 409 and all(w in r.text for w in words), r.text
+    assert not f.approvals("merge")
+
+
+def test_the_merge_commit_itself_holds_the_new_tests(f):
+    writes(f, KEPT)
+    change(f)
+    merge(f)
+    [row] = f.sql("SELECT json_extract(detail, '$.commit') AS sha FROM audit_event WHERE action = 'merged task' AND"
+                  " object_id = 'T-1'")
+    assert row["sha"] == f.git("rev-parse", "main")  # the commit that is pushed
+    assert on_main(f, f"{FOLDER}/test_add.py") == NEW_TESTS.strip()
+
+
+def link(tree):
+    os.symlink("/etc/passwd", tree / FOLDER / "data")
+
+
+def key(tree):
+    (tree / FOLDER / "keys.py").write_text(f"KEY = '{'AKIA' + 'Q7RN2XWBMT5KDH3P'}'\n")
+
+
+def build_output(tree):
+    (tree / FOLDER / "__pycache__").mkdir()
+    (tree / FOLDER / "__pycache__" / "x.pyc").write_bytes(b"\0\1")
+
+
+def attributes(tree):
+    (tree / FOLDER / ".gitattributes").write_text("* -diff\n")
+
+
+@pytest.mark.parametrize("bad,said", [(link, "data"), (key, "credential"), (build_output, "x.pyc"),
+                                      (attributes, ".gitattributes")], ids=["link", "key", "build output", "attributes"])
+def test_the_new_tests_are_scanned_before_they_reach_main(f, bad, said):
+    async def fn(client, text, tools):
+        tree = Path(client.options.cwd)
+        (tree / FOLDER / "test_add.py").write_text(NEW_TESTS)
+        if not os.path.lexists(tree / FOLDER / "data"):
+            bad(tree)
+        f.git("-C", str(tree), "add", "-f", "-A", FOLDER)
+        f.git("-C", str(tree), "commit", "-q", "-m", "the new tests")
+        await tools.done("changed the tests", [])
+
+    f.script.on["test-agent"] = fn
+    before = f.git("rev-parse", "main")
+    change(f)
+    r = request(f)
+    refused(f, r, said)
+    assert f.git("rev-parse", "main") == before
+
+
+def test_a_merge_that_could_not_be_saved_can_be_asked_again(f):
+    writes(f, KEPT)
+    change(f)
+    gate = f.ok(request(f), 201)["approval"]
+    with f.c.app.state.flow.conn() as c:  # the database fails right after git merged
+        c.execute("CREATE TRIGGER boom BEFORE UPDATE ON scenario_change WHEN NEW.status = 'merged' BEGIN SELECT"
+                  " RAISE(ABORT, 'boom'); END")
+        c.commit()
+    f.decide(gate["id"])
+    f.until(lambda: on_main(f, f"{FOLDER}/test_add.py") == NEW_TESTS.strip(), "git has merged")
+    with f.c.app.state.flow.conn() as c:
+        c.execute("DROP TRIGGER boom")
+        c.commit()
+    assert f.git("status", "--porcelain", "--untracked-files=no") == ""
+    f.ok(f.post("/tasks/T-1/merge"))
+    f.wait_task("T-1", "done")
+    assert f.sql("SELECT status FROM scenario_change")[0]["status"] == "merged"
+
+
+def test_a_named_failure_excuses_no_other_test(f):
+    commit_in(f.repo, {f"{FOLDER}/test_helper.py": HELPER}, "R-0 has a helper test")
+    writes(f, KEPT, remove=[f"{FOLDER}/test_helper.py"])
+    change(f)  # S1 is named and fails on its old test; the helper fails too and is nobody's scenario
+    refused(f, request(f), "R-0")
+
+
+def test_newer_tests_on_main_are_not_lost(f):
+    writes(f, KEPT)
+    change(f)
+    commit_in(f.repo, {f"{FOLDER}/test_more.py": "# added on main since\n"}, "R-0 gets another file")
+    refused(f, request(f), "merge main")
+    assert on_main(f, f"{FOLDER}/test_more.py")
+
+
+def test_the_approval_names_what_changes_beyond_the_order(f):
+    second_scenario(f)
+    passing = ZERO.replace("), 0)", "), 4)")  # S2 as the built code does it
+    commit_in(f.repo, {f"{FOLDER}/test_zero.py": passing, f"{FOLDER}/notes.txt": "old\n"}, "R-0 as it is now")
+    weaker = passing.replace("self.assertEqual(add.add(2, -2), 4)", "self.assertTrue(True)")
+    writes(f, KEPT | {f"{FOLDER}/test_zero.py": weaker}, remove=[f"{FOLDER}/notes.txt"])
+    change(f)
+    [shown] = f.ok(request(f), 201)["approval"]["payload"]["scenario_changes"]
+    assert shown["files"] == [f"removed {FOLDER}/notes.txt", f"changed {FOLDER}/test_add.py",
+                              f"changed {FOLDER}/test_zero.py"]
+    assert shown["others"] == [f"{FOLDER}/test_zero.py: test_s2_opposites (changed)"]
