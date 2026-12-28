@@ -64,9 +64,11 @@ class Browsers:
         self._watching = False
         self._over: set[tuple[str, str]] = set()
 
-    def has(self, key: tuple[str, str]) -> bool:
+    def close_off(self, key: tuple[str, str]) -> bool:
+        """The run gets no browser from here on. True when it has none, so nothing is left to end; else call `end`."""
         with self._guard:
-            return key in self._runs
+            self._over.add(key)
+            return key not in self._runs
 
     def call(self, key: tuple[str, str], task: Task, action: str, *args: Any) -> Any:
         """Do one action in the run's browser, started first when there is none. NoBrowser when there is none to be had;

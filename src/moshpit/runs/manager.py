@@ -38,7 +38,8 @@ from moshpit.gates.errors import GateError
 from moshpit.integrations import config
 from moshpit.integrations.config import ConfigError
 from moshpit.privacy import agent_error, scrub_paths, secret_line, short_reason
-from moshpit.runs import merge_commands, scratch, transcript, uvcache
+from moshpit.runs import browsers, merge_commands, scratch, transcript, uvcache
+from moshpit.workers import runspace
 from moshpit.safe_read import ReadError, read_text_safe, write_bytes_under
 from moshpit.run_time import OPEN_CALL_S, SILENT_STOP_S
 from moshpit.servergap import server_gap
@@ -670,6 +671,7 @@ class RunManager:
         self._sign_in_shown: dict[str, str] = {}  # seat -> the command the terminal shows, until the seat is signed in
         self._auth_seen: dict[str, str] = {}  # project id -> its auth config problem, so a state change is audited once
         self._auth_lock = threading.Lock()  # guards _auth_seen (start paths run on worker threads too)
+        self.browsers = browsers.Browsers(self._db)
         self.live: dict[tuple[str, str], _Live] = {}
         self.queue: list[_Entry] = []
         self._kills = 0
@@ -1988,6 +1990,8 @@ class RunManager:
         workdir = task["worktree_path"] if task else project["repo_path"]
         if task and role["id"] == "reviewer":  # after the take-over: its folder is made at the task branch
             workdir = await asyncio.to_thread(self._reviewer_workdir, project, task)
+        if await asyncio.to_thread(self.browsers.held, workdir):
+            raise RunError(409, "RUN_NOT_ENDED", runspace.NOT_ENDED)
         extra = self._named_servers(setup["mcp_servers"])
         live = _Live(e, role["id"], task["id"] if task else None, setup, None, e.seat_key,  # type: ignore[arg-type]
                      e.lead, local=target[0].name if target else None, t0=self._clock())
@@ -2946,6 +2950,7 @@ class RunManager:
             print(f"moshpit: time split of {live.run_id} not stored: {type(ex).__name__}: {ex}", file=sys.stderr)
 
     async def _finish_steps(self, live: _Live) -> None:
+        await self._end_browser(live)  # first: nothing takes over the folder while its app may still write there
         reason = live.exit_reason or "completed"
         status = {"completed": "finished", "handoff": "finished", "stopped": "interrupted",
                   "interrupted": "interrupted"}.get(reason, "failed")
@@ -3014,6 +3019,26 @@ class RunManager:
             self._lead_gone(live.project_id, stopped=reason == "stopped")
         self._finishing.discard((live.project_id, live.run_id))  # before other runs start: that can take a minute
         await self._drain()
+
+    async def held(self, *folders: str) -> bool:
+        """A process of an earlier run in one of these folders is still there."""
+        return await self.adapter.held(*folders) or await asyncio.to_thread(self.browsers.held, *folders)
+
+    def browser_call(self, key: tuple[str, str], action: str, *args: Any) -> Any:
+        """One browser action of a live run (runs/browsers.py). Blocks. The caller checks who may."""
+        live = self.live.get(key)
+        if not live or not live.spec or not live.task_id:
+            raise browsers.NoBrowser("the run is not running with a task folder")
+        spec = live.spec
+        task = browsers.Task(live.project_id, cast(str, spec.repo), spec.workdir, spec.deny_read)
+        return self.browsers.call(key, task, action, *args)
+
+    async def _end_browser(self, live: _Live) -> None:
+        """End the run's browser session. When its end is not seen, the run failed like one with a process left."""
+        key = (live.project_id, live.run_id)
+        if not self.browsers.close_off(key) and not await asyncio.to_thread(self.browsers.end, key):
+            live.exit_reason = runspace.NOT_ENDED_REASON
+            self._event(live, None, "error", {"kind": "crashed", "message": runspace.NOT_ENDED})
 
     def _store_time(self, pid: str, run_id: str) -> None:
         """For a thread: a long run takes seconds to split."""
@@ -3586,6 +3611,7 @@ class RunManager:
             if lv.handle:
                 with contextlib.suppress(Exception):
                     await self.adapter.stop(lv.run_handle, "stopped")
+        await asyncio.to_thread(self.browsers.end_all)  # the server waits until they are seen to have ended
         for t in self._timers.values():
             t.cancel()
 

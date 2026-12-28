@@ -224,6 +224,17 @@ def test_after_the_end_of_the_run_no_browser_starts(world):
     assert len(world.started) == 1
 
 
+def test_a_run_that_is_closed_off_gets_no_browser(world):
+    assert world.pool.close_off(KEY) is True
+    with pytest.raises(browsers.NoBrowser, match="ended"):
+        world.call()
+    other = ("demo", "A-06.1")
+    world.call(key=other)
+    assert world.pool.close_off(other) is False and world.started[0].closed == 0  # `end` closes it
+    with pytest.raises(browsers.NoBrowser, match="ended"):
+        world.call(key=other)
+
+
 def test_an_end_that_is_not_seen_is_said_and_holds_the_folder(world):
     world.call()
     world.started[0].ends = False

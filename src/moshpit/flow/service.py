@@ -1860,7 +1860,7 @@ class FlowService:
         """Is a process of an earlier run of this task still alive? It could change what is read now."""
         with self.conn() as c:
             folder = tasks.get(c, pid, tid).get("worktree_path")
-        return await self.get_mgr().adapter.held(folder, review_key(folder)) if folder else False
+        return await self.get_mgr().held(folder, review_key(folder)) if folder else False
 
     async def _push_task(self, pid: str, tid: str, run_id: str, sha: str | None = None) -> None:
         def commit() -> str | None:

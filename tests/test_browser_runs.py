@@ -5,6 +5,7 @@ import threading
 
 import pytest
 
+from moshpit import sandbox
 from moshpit.runs import browsers
 from moshpit.runs.manager import RunError
 from moshpit.workers import runspace
@@ -17,6 +18,7 @@ from tests.test_browsers import URL, Fake
 @pytest.fixture
 def env(tmp_path, repo, monkeypatch):
     e = Env(tmp_path, repo, monkeypatch)
+    e.monkeypatch = monkeypatch
     yield e
     e.close()
 
@@ -31,6 +33,8 @@ def hang():
 
 def with_browser(env) -> list[Fake]:
     """The project is set up for a browser, and a fake session stands for it."""
+    # the tests run moshpit from its checkout, which its runs may not read: stand for an installed moshpit
+    env.monkeypatch.setattr(sandbox, "python_runtime", lambda: [])
     started: list[Fake] = []
     env.mgr.browsers = browsers.Browsers(env.mgr._db, start=lambda *a, **kw: Fake(started, *a, **kw))
     command_store.set_command(env.conn, "mobile_start", "npm start -- {port}")
@@ -108,7 +112,7 @@ def test_a_run_whose_browser_does_not_end_failed_and_holds_its_folder(env):
         key = await a_run_with_a_browser(env, started, tid)
         folder = env.mgr.live[key].spec.workdir
         started[0].ends = False
-        await env.mgr.stop(*key)
+        await env.mgr.stop(*key, by_moshpit=True)  # a person's stop would hold the work itself
         await env.until(lambda: env.run(key[1])["status"] != "running")
         assert (env.run(key[1])["status"], env.run(key[1])["exit_reason"]) == ("failed", runspace.NOT_ENDED_REASON)
         assert any(e.get("message") == runspace.NOT_ENDED for e in env.events(key[1], "error"))
