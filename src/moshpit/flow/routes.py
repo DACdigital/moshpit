@@ -457,17 +457,26 @@ class PlanNote(BaseModel):
 @router.post("/planning/start", status_code=201, dependencies=PERSON)
 async def start_planning(pid: str, request: Request, body: PlanNote | None = None):
     """Start the planner. A replan passes the PO's note; the planner gets the full context either way. Feedback notes
-    in `note_ids` go with it and are marked taken once it started; only moshpit's own page may send them."""
+    in `note_ids` go with it and are marked taken once it started; only moshpit's own page may send them. Text typed on that page is
+    saved as a note too: the person's own request. From elsewhere it only goes to the planner."""
     flow = _flow(request)
     note, ids = (body.note, list(dict.fromkeys(body.note_ids))) if body else (None, [])
-    if ids and (refused := refuse_unless_moshpit_page(request)):
+    refused = refuse_unless_moshpit_page(request)
+    if ids and refused:
         return refused
+    typed = (note or "").strip()
+    typed_id = db.new_uid() if typed and not refused else None
     async with autopilot.lock(flow, pid):
         if ids:
             with flow.conn() as c:
                 note = notes.planning_text(c, pid, ids, note or "")
+        if ids or typed_id:
+            note = f"{note}\n\n{notes.source_line(typed_id)}"
         run = await flow.start_planning(pid, note=note, to_open=True)
         with flow.conn() as c:
+            if typed_id:
+                notes.add(c, pid, typed, f"/p/{pid}", flow.actor, typed_id)
+                ids.append(typed_id)
             notes.take(c, pid, ids, run["id"], flow.actor)
             autopilot.clear(c, pid, "planning")  # a person took the step again
             c.commit()

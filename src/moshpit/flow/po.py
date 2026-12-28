@@ -91,11 +91,14 @@ def _readable_decisions(repo: Path | str) -> list[dict]:
         return []
 
 
-def find_answer(repo: Path | str, question: str) -> dict | None:
-    """The live (not replaced) answer to the same question, if any."""
+def find_answer(repo: Path | str, question: str, asked_at: str | None = None) -> dict | None:
+    """The live (not replaced) answer to the same question, if any. An answer the lead gave alone does not count when the
+    person asked for something since, at `asked_at`: the question is open again."""
     q = norm(question)
     for d in _readable_decisions(repo):
         if d["kind"] == "question" and not d["replaced_by"] and norm(d["question"]) == q:
+            if d["lead"] and asked_at and d["by"].rsplit(", ", 1)[-1] <= asked_at:
+                continue
             return d
     return None
 

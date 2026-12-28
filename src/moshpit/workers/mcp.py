@@ -292,7 +292,7 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None,
 
         @tool("moshpit_brief_amend",
               "Lead only: rewrite one brief or architecture section to apply a proposal the PO accepted or a decision "
-              "of the person. Give the id of the proposal or of the approval, the section key and the full new text.",
+              "of the person. Give the id of the proposal, of the approval or of the person's note, the section key and the full new text.",
               {"source_id": str, "section": str, "text": str})
         async def brief_amend(args):
             return await guarded(tools.brief_amend, args["source_id"], args["section"], args["text"])
