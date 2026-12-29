@@ -1,15 +1,18 @@
 """Harmless commands of an agent run without a card: the accepted test command with a verbosity flag, plain reads of
 the repository, and a builder that undoes its own uncommitted change to one file. Everything next to them is asked."""
 
+import asyncio
 import os
 import subprocess
 
 import pytest
 
 from moshpit import commands, own_restore
-from moshpit.workers.claude import PermissionResultAllow
+from moshpit.workers.claude import ClaudeAdapter, PermissionResultAllow
 from moshpit.workers.readonly import read_only_bash
+from tests.fakes import FakeSDK
 from tests.test_accepted_test_command import LINE, calls, offered, store, written  # noqa: F401  (a fixture)
+from tests.test_claude_adapter import _decide, collect, spec
 from tests.test_flow import build_flow  # noqa: F401  (a fixture)
 from tests.waiting import until
 
@@ -250,3 +253,66 @@ def test_a_role_that_may_not_edit_the_file_is_asked_for_a_restore(build_flow, pa
 def test_another_git_checkout_raises_a_card(build_flow):  # noqa: F811
     _, cards = calls(build_flow, {"command": "git checkout main"}, with_file)
     until(cards, "a card")
+
+
+SPELLINGS = ["git checkout index.js", "git checkout -- index.js", "git restore index.js", "git restore -- index.js"]
+
+
+@pytest.mark.parametrize("call", SPELLINGS)
+@pytest.mark.parametrize("named", SPELLINGS)
+@pytest.mark.parametrize("kind", ["deny", "lead", "role"])
+def test_a_rule_on_any_spelling_of_a_restore_holds_for_every_spelling(build_flow, kind, named, call):  # noqa: F811
+    def change(f):
+        with_file(f)
+        if kind == "role":
+            role_tools("deny", f'["Bash({named})"]')(f)
+        else:
+            rule(kind, f"Bash({named})")(f)
+
+    answer, cards = calls(build_flow, {"command": call}, change)
+    until(lambda: answer or cards(), "asked or answered")
+    assert cards() or not isinstance(answer[0], PermissionResultAllow)
+
+
+def test_a_kill_counted_since_the_start_asks_for_the_test_command(build_flow):  # noqa: F811
+    def count_a_kill(f):
+        # A Kill also marks every live run and stops its project, so no request reaches the count alone: it is set
+        # here by itself, to test this second lock without the first ones.
+        f.c.app.state.runs._kills += 1
+
+    _, cards = calls(build_flow, {"command": LINE}, count_a_kill)
+    until(cards, "a card")
+
+
+# ---- a deny of the role and a read ---------------------------------------------------------------
+
+
+def hook_decision(tmp_path, mode, deny, cmd):
+    sdk = FakeSDK()
+    adapter = ClaudeAdapter(sdk)
+
+    async def go():
+        run = await adapter.start(spec(tmp_path, mode=mode, allowed_tools=["Read", "Bash(git*)"],
+                                       disallowed_tools=deny))
+        await collect(adapter, run)
+
+    asyncio.run(go())
+    out = _decide(sdk.clients[0].options.hooks["PreToolUse"][0].hooks[0], cmd)
+    return out.get("hookSpecificOutput", {}).get("permissionDecision")
+
+
+@pytest.mark.parametrize("mode", ["build", "plan"])
+@pytest.mark.parametrize("deny, cmd", [
+    ("Bash(git log*)", "git --no-pager log --oneline"), ("Bash(git log:*)", "git --no-pager log --oneline"),
+    ("Bash(git grep*)", "git --no-pager grep -n x"), ("Bash(git grep:*)", "git --no-pager grep -n x"),
+    ("Bash(git log*)", "git --no-optional-locks --no-pager log"), ("Bash(git log*)", 'git "--no-pager" log'),
+    ("Bash(git log*)", "git diff; git --no-pager log"), ("Bash(git log*)", "git diff | git --no-pager 'log'"),
+    ("Bash(git --no-pager*)", 'git "--no-pager" diff')])
+def test_a_deny_of_the_role_holds_for_a_read_however_it_is_written(tmp_path, mode, deny, cmd):
+    assert hook_decision(tmp_path, mode, [deny], cmd) == "deny"
+
+
+@pytest.mark.parametrize("mode", ["build", "plan"])
+@pytest.mark.parametrize("cmd", ["git --no-pager diff", "git grep -n 'git log'", "git diff; git --no-pager show HEAD"])
+def test_a_deny_of_the_role_leaves_other_reads_alone(tmp_path, mode, cmd):
+    assert hook_decision(tmp_path, mode, ["Bash(git log*)"], cmd) != "deny"
