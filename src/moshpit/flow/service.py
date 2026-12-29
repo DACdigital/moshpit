@@ -2164,6 +2164,8 @@ class FlowService:
         if running is None or running[0].done() or running[1].is_set() or running[2] != head:
             stop, person = threading.Event(), stops.asked()  # read now: the person's mark ends with the request
             before = running[0] if running else None
+            if running:
+                running[1].set()  # a run of no use ends, and does not use up this one's time
             job = asyncio.create_task(self._take_pictures(pid, tid, stop, person, before))
             running = self._picture_jobs[key] = (job, stop, head)
         return running[0], running[1]
