@@ -71,7 +71,7 @@ def open_plan_pr(conn: sqlite3.Connection, project: dict, *, merge_on_github: bo
         pushed = _last(conn, pid, plan_push.ACTION, "json_extract(detail, '$.code') IN ('OK', 'NO_NEW_COMMITS')")
         if pushed and pushed["number"] > opened.get("number", 0):  # the answer of its create call may have been lost
             number = pushed["number"]
-            if found := host.pull_of(f"plan/{number}", main):
+            if found := host.pull_of(f"plan/{number}"):  # any base: a person may have changed it
                 if wrong := _not_as_asked(host.pull(found), main, pushed["commit"]):
                     return wrong
                 opened = _record(conn, pid, number, found, pushed["commit"])
@@ -79,8 +79,8 @@ def open_plan_pr(conn: sqlite3.Connection, project: dict, *, merge_on_github: bo
         if pull and pull.state == "open":
             return Step("wait", "open")
         head = branch_sha(project["repo_path"], main)
-        if pull and not pull.merged and opened["commit"] == head:
-            return Step("stop", "closed")
+        if pull and opened["commit"] == head:  # also merged: after a squash, main lacks it on GitHub until it is joined
+            return Step("wait", "merged") if pull.merged else Step("stop", "closed")
         # 0: main adds nothing; 1: it does; else git does not know GitHub's main: the next look brings it
         adds = git(project["repo_path"], "diff", "--quiet", f"{host.branch_head(main)}...{head}", check=False).returncode
         if adds != 1:

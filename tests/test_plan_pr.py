@@ -137,7 +137,7 @@ def test_while_the_pull_request_is_open_no_other_is_made(p):
 def test_after_a_merge_the_next_change_goes_to_plan_2(p):
     p.open()
     p.gh.close(1, merged=True)
-    assert p.open() == Step("wait", "nothing")
+    assert p.open() == Step("wait", "merged")
     head = p.commit(".moshpit/more.md", "more\n")
     assert p.open() == Step("done", "opened")
     assert p.w.refs()["refs/heads/plan/2"] == head and p.gh.pulls[2]["sent"]["head"] == "plan/2"
