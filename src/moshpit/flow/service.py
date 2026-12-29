@@ -1853,6 +1853,8 @@ class FlowService:
             res = plan.write_plan(c, self.bus, self.project(c, pid), plan_doc, agent_id=agent_id,
                                   scope=chat_apply.scope(card[1]) if card else None,
                                   fill={m["id"]: m["name"] for m in future.told(c, pid, run_id)})
+            if card:
+                chat_apply.note_tasks(c, pid, card[0], [t["task_id"] for t in res["tasks"]])
         return (f"ok. Created {len(res['tasks'])} task(s): " + ", ".join(t["task_id"] for t in res["tasks"]) +
                 ". Each has a spec gate; the human approves the specs."
                 + (f" Cancelled the replaced task(s): {', '.join(res['cancelled'])}." if res["cancelled"] else ""))

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { api, type ChatCardLine, type ChatCardView } from '../api'
 import { Icon } from '../lib/avatar'
@@ -80,11 +80,12 @@ function Outcome({ card, pid }: { card: ChatCardView; pid: string }) {
 }
 
 /** A change of the roadmap that the lead proposes, as a pass the person accepts, sends back or rejects. */
-export function ChatCard({ card, pid, onDone }: { card: ChatCardView; pid: string; onDone: () => void }) {
+export function ChatCard({ card, pid, warning, onDone }: { card: ChatCardView; pid: string; warning?: ReactNode; onDone: () => void }) {
   const act = useAction()
   const [sent, setSent] = useState(false) // a decided card takes no second call while the list reloads
   const [dlg, setDlg] = useState<null | 'change' | 'reject'>(null)
   const [said, setSaid] = useState(false) // the words of "Change it" are sent: a second try only closes the card
+  const [words, setWords] = useState({ change: '', reject: '' }) // kept: a call that fails does not lose them
   const open = card.state === 'open'
   const busy = act.busy || sent
   const go = async (fn: () => Promise<unknown>) => { await act.run(async () => { await fn(); setSent(true) }); onDone() }
@@ -104,12 +105,13 @@ export function ChatCard({ card, pid, onDone }: { card: ChatCardView; pid: strin
             <button className="btn btn-no" disabled={busy} onClick={() => setDlg('reject')}><Icon name="x" />Reject</button>
           </div>
         ) : <Outcome card={card} pid={pid} />}
+        {warning}
         {act.error && <ErrorBox error={act.error} />}
       </div>
-      {dlg === 'change' && <NoteDialog title="Change this proposal" text="Say what should be different. It goes to the lead as your message, and this card is closed." ok="Send" required onCancel={() => setDlg(null)}
+      {dlg === 'change' && <NoteDialog title="Change this proposal" text="Say what should be different. It goes to the lead as your message, and this card is closed." ok="Send" required initial={words.change} onCancel={() => setDlg(null)}
         // the message first: if the second call fails, the words are saved and the card stays open
-        onOk={(n) => { setDlg(null); go(async () => { await api.leadSend(pid, `About ${card.id} "${card.title}": ${n}`); setSaid(true); await sendBack() }) }} />}
-      {dlg === 'reject' && <NoteDialog title="Reject this proposal" text="Say why. The lead reads your note." ok="Reject" required onCancel={() => setDlg(null)} onOk={(n) => { setDlg(null); go(() => api.decide(pid, card.id, 'reject', n)) }} />}
+        onOk={(n) => { setDlg(null); setWords((w) => ({ ...w, change: n })); go(async () => { await api.leadSend(pid, `About ${card.id} "${card.title}": ${n}`); setSaid(true); await sendBack() }) }} />}
+      {dlg === 'reject' && <NoteDialog title="Reject this proposal" text="Say why. The lead reads your note." ok="Reject" required initial={words.reject} onCancel={() => setDlg(null)} onOk={(n) => { setDlg(null); setWords((w) => ({ ...w, reject: n })); go(() => api.decide(pid, card.id, 'reject', n)) }} />}
     </article>
   )
 }
