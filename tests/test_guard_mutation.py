@@ -318,13 +318,26 @@ def test_only_a_wide_list_is_cut_and_those_that_mention_the_guard_come_first(mon
     assert guard_mutation.narrow(sorted(FILES), names, FILES.__getitem__) == expected
 
 
-@pytest.mark.parametrize(("cap", "exempt", "word", "code"), [
-    (1, False, "not checked (files left out)", 3),
-    (1, True, "exempt", 0),
-    (2, False, "SURVIVED", 1),
-], ids=["cut", "cut and exempt", "every file ran"])
-def test_a_guard_is_not_called_survived_while_files_were_left_out(repo, capsys, monkeypatch, cap, exempt, word, code):
+@pytest.mark.parametrize(("names", "expected"), [
+    ({"post", "Ledger"}, ["both", "often", "once", "zlate", "none", "spare"]),
+    ({"nowhere"}, ["both", "none", "often", "once", "spare", "zlate"]),
+], ids=["those that mention the guard first", "no file mentions any"])
+def test_with_all_files_nothing_is_cut_and_the_likeliest_still_come_first(monkeypatch, names, expected):
+    monkeypatch.setattr(guard_mutation, "FAR_CAP", 1)
+
+    assert guard_mutation.narrow(sorted(FILES), names, FILES.__getitem__, all_files=True) == expected
+
+
+@pytest.mark.parametrize(("cap", "all_files", "exempt", "word", "code"), [
+    (1, "", False, "not checked (files left out)", 3),
+    (1, "", True, "exempt", 0),
+    (2, "", False, "SURVIVED", 1),
+    (1, "1", False, "SURVIVED", 1),
+], ids=["cut", "cut and exempt", "every file ran", "cut lifted for the night run"])
+def test_a_guard_is_not_called_survived_while_files_were_left_out(repo, capsys, monkeypatch, cap, all_files, exempt,
+                                                                  word, code):
     monkeypatch.setattr(guard_mutation, "FAR_CAP", cap)
+    monkeypatch.setenv("GUARD_MUTATION_ALL_FILES", all_files)
     idle = "from calc import div\n\n\ndef test_{0}():\n    assert div(4, 2) == 2\n"
     commit(repo, {"src/calc.py": ONE_GUARD, "tests/test_one.py": idle.format("one"),
                   "tests/test_two.py": idle.format("two")})
@@ -822,6 +835,57 @@ def test_a_report_of_an_earlier_run_is_not_read_as_this_ones(repo, tmp_path):
         '<testsuite><testcase classname="tests.test_calc" name="test_old"><failure message="x"/></testcase></testsuite>')
 
     assert scratch.tests(["tests/test_calc.py"], 20) == (1, "", "")
+
+
+def test_the_tests_in_the_copy_do_not_get_the_night_runs_switch(repo, tmp_path, monkeypatch):
+    # the repo's own tests of this tool run in the copy, and expect the cap
+    monkeypatch.setenv("GUARD_MUTATION_ALL_FILES", "1")
+    (tmp_path / "copy").mkdir()
+
+    assert "GUARD_MUTATION_ALL_FILES" not in guard_mutation.Scratch(repo, tmp_path / "copy").env
+
+
+@pytest.mark.parametrize(("path", "text", "expected", "code"), [
+    ("src/calc.py", 'assert a >= 0, "negative"', ['SURVIVED src/calc.py:8 `assert a >= 0, "negative"`'], 1),
+    ("src/calc.py", 'if b == 0: raise ValueError("b is zero")', ["caught src/calc.py:2 "], 0),
+    ("src/calc.py", "assert a > 100", ["gone src/calc.py `assert a > 100`"], 0),
+    ("src/nothing.py", "assert a", ["gone src/nothing.py `assert a`"], 0),
+    ("src/calc.py", "", ["caught src/calc.py:2 ", "SURVIVED src/calc.py:8 "], 1),
+], ids=["a survivor", "a caught one", "no such guard", "no such file", "every guard of the file"])
+def test_one_named_guard_is_checked_whatever_the_branch_added(repo, capsys, path, text, expected, code):
+    commit(repo, {"src/calc.py": TWO_GUARDS, "tests/test_calc.py": TEST_DIV})
+    run_git(repo, "branch", "-f", "main", "HEAD")  # nothing is new against the base
+
+    got, out = check(repo, capsys, "--guard-path", path, "--guard-text", text)
+
+    verdicts = [ln.removeprefix("guard-mutation: ") for ln in out.splitlines()
+                if ln.startswith(("guard-mutation: caught ", "guard-mutation: SURVIVED ", "guard-mutation: gone "))]
+    assert got == code and len(verdicts) == len(expected), out
+    assert all(v.startswith(e) for v, e in zip(verdicts, expected, strict=True)), out
+
+
+def test_a_named_guard_in_a_file_that_does_not_parse_is_not_called_gone(repo, capsys):
+    commit(repo, {"src/broken.py": "def f(:\n"})
+
+    code, out = check(repo, capsys, "--guard-path", "src/broken.py", "--guard-text", "assert a")
+
+    assert code == 3 and "cannot mutate src/broken.py: does not parse" in out and " gone " not in out, out
+
+
+def test_a_named_guard_runs_the_tests_of_its_own_commit_first(repo, capsys):
+    # it names the module in two pieces, so no rule relates this file to the guard: only its commit does
+    hidden = ('import importlib\n\nimport pytest\n\n\ndef test_zero():\n'
+              '    with pytest.raises(ValueError):\n        importlib.import_module("ca" + "lc").div(1, 0)\n')
+    commit(repo, {"src/calc.py": ONE_GUARD, "tests/test_hidden.py": hidden})
+    added = run_git(repo, "rev-parse", "HEAD")
+    commit(repo, {"docs/a.md": "later\n"})
+    run_git(repo, "branch", "-f", "main", "HEAD")  # nothing is changed against the base any more
+    named = ("--guard-path", "src/calc.py", "--guard-text", 'if b == 0: raise ValueError("b is zero")')
+
+    assert check(repo, capsys, *named)[0] == 1
+    code, out = check(repo, capsys, *named, "--tests-of", added)
+
+    assert code == 0 and "guard-mutation: caught src/calc.py:2 " in out, out
 
 
 def test_an_edited_test_and_a_second_file_of_the_module_run_before_the_rest(repo, tmp_path, capsys):
