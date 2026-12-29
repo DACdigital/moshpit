@@ -237,7 +237,7 @@ def merge_check_message(m: dict, main: str, tests: dict | None = None) -> str:
     return f"the merge check with {main} could not run"
 
 
-_PICTURES_DONE: ContextVar[bool] = ContextVar("moshpit_pictures_done", default=False)
+_PICTURES_DONE: ContextVar[list | None] = ContextVar("moshpit_pictures_done", default=None)
 PICTURE_LIMIT_S = 5 * 60  # for all of a task's pictures, then the review starts without them
 
 
@@ -285,8 +285,8 @@ class FlowService:
         self._push_locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
         self._post_locks: dict[tuple[str, str], list] = {}  # (project, task) -> [post lock, users]; pruned when the last user leaves
         self.take_pictures, self.picture_limit = pictures.take, PICTURE_LIMIT_S
-        self._picture_jobs: dict[tuple[str, str], tuple[asyncio.Task, threading.Event]] = {}
-        self._pictured: dict[tuple[str, str], str] = {}  # a queued review start -> the commit pictured for it
+        self._picture_jobs: dict[tuple[str, str], tuple[asyncio.Task, threading.Event, str | None]] = {}
+        self._pictured: dict[tuple[str, str], tuple[str, str]] = {}  # task -> (commit, queued_at) of a pictured queued start
         self._po_restarts: dict[tuple[str, str], int] = {}
         self._notes_lock = asyncio.Lock()  # one delivery at a time: a note reaches one planner
         self._note_starts: dict[str, int] = {}
@@ -2054,6 +2054,8 @@ class FlowService:
         """The server stops: the git call of a push is killed, and the push is stored for the next start. One whose commit
         was not read yet is not stored: the next run of the task takes the branch over and pushes."""
         self._stopping.set()
+        for _, stop, _ in self._picture_jobs.values():
+            stop.set()
         pushes = [t for t in self.background if getattr(t.get_coro(), "__name__", "") in ("_push_task", "_take_github_main")]
         if pushes:
             await asyncio.wait(pushes, timeout=PUSH_STOP_S)
@@ -2132,18 +2134,33 @@ class FlowService:
                 stop.set()
 
     def _picture_job(self, pid: str, tid: str) -> tuple[asyncio.Task, threading.Event]:
-        """The one picture run of a task: who asks while it runs waits for the same one."""
+        """The one picture run of a task at a time. Who asks while it runs waits for the same one, unless it is of no
+        use: of another commit, or told to stop. Then a new one follows it."""
         key = (pid, tid)
         running = self._picture_jobs.get(key)
-        if running is None or running[0].done():
+        head = self._picture_head(pid, tid)
+        if running is None or running[0].done() or running[1].is_set() or running[2] != head:
             stop, person = threading.Event(), stops.asked()  # read now: the person's mark ends with the request
-            running = self._picture_jobs[key] = (asyncio.create_task(self._take_pictures(pid, tid, stop, person)), stop)
-        return running
+            before = running[0] if running else None
+            job = asyncio.create_task(self._take_pictures(pid, tid, stop, person, before))
+            running = self._picture_jobs[key] = (job, stop, head)
+        return running[0], running[1]
 
-    async def _take_pictures(self, pid: str, tid: str, stop: threading.Event, person: bool) -> None:
+    def _picture_head(self, pid: str, tid: str) -> str | None:
+        try:
+            with self.conn() as c:
+                p, t = self.project(c, pid), tasks.get(c, pid, tid)
+            return branch_sha(p["repo_path"], t["branch"])
+        except Exception:  # noqa: BLE001 - no commit: the run itself finds that there is nothing to take
+            return None
+
+    async def _take_pictures(self, pid: str, tid: str, stop: threading.Event, person: bool,
+                             before: asyncio.Task | None) -> None:
         def work():
-            if want := self._picture_plan(pid, tid):
+            if not self._stopping.is_set() and (want := self._picture_plan(pid, tid)):
                 review_pictures.run(self.conn, self.get_mgr().data_dir, want, self.take_pictures, stop, person=person)
+        if before:
+            await asyncio.wait({before})
         try:
             await asyncio.to_thread(work)  # not an anyio thread, as for the take-over in start_review
         except Exception:  # noqa: BLE001 - the reviewer is told there is no picture
@@ -2154,7 +2171,7 @@ class FlowService:
             p, t = self.project(c, pid), tasks.get(c, pid, tid)
         return review_pictures.plan(self.conn, self.get_mgr().data_dir, p, t)
 
-    async def _pictures_first(self, pid: str, tid: str) -> bool:
+    async def _pictures_first(self, pid: str, tid: str, queued_at: str) -> bool:
         """For a queued review: True when its pictures were started outside the queue's lock, and the start waits."""
         try:
             with self.conn() as c:
@@ -2166,15 +2183,15 @@ class FlowService:
         except Exception:  # noqa: BLE001 - start_review meets the same and says it
             log.debug("moshpit: no pictures first for task %s in %s", tid, pid, exc_info=True)
             return False
-        if not want or self._pictured.get((pid, tid)) == want.head:
+        if not want or self._pictured.get((pid, tid)) == (want.head, queued_at):
             return False
-        self._spawn(self._picture_then_drain(pid, tid, want.head))
+        self._spawn(self._picture_then_drain(pid, tid, (want.head, queued_at)))
         return True
 
-    async def _picture_then_drain(self, pid: str, tid: str, head: str) -> None:
+    async def _picture_then_drain(self, pid: str, tid: str, pictured: tuple[str, str]) -> None:
         """For a queued review: the pictures first, outside the queue's lock, then the queue again."""
         await self.picture_task(pid, tid)
-        self._pictured[(pid, tid)] = head  # a result without pictures is not taken again while this start waits
+        self._pictured[(pid, tid)] = pictured  # a result without pictures is not taken again while this start waits
         await self.drain_start_queue()
 
     @contextlib.contextmanager
@@ -2951,14 +2968,15 @@ class FlowService:
                 if self._approved(pid, key) and self._review_stands(pid, key):
                     self._spawn(self._retry_step(pid, key, person=False))
                 else:
-                    if await self._pictures_first(pid, key):
+                    if await self._pictures_first(pid, key, row["queued_at"]):
                         return False
-                    token = _PICTURES_DONE.set(True)  # start_review keeps its form: nothing is taken under this lock
+                    mark = [True]  # ended with the call, as in stops.py: tasks made inside keep the context
+                    token = _PICTURES_DONE.set(mark)  # start_review keeps its form: nothing is taken under this lock
                     try:
                         await self.start_review(pid, key)
                     finally:
+                        mark[0] = False
                         _PICTURES_DONE.reset(token)
-                    self._pictured.pop((pid, key), None)
             elif kind == "builder_restart":
                 if not self._still(pid, key, "building"):
                     return self._drop_queued(row, "task is not building")
@@ -3026,8 +3044,10 @@ class FlowService:
 
     async def start_review(self, pid: str, tid: str) -> dict:
         """Start the reviewer agent on the task branch (it reads the diff and may run tests)."""
+        kills = stops.decided(self.get_mgr().kills)  # before the pictures: a Kill during them refuses the reviewer
         await self._take_over_own_folder(pid, tid)
-        if not _PICTURES_DONE.get():
+        done = _PICTURES_DONE.get()
+        if not (done and done[0]):
             await self.picture_task(pid, tid)
         with self.conn() as c:
             p, t = self.project(c, pid), tasks.get(c, pid, tid)
@@ -3098,7 +3118,8 @@ class FlowService:
                   "verdict changes. Add rework: true only with verdict changes, when the approach is wrong and most "
                   "of the branch must be redone, so no other work should build on it yet.")
         try:
-            run = await self.get_mgr().start_run(pid, reviewer, tid, prompt, actor_id="moshpit")
+            with stops.decision(kills):
+                run = await self.get_mgr().start_run(pid, reviewer, tid, prompt, actor_id="moshpit")
         except RunError as e:
             raise GateError(e.status, e.code, e.message)
         with self.conn() as c:
