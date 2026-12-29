@@ -71,6 +71,11 @@ def _box(page):
     return page.get_by_role("textbox", name="Message")
 
 
+def _arrived(page):
+    """The project's detail is on the screen: a chip of the top bar, or on a phone the mode in the strip."""
+    page.locator(".top .chip:has-text('Seats'), .strip-words span").first.wait_for()
+
+
 def _drawn(page):
     page.evaluate("new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
 
@@ -86,14 +91,14 @@ def test_a_button_shows_only_where_it_stays_once_the_detail_is_in(browser, app, 
     page = _open(browser, app[0], size, held)
     try:
         page.get_by_text("Loading the project...").wait_for()
-        page.locator(".top > .ttl", has_text="demo-shop").wait_for()  # the project list already knows the name
+        page.locator(".top > .ttl, .main .ptitle", has_text="demo-shop").wait_for()  # the project list already knows the name
         _send(page).wait_for(state="attached")  # the page has loaded its own data meanwhile
         _drawn(page)
         assert _place(page) is None and held
         held.let_in()
         _send(page).wait_for()
         first = _place(page)
-        page.locator(".top .chip", has_text="Seats").wait_for()
+        _arrived(page)
         page.wait_for_function("document.fonts.status === 'loaded'")
         _drawn(page)
         assert _place(page) == first
@@ -112,7 +117,7 @@ def test_a_detail_that_is_later_than_the_limit_does_not_hide_the_page(browser, a
         _box(page).wait_for()
         _box(page).fill("the detail hangs")
         held.let_in()
-        page.locator(".top .chip", has_text="Seats").wait_for()
+        _arrived(page)
         assert _box(page).input_value() == "the detail hangs"
     finally:
         close_page(page)

@@ -161,7 +161,7 @@ Main settings, all optional:
 
 ## First project on GitHub
 
-moshpit opens no pull requests in supervised mode, the default. There, `push.task_branches: true` pushes task branches (and `push.branches` must allow `task/*`), but no pull request ever comes. The switch to autonomous is on the Gates page ("Let it rip"), and the list below ends at it. You can also switch from the top bar of a project: tap the mode there and pick the other one.
+moshpit opens no pull requests in supervised mode, the default. There, `push.task_branches: true` pushes task branches (and `push.branches` must allow `task/*`), but no pull request ever comes. The switch to autonomous is on the Gates page ("Let it rip"), and the list below ends at it. You can also switch from the top bar of a project: tap the mode there and pick the other one. On a phone there is no top bar: tap the strip above the bottom menu and pick the mode in the panel.
 
 Before you start you need a GitHub repository with a `main` branch that has at least one commit, and a clone of it on this machine. moshpit works in that clone. Neither `moshpit init` nor "New project" connects a folder to GitHub, and a repo made with `git init` shares no history with GitHub's, so do not start from one.
 

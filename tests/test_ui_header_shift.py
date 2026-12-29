@@ -131,22 +131,6 @@ def test_the_header_height_holds_at_1920_with_an_owner_set(site, page, owner_set
     # The configured owner took the place of the "Project owner not set" chip: the probe runs on that chip set.
     assert page.locator("header.top .chip").filter(has_text="Project owner not set").count() == 0
 
-
-def test_the_phone_keeps_the_chips_in_their_row_below_the_title(site, page):
-    """On a phone the chip row dissolves (display: contents) and the chips are the bar's own items: they keep the
-    phone's order — below the title and the stop button's row — and do not jump above
-    the title into the menu button's row."""
-    page.set_viewport_size({"width": 390, "height": 800})
-    page.goto(site)
-    page.locator('header.top [aria-label="Project seats"]').wait_for()
-    settled(page)
-    chip = page.locator('header.top [aria-label="Project seats"]').bounding_box()
-    ttl = page.locator("header.top .ttl").bounding_box()
-    assert chip["y"] > ttl["y"], (
-        f"on a phone the project's chips stand at y={chip['y']} px, above the title at y={ttl['y']} px: the phone's "
-        f"chip rules do not reach the chips inside the row, so they lose the bar's order")
-
-
 @pytest.mark.parametrize("width", [1280, 1920, 2560], ids=["1280", "1920", "2560"])
 def test_the_header_does_not_shrink_when_the_load_fails_slowly(site, page, width):
     page.set_viewport_size({"width": width, "height": 800})
