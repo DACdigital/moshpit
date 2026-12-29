@@ -106,9 +106,9 @@ def test_the_button_says_that_a_review_is_running_and_about_whom(page, server):
     assert button.inner_text().casefold() == "a review is running"  # no name yet, and no id in its place
     assert button.is_disabled() and page.get_by_text("Writing the review", exact=True).is_visible()
 
-    page.unroute(detail)
     for route in held:
         route.continue_()
+    page.unroute(detail)
     button = page.get_by_role("button", name="A review is running:")
     button.wait_for()
     assert button.is_disabled() and "A-05" not in button.inner_text()  # by the name a person knows
