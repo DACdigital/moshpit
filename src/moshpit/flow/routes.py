@@ -372,7 +372,8 @@ def send_back_discovery(pid: str, body: SendBack, request: Request, c: sqlite3.C
 def next_action(pid: str, request: Request, c: sqlite3.Connection = Conn):
     """Your move: the one thing the human should do next in this project."""
     p = _proj(request, c, pid)
-    return next_mod.compute(c, pid, request.app.state.runs) | {"github_main": github_main.ahead(c, p)}
+    out = next_mod.compute(c, pid, request.app.state.runs, merge_on_github=_flow(request).merge_on_github)
+    return out | {"github_main": github_main.ahead(c, p)}
 
 
 @router.post("/github-main/look")

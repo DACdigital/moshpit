@@ -25,7 +25,7 @@ from moshpit.appraisals import install as install_appraisal_routes
 from moshpit.attach_routes import router as attach_router
 from moshpit.compare import install as install_compare_routes
 from moshpit.events import EventBus, event_stream
-from moshpit.flow import discovery, github_wait, next_action
+from moshpit.flow import discovery, next_action
 from moshpit.finding_routes import router as finding_router
 from moshpit.note_routes import router as note_router
 from moshpit.fs_routes import install as install_fs_routes
@@ -316,7 +316,8 @@ def overview_data(app: FastAPI, conn: sqlite3.Connection) -> dict:
     mgr = app.state.runs
     out = []
     for p in conn.execute("SELECT id, name, autonomy FROM project ORDER BY id").fetchall():
-        nxt = next_action.compute(conn, p["id"], mgr)
+        on_github = app.state.flow.merge_on_github
+        nxt = next_action.compute(conn, p["id"], mgr, merge_on_github=on_github)
         pending = conn.execute("SELECT COUNT(*) FROM approval WHERE project_id = ? AND status = 'open'"
                                " AND mode = 'human'", (p["id"],)).fetchone()[0]
         total = conn.execute("SELECT COUNT(*) FROM agent WHERE project_id = ? AND def_status = 'active'",
@@ -324,7 +325,7 @@ def overview_data(app: FastAPI, conn: sqlite3.Connection) -> dict:
         agents = agent_counts.count(conn, p["id"], mgr.stale_agents(conn, p["id"]))
         out.append({"id": p["id"], "name": p["name"], "autonomy": p["autonomy"], "phase": nxt["phase"],
                     "phases": nxt["phases"], "progress": nxt["progress"], "pending_approvals": pending,
-                    **{f"waiting_{kind}": n for kind, n in approvals.waiting_for_person(conn, p["id"]).items()},
+                    **{f"waiting_{kind}": n for kind, n in approvals.waiting_for_person(conn, p["id"], merge_on_github=on_github).items()},
                     **{f"agents_{kind}": n for kind, n in agents.items()},
                     "agents_total": total, "next": nxt["action"], "waiting_on": nxt.get("waiting_on"),
                     "stopped": mgr.stopped_line(p["id"]) or give_up_line(conn, p["id"], mgr)})
@@ -632,12 +633,8 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
         """inbox=false leaves out PO questions and proposals (the PO inbox shows them), inbox=true gives only those.
         waiting=true gives only the open ones and the approved merges to retry."""
         _project(conn, pid)
-        items = approvals.list_approvals(conn, pid, status, inbox, waiting)
-        merges = github_wait.cards(conn, pid)
-        for a in items:
-            if a["id"] in merges:  # "Retry merge" is offered when moshpit stopped, not while it waits
-                wait = merges[a["id"]]
-                a["merge_wait"], a["merge_retry"] = wait, bool(wait and wait["try_again"])
+        items = approvals.list_approvals(conn, pid, status, inbox, waiting,
+                                         merge_on_github=app.state.flow.merge_on_github)
         return {"items": items,
                 "crew_answered": approvals.crew_answered(conn, pid)}
 

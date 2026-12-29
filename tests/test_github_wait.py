@@ -681,20 +681,20 @@ def test_a_stopped_project_does_not_look_at_a_stopped_merge(m):  # noqa: F811
     assert m.calls[calls:] == []
 
 
-def _listed(f, gate_id, query="", key="items"):
-    items = f.ok(f.c.get("/v1/projects/demo/approvals" + query))[key]
+def _listed(f, gate_id, query=""):
+    items = f.ok(f.c.get("/v1/projects/demo/approvals" + query))["items"]
     return next((a for a in items if a["id"] == gate_id), None)
 
 
 def _count(app):  # noqa: F811
-    with app.flow.conn() as c:
-        return approvals.waiting_for_person(c, "demo")["approvals"]
+    [project] = [p for p in app.f.ok(app.f.c.get("/v1/overview"))["projects"] if p["id"] == "demo"]
+    return project["waiting_approvals"]
 
 
 def _mcp_retry(f, gate_id):
     from tests.test_control_mcp import Mcp
 
-    items = Mcp(f.c.app).ok("list_approvals", project_id="demo")["items"]
+    items = Mcp(f).ok("list_approvals", project_id="demo")["items"]
     return next(a["merge_retry"] for a in items if a["id"] == gate_id)
 
 
@@ -713,10 +713,16 @@ def test_switched_off_a_failed_local_merge_reads_as_it_always_did(app, posting):
         assert nxt["merge_waits"] == []
 
 
+def _mcp_one(f, gate_id):
+    from tests.test_control_mcp import Mcp
+
+    return Mcp(f).ok("get_approval", project_id="demo", approval_id=gate_id)
+
+
 def _mcp_next(f):
     from tests.test_control_mcp import Mcp
 
-    return Mcp(f.c.app).ok("status", project_id="demo")["next"]
+    return Mcp(f).ok("status", project_id="demo")["next"]
 
 
 def _forge_off(m):
@@ -748,7 +754,7 @@ def test_a_stop_is_listed_as_waiting_for_the_person_and_counted(m):
     m.runs = [said(conclusion="failure")]
     m.decide()
     assert _listed(m.app.f, m.gate_id, "?waiting=true")["merge_retry"] and _count(m.app) == 1
-    assert _mcp_retry(m.app.f, m.gate_id)
+    assert _mcp_retry(m.app.f, m.gate_id) and _mcp_one(m.app.f, m.gate_id)["merge_retry"]
 
 
 def test_after_try_again_nothing_waits_for_the_person(m):
@@ -757,7 +763,7 @@ def test_after_try_again_nothing_waits_for_the_person(m):
     m.runs = [said()]
     m.look(after=120)
     m.look(after=120)
-    assert _count(m.app) == 1 and "not finished" in _listed(m.app.f, m.gate_id)["decision_warning"]
+    assert _count(m.app) == 1 and "not merged" in _listed(m.app.f, m.gate_id)["decision_warning"]
     (m.app.f.repo / "add.py").unlink()
     m.runs = [said("queued", None)]
     assert try_again(m).status_code == 200

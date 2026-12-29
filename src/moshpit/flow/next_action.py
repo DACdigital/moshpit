@@ -185,7 +185,7 @@ def _failed_planning(conn: sqlite3.Connection, pid: str) -> str | None:
         else "Planning failed. Start planning to try again."
 
 
-def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
+def compute(conn: sqlite3.Connection, project_id: str, mgr=None, *, merge_on_github: bool = False) -> dict:
     p = dict(conn.execute("SELECT * FROM project WHERE id = ?", (project_id,)).fetchone())
     pid, phase = project_id, p["current_phase"]
     phases = [{"id": r["id"], "name": r["name"], "fun": FUN.get(r["id"], r["name"]), "status": _phase_status(r["status"]),
@@ -550,6 +550,6 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
             "done": finished or None,
             "stalled": stuck_or_stalled, "not_pushed": [*forge_flow.waiting(conn, dict(p)), *review_post.not_posted(conn, pid),
                                                          *github_main.on_page(conn, dict(p))],
-            "merge_waits": github_wait.on_page(conn, dict(p)),
+            "merge_waits": github_wait.on_page(conn, dict(p)) if merge_on_github else [],
             "pr_note": forge_flow.supervised_note(conn, p),
             "unchecked": acceptance.unchecked(conn, p)}
