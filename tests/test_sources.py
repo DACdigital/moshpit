@@ -125,6 +125,26 @@ def test_a_hand_edited_sources_yaml_that_is_not_a_mapping_is_a_clean_error(repo,
     assert str(repo) not in e.value.message and "Team chat" not in e.value.message
 
 
+@pytest.mark.parametrize("line, field", [
+    ("server: 5\n    read_tools: [read_channel]", "server"),
+    ("server: [slack]\n    read_tools: [read_channel]", "server"),
+    ("server: slack\n    read_tools: 5", "read_tools"),
+    ("server: slack\n    read_tools: read_channel", "read_tools"),
+    ("server: slack\n    read_tools: [read_channel]\n    hosts: 5", "hosts"),
+    ("server: slack\n    read_tools: [read_channel]\n    hosts: chat.example.org", "hosts"),
+    ("server: slack\n    read_tools: [read_channel]\n    host_words: 5", "host_words"),
+    ("server: slack\n    read_tools: [read_channel]\n    host_words: chat", "host_words"),
+])
+def test_a_kind_field_of_the_wrong_type_is_a_clean_error(repo, line, field):
+    d = repo / ".moshpit" / "discovery"
+    d.mkdir(parents=True)
+    (d / "sources.yaml").write_text(f"kinds:\n  chat:\n    {line}\n")
+    with pytest.raises(GateError) as e:
+        sources.kinds(repo)
+    assert e.value.status == 422 and e.value.code == "BAD_SOURCE_KINDS"
+    assert f"source kind 'chat': {field} must be" in e.value.message
+
+
 def test_other_tools_are_not_connectors():
     assert not connectors.is_connector("mcp__moshpit__moshpit_done") and not connectors.is_connector("Read")
 
@@ -224,6 +244,33 @@ def test_a_source_whose_front_matter_does_not_parse_is_skipped_and_read_says_so(
         sources.read(repo, "S-001")
     assert e.value.status == 422 and e.value.code == "SOURCE_UNREADABLE"
     assert "S-001.md" in e.value.message and "a: b" not in e.value.message
+
+
+@pytest.mark.parametrize("front", [
+    "id: S-001\nstatus: pending",                             # no kind
+    "id: S-001\nkind: [text]\nstatus: pending",
+    "id: S-001\nkind: text\nstatus: [fetched]",
+    "id: S-001\nkind: text\nref: 5",
+    "id: S-001\nkind: text\ntitle: [a]",
+    "id: S-001\nkind: text\nnote: {a: b}",
+    "id: S-001\nkind: text\nstatus: failed\nerror: [a]",
+    "id: [S-001]\nkind: text",
+])
+def test_front_matter_of_the_wrong_shape_is_skipped_and_read_says_so(repo, caplog, front):
+    folder = repo / ".moshpit" / "discovery" / "sources"
+    folder.mkdir(parents=True)
+    (folder / "S-001.md").write_text(f"---\n{front}\n---\nbody\n")
+    (folder / "S-002.md").write_text("---\nid: S-002\nkind: text\nstatus: fetched\n---\ngood body\n")
+    with caplog.at_level("WARNING"):
+        got = sources.list_sources(repo)
+    assert [s["id"] for s in got] == ["S-002"]
+    assert "source skipped" in caplog.text and "S-001.md" in caplog.text
+    block = sources.prompt_block(repo)
+    assert "[S-002]" in block and "[S-001]" not in block
+    with pytest.raises(GateError) as e:
+        sources.read(repo, "S-001")
+    assert e.value.status == 422 and e.value.code == "SOURCE_UNREADABLE"
+    assert "S-001.md" in e.value.message
 
 
 def _break_commits(repo):
