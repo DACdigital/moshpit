@@ -358,6 +358,8 @@ def test_the_model_a_person_gave_the_lead_outlives_a_handoff(env):
     env.conn.execute("UPDATE agent SET setup = json_set(setup, '$.model', 'opus') WHERE project_id = 'demo' AND id = 'A-01'")
     one_handoff(env, model=None)
     assert env.run("A-01.2")["model"] == "opus" and env.agent("A-01")["model"] is None
+    [said] = env.q("SELECT detail FROM audit_event WHERE action = 'lead handoff'")
+    assert json.loads(said["detail"])["model"] == "opus"  # not the model of the hand-off setting
 
 
 def test_a_model_a_person_gives_the_lead_during_a_handoff_is_not_written_over(env):

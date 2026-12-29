@@ -171,8 +171,9 @@ def test_a_folder_off_its_main_branch_is_left_alone(build):  # noqa: F811
 
 
 @pytest.mark.parametrize("text", ["no front matter\n", "---\nid: A-05\nstage_name: G\nrole: backend-dev\nnew: 1\n---\n",
-                                  "---\n[\n---\n", "---\nid: A-06\nstage_name: G\nrole: backend-dev\n---\n"],
-                         ids=["no front matter", "an unknown key", "broken YAML", "another id"])
+                                  "---\n[\n---\n", "---\nid: A-06\nstage_name: G\nrole: backend-dev\n---\n",
+                                  "note ---\nid: A-05\nstage_name: G\nrole: backend-dev\n---\n"],
+                         ids=["no front matter", "an unknown key", "broken YAML", "another id", "text before it"])
 def test_a_damaged_file_is_not_rewritten(build, text):  # noqa: F811
     f = build
     (f.repo / ".moshpit" / "agents" / "A-05.md").write_text(text)

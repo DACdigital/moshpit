@@ -106,7 +106,7 @@ def decide(c: sqlite3.Connection, bus: EventBus, pid: str, aid: str, section: st
         if accept:
             agent = c.execute("SELECT role_id, prompt_additions, def_status FROM agent WHERE project_id = ? AND id = ?",
                               (pid, p["agent"])).fetchone()
-            if not agent or p["kind"] in ("task_mix", "model") and agent["def_status"] == "retired":  # no runs for it
+            if not agent or p["kind"] == "task_mix" and agent["def_status"] == "retired":  # no tasks for it
                 raise GateError(409, "AGENT_GONE", f"Agent {p['agent']} is no longer in the crew. Reject the proposal.")
             added = _checked_text(p["kind"], p["text"] if text is None else text)
             if p["kind"] == "model":
