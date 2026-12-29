@@ -28,6 +28,11 @@ def restored_file(command: str, workdir: str) -> str | None:
     return path if regular and os.path.realpath(full) == full else None
 
 
+def spellings(path: str) -> list[str]:
+    """Every way `restored_file` lets a call name `path`: a rule on any of them holds for all."""
+    return [f"git {verb} {end}{path}" for verb in ("checkout", "restore") for end in ("", "-- ")]
+
+
 def restore_command(path: str) -> str:
     """What runs for `restored_file`: the index copy of this file only, never a branch or a pattern, and no hook."""
     return ("git --literal-pathspecs -c core.hooksPath=/dev/null -c core.fsmonitor= checkout -- "

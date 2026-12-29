@@ -2502,15 +2502,15 @@ class RunManager:
             with self._db() as c:
                 line = commands.runs_unasked(c, live.project_id, command)
                 if line:
-                    runs, why, plain = command, "accepted_test", line
+                    runs, why, others = command, "accepted_test", [line]
                 else:
                     path = own_restore.restored_file(command, spec.workdir)  # a task's folder: see above
                     if not path or not _may_edit(spec, path):
                         return asked
-                    runs, why, plain = own_restore.restore_command(path), "own_restore", f"git checkout -- {path}"
+                    runs, why, others = own_restore.restore_command(path), "own_restore", own_restore.spellings(path)
                 policy = load_policy(c, live.project_id)[0]
-            # a rule holds for the call as written and for its plain form: a flag or another spelling goes past none
-            forms = dict.fromkeys((command, plain))
+            # a rule holds for the call as written and for every other form: a flag or another spelling goes past none
+            forms = dict.fromkeys((command, *others))
             gates = {f: decide_mode(policy, "risky", role=live.role_id, action=f"Bash({f})") for f in forms}
             if any(g.mode == "deny" or tool_allowed(spec.disallowed_tools, "Bash", {"command": f})
                    for f, g in gates.items()):

@@ -63,6 +63,7 @@ import json
 import logging
 import os
 import re
+import shlex
 import stat
 from html.parser import HTMLParser
 
@@ -894,6 +895,21 @@ def _paths_ok(parts: list[list[str]], root: str) -> bool:
         if cmd == "diff" and os.path.isdir(real):
             return False
     return True
+
+
+def read_forms(command: str) -> list[str]:
+    """Each part of a command `read_only_bash` accepts, as a deny rule may name it: quotes removed, and git also
+    without its GIT_GLOBAL options."""
+    split = _split(command)
+    out = []
+    for words in split[0] if split else []:
+        out.append(shlex.join(words))
+        if words[0] == "git":
+            rest = words[1:]
+            while rest and rest[0] in GIT_GLOBAL:
+                rest = rest[1:]
+            out.append(shlex.join(["git", *rest]))
+    return out
 
 
 def read_only_bash(command: str, workdir: str | None = None) -> bool:

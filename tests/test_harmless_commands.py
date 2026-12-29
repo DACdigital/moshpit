@@ -264,12 +264,11 @@ SPELLINGS = ["git checkout index.js", "git checkout -- index.js", "git restore i
 def test_a_rule_on_any_spelling_of_a_restore_holds_for_every_spelling(build_flow, kind, named, call):  # noqa: F811
     def change(f):
         with_file(f)
-        if kind == "role":
-            role_tools("deny", f'["Bash({named})"]')(f)
-        else:
+        if kind != "role":
             rule(kind, f"Bash({named})")(f)
 
-    answer, cards = calls(build_flow, {"command": call}, change)
+    early = role_tools("deny", f'["Bash({named})"]') if kind == "role" else None  # a run reads its role at its start
+    answer, cards = calls(build_flow, {"command": call}, change, early)
     until(lambda: answer or cards(), "asked or answered")
     assert cards() or not isinstance(answer[0], PermissionResultAllow)
 
