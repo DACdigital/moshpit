@@ -942,6 +942,7 @@ _SCP_URL = re.compile(rf"{_USER}@{_HOST}:{_SEG}(?:/{_SEG})*")
 _FILE_URL = re.compile(rf"file://(?:/{_PSEG})+")
 _TASK_PATTERN = re.compile(rf"refs/heads/task/(?:\*|{_TASK_ID})")
 _PUSH_SPEC = re.compile(rf"(?:{_SHA}|refs/heads/task/{_TASK_ID}):refs/heads/task/{_TASK_ID}")
+_PLAN_SPEC = re.compile(rf"{_SHA}:refs/heads/{branchname.PLAN}")  # from a commit id only
 _BRANCH = re.compile(rf"task/{_TASK_ID}")
 _ABS_PATH = re.compile(rf"(?:/{_PSEG})+")
 _PATH = re.compile(rf"\.?[A-Za-z0-9_+][A-Za-z0-9_+-]*(?:\.[A-Za-z0-9_+-]+)*(?:/{_PSEG})*")  # first char never `-`
@@ -980,8 +981,9 @@ def _refs_ls_remote(refs: Sequence[str], protocols: Sequence[str]) -> None:
 
 
 def _refs_push(refs: Sequence[str], protocols: Sequence[str]) -> None:
-    if len(refs) < 2 or not _url_ok(refs[0], protocols) or not all(_PUSH_SPEC.fullmatch(s) for s in refs[1:]):
-        raise ArgRefused("push takes an allowed remote URL and `<sha>:refs/heads/task/<id>` refspecs")
+    if len(refs) < 2 or not _url_ok(refs[0], protocols) or not all(
+            _PUSH_SPEC.fullmatch(s) or _PLAN_SPEC.fullmatch(s) for s in refs[1:]):
+        raise ArgRefused("push takes an allowed remote URL and `<sha>:refs/heads/task/<id>` or `plan/<n>` refspecs")
 
 
 def _refs_fetch(refs: Sequence[str], protocols: Sequence[str]) -> None:
