@@ -319,6 +319,38 @@ def test_a_hand_edited_estimate_that_has_no_shape_is_a_clean_error(flow, repo, w
         assert err["code"] == "BAD_ESTIMATE" and names in err["message"]
 
 
+@pytest.mark.parametrize("name", ["brief", "architecture", "challenge"])
+def test_a_document_saved_in_another_encoding_is_refused_by_name(flow, repo, name):
+    """A document a person saved as Latin-1 is refused on the page by the name of the file and by the reason, not by
+    an internal error. The refusal holds no path and no text of the file."""
+    f = flow
+    d = discovery.ddir(repo)
+    d.mkdir(parents=True, exist_ok=True)
+    (d / f"{name}.md").write_bytes("# Title\n\nUn café\n".encode("latin-1"))
+    r = f.get("/discovery")
+    assert r.status_code == 422, r.text
+    err = r.json()["error"]
+    assert err["code"] == "DISCOVERY_FILE_UNREADABLE"
+    assert f"{name}.md cannot be read" in err["message"] and "not UTF-8" in err["message"]
+    assert str(repo) not in err["message"] and "café" not in err["message"]
+
+
+def test_a_document_that_is_a_folder_is_refused_by_name(flow, repo):
+    """The same refusal for a document that is not a file at all: the reason of the read, not "not UTF-8"."""
+    f = flow
+    d = discovery.ddir(repo)
+    d.mkdir(parents=True, exist_ok=True)
+    p = d / "brief.md"
+    p.unlink(missing_ok=True)
+    p.mkdir()
+    r = f.get("/discovery")
+    assert r.status_code == 422, r.text
+    err = r.json()["error"]
+    assert err["code"] == "DISCOVERY_FILE_UNREADABLE"
+    assert "brief.md cannot be read" in err["message"] and "IsADirectoryError" in err["message"]
+    assert "not UTF-8" not in err["message"] and str(repo) not in err["message"]
+
+
 def test_text_checks_owners_dates_existing_system_out_of_scope(flow):
     f = flow
     scripted(f, analyst=lambda *a: asyncio.sleep(0), architect=lambda *a: asyncio.sleep(0))
