@@ -108,14 +108,24 @@ function reachedPath(address: string): string {
   }
 }
 
+/** The path of a value, asked for or ended on: the query holds what was typed in and the hash is the app's own
+ * routing, so the page and the address it ended on agree when their paths agree. */
+function pathOf(value: string): string {
+  try {
+    return new URL(value, "http://app").pathname
+  } catch {
+    return value
+  }
+}
+
 /** moshpit's own pictures of the commit, from the record of the latest result. No record, no section. */
 function MoshpitPictures({ pid, tid, r }: { pid: string; tid: string; r: TaskPictures | null }) {
   if (!r) return null
-  const pages: { page: string; ended: string; shots: typeof r.shots }[] = []
+  const pages: { page: string; ended: string; same: boolean; shots: typeof r.shots }[] = []
   for (const s of r.shots) {
     const p = pages.find((x) => x.page === s.page)
     if (p) p.shots.push(s)
-    else pages.push({ page: s.page, ended: reachedPath(s.reached), shots: [s] })
+    else pages.push({ page: s.page, ended: reachedPath(s.reached), same: pathOf(s.page) === pathOf(s.reached), shots: [s] })
   }
   return (
     <section className="card pics" aria-label="moshpit's pictures">
@@ -136,7 +146,7 @@ function MoshpitPictures({ pid, tid, r }: { pid: string; tid: string; r: TaskPic
               <div key={p.page}>
                 <div className="pair-h">
                   <b className="mono">{p.page}</b>
-                  {p.ended === p.page
+                  {p.same
                     ? <span className="detail">ended on {p.ended}</span>
                     : <span className="verdict open">ended on {p.ended}</span>}
                   <span className="detail"><Time ts={r.at} /></span>
