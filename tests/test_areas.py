@@ -116,6 +116,32 @@ def test_a_test_goes_to_the_area_of_what_it_tests(test):
     assert _area_of(result, test) != _area_of(result, "src/users/f0.py")
 
 
+@pytest.mark.parametrize("path", [
+    "docs/spec/p0.md", "docs/api-spec.md", "docs/export.spec.md", "docs/load_test.md", "tests/README.md",
+    "spec/index.rst", "spec/index.adoc", "spec/openapi.yaml", "spec/schema.json", "spec/limits.yml",
+    "docs/api.spec.yaml", "docs/requirements-spec.txt",
+])
+def test_a_document_or_a_description_is_not_counted_as_a_test(path):
+    [area] = cut(_files("src/a.py", path))["areas"]
+    assert (area["source"], area["tests"]) == (2, 0)
+
+
+@pytest.mark.parametrize("path", ["tests/fixtures/invoice.json", "tests/data/expected.txt", "src/billing_test.yaml"])
+def test_the_data_of_a_test_stays_with_the_tests(path):
+    assert sum(a["tests"] for a in cut(_files("src/a.py", path))["areas"]) == 1
+
+
+def test_every_large_folder_is_split_even_after_one_gave_more_parts_than_areas():
+    files = {}
+    for n in range(30):
+        files |= _many(f"a/s{n:02}", 20)
+    for n in range(5):
+        files |= _many(f"b/s{n}", 60)
+    areas = cut(files)["areas"]
+    assert len(areas) <= MAX_AREAS
+    assert max(a["source"] for a in areas) <= MAX_SOURCE
+
+
 def test_tests_that_match_nothing_get_an_area_of_their_own():
     files = _many("src/billing", 100) | _many("src/users", 100) | _files("tests/test_smoke.py", "tests/e2e/test_all.py")
     result = cut(files)
