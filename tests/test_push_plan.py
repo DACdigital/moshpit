@@ -1,6 +1,7 @@
 """The push of the plan branch: `plan/<number>`, from the mirror. The server, the fake ssh and the mirror are those of the
 task push tests; the project's repo is real, because the plan commit is read from it. Keys and tokens are FAKE."""
 
+import hashlib
 import threading
 
 import pytest
@@ -225,7 +226,8 @@ def test_a_stopped_project_sends_nothing(p, name):
 def test_a_server_that_is_stopping_sends_nothing(p):
     stopping = threading.Event()
     stopping.set()
-    assert p.push(stopping=stopping)["code"] == "SERVER_STOPPED"
+    out = p.push(stopping=stopping)
+    assert out["code"] == "SERVER_STOPPED" and "tries again" not in out["text"]
     assert p.w.calls() == []
 
 
@@ -285,17 +287,64 @@ def test_a_push_that_failed_after_the_server_took_it_is_done(p):
     assert (out["ok"], out["code"]) == (True, "OK")
 
 
+RECORD = f"refs/moshpit/pushed/{hashlib.sha256(URL.encode()).hexdigest()[:16]}/plan/1"  # of the push to `URL`
+HELD = "refs/moshpit/plan/1"
+
+
+def _in_the_way(p, ref):
+    """A ref under `ref`: git cannot write `ref` then, also not as root."""
+    run_git(p.w.mirror, "update-ref", f"{ref}/x", p.w.first)
+
+
 @needs_sandbox
 def test_a_push_that_cannot_be_noted_still_counts_and_says_so(p):
-    folder = p.w.mirror / "refs/moshpit/pushed"
-    folder.mkdir(parents=True)
-    folder.chmod(0o500)  # git cannot write the record
-    try:
-        out = p.push()
-    finally:
-        folder.chmod(0o700)
+    _in_the_way(p, RECORD)
+    out = p.push()
     assert out["code"] == "OK" and "could not note this push" in out["text"]
     assert p.w.refs()[PLAN] == p.sha
+
+
+@needs_sandbox
+def test_a_commit_found_on_the_server_that_cannot_be_noted_is_still_done(p):
+    run_git(p.w.work, "push", "-q", str(p.w.server), f"{p.sha}:{PLAN}")
+    _in_the_way(p, RECORD)
+    out = p.push()
+    assert (out["ok"], out["code"]) == (True, "NO_NEW_COMMITS")
+    assert "could not note this push" in out["text"]
+
+
+@needs_sandbox
+@pytest.mark.parametrize("ref", [HELD, RECORD])
+def test_a_lock_that_a_killed_git_left_does_not_stop_the_push(p, ref):
+    lock = p.w.mirror / f"{ref}.lock"
+    lock.parent.mkdir(parents=True)
+    lock.write_text("")
+    out = p.push()
+    assert (out["code"], out["text"]) == ("OK", "")
+    assert mirror_remote.pushed_sha(p.w.data, "p", "main", remote=URL, ref=PLAN) == p.sha
+
+
+@needs_sandbox
+def test_no_other_push_of_the_project_runs_during_a_plan_push(p):
+    taken = threading.Event()
+
+    def take():
+        with mirror.push_lock(p.w.data, "p"):
+            taken.set()
+
+    def look(_stopping):
+        threading.Thread(target=take, daemon=True).start()
+        assert not taken.wait(0.5), "the lock was free while the push ran"
+    assert _push_while(p, look, call=PUSH)["code"] == "OK"
+    assert taken.wait(60)
+
+
+def test_a_server_that_is_stopping_changes_nothing_where_the_push_is_off(p):
+    p.w.sql("UPDATE project SET autonomy = 'supervised'")
+    stopping = threading.Event()
+    stopping.set()
+    assert p.push(stopping=stopping)["outcome"] == "off"
+    assert p.rows() == []
 
 
 @pytest.mark.parametrize(("over", "category"), [
@@ -312,13 +361,8 @@ def test_the_import_of_a_plan_commit_refuses_what_it_cannot_take(p, over, catego
 
 @needs_sandbox
 def test_a_mirror_that_cannot_keep_the_commit_refuses(p):
-    folder = p.w.mirror / "refs/moshpit/plan"
-    folder.mkdir(parents=True)
-    folder.chmod(0o500)
-    try:
-        out = p.push()
-    finally:
-        folder.chmod(0o700)
+    _in_the_way(p, HELD)
+    out = p.push()
     assert not out["ok"] and "could not be imported" in out["text"]
     p.nothing_sent()
 
@@ -352,7 +396,7 @@ def test_a_server_that_fails_the_first_look_gets_nothing(p):
 @needs_sandbox
 def test_a_server_stop_during_the_push_is_told_as_that(p):
     out = _push_while(p, lambda stopping: stopping.set(), call=PUSH)
-    assert (out["ok"], out["code"]) == (True, "SERVER_STOPPED")
+    assert (out["ok"], out["code"]) == (True, "SERVER_STOPPED") and "tries again" not in out["text"]
 
 
 @needs_sandbox
