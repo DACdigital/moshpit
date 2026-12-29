@@ -23,7 +23,7 @@ log = logging.getLogger(__name__)
 
 ACTION = "forge plan push"  # the audit action of every attempt
 SERVER_STOPPED = "Not pushed: moshpit was stopped during the push"  # no retry of its own: the caller asks again
-STOPPED ="Not pushed: the project is stopped or paused"
+STOPPED = "Not pushed: the project is stopped or paused"
 NO_HISTORY = "the commit for the plan branch shares no history with the main branch"
 
 

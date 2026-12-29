@@ -329,7 +329,7 @@ REFUSED_CALLS = {
         ("a plan branch from itself", "refs/heads/plan/1:refs/heads/plan/1"),
         ("a plan branch with a plus", f"+{SHA}:refs/heads/plan/1"), ("a plan delete", ":refs/heads/plan/1"),
     )},
-    "push: two colons":("remote", None, ["push"], [URL, "a:b:c"], []),
+    "push: two colons": ("remote", None, ["push"], [URL, "a:b:c"], []),
     "push: a second URL as a refspec": ("remote", None, ["push"], [URL, URL], []),
     "agent read_head: rev-parse --show-toplevel": ("agent", "read_head", ["rev-parse", "--show-toplevel"], [], []),
     "agent read_head: rev-parse a path": ("agent", "read_head", ["rev-parse", "/abs/x"], [], []),

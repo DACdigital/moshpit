@@ -8,7 +8,7 @@ import re
 SEG = r"[A-Za-z0-9][A-Za-z0-9_-]*(?:\.[A-Za-z0-9][A-Za-z0-9_-]*)*"
 _PART = re.compile(SEG)
 PLAN = r"plan/[1-9][0-9]{0,8}"  # the branch of a plan pull request: moshpit gives the number
-MAX_LENGTH = 200 # git cannot store a ref part much over this: it is a file name, with ".lock" added
+MAX_LENGTH = 200  # git cannot store a ref part much over this: it is a file name, with ".lock" added
 
 
 def plan_branch(number: int) -> str | None:
