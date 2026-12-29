@@ -2,11 +2,11 @@
 
 Run: uv run python tools/check_skips.py --skips PATH [PATH ...] --allowed PATH
 
-Each part of the git matrix suite runs with `-p tests.skip_report --skip-report=PATH`; that plugin
+Each part of a suite in CI runs with `-p tests.skip_report --skip-report=PATH`; that plugin
 (tests/skip_report.py) records every skipped test by pytest's own node id and its reason. The gate checks
 that file against ALLOWED_SKIPS, written as one "node id: reason" entry per line, for example
 tests/x.py::test_y[default]: reason. The entries live in .github/workflows/tests.yml; this tool is the
-"No skipped test outside the allow list" step of the git matrix job, which judges the reports of all parts
+"No skipped test outside the allow list" step of the pytest and git matrix jobs, which judges the reports of all parts
 together: an entry is stale only when no part skipped it.
 
 A skip is allowed only when its node id and its reason both equal an entry exactly: no prefix, no
