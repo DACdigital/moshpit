@@ -38,7 +38,7 @@ def store(conn):
 
 
 @pytest.mark.parametrize("asked", [
-    "python3 -m unittest -v", "python3  -m unittest", "python3 -m 'unittest'", 'python3 -m "unittest"',
+    "python3 -m unittest -x", "python3  -m unittest", "python3 -m 'unittest'", 'python3 -m "unittest"',
     "python3 -m unittest\nrm x", "python3 -m unittest; rm x", "python3 -m unittest && rm x",
     "python3 -m unittest | tee x", "python3 -m unittest $(rm x)", "python3 -m unittest # all", "X=1 python3 -m unittest",
     *[f"python3 -m unittest{c}" for c in "\r\x0b\x0c\x1c\x85\u00a0\u2028\u3000"], "\u00a0python3 -m unittest",
@@ -180,7 +180,7 @@ def dispatch_paused(f):
 
 
 @pytest.mark.parametrize("tool_input, before", [
-    ({"command": LINE + " -v"}, None), ({"command": LINE, "run_in_background": True}, None),
+    ({"command": LINE + " -x"}, None), ({"command": LINE, "run_in_background": True}, None),
     ({"command": LINE, "dangerouslyDisableSandbox": True}, None),
     ({"command": LINE}, project_stopped), ({"command": LINE}, dispatch_paused)])
 def test_another_call_or_a_held_run_raises_a_card(build_flow, tool_input, before):  # noqa: F811
