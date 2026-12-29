@@ -412,13 +412,30 @@ def test_an_accepted_mix_of_tasks_is_recorded_without_a_gate(page, server):
     assert page.get_by_role("link", name="gate AP-").count() == 0
 
 
-def test_a_change_of_model_can_only_be_rejected(page, server):
+@pytest.mark.parametrize("model, shown", [("opus", "opus"),
+                                          ("local:box/qwen", "qwen, local model on endpoint box")])
+def test_a_change_of_model_shows_the_old_and_the_new_one_before_the_yes(page, server, model, shown):
     url, path = server
-    aid = propose(path, "model", "a-larger-model")
+    aid = propose(path, "model", model)
     page.goto(f"{url}/reviews/{aid}")
-    button(page, "Reject").wait_for()
-    assert button(page, "Accept").count() == 0 and button(page, "Change").count() == 0
-    assert page.get_by_text("moshpit cannot change an agent's model yet").is_visible()
+    change = page.locator("dl[aria-label='Model change']")
+    change.wait_for()
+    assert change.locator("dd").all_inner_texts() == ["sonnet", shown]
+    button(page, "Change").click()
+    page.get_by_label("New model").fill("haiku")
+    assert change.locator("dd").all_inner_texts() == ["sonnet", "haiku"]
+    assert fits(page)
+    button(page, "Cancel").click()
+    assert change.locator("dd").all_inner_texts() == ["sonnet", shown]
+
+
+def test_an_accepted_change_of_model_is_shown_as_done(page, server):
+    url, path = server
+    aid = propose(path, "model", "opus")
+    page.goto(f"{url}/reviews/{aid}")
+    assert decided(page, button(page, "Accept").click).post_data_json == {"action": "accept"}
+    page.get_by_text("accepted, the model is changed").wait_for()
+    assert page.locator("dl[aria-label='Model change']").count() == 0 and button(page, "Accept").count() == 0
 
 
 def test_a_refused_decision_says_why_and_shows_how_it_stands(page, server):

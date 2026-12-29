@@ -38,6 +38,7 @@ from moshpit.flow.gitio import clean_error, commit_paths, restore_file, snapshot
 from moshpit.flow.roadmap_view import router as roadmap_view_router
 from moshpit.flow.routes import install as install_flow_routes
 from moshpit.privacy import neutral_actor, scrub_paths
+from moshpit.model_edit import router as model_router
 from moshpit.prompt_edit import router as prompt_router
 from moshpit.gates import approvals, tasks
 from moshpit.gates.errors import GateError
@@ -391,6 +392,7 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
     app.include_router(roadmap_view_router)
     app.include_router(command_router)
     app.include_router(prompt_router)
+    app.include_router(model_router)
     app.include_router(finding_router)
     app.include_router(note_router)
     install_compare_routes(app)

@@ -35,6 +35,11 @@ function Evidence({ ids, review }: { ids: string[]; review: Review }) {
 
 interface Where { pid: string; rid: string; section: ReviewSection; item: number; reload: () => void }
 
+const modelName = (m: string): string => {
+  const [, endpoint, model] = /^local:([^/]+)\/(.+)$/.exec(m) ?? []
+  return endpoint ? `${model}, local model on endpoint ${endpoint}` : m
+}
+
 /** The person's change of a proposed text. For a text of an agent or a role it shows the difference to the one in use. */
 function Change({ p, pid, text, setText }: { p: ReviewProposal; pid: string; text: string; setText: (t: string) => void }) {
   const { detail } = useProject()
@@ -49,7 +54,7 @@ function Change({ p, pid, text, setText }: { p: ReviewProposal; pid: string; tex
   useEffect(() => { if (kind) show() }, []) // eslint-disable-line react-hooks/exhaustive-deps -- the proposed text, once
   return (
     <>
-      <textarea aria-label={kind ? 'Text to add' : 'Decision'} rows={4} value={text} readOnly={act.busy}
+      <textarea aria-label={kind ? 'Text to add' : p.kind === 'model' ? 'New model' : 'Decision'} rows={p.kind === 'model' ? 1 : 4} value={text} readOnly={act.busy}
         onChange={(e) => { setText(e.target.value); setDiff(null) }} />
       {diff !== null && (diff ? <Diff text={diff} /> : <p>No difference to the current text.</p>)}
       {kind && diff === null && <button type="button" className="btn btn-line" disabled={act.busy} onClick={show}>Show the difference</button>}
@@ -64,6 +69,8 @@ function Proposal({ p, where, name }: { p: ReviewProposal; where: Where; name: N
   const [sent, setSent] = useState(false) // decided: the buttons stay off until the review is read again
   const act = useAction()
   const who = name(p.agent)
+  const { detail } = useProject()
+  const old = detail?.agents.find((a) => a.id === p.agent)?.model
   const off = act.busy || sent || !who // the proposal names nobody yet (the detail has not loaded): the buttons wait
   // a refusal reads the review again: it says how the proposal stands now
   const decide = (action: 'accept' | 'reject') => act.run(async () => {
@@ -77,22 +84,28 @@ function Proposal({ p, where, name }: { p: ReviewProposal; where: Where; name: N
     <>
       <p><b>{p.kind === 'none' ? KIND.none : `Proposal${who ? ` for ${who}` : ''}: ${KIND[p.kind]}`}</b></p>
       {p.text && <pre>{p.text}</pre>}
+      {p.kind === 'model' && p.state === 'open' && old && (
+        <dl aria-label="Model change">
+          <dt>Model now</dt><dd>{modelName(old)}</dd>
+          <dt>Model after Accept</dt><dd>{modelName(text ?? p.text ?? '')}</dd>
+        </dl>
+      )}
       <p>{p.reason}</p>
       {p.kind !== 'none' && (
         <p className="sub">
-          {p.state === 'accepted' && p.kind === 'task_mix' ? 'accepted, recorded for the planner' : p.state}
+          {p.state === 'accepted' && p.kind === 'task_mix' ? 'accepted, recorded for the planner'
+            : p.state === 'accepted' && p.kind === 'model' ? 'accepted, the model is changed' : p.state}
           {p.gate && p.approval_id && <>, <Link to={`/p/${pid}/approvals`}>{GATE[p.gate]} {p.approval_id}</Link></>}
         </p>
       )}
       {p.kind !== 'none' && p.state === 'open' && (
         <>
           {text !== null && <Change p={p} pid={pid} text={text} setText={setText} />}
-          {p.kind === 'model' && <p className="sub">moshpit cannot change an agent&apos;s model yet.</p>}
           <div className="row">
-            {p.kind !== 'model' && <button type="button" className="btn btn-go" disabled={off} onClick={() => decide('accept')}>Accept</button>}
-            {p.kind !== 'model' && (text === null
+            <button type="button" className="btn btn-go" disabled={off} onClick={() => decide('accept')}>Accept</button>
+            {text === null
               ? <button type="button" className="btn btn-line" disabled={off} onClick={() => setText(p.text ?? '')}>Change</button>
-              : <button type="button" className="btn btn-line" disabled={off} onClick={() => setText(null)}>Cancel</button>)}
+              : <button type="button" className="btn btn-line" disabled={off} onClick={() => setText(null)}>Cancel</button>}
             <button type="button" className="btn btn-line" disabled={off} onClick={() => decide('reject')}>Reject</button>
           </div>
         </>

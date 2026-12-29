@@ -33,12 +33,18 @@ def row(f, column, agent="A-05"):
         return c.execute(f"SELECT {column} FROM agent WHERE project_id = 'demo' AND id = ?", (agent,)).fetchone()[0]
 
 
+def synced(f):
+    with f.c.app.state.flow.conn() as c:
+        return c.execute("SELECT synced_commit FROM project").fetchone()[0]
+
+
 def detail(f, agent="A-05"):
     return f.ok(f.get(f"/agents/{agent}"))
 
 
 def test_the_model_is_written_to_the_file_and_committed_and_nothing_else(build):  # noqa: F811
     f = build
+    f.ok(f.post("/sync", {}))
     before, at = agent_file(f), head(f)
     assert f.ok(put(f, "opus"))["model"] == "opus"
     after = agent_file(f)
@@ -49,8 +55,18 @@ def test_the_model_is_written_to_the_file_and_committed_and_nothing_else(build):
     [event] = [e for e in f.ok(f.get("/audit"))["items"] if e["action"] == "changed model"]
     assert event["actor_type"] == "human" and event["object_id"] == "A-05"
     assert (event["detail"]["from"], event["detail"]["to"]) == ("sonnet", "opus") and event["detail"]["commit"]
-    with f.c.app.state.flow.conn() as c:  # a run records the definition it used: it moves with this commit
-        assert c.execute("SELECT synced_commit FROM project").fetchone()[0] == head(f).strip()
+    assert synced(f) == head(f).strip()  # a run records the definition it used: it moves with this commit
+
+
+def test_the_synced_commit_stays_while_another_definition_waits_for_a_sync(build):  # noqa: F811
+    f = build
+    f.ok(f.post("/sync", {}))
+    was = synced(f)
+    file = f.repo / ".moshpit" / "agents" / "A-06.md"
+    file.write_text(file.read_text() + "by hand\n")
+    git(f, "commit", "-qam", "by hand")
+    f.ok(put(f, "opus"))
+    assert synced(f) == was
 
 
 def test_other_settings_of_the_file_stay(build):  # noqa: F811
@@ -63,6 +79,17 @@ def test_other_settings_of_the_file_stay(build):  # noqa: F811
     assert json.loads(row(f, "setup")) == {"mode": "plan", "model": "haiku"}
     f.ok(put(f, None))
     assert json.loads(row(f, "setup")) == {"mode": "plan"} and detail(f)["model"] == "sonnet"
+
+
+def test_the_synced_commit_stays_when_the_same_file_waits_for_a_sync(build):  # noqa: F811
+    f = build
+    f.ok(f.post("/sync", {}))
+    was = synced(f)
+    file = f.repo / ".moshpit" / "agents" / "A-05.md"
+    file.write_text(file.read_text() + "by hand\n")
+    git(f, "commit", "-qam", "by hand")
+    f.ok(put(f, "opus"))
+    assert synced(f) == was
 
 
 def test_the_role_default_takes_the_override_away(build):  # noqa: F811
@@ -87,7 +114,7 @@ def test_a_local_model_of_a_listed_endpoint_is_taken(build):  # noqa: F811
 
 
 @pytest.mark.parametrize("model", ["gpt-9", "local:nope/qwen", "local:box", "local:box/a b", "opus\n", "",
-                                   "local:box/sk-FAKE0000000000", "local:box/" + "a" * 100, "local:box/q\u202e"],
+                                   "local:box/sk-FAKEFAKEFAKE000000", "local:box/" + "a" * 100, "local:box/q\u202e"],
                          ids=["unknown name", "no such endpoint", "no model name", "a space", "a line end", "empty",
                               "a key", "too long", "a hidden character"])
 def test_a_model_that_is_not_allowed_changes_nothing(build, model):  # noqa: F811

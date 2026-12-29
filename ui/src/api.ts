@@ -138,7 +138,7 @@ export interface Agent {
   status: string; silent?: string | null; step?: string | null; task_id?: string | null; started_at?: string | null; ended_at?: string | null; model?: string | null; runs_on?: string; worker?: string | null
 }
 export interface AgentDetail {
-  id: string; stage_name: string; status: string; step: string | null; role: { id: string; name: string; purpose: string }
+  id: string; stage_name: string; status: string; step: string | null; role: { id: string; name: string; purpose: string; model: string }
   model: string; seat: string; mode: string; tools: { allow: string[]; deny: string[]; added: string[] }
   mcp_servers: string[]; limits: Record<string, number>
   worktree: { task_id: string; branch: string; path: string | null } | null
@@ -387,6 +387,7 @@ export const api = {
   chooseFolder: () => post<{ cancelled: boolean; path: string | null }>('/v1/fs/choose-folder'),
   createAgent: (pid: string, b: CreateAgentBody) => post<Agent>(`${P(pid)}/agents`, b),
   agent: (pid: string, aid: string) => get<AgentDetail>(`${P(pid)}/agents/${encodeURIComponent(aid)}`),
+  setModel: (pid: string, aid: string, model: string | null) => put<AgentDetail>(`${P(pid)}/agents/${encodeURIComponent(aid)}/model`, { model }),
   prompt: (pid: string, kind: PromptKind, id: string) => get<PromptView>(promptPath(pid, kind, id)),
   previewPrompt: (pid: string, kind: PromptKind, id: string, text: string) => post<{ diff: string }>(`${promptPath(pid, kind, id)}/preview`, { text }),
   savePrompt: (pid: string, kind: PromptKind, id: string, b: { text: string; base: string; reason: string }) => put<PromptView>(promptPath(pid, kind, id), b),

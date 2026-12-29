@@ -93,3 +93,28 @@ def test_no_extra_instructions_says_so(base, browser):
         expect(dialog.get_by_role("button", name="Extra instructions", exact=True)).to_be_visible()
     finally:
         page.close()
+
+
+@pytest.mark.parametrize("viewport", [PHONE, DESKTOP], ids=["phone", "desktop"])
+def test_the_model_is_changed_from_the_agent_page(base, browser, viewport):
+    from playwright.sync_api import expect
+
+    page = browser.new_page(viewport=viewport)
+    try:
+        page.goto(f"{base}/#/p/{DEMO_ID}/crew")
+        page.locator(".crewgrid .card", has_text="A-06").click(position={"x": 30, "y": 30})
+        dialog = page.get_by_role("dialog")
+        dialog.get_by_role("button", name="Change the model").click()
+        save = dialog.get_by_role("button", name="Save", exact=True)
+        expect(save).to_be_disabled()  # nothing chosen yet
+        dialog.get_by_label("New model").select_option("opus")
+        assert dialog.evaluate("d => d.scrollWidth <= d.clientWidth")
+        save.click()
+        expect(dialog.get_by_label("New model")).to_have_count(0)
+        expect(dialog.locator("dd", has=page.get_by_role("button", name="Change the model"))).to_contain_text("opus")
+        dialog.get_by_role("button", name="Change the model").click()
+        dialog.get_by_label("New model").select_option("")  # back to the role's model
+        save.click()
+        expect(dialog.locator("dd", has=page.get_by_role("button", name="Change the model"))).to_contain_text("sonnet")
+    finally:
+        page.close()

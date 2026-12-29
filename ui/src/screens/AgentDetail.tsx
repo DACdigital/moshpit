@@ -2,7 +2,8 @@ import { useCallback, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { api, type AgentDetail as Detail, type PromptKind } from '../api'
 import { useAsync } from '../hooks'
-import { ErrorBox, Loading, Modal, Time } from '../ui'
+import { ErrorBox, Loading, Modal, Time, useAction } from '../ui'
+import { MODELS } from './AddAgent'
 import { AgentTime } from './AgentTime'
 import { PromptEditor } from './PromptEditor'
 import { WRITER } from './Reviews'
@@ -24,7 +25,44 @@ const Text = ({ name, text, empty = '(empty)' }: { name: string; text: string; e
   </details>
 )
 
-function Config({ a, onEdit }: { a: Detail; onEdit: (kind: PromptKind) => void }) {
+const LEFT = { justifyContent: 'flex-start', margin: 0 } // the dialog puts its button rows right
+
+/** The agent's model, and the person's change of it. An empty choice is the role's model. */
+function Model({ pid, a, onSaved }: { pid: string; a: Detail; onSaved: () => void }) {
+  const [choice, setChoice] = useState<string | null>(null) // not null while the person chooses
+  const act = useAction()
+  const now = a.model === a.role.model ? '' : a.model
+  const others = [...new Set([...MODELS, now])].filter((m) => m && m !== a.role.model)
+  const save = () => act.run(async () => {
+    await api.setModel(pid, a.id, choice || null)
+    setChoice(null)
+    onSaved()
+  })
+  if (choice === null) {
+    return (
+      <div className="row wrap" style={LEFT}>
+        {a.model}
+        {a.status !== 'retired' && <button className="btn btn-line btn-sm" type="button" onClick={() => setChoice(now)}>Change the model</button>}
+      </div>
+    )
+  }
+  return (
+    <>
+      <div className="row wrap" style={LEFT}>
+        <select aria-label="New model" value={choice} disabled={act.busy} onChange={(e) => setChoice(e.target.value)}>
+          <option value="">{a.role.model} (role default)</option>
+          {others.map((m) => <option key={m} value={m}>{m}</option>)}
+        </select>
+        <button className="btn btn-go btn-sm" type="button" disabled={act.busy || choice === now} onClick={save}>Save</button>
+        <button className="btn btn-line btn-sm" type="button" disabled={act.busy} onClick={() => setChoice(null)}>Cancel</button>
+      </div>
+      <p className="sub">The next run uses it. A run that is going keeps the old one.</p>
+      {act.error ? <ErrorBox error={act.error} what="The model was not changed." /> : null}
+    </>
+  )
+}
+
+function Config({ pid, a, onEdit, onSaved }: { pid: string; a: Detail; onEdit: (kind: PromptKind) => void; onSaved: () => void }) {
   const { worktree: w, session: s } = a
   return (
     <>
@@ -32,7 +70,7 @@ function Config({ a, onEdit }: { a: Detail; onEdit: (kind: PromptKind) => void }
         <Row name="Role">{a.role.name} ({a.role.id}). {a.role.purpose}</Row>
         <Row name="Status">{a.status}</Row>
         {a.step && <Row name="Step">{a.step}</Row>}
-        <Row name="Model">{a.model}</Row>
+        <Row name="Model"><Model pid={pid} a={a} onSaved={onSaved} /></Row>
         <Row name="Seat">{a.seat}</Row>
         <Row name="Mode">{a.mode}</Row>
         <Row name="Tools allowed">{list(a.tools.allow)}</Row>
@@ -85,7 +123,7 @@ export function AgentDetail({ pid, aid, name, onClose }: { pid: string; aid: str
         )}
         {error ? <ErrorBox error={error} what="Could not load this agent." /> : !data ? <Loading />
           : edit ? <PromptEditor key={edit} pid={pid} kind={edit} id={edit === 'role' ? data.role.id : aid} onDirty={onDirty} onSaved={reload} />
-            : <>{data.role.id !== WRITER && <Link to={`/p/${pid}/reviews?agent=${encodeURIComponent(aid)}`}>Reviews of this agent</Link>}<AgentTime pid={pid} aid={aid} /><Config a={data} onEdit={setEdit} /></>}
+            : <>{data.role.id !== WRITER && <Link to={`/p/${pid}/reviews?agent=${encodeURIComponent(aid)}`}>Reviews of this agent</Link>}<AgentTime pid={pid} aid={aid} /><Config pid={pid} a={data} onEdit={setEdit} onSaved={reload} /></>}
       </div>
     </Modal>
   )

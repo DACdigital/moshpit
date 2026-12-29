@@ -405,7 +405,7 @@ class LeadAgent:
         try:
             cfg = self._config(conn, project_id, mgr)
             agent = conn.execute(
-                "SELECT a.id, a.role_id, a.model FROM run r JOIN agent a ON a.project_id = r.project_id AND a.id = r.agent_id"
+                "SELECT a.id, a.role_id, a.model, json_extract(a.setup, '$.model') AS chosen FROM run r JOIN agent a ON a.project_id = r.project_id AND a.id = r.agent_id"
                 " WHERE r.project_id = ? AND r.id = ?", (project_id, run_id)).fetchone()
         finally:
             conn.close()
@@ -426,8 +426,9 @@ class LeadAgent:
             if self._once(project_id, f"cap:{recent[0]}"):
                 self._note(project_id, "lead handoff skipped", outcome="cap", handoffs=len(recent), per_hour=handoff.MAX_PER_HOUR)
             return False
-        explicit = agent["model"] not in (None, "", "default")
-        model = agent["model"] if explicit else cfg.model
+        own = agent["model"] or agent["chosen"]  # `chosen`: the model the agent file names, a person's choice
+        explicit = own not in (None, "", "default")
+        model = own if explicit else cfg.model
         if err := handoff.model_error(model, agent["role_id"], mgr.data_dir, project_id):
             if self._once(project_id, f"model:{err}"):
                 self._note(project_id, "lead handoff skipped", outcome="invalid_model", model=model, error=err[:300])
@@ -441,7 +442,8 @@ class LeadAgent:
                 # a missing note is normal; a damaged one raises ReadError, so the switch fails and the old lead stays
                 text = handoff.build_handoff(c, project_id, reason=reason, notes=read_text_safe(note, default=None))
                 if not explicit:  # the fresh run reads the model from the agent row; only now is the switch certain
-                    c.execute("UPDATE agent SET model = ? WHERE project_id = ? AND id = ?", (model, project_id, agent["id"]))
+                    c.execute("UPDATE agent SET model = ? WHERE project_id = ? AND id = ? AND json_extract(setup, '$.model') IS NULL",
+                              (model, project_id, agent["id"]))  # not over a choice made meanwhile
                     c.commit()
                 return text
             finally:
