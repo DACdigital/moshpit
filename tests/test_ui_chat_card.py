@@ -40,7 +40,7 @@ def open_page(browser, server):
     """Opens a page whose card is `card`. `sent` gets what the page posts, in order."""
     pages = []
 
-    def make(card: dict, path: str = "chat", viewport=WIDE, refuse_decide: bool = False):
+    def make(card: dict, path: str = "chat", viewport=WIDE, refuse_decide: int = 0):
         page = browser.new_context(viewport=viewport).new_page()
         sent = []
 
@@ -52,7 +52,7 @@ def open_page(browser, server):
 
         def decide(route):
             sent.append(("decide", json.loads(route.request.post_data)))
-            if refuse_decide:
+            if sum(kind == "decide" for kind, _ in sent) <= refuse_decide:
                 return route.fulfill(status=409, json={"error": {"code": "BOOM", "message": "Already decided."}})
             route.fulfill(json={"id": "AP-31"})
 
@@ -88,7 +88,7 @@ def test_an_open_card_shows_the_change_and_accept_sends_the_decision(open_page, 
     page, sent = open_page(CARD, path)
     text = card_of(page).inner_text()
 
-    for words in ("AP-31", "Accountants copy the lists by hand.", "Sharing", "Export as CSV", "goes after R-6",
+    for words in ("About 2 more tasks. The lead's guess.", "AP-31", "Accountants copy the lists by hand.", "Sharing", "Export as CSV", "goes after R-6",
                   "Print a list", "no work was started", "A list can be printed.", "About 2 more tasks",
                   "Not touched: 1 milestone and 6 items. T-14 is being worked on and goes on."):
         assert words in text, words
@@ -128,10 +128,39 @@ def test_change_it_sends_the_words_as_a_message_and_then_closes_the_card(open_pa
 
 
 def test_a_refused_decision_is_shown_on_the_card(open_page):
-    page, _ = open_page(CARD, refuse_decide=True)
+    page, _ = open_page(CARD, refuse_decide=1)
     card_of(page).get_by_role("button", name="Accept").click()
 
     card_of(page).get_by_text("Already decided.").wait_for()
+
+
+def test_change_it_again_after_a_failed_decision_does_not_send_the_words_twice(open_page):
+    page, sent = open_page(CARD, refuse_decide=1)
+    card_of(page).get_by_role("button", name="Change it").click()
+    page.get_by_role("dialog").get_by_role("textbox").fill("Only for accountants.")
+    page.get_by_role("dialog").get_by_role("button", name="Send").click()
+    card_of(page).get_by_text("Already decided.").wait_for()
+
+    card_of(page).get_by_role("button", name="Change it").click()
+
+    until(lambda: [kind for kind, _ in sent] == ["message", "decide", "decide"], "the second decision",
+          pump=pump(page))
+
+
+def test_a_changed_item_without_new_tasks_still_says_that_its_spec_waits(open_page):
+    page, _ = open_page({**CARD, "state": "applied", "specs_wait": True, "decided_at": "2026-01-01T10:16:00Z"})
+
+    card_of(page).get_by_text("Their specs wait for you.").wait_for()
+
+
+def test_the_closed_card_can_be_tapped_on_a_phone_and_its_lines_do_not_touch(open_page):
+    page, _ = open_page({**CARD, "state": "applied", "tasks": ["T-15"], "decided_at": "2026-01-01T10:16:00Z"},
+                        viewport=PHONE)
+
+    assert card_of(page).locator("summary").bounding_box()["height"] >= 44
+    verdict = card_of(page).locator(".verdict").bounding_box()
+    tasks = card_of(page).get_by_text("1 new task: T-15.").bounding_box()
+    assert tasks["y"] - (verdict["y"] + verdict["height"]) >= 6
 
 
 @pytest.mark.parametrize("over,words", [
@@ -192,7 +221,7 @@ def test_the_page_draws_the_card_the_server_sends(browser, server, path):
         page.goto(f"{base}/#/p/{DEMO_ID}/{path}")
         card = page.get_by_role("article", name="Proposal: Export a list as CSV")
         card.get_by_text("Export as CSV").wait_for()
-        for words in ("Sharing", "Extras", "Print", "no work was started", "Small (the lead's guess)"):
+        for words in ("Sharing", "Extras", "Print", "no work was started", "Small. The lead's guess."):
             assert words in card.inner_text(), words
         assert card.get_by_role("button", name="Accept").is_enabled()
     finally:
