@@ -11,10 +11,11 @@ DIST = Path(__file__).resolve().parents[1] / "ui" / "dist"
 if not (DIST / "index.html").exists():
     pytest.skip("ui/dist is not built (cd ui && npm run build)", allow_module_level=True)
 
-from tests.test_task_order_move import planned  # noqa: E402,F401  (fixture)
+from tests.test_task_order_move import PLAN, planned  # noqa: E402,F401  (fixture)
 from tests.test_ui_next_actor import browser  # noqa: E402,F401  (the browser fixture)
 from tests.ui_routes import close_page  # noqa: E402
 from tests.ui_server import serve  # noqa: E402
+from tests.waiting import until  # noqa: E402
 
 GOAL = "The desk understands a German ticket."
 FEATURES = "Translation next to the ticket\nAnswer in the language of the customer"
@@ -231,7 +232,7 @@ def all_built(f, url, page, answer, sent):
     return page.get_by_role("dialog", name="Plan M3 now")
 
 
-def test_plan_this_now_sends_the_edited_text_and_the_card_leaves(site, page):
+def test_plan_this_now_sends_the_edited_text_and_the_card_stays(site, page):
     f, url = site
     sent = []
     dialog = all_built(f, url, page, (201, {"id": "A-1.1", "status": "running"}), sent)
@@ -239,10 +240,58 @@ def test_plan_this_now_sends_the_edited_text_and_the_card_leaves(site, page):
     assert box.input_value() == f"Search\n{GOAL}\n- By word\n- By customer"
     box.fill("Search, by word only")
     button(dialog, "Plan more work").click()
-    card(page, "M3 Search").wait_for(state="detached")
+    page.get_by_role("status").get_by_text("The planner started on Search. Its card stays here until").wait_for()
+    assert sent == [{"note": "Search, by word only", "milestone": "M3"}]
+    card(page, "M3 Search").wait_for()
+
+
+@pytest.fixture
+def with_planner(planned):  # noqa: F811
+    """The page on a server whose planner is the fake one of the flow tests."""
+    from moshpit.api import create_app
+
+    with planned.c.app.state.flow.conn() as c:
+        path = c.execute("PRAGMA database_list").fetchone()["file"]
+    app = create_app(path, ui_dist=DIST)
+    app.state.runs.adapter, app.state.runs.auth_check = planned.c.app.state.runs.adapter, True
+    planned.c.portal.call(planned.c.app.state.runs.stop_role, "demo", "planner")
+    with serve(app) as base:
+        yield planned, f"{base}/#/p/demo/roadmap"
+
+
+def test_plan_this_now_fills_the_card_after_a_run_that_failed(with_planner, page):
+    f, url = with_planner
+    keep(f, "Search", features=["By word"])
+    change(f, "UPDATE task SET status = 'done'")
+    ran = []
+
+    async def fails(client, text, tools):
+        ran.append(text)
+        raise RuntimeError("the model is gone")
+
+    async def writes(client, text, tools):
+        item = {"id": "R-9", "title": "By word", "spec": "1. A word finds it.",
+                "tasks": [{"title": "search", "owns": ["search.py"]}]}
+        await tools.plan_write({"milestones": PLAN["milestones"] + [{"id": "M3", "name": "Search", "items": [item]}]})
+
+    f.script.on["planner"] = fails
+    page.goto(url)
+
+    def ask():
+        button(card(page, "M3 Search"), "Plan this now").click()
+        button(page.get_by_role("dialog", name="Plan M3 now"), "Plan more work").click()
+
+    ask()
     page.get_by_role("status").get_by_text("The planner started on Search.").wait_for()
-    assert sent == [{"note": "Search, by word only"}]
+    until(lambda: ran, "the planner ran")
+    card(page, "M3 Search").get_by_text("By word", exact=True).wait_for()  # still kept, with its text
+    f.script.on["planner"] = writes
+    ask()  # offered again once the failed run is over
+    card(page, "M3 Search").wait_for(state="detached")
     assert names(f) == []
+    view = f.c.get("/v1/projects/demo/roadmap/view").json()["phases"]
+    assert [(p["id"], p["name"], [i["id"] for i in p["items"]]) for p in view][-1] == ("M3", "Search", ["R-9"])
+    assert len(view) == 4
 
 
 @pytest.mark.parametrize("answer, said", [
@@ -411,7 +460,7 @@ def test_a_refused_remove_says_it_was_not_removed(site, page):
     dialog.get_by_role("alert").get_by_text("Not removed.").wait_for()
 
 
-def test_a_refused_start_sends_no_remove(site, page):
+def test_a_refused_start_keeps_the_card(site, page):
     f, url = site
     sent, deletes = [], []
     page.on("request", lambda r: deletes.append(r.url) if r.method == "DELETE" else None)
@@ -438,16 +487,6 @@ def test_an_empty_text_is_not_sent_to_the_planner(site, page):
     dialog = all_built(f, url, page, (201, {"id": "A-1.1"}), [])
     dialog.get_by_label("What do you want planned?").fill("  \n ")
     assert button(dialog, "Plan more work").is_disabled()
-
-
-def test_a_card_that_could_not_be_removed_is_said(site, page):
-    f, url = site
-    page.route("**/roadmap/future/M3", lambda route: refusal(route, message="the file is locked"))
-    dialog = all_built(f, url, page, (201, {"id": "A-1.1", "status": "running"}), [])
-    button(dialog, "Plan more work").click()
-    page.get_by_role("status").get_by_text(
-        "The planner started on Search, but its card could not be removed: the file is locked").wait_for()
-    card(page, "M3 Search").wait_for()
 
 
 @pytest.mark.parametrize("what", ["a task's link", "M3 Search"], ids=["a task onto a card", "a card onto itself"])
