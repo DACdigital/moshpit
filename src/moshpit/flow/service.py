@@ -1831,10 +1831,14 @@ class FlowService:
             p = self.project(c, pid)
             row = rounds.write(c, p, role, run_id, change, actor_id=agent_id)
             if role == "architect":
+                title, payload, signing = rounds.signature(c, p, row)
+                approvals.raise_gate(c, self.bus, pid, "proposal", title[:200], payload=payload,
+                                     milestone_round=signing)
                 return "ok. The change is complete and waits for a signature."
             prompt = rounds.architect_prompt(c, p, row)
         if row["architect_run"] and self.get_mgr().pending(pid, row["architect_run"]):
-            self._later(self._tell_asker, pid, row["architect_run"], "", rounds.proposal_text(row))
+            self._later(self._tell_asker, pid, row["architect_run"], "",
+                        f"{rounds.proposal_text(row)}\n\nCall moshpit_change_write with your sections again.")
             return "ok. The architect has your new proposal."
         try:
             await self._start(pid, "architect", prompt, on_run_id=self._round_run(pid, row["number"], "architect"))
@@ -1843,6 +1847,66 @@ class FlowService:
             return (f"Kept, but the architect could not start: {e.message}. Call moshpit_change_write again later "
                     "with the same change.")
         return "ok. The architect now writes what changes in the architecture."
+
+    async def apply_round(self, pid: str) -> None:
+        """Write the texts of a signed round and move it on. Safe to call at any time and again."""
+        with self.conn() as c:
+            db.begin_write(c)
+            p = self.project(c, pid)
+            row = rounds.open_round(c, pid)
+            if row is None or row["status"] != "sign":
+                return
+            card = rounds.approval_of(c, pid, row["number"])
+            if card is None or card["status"] != "approved":
+                return
+            payload = approvals.get(c, pid, card["id"])["payload"]
+            try:
+                if payload["brief"]:
+                    discovery.apply_brief_changes(c, self.bus, p, {b["section"]: b["text"] for b in payload["brief"]},
+                                                  payload["seen"], card["id"], actor_type="moshpit",
+                                                  actor_id="moshpit")
+            except (GateError, OSError, ReadError) as e:
+                c.rollback()
+                log.warning("the texts of the round %s were not written", card["id"], exc_info=e)
+                why = getattr(e, "message", None) or "the documents could not be written"
+            else:
+                rounds.signed(c, pid, row)
+                c.commit()
+                publish(self.bus, pid, "plan", event="milestones")
+                return
+        await self.round_sent_back(pid, row["number"], f"The signed texts were not written: {why}")
+
+    async def round_sent_back(self, pid: str, number: int, why: str) -> None:
+        """No signature: the round goes back to the analyst with the reason."""
+        with self.conn() as c:
+            db.begin_write(c)
+            p = self.project(c, pid)
+            row = rounds.get(c, pid, number)
+            if row["status"] != "sign":
+                return
+            note = (f"Your proposal was not signed. {why}\nSend it again with moshpit_change_write, changed as this "
+                    f"says.\n\n{rounds.proposal_text(row)}")
+            rounds.back(c, p, number)
+            prompt = rounds.analyst_prompt(c, p, row["milestone_id"]) + "\n\n" + note
+            c.commit()
+        publish(self.bus, pid, "plan", event="milestones")
+        if row["analyst_run"] and self.get_mgr().pending(pid, row["analyst_run"]):
+            await self._tell_asker(pid, row["analyst_run"], "", note)
+        else:
+            await self._start(pid, "analyst", prompt, on_run_id=self._round_run(pid, number, "analyst"))
+
+    def _round_decided(self, c, a: dict) -> dict:
+        pid, number = a["project_id"], a["payload"]["milestone_round"]["number"]
+        if a["status"] == "withdrawn":
+            rounds.drop(c, pid, number)
+            c.commit()
+            return {}
+        if a["status"] == "approved":
+            self._later(self.apply_round, pid)
+        else:
+            self._later(self.round_sent_back, pid, number,
+                        f"Reason: {a['decision_note'] or 'none given'}")
+        return {}
 
     def _asked_and_open(self, c, pid: str) -> list[str]:
         rows = c.execute("SELECT payload FROM approval WHERE project_id = ? AND gate = 'stuck' AND status = 'open' AND"
@@ -5003,6 +5067,8 @@ class FlowService:
             raise GateError(409, "PROPOSAL_NOT_APPROVED", f"{aid} is not an approved proposal")
         if "card" in a["payload"]:
             raise GateError(409, "CARD", f"{aid} is a card of the chat: moshpit applies it, you change nothing for it")
+        if "milestone_round" in a["payload"]:
+            raise GateError(409, "CARD", f"{aid} signs a milestone round: moshpit applies it, you change nothing for it")
         if advisor.applied(c, pid, aid):
             raise GateError(409, "PROPOSAL_APPLIED", f"{aid} is already applied")
         return a
@@ -5220,6 +5286,8 @@ class FlowService:
     def _gate_effects(self, c, a: dict) -> dict:
         if a["gate"] == "question" and a["status"] in ("answered", "rejected"):
             return self.question_decided(c, a)
+        if a["gate"] == "proposal" and "milestone_round" in a["payload"]:
+            return self._round_decided(c, a)
         if a["gate"] == "proposal" and a["status"] in ("approved", "rejected"):
             return self.proposal_decided(c, a)
         if approvals.is_prompt_change(a) and a["status"] in ("approved", "rejected"):

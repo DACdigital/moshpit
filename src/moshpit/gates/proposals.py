@@ -23,6 +23,10 @@ COST_NOT_SAID = "it does not say whether the cost is less, the same or more"
 TOUCHES_NOT_SAID = "it does not say whether it changes a role, a model, a worker type, a prompt or the brief"
 
 
+def names_money(text: str) -> bool:
+    return bool(_MONEY.search(text))
+
+
 def why_for_the_human(payload: dict, *, inside_scope: bool) -> str | None:
     """Why the lead's acceptance is not enough, or None when it is."""
     if not inside_scope:

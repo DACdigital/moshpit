@@ -21,7 +21,7 @@ from moshpit.digest import cut_words
 from moshpit.gates import phases, tasks
 from moshpit.gates.engine import Decision, decide_mode, load_policy
 from moshpit.gates.errors import GateError
-from moshpit.gates.proposals import why_for_the_human
+from moshpit.gates.proposals import SAID_OUTSIDE, why_for_the_human
 from moshpit.gates.routing import (classify, is_crew_question, known_kind, settle_prompt, settle_proposal,
                                     settle_question)
 from moshpit.gitsafe import host_env, no_programs
@@ -342,15 +342,16 @@ def raise_gate(conn: sqlite3.Connection, bus, project_id: str, gate: str, title:
                role: str | None = None, action: str | None = None, task_id: str | None = None,
                agent_id: str | None = None, run_id: str | None = None, request_id: str | None = None,
                payload: dict | None = None, expires_at: str | None = None, prompt: dict | None = None,
-               new_role: dict | None = None, defer: list | None = None,
+               new_role: dict | None = None, milestone_round: dict | None = None, defer: list | None = None,
                effects: Callable[[dict], None] | None = None) -> GateResult:
     """A gate fires. The engine picks who decides; deny creates no approval, auto approves at once.
 
     `defer` is a list: the caller owns the transaction. Nothing is committed or published here; the events
     are appended to the list as (event, approval) for the caller to publish after its own commit.
     `effects(approval)` runs for a gate approved at once, before "decided", as in `decide`; not with `defer`.
-    `prompt` is a checked prompt change (prompt_edit.proposal) and `new_role` a checked role (role_edit.proposal); a
-    payload cannot carry either of its own."""
+    `prompt` is a checked prompt change (prompt_edit.proposal), `new_role` a checked role (role_edit.proposal) and
+    `milestone_round` the signature of a milestone round (flow/rounds.py: {number, lead_may}); a payload cannot carry
+    any of them on its own."""
     if gate not in GATES:
         raise GateError(422, "UNKNOWN_GATE", f"unknown gate '{gate}'")
     payload = dict(payload or {})
@@ -361,6 +362,9 @@ def raise_gate(conn: sqlite3.Connection, bus, project_id: str, gate: str, title:
     payload.pop("lead_note", None)
     payload.pop("round", None)
     payload.pop("for_person", None)  # set when the lead's acceptance was passed to the human
+    payload.pop("milestone_round", None)
+    if milestone_round is not None:
+        payload["milestone_round"] = milestone_round
     crew_question = is_crew_question(gate, payload)
     if crew_question:  # every crew question is classified: no kind, or one we do not know, is "not classified"
         payload["kind"] = known_kind(payload.get("kind"))
@@ -390,7 +394,7 @@ def raise_gate(conn: sqlite3.Connection, bus, project_id: str, gate: str, title:
     autonomous = autonomy == "autonomous"
     if human_only(gate, payload, autonomous):
         decision = Decision(decision.configured_mode, "human", decision.level, reason="always the PO")
-    if gate == "proposal":
+    if gate == "proposal" and not _round_of_a_person(payload):  # that one is the person's: the lead is not asked
         decision, why = settle_proposal(conn, project_id, decision, role=role, lead_role=policy.lead_role,
                                         autonomy=autonomy)
         if why:
@@ -654,11 +658,18 @@ def human_only(gate: str, payload: dict, autonomous: bool = False) -> bool:
         return classify(payload["kind"]).to_human
     if gate == "role":  # a prompt change the lead may not decide (routing.settle_prompt), or a role that needs a person
         return bool((payload.get("prompt") or {}).get("human") or (payload.get("new_role") or {}).get("why_person"))
+    if gate == "proposal" and _round_of_a_person(payload):
+        return True
     return (gate == "dependency" or (gate == "proposal" and bool(payload.get("for_person") or payload.get("card"))) or (gate == "question" and bool(payload.get("blocking")))
             or (gate == "phase" and bool(payload.get("override") or payload.get("lead_rounds")))
             or (gate == "merge" and (any(payload.get(k) for k in MERGE_HUMAN_KEYS
                                          if not (autonomous and k in LEAD_WHEN_AUTONOMOUS))
                                      or bool(payload.get("reopened")) and payload.get("lead_may") is not True)))
+
+
+def _round_of_a_person(payload: dict) -> bool:
+    """The signature of a milestone round that moshpit does not leave to the lead. Fails closed."""
+    return "milestone_round" in payload and payload["milestone_round"].get("lead_may") is not True
 
 
 def _check_open(conn, bus, a: dict) -> None:
@@ -747,7 +758,10 @@ def decide(conn: sqlite3.Connection, bus, project_id: str, approval_id: str, out
         if inside_scope is None:
             raise GateError(422, "SCOPE_REQUIRED", "say inside_scope: true if this stays inside the agreed scope and "
                             "cost and changes no earlier decision of the person, else false")
-        why = why_for_the_human(a["payload"], inside_scope=inside_scope)
+        if "milestone_round" in a["payload"]:  # only raise_gate's own argument sets it: moshpit judged the texts
+            why = None if inside_scope else SAID_OUTSIDE
+        else:
+            why = why_for_the_human(a["payload"], inside_scope=inside_scope)
         if why and not to_person:  # the lead chooses knowingly: a harmless word must not call a person by chance
             raise GateError(409, "GOES_TO_A_PERSON", f"This would go to a person, because {why}. Turn it down with a "
                             "reason, or send it again with to_person true.")
