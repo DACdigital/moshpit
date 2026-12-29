@@ -269,3 +269,10 @@ def test_a_plan_that_only_names_it_does_not_move_it(kept):
     start(f, answers, 1, note=NOTE, milestone=mid)
     assert list(phases(f)) == ["M0", "M1", "M2", mid] and answers[0].startswith("ok."), answers
     assert [r["position"] for r in f.sql("SELECT position FROM milestone WHERE id = ?", mid)] == [3]
+
+
+def test_once_filled_the_same_planner_may_make_new_milestones(kept):
+    f, mid = kept, kept.mid
+    _, answers = planner_writes(f, [milestone(mid)], [milestone(mid), milestone("M9", item="R-10")])
+    start(f, answers, 2, note=NOTE, milestone=mid)
+    assert all(a.startswith("ok.") for a in answers), answers
