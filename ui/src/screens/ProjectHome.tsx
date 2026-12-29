@@ -7,7 +7,7 @@ import { Md } from '../lib/md'
 import { useProject } from '../Shell'
 import { waitLine } from '../lib/waits'
 import { UncheckedNotes } from '../lib/unchecked'
-import { WaiveAcceptance } from '../lib/waive'
+import { WaiveAcceptance, WaiveScenarios } from '../lib/waive'
 import { PHASE_FUN, useStore } from '../store'
 import { Bar, Empty, ErrorBox, Guard, Loading, PageHead, PhaseBar, Time, screenPath, useAction } from '../ui'
 import { AgentDetail } from './AgentDetail'
@@ -183,6 +183,7 @@ export default function ProjectHome() {
       ))}
       {act?.kind === 'human_done' && act.item && <MarkDone pid={pid!} item={act.item} onDone={nextQ.reload} />}
       {act?.kind === 'stuck' && act.retry_task && <RetryReview pid={pid!} task={act.retry_task} onDone={nextQ.reload} />}
+      {act?.kind === 'stuck' && act.retry_task && act.waivable && <WaiveScenarios key={act.retry_task} pid={pid!} task={act.retry_task} offered={act.waivable} onDone={nextQ.reload} />}
       {act?.kind === 'stuck' && act.restart_task && <StartAgain pid={pid!} task={act.restart_task} onDone={nextQ.reload} />}
       {act?.kind === 'stuck' && act.replan && <Replan key={pid} pid={pid!} act={act} onDone={nextQ.reload} />}
       {act?.retry_item && <RetryScenarios pid={pid!} item={act.retry_item} onDone={nextQ.reload} />}

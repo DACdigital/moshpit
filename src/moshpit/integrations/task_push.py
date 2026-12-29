@@ -77,7 +77,7 @@ def _autonomous(conn: sqlite3.Connection, pid: str) -> bool:
 
 
 def _settings(conn: sqlite3.Connection, data_dir: Path | None, pid: str, branch: str, *,
-              if_autonomous: bool = False) -> _Settings | None:
+              if_autonomous: bool = False, unset: str = "task/*") -> _Settings | None:
     """What integrations.yaml and the project's mode say about this push now; None when it is off. On by default with no
     server set is off too: `_missing` tells the person. `if_autonomous`: what they would say in autonomous mode; only for
     a text, no push asks that."""
@@ -87,7 +87,7 @@ def _settings(conn: sqlite3.Connection, data_dir: Path | None, pid: str, branch:
     if flag is None:
         flag = bool(auto and cfg.get("remote") and cfg.get("key"))
     if entries is None and auto:
-        entries = ["task/*"]
+        entries = [unset]  # what autonomous mode allows with no `push.branches`
     if flag is False:
         return None
     _check_keys(cfg, pid)
