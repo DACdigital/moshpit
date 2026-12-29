@@ -4103,12 +4103,17 @@ class _Tools:
     async def chat_propose(self, message_id: str, title: str, why: str, cost: str, risk: str, changes: list,
                            brief: dict) -> str:
         self._lead_only()
-        with self.m._db() as c:
-            project = dict(c.execute("SELECT id, repo_path FROM project WHERE id = ?", (self.lv.project_id,)).fetchone())
-            card = chat_card.propose(c, self.m.bus, project, agent_id=self.lv.agent_id, run_id=self.lv.run_id,
-                                     message_id=message_id, title=title, why=why, cost=cost, risk=risk,
-                                     changes=changes, brief=brief)
-            c.commit()
+
+        def make() -> dict:  # it reads and compares files: not on the event loop
+            with self.m._db() as c:
+                row = c.execute("SELECT id, repo_path FROM project WHERE id = ?", (self.lv.project_id,)).fetchone()
+                card = chat_card.propose(c, self.m.bus, dict(row), agent_id=self.lv.agent_id, run_id=self.lv.run_id,
+                                         message_id=message_id, title=title, why=why, cost=cost, risk=risk,
+                                         changes=changes, brief=brief)
+                c.commit()
+            return card
+
+        card = await asyncio.to_thread(make)
         return (f"ok. {card['id']} is on the person's chat page and waits for the person. Answer the message and say "
                 "what the card changes. Do not change the plan or the brief for it yourself: moshpit does that after "
                 "the person accepts.")
