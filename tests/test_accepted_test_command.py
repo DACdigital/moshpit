@@ -110,10 +110,10 @@ def test_a_removed_command_is_asked(store):
 
 # ---- a run -------------------------------------------------------------------------------------
 
-def calls(f, tool_input, before=None, early=None, first=(), tool="Bash", unasked=True):
+def calls(f, tool_input, before=None, early=None, first=(), tool="Bash", unasked=True, release=None):
     """A builder makes one Bash call, after `before` changed something under its live run. Returns (the box the answer
     lands in, the run's cards)."""
-    answer, go, release = [], threading.Event(), threading.Event()
+    answer, go, release = [], threading.Event(), release or threading.Event()
 
     async def builder(client, text):
         yield init_msg()

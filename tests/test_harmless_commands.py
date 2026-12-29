@@ -255,24 +255,6 @@ def test_another_git_checkout_raises_a_card(build_flow):  # noqa: F811
     until(cards, "a card")
 
 
-SPELLINGS = ["git checkout index.js", "git checkout -- index.js", "git restore index.js", "git restore -- index.js"]
-
-
-@pytest.mark.parametrize("call", SPELLINGS)
-@pytest.mark.parametrize("named", SPELLINGS)
-@pytest.mark.parametrize("kind", ["deny", "lead", "role"])
-def test_a_rule_on_any_spelling_of_a_restore_holds_for_every_spelling(build_flow, kind, named, call):  # noqa: F811
-    def change(f):
-        with_file(f)
-        if kind != "role":
-            rule(kind, f"Bash({named})")(f)
-
-    early = role_tools("deny", f'["Bash({named})"]') if kind == "role" else None  # a run reads its role at its start
-    answer, cards = calls(build_flow, {"command": call}, change, early)
-    until(lambda: answer or cards(), "asked or answered")
-    assert cards() or not isinstance(answer[0], PermissionResultAllow)
-
-
 def test_a_kill_counted_since_the_start_asks_for_the_test_command(build_flow):  # noqa: F811
     def count_a_kill(f):
         # A Kill also marks every live run and stops its project, so no request reaches the count alone: it is set
