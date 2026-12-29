@@ -233,7 +233,7 @@ def test_the_guard_mutation_exit_code_decides_the_prepush_result(fake, tmp_path,
         assert "prepush: FAIL at guard mutation" in proc.stderr and "PASS" not in proc.stdout
 
 
-SHORT = "prepush: PASS (short: importing tests, fail-to-pass and guard mutation are left to CI"
+SHORT = "prepush: PASS (short: importing tests and fail-to-pass are left to CI, guard mutation to the nightly run"
 
 
 def _importer(repo: Path) -> None:
