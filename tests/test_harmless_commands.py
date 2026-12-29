@@ -315,3 +315,13 @@ def test_a_deny_of_the_role_holds_for_a_read_however_it_is_written(tmp_path, mod
 @pytest.mark.parametrize("cmd", ["git --no-pager diff", "git grep -n 'git log'", "git diff; git --no-pager show HEAD"])
 def test_a_deny_of_the_role_leaves_other_reads_alone(tmp_path, mode, cmd):
     assert hook_decision(tmp_path, mode, ["Bash(git log*)"], cmd) != "deny"
+
+
+def test_a_card_for_a_restore_does_not_name_the_rule_as_the_test_command_card_does(build_flow):  # noqa: F811
+    def both(f):
+        with_file(f)
+        rule("human", "Bash(git checkout*)")(f)
+
+    _, cards = calls(build_flow, {"command": "git checkout index.js"}, both)
+    [card] = until(cards, "a card")
+    assert "Bash(git checkout*)" not in card["title"] and "asked_by" not in card["payload"]
