@@ -311,7 +311,7 @@ def write_template(repo: Path | str, name: str, project_id: str | None = None, c
     check_not_removed(repo)
     pid = project_id or slugify(name)
     src = resources.files("moshpit").joinpath("template", "default")
-    fill = {"__PROJECT_ID__": pid, "__PROJECT_NAME__": _quoted(name), "__MAIN_BRANCH__": main_branch}
+    fill = {"__PROJECT_ID__": _quoted(pid), "__PROJECT_NAME__": _quoted(name), "__MAIN_BRANCH__": main_branch}
     if phase:
         fill["current_phase: discovery"] = f"current_phase: {phase}"
     _copy(src, target, fill)
