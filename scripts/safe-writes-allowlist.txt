@@ -13,10 +13,12 @@ src/moshpit/api.py:SpaFiles:serve: not agent-writable: serves the built UI folde
 # agent-writable, already safe
 src/moshpit/flow/acceptance.py:run:write: agent-writable, already safe: a fresh mkdtemp folder for the command's output, whose own name the command cannot change; rmtree follows no link. Also makes the operator's data folder itself
 src/moshpit/gates/autonomy.py:_follow_in_working_tree:write: agent-writable, already safe: writes .moshpit/gates.yaml of the checkout through a folder descriptor opened with O_NOFOLLOW, an O_EXCL|O_NOFOLLOW temp file and renameat, and only when the file is byte-equal to the committed one
+src/moshpit/flow/pictures.py:take:write: agent-writable, already safe: a fresh mkdtemp folder; the checkout folder and the git dir's alternates file are written before any project command runs, and the git dir is shown to none
 src/moshpit/flow/deps.py:_run:write: agent-writable, already safe: mkdir of .venv in the checkout root; mkdir makes nothing through a link at the last name, and the sandbox refuses a linked folder at its writable bind
 src/moshpit/worktree.py:create_own:write: agent-writable, already safe: mkdir of the new task folder; it fails when anything, a link too, is at the name, and the folders above are made with make_dirs_under
 
 # not agent-writable
+src/moshpit/flow/picture_store.py:save:write: not agent-writable: makes the operator's data folder itself; what is in it goes through write_bytes_under
 src/moshpit/flow/checks.py:write_log:write: not agent-writable: makes the operator's data folder itself; the log in it goes through write_bytes_under
 src/moshpit/runs/manager.py:_write_note:write: not agent-writable: makes the operator's data folder itself; the note in it goes through write_bytes_under
 src/moshpit/db.py:init_db:write: not agent-writable: the operator's database folder
@@ -27,6 +29,7 @@ src/moshpit/gitsafe.py:_empty_dir:write: not agent-writable: a scratch folder th
 src/moshpit/sandbox.py:_npm_links:write: not agent-writable: a folder beside the data folder that runs only read, refused unless a real 0700 folder; a new link is renamed over an old one
 src/moshpit/sandbox.py:_seat_config_dirs:write: not agent-writable: opens the operator's database read only
 src/moshpit/sandbox.py:close:write: not agent-writable: rmdir of a mkdtemp folder of moshpit that the box had read-only; it removes only an empty folder and follows no link
+src/moshpit/flow/pictures.py:_draw:write: not agent-writable: no file is opened; Browser.open goes to a page of the app
 src/moshpit/flow/browser.py:serve:write: not agent-writable: opens /dev/null, a fixed path, to put the box's error output there
 src/moshpit/sandbox.py:start_beside:write: not agent-writable: the same folder, when the boxes did not start
 src/moshpit/integrations/plane.py:stdio_session:write: not agent-writable: opens the null device

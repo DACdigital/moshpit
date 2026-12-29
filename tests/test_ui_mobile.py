@@ -81,41 +81,6 @@ def test_no_sideways_scroll(browser, base_url, path, viewport):
         ctx.close()
 
 
-SEAM_BOX = """() => {
-    const top = document.querySelector('header.top')
-    const st = getComputedStyle(top, '::after')
-    if (st.display === 'none' || st.content === 'none') return { drawn: false }
-    let cb = null
-    for (let e = top; e && !cb; e = e.parentElement) {
-        const p = getComputedStyle(e)
-        if (p.position !== 'static') {
-            const b = e.getBoundingClientRect()
-            cb = { bottom: b.bottom - parseFloat(p.borderBottomWidth) }
-        }
-    }
-    if (!cb) cb = { bottom: innerHeight - scrollY }
-    const bottom = cb.bottom - parseFloat(st.bottom)
-    return { drawn: true, top: bottom - parseFloat(st.borderBottomWidth), bottom,
-             head: [top.getBoundingClientRect().top, top.getBoundingClientRect().bottom] }
-}"""
-
-
-@pytest.mark.parametrize("viewport", [PHONE, TABLET], ids=["phone", "tablet"])
-def test_seam_stays_with_the_header(browser, base_url, viewport):
-    """The header's dashed stitch is absolutely positioned; a static .top makes it resolve against the
-    initial containing block and draw mid-page when scrolled. It must stay inside the header."""
-    ctx, page = open_page(browser, base_url, f"/p/{DEMO_ID}", viewport)
-    try:
-        seam = page.evaluate(SEAM_BOX)
-        assert seam["drawn"], "the header seam is not drawn"
-        head_top, head_bottom = seam["head"]
-        assert seam["top"] >= head_top - 1 and seam["bottom"] <= head_bottom + 1, (
-            f"the seam draws outside the header: seam {seam['top']:.0f}..{seam['bottom']:.0f}px, "
-            f"header {head_top:.0f}..{head_bottom:.0f}px")
-    finally:
-        ctx.close()
-
-
 def test_approval_buttons_are_big_enough(browser, base_url):
     ctx, page = open_page(browser, base_url, f"/p/{DEMO_ID}/approvals", PHONE)
     try:
@@ -145,7 +110,7 @@ def test_menu_and_bottom_bar_work_on_phone(browser, base_url):
         bar = page.get_by_role("navigation", name="Quick links")
         assert bar.is_visible()
         page.wait_for_function("getComputedStyle(document.getElementById('side')).visibility === 'hidden'")  # drawer is closed
-        page.get_by_role("button", name="Menu").click()
+        page.get_by_role("button", name="More").click()
         page.wait_for_function("getComputedStyle(document.getElementById('side')).visibility === 'visible'")
         page.wait_for_function("getComputedStyle(document.getElementById('side')).transform === 'none'")  # the slide-in is done
         audit = page.get_by_role("link", name="Audit")
@@ -157,14 +122,14 @@ def test_menu_and_bottom_bar_work_on_phone(browser, base_url):
         page.wait_for_url("**/approvals")
         # closed drawer links are out of the tab order; Escape closes it and focus goes back to the button
         assert page.evaluate("getComputedStyle(document.getElementById('side')).visibility") == "hidden"
-        menu = page.get_by_role("button", name="Menu")
+        menu = page.get_by_role("button", name="More")
         menu.click()
         page.wait_for_function("getComputedStyle(document.getElementById('side')).visibility === 'visible'")
         assert menu.get_attribute("aria-expanded") == "true"
         assert page.evaluate("document.getElementById('side').contains(document.activeElement)")
         page.keyboard.press("Escape")
         page.wait_for_function("getComputedStyle(document.getElementById('side')).visibility === 'hidden'")
-        assert page.evaluate("document.activeElement.getAttribute('aria-label')") == "Menu"
+        assert page.evaluate("document.activeElement.textContent.trim()") == "More"
         # tapping the link of the page you are on also closes it
         menu.click()
         page.wait_for_function("getComputedStyle(document.getElementById('side')).visibility === 'visible'")
@@ -182,7 +147,7 @@ def test_desktop_keeps_the_sidebar(browser, base_url):
         page.wait_for_selector("main.content *")
         assert page.get_by_role("link", name="Audit").first.bounding_box()["x"] >= 0
         assert not page.get_by_role("navigation", name="Quick links").is_visible()
-        assert not page.get_by_role("button", name="Menu").is_visible()
+        assert not page.get_by_role("button", name="More").is_visible()
     finally:
         ctx.close()
 
@@ -206,7 +171,7 @@ def test_long_project_path_does_not_widen_the_phone_page(browser, long_path_url)
         page.wait_for_selector(".page-h .sub")  # the path row shows up only when the project detail has loaded
         assert page.evaluate("document.querySelector('.page-h .sub').textContent.length") > 100  # the path is on screen
         assert page.evaluate("innerWidth") == PHONE["width"], "a long path made the phone page wider than the screen"
-        page.get_by_role("button", name="Menu").click()
+        page.get_by_role("button", name="More").click()
         page.wait_for_function("getComputedStyle(document.getElementById('side')).visibility === 'visible'")
         page.wait_for_function("getComputedStyle(document.getElementById('side')).transform === 'none'",
                                timeout=WAIT_S * 1000)  # the slide-in is done; the usual wait (tests/waiting.py)

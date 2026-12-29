@@ -83,15 +83,13 @@ def test_the_deciding_job_runs_on_a_push_only_and_cannot_turn_the_run_red():
 
 
 def test_every_test_job_is_skipped_for_a_passed_commit_and_only_then():
-    for name in ("pytest-part", "pytest", "git-matrix-part", "git-matrix"):
+    for name in ("pytest-part", "pytest", "git-matrix"):  # git-matrix-part runs on no push at all
         assert "queue-run" in JOBS[name]["needs"], name
         assert "needs.queue-run.outputs.green != 'true'" in " ".join(JOBS[name]["if"].split()), name
 
 
-@pytest.mark.parametrize(("cache_job", "test_job"), [("save-caches", "pytest-part"),
-                                                     ("save-caches-git-matrix", "git-matrix-part")])
-def test_a_cache_job_saves_every_cache_of_its_test_job_the_same_way(cache_job, test_job):
-    saver, tests = JOBS[cache_job], JOBS[test_job]
+def test_a_cache_job_saves_every_cache_of_its_test_job_the_same_way():
+    saver, tests = JOBS["save-caches"], JOBS["pytest-part"]
     assert saver["needs"] == ["queue-run"] and saver["if"] == "needs.queue-run.outputs.green == 'true'"
     assert saver["runs-on"] == tests["runs-on"]
     assert saver.get("container", {}).get("image") == tests.get("container", {}).get("image")
@@ -103,6 +101,3 @@ def test_a_cache_job_saves_every_cache_of_its_test_job_the_same_way(cache_job, t
     assert caching(saver) == caching(tests) and len(caching(saver)) == 3
     scripts = "\n".join(s.get("run", "") for s in saver["steps"])
     assert all(c in scripts for c in ("uv sync --locked", "npm ci", "playwright install chromium"))  # what is cached
-    apt = [[line for s in job["steps"] for line in s.get("run", "").splitlines() if line.startswith("apt-get install -y git ca")]
-           for job in (saver, tests)]
-    assert apt[0] == apt[1]

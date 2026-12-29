@@ -15,6 +15,7 @@ from moshpit import audit, db, notes, stops
 from moshpit.flow import (acceptance, autopilot, chat_delivery, chat_view, design, discovery, future, github_main, lead_chat, plan,
                           session_import, sources)
 from moshpit.flow import evidence as task_evidence
+from moshpit.flow import picture_store
 from moshpit.flow import next_action as next_mod
 from moshpit.flow.gitio import REPO_LOCK, commit_paths, restore_file
 from moshpit.flow.mockup_server import PAGE_CSP
@@ -456,17 +457,20 @@ def approve_design(pid: str, request: Request, body: ApproveDesign | None = None
 class PlanNote(BaseModel):
     note: str | None = Field(default=None, max_length=8000)
     note_ids: list[str] = Field(default=[], max_length=100)  # feedback notes to take in
+    milestone: str | None = Field(default=None, max_length=40)  # a kept one to plan now ("Plan this now")
 
 
 @router.post("/planning/start", status_code=201, dependencies=PERSON)
 async def start_planning(pid: str, request: Request, body: PlanNote | None = None):
     """Start the planner. A replan passes the PO's note; the planner gets the full context either way. Feedback notes
     in `note_ids` go with it and are marked taken once it started; only moshpit's own page may send them. Text typed on that page is
-    saved as a note too: the person's own request. From elsewhere it only goes to the planner."""
+    saved as a note too: the person's own request. From elsewhere it only goes to the planner.
+    `milestone` lets the planner fill that kept milestone; a start from the page without it takes that back."""
     flow = _flow(request)
     note, ids = (body.note, list(dict.fromkeys(body.note_ids))) if body else (None, [])
     refused = refuse_unless_moshpit_page(request)
-    if ids and refused:
+    milestone = body.milestone if body else None
+    if (ids or milestone) and refused:
         return refused
     typed = (note or "").strip()
     typed_id = db.new_uid() if typed and not refused else None
@@ -477,7 +481,8 @@ async def start_planning(pid: str, request: Request, body: PlanNote | None = Non
         if ids or typed_id:
             note = f"{note}\n\n{notes.source_line(typed_id)}"
         async with flow.noted(pid, note):
-            run = await flow.start_planning(pid, note=note, to_open=True)
+            run = await flow.start_planning(pid, note=note, to_open=True,
+                                            kept=None if refused else milestone or "")
         with flow.conn() as c:
             if typed_id:
                 notes.add(c, pid, typed, f"/p/{pid}", flow.actor, typed_id)
@@ -758,6 +763,24 @@ def evidence_file(pid: str, item: str, scenario: str, run: str, name: str, reque
         headers["Content-Range"] = f"bytes {first}-{last}/{size}"
     headers["Content-Length"] = str(last - first + 1)
     return _FileStream(f, first, last - first + 1, status_code=206 if asked else 200, media_type=media, headers=headers)
+
+
+@router.get("/tasks/{tid}/pictures")
+def task_pictures(pid: str, tid: str, request: Request, c: sqlite3.Connection = Conn):
+    """moshpit's own pictures of the task: the record of the latest result, null without one."""
+    _proj(request, c, pid)
+    tasks.get(c, pid, tid)
+    return picture_store.record(request.app.state.runs.data_dir, pid, tid)
+
+
+@router.get("/tasks/{tid}/pictures/{name}")
+def task_picture(pid: str, tid: str, name: str, request: Request, c: sqlite3.Connection = Conn):
+    _proj(request, c, pid)
+    tasks.get(c, pid, tid)
+    png = picture_store.picture(request.app.state.runs.data_dir, pid, tid, name)
+    if png is None:
+        raise GateError(404, "PICTURE_NOT_FOUND", "no such picture")
+    return Response(png, media_type="image/png", headers={"X-Content-Type-Options": "nosniff"})
 
 
 def install(app: FastAPI, dispatch_auto: bool = False, **flow_kw) -> FlowService:

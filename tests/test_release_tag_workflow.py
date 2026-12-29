@@ -11,9 +11,12 @@ import yaml
 WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
 CHECKOUT = re.compile(r"actions/checkout@[0-9a-f]{40}( |$)")
 TEST_JOBS = ("pytest-part", "pytest", "git-matrix-part", "git-matrix")
-CACHE_JOBS = ("save-caches", "save-caches-git-matrix")
+CACHE_JOBS = ("save-caches",)
 NOT_ON_PUSH = ("github.event_name == 'pull_request'",
                "github.event_name == 'pull_request' || github.event_name == 'merge_group'")
+
+
+SCHEDULED_ONLY = {"main-moved", "git-oldest-report"}  # test_split_suites_workflow.py pins when they run
 
 
 def load(name="tests.yml"):
@@ -56,7 +59,7 @@ def test_the_workflow_triggers_still_include_pull_requests_but_the_job_is_not_on
 
 def test_the_job_waits_for_every_job_that_runs_on_a_push(wf, job):
     on_push = {n for n, j in wf["jobs"].items()
-               if n != "release-tag" and "github.event_name == 'pull_request' &&" not in " ".join(str(j.get("if", "")).split())
+               if n not in {"release-tag", *SCHEDULED_ONLY} and "github.event_name == 'pull_request' &&" not in " ".join(str(j.get("if", "")).split())
                and str(j.get("if", "")) not in NOT_ON_PUSH}
     needs = job["needs"]
     needs = {needs} if isinstance(needs, str) else set(needs)
@@ -74,7 +77,9 @@ def tagged(job, results, green="", cancelled=False, event="push", ref="refs/head
 
 
 def results_of(tests, caches, **other):
-    return {"queue-run": "success", **dict.fromkeys(TEST_JOBS, tests), **dict.fromkeys(CACHE_JOBS, caches), **other}
+    """`tests` is the result of the jobs that test a push; git 2.43 never runs on one."""
+    return {"queue-run": "success", **dict.fromkeys(TEST_JOBS, tests), "git-matrix-part": "skipped",
+            **dict.fromkeys(CACHE_JOBS, caches), **other}
 
 
 def test_a_push_that_ran_every_test_green_is_tagged(job):
@@ -90,8 +95,9 @@ def test_skipped_tests_without_a_green_queue_run_are_not_tagged(job):
         assert not tagged(job, results_of("skipped", "success"), green=green)
 
 
-@pytest.mark.parametrize("bad", ["failure", "cancelled", "skipped"])
-@pytest.mark.parametrize("name", TEST_JOBS)
+@pytest.mark.parametrize(("name", "bad"), [
+    (name, bad) for name in TEST_JOBS for bad in ("failure", "cancelled", "skipped")
+    if (name, bad) != ("git-matrix-part", "skipped")])
 def test_a_test_job_that_did_not_succeed_means_no_tag(job, name, bad):
     assert not tagged(job, results_of("success", "skipped", **{name: bad}))
 
@@ -114,11 +120,11 @@ def test_nothing_else_is_tagged(job, change):
         assert not tagged(job, results, green=green, **change)
 
 
-def test_the_workflow_can_only_read_and_the_tag_job_alone_can_write(wf, job):
+def test_the_workflow_can_only_read_and_only_the_tag_and_the_issue_jobs_can_write(wf, job):
     assert wf["permissions"] == {"contents": "read"}
     assert job["permissions"] == {"contents": "write"}
     for name, other in wf["jobs"].items():
-        if name != "release-tag":
+        if name not in ("release-tag", "git-oldest-report"):
             assert "write" not in str(other.get("permissions", "")), name
 
 

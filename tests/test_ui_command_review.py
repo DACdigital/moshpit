@@ -393,8 +393,8 @@ def test_the_waiting_card_leads_to_the_command(server, open_home, width):
           "the focus on the commands", pump=pump(page))
     box = review.bounding_box()
     assert 0 < box["y"] < 400  # its heading is in view too
-    bar = page.locator("header.top").bounding_box()
-    assert page.locator(".cmds").first.bounding_box()["y"] >= bar["y"] + bar["height"]  # not under the top bar
+    top = page.evaluate("document.querySelector('header.top')?.getBoundingClientRect().bottom ?? 0")  # a phone has none
+    assert page.locator(".cmds").first.bounding_box()["y"] >= top  # not under the top bar
     if width < 480:
         assert go.bounding_box()["height"] >= 44
 
