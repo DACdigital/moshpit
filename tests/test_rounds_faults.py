@@ -154,7 +154,9 @@ def test_the_analyst_may_write_while_the_architect_has_a_question(round_):
     [q] = f.approvals("stuck")
     f.ok(f.decide(q["id"], "answer", answer="Only the names."))
     until(lambda: any("Only the names." in t for t in f.crew.told["architect"]), "architect told")
-    refused(lambda: write(f, "architect", **ARCH_CHANGE), "PROPOSAL_CHANGED")
+    until(lambda: any("A PDF instead." in t for t in f.crew.told["architect"]), "the new proposal arrived")
+    write(f, "architect", **ARCH_CHANGE)
+    assert (rounds(f)[0]["status"], rounds(f)[0]["delivers"]) == ("sign", "A PDF instead.")
 
 
 def test_a_failed_architect_start_leaves_the_earlier_run_and_what_it_was_shown(round_, monkeypatch):

@@ -58,10 +58,13 @@ def is_run(conn: sqlite3.Connection, pid: str, row: sqlite3.Row, role: str, run_
         (run_id, pid, row[f"{role}_run"])).fetchone())
 
 
-def _questions_open(conn: sqlite3.Connection, pid: str, row: sqlite3.Row) -> bool:
+def _questions_open(conn: sqlite3.Connection, pid: str, row: sqlite3.Row, writer: str) -> bool:
+    """A question that holds this writer's change: the analyst's waits for its own, the architect's for both, since the
+    proposal it writes for may still change."""
+    askers = ("analyst",) if writer == "analyst" else ("analyst", "architect")
     asked = conn.execute("SELECT run_id FROM approval WHERE project_id = ? AND gate = 'stuck' AND status = 'open' AND"
                          " json_extract(payload, '$.number') IS NOT NULL", (pid,)).fetchall()
-    return any(is_run(conn, pid, row, role, a["run_id"]) for a in asked for role in ("analyst", "architect"))
+    return any(is_run(conn, pid, row, role, a["run_id"]) for a in asked for role in askers)
 
 
 def _print(row: sqlite3.Row) -> str:
@@ -72,6 +75,12 @@ def note_shown(conn: sqlite3.Connection, row: sqlite3.Row) -> None:
     """The architect has the analyst's proposal as it is in `row`. No commit."""
     conn.execute("UPDATE milestone_round SET architect_seen = ? WHERE project_id = ? AND number = ?",
                  (_print(row), row["project_id"], row["number"]))
+
+
+def put_back_architect(conn: sqlite3.Connection, row: sqlite3.Row) -> None:
+    """An architect that did not start: the run and what it was shown are again as in `row`. No commit."""
+    conn.execute("UPDATE milestone_round SET architect_run = ?, architect_seen = ? WHERE project_id = ? AND number = ?",
+                 (row["architect_run"], row["architect_seen"], row["project_id"], row["number"]))
 
 
 def _sections(role: str, sections: object) -> dict[str, str]:
@@ -117,7 +126,7 @@ def write(conn: sqlite3.Connection, project: dict, role: str, run_id: str, chang
         shown = "\n\n".join(f"## {k}\n{texts.get(k, '')}" for k in sections)
         raise GateError(409, "TEXT_CHANGED", f"changed since you were shown it: {', '.join(stale)}. Nothing was kept. "
                                              f"Read the text as it is now and send your change again.\n\n{shown}")
-    if _questions_open(conn, pid, row):
+    if _questions_open(conn, pid, row, role):
         raise GateError(409, "QUESTIONS_OPEN", "a question of this round is not answered yet; wait for the answer")
     if role == "architect" and row["architect_seen"] != _print(row):
         note_shown(conn, row)

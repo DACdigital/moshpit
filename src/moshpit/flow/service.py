@@ -1909,7 +1909,9 @@ class FlowService:
         try:
             await self._start_round(pid, "architect", prompt, row["number"])
         except GateError as e:
-            self._round_run(pid, row["number"], "architect")(row["architect_run"])
+            with self.conn() as c:
+                rounds.put_back_architect(c, row)
+                c.commit()
             return (f"Kept, but the architect could not start: {e.message}. Call moshpit_change_write again later "
                     "with the same change.")
         return "ok. The architect now writes what changes in the architecture."
