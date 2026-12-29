@@ -19,9 +19,10 @@ class GitHub:
         self.runs = [{"id": 100 - n, "event": event, "head_sha": sha, "conclusion": conclusion, "gate": gate}
                      for n, (event, sha, conclusion, gate) in enumerate(runs)]
         self.issues, self.tags, self.git, self.broken = list(issues), tags, git, broken
-        self.written = []
+        self.written, self.calls = [], []
 
     def __call__(self, argv):
+        self.calls.append(argv)
         if argv == ["git", "--version"]:
             return 0, self.git + "\n", ""
         assert argv[:2] == ["gh", "api"]
@@ -88,6 +89,17 @@ def test_an_unanswered_question_runs_the_suite(broken):
     assert asked(GitHub([ran(HEAD, "success")], broken=broken)) == (True, "")
 
 
+BAD_INPUT = [("HEAD_SHA", ""), ("HEAD_SHA", "main"), ("REPO", ""), ("REPO", "owner/name/../other")]
+
+
+@pytest.mark.parametrize(("name", "value"), BAD_INPUT)
+def test_a_bad_commit_or_repo_is_not_asked_about_and_the_suite_runs(name, value):
+    github = GitHub([ran(OLD, "success")])
+    run, since, say = git_runs.moved({"HEAD_SHA": HEAD, "REPO": REPO, name: value}, github)
+    assert (run, since, github.calls) == (True, "", [])
+    assert "HEAD_SHA or REPO is not valid" in say
+
+
 def part(tmp_path, number, failed):
     path = tmp_path / f"part-{number}.json"
     path.write_text(json.dumps({"failed": failed}))
@@ -125,6 +137,14 @@ def test_a_second_red_run_rewrites_the_open_issue_instead_of_opening_another(tmp
 
     [(method, url, _)] = github.written
     assert (method, url) == (("PATCH", f"repos/{REPO}/issues/7") if updated else ("GET", f"repos/{REPO}/issues"))
+
+
+@pytest.mark.parametrize(("name", "value"), BAD_INPUT)
+def test_a_bad_commit_or_repo_reports_nothing(name, value):
+    github = GitHub()
+    with pytest.raises(ValueError, match="HEAD_SHA or REPO is not valid"):
+        git_runs.report(env(**{name: value}), [], github)
+    assert github.calls == []
 
 
 def test_when_the_open_issues_cannot_be_read_no_second_one_is_opened(tmp_path):

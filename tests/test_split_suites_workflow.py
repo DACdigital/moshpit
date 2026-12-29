@@ -133,7 +133,14 @@ def test_off_a_schedule_the_git_2_43_check_says_that_the_suite_did_not_run(tmp_p
     assert said.startswith("git 2.43: the suite was not run here. It runs on main every 3 hours when main has moved")
 
 
-@pytest.mark.parametrize("event", ["push", "merge_group", "pull_request", "schedule"])
+@pytest.mark.parametrize(("event", "legs"), [
+    ("push", ["2.43", "latest"]), ("merge_group", ["2.43", "latest"]), ("pull_request", ["2.43", "latest"]),
+    ("schedule", ["2.43"]), ("workflow_dispatch", ["2.43"])])
+def test_a_scheduled_or_manual_run_has_no_latest_leg_that_could_turn_it_red(event, legs):
+    assert expr(JOBS["git-matrix"]["strategy"]["matrix"]["git"], context(event, None)) == legs
+
+
+@pytest.mark.parametrize("event", ["push", "merge_group", "pull_request"])
 def test_the_latest_git_check_runs_no_test_and_says_which_git_the_runner_has(event):
     runs = steps_of("git-matrix", context(event, "latest", {"git-matrix-part": "skipped"}))
     assert [s.get("name") for s in runs] == [None, "The latest git has no run of its own"]
@@ -159,7 +166,7 @@ def test_the_merge_queue_starts_the_tests_workflow_alone_and_is_never_cancelled(
 def names_of(job_id, event="push"):
     job = JOBS[job_id]
     name = job.get("name", job_id)
-    legs = job.get("strategy", {}).get("matrix", {}).get("git")
+    legs = expr(job.get("strategy", {}).get("matrix", {}).get("git"), context(event, None))
     if "${{ github." in " ".join(name.split()):  # evaluated for the event
         return [expr(name, context(event, leg)) for leg in (legs or [None])]
     return [name.replace("${{ matrix.git }}", leg) for leg in legs] if isinstance(legs, list) else [name]
