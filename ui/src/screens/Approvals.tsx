@@ -4,7 +4,7 @@ import { api } from '../api'
 import { useAsync, useCardFonts } from '../hooks'
 import { useProject } from '../Shell'
 import { useStore } from '../store'
-import { Empty, Guard, PageHead } from '../ui'
+import { Empty, Guard, PageHead, Stale } from '../ui'
 import { PassCard } from './Pass'
 import { isOpenQuestion } from './Questions'
 
@@ -30,7 +30,9 @@ export default function Approvals() {
     <>
       <PageHead title="Approvals" sub="Backstage passes"><span className="plain">Approval = backstage pass</span></PageHead>
       {frameLate && <p><button className="btn btn-line" onClick={() => setAnyway(pid)}>Show approvals now</button></p>}
-      <Guard loading={q.loading || frameLate} error={q.error} what="approvals">
+      {/* A failed reload keeps the list: the error shows above, not instead of. */}
+      <Guard loading={q.loading || frameLate} error={q.data ? null : q.error} what="approvals">
+        {q.data && q.error ? <Stale error={q.error} what="approvals" retry={q.reload} /> : null}
         <h2 className="sec">Waiting for you <small>{mine.length}</small></h2>
         {asks.length > 0 && <p className="note"><Link to={`/p/${pid}/questions`}>{asks.length} agent {asks.length === 1 ? 'question waits' : 'questions wait'} for your answer in Open questions</Link></p>}
         {specs > 1 && <p><Link className="btn btn-line btn-sm" to={`/p/${pid}/spec-review`}>Review {specs} specs in one view, with what changed</Link></p>}

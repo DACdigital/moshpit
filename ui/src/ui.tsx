@@ -54,6 +54,16 @@ export function Loading({ text = 'Tuning up' }: { text?: string }) {
   return <div className="spin" role="status">{text}...</div>
 }
 
+/** A reload failed and the screen still shows what it had: say so, and offer the reload again. */
+export function Stale({ error, what, retry }: { error: unknown; what: string; retry: () => void }) {
+  return (
+    <>
+      <ErrorBox error={error} what={`Could not load ${what}.`} />
+      <p className="note">This is the list from before. It may be out of date. <button className="btn btn-line btn-sm" onClick={retry}>Try again</button></p>
+    </>
+  )
+}
+
 export function Guard({ loading, error, what, children }: { loading: boolean; error: unknown; what: string; children: ReactNode }) {
   if (error && isMissing(error)) return <NotBuilt what={what} error={error} />
   if (error) return <ErrorBox error={error} what={`Could not load ${what}.`} />
