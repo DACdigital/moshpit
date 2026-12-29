@@ -2,9 +2,11 @@
 
 import json
 import subprocess
+import threading
 
 import pytest
 
+from moshpit.flow.gitio import REPO_LOCK
 from tests.test_appraisal_writer import build  # noqa: F401
 from tests.test_appraisal_decide import UI, agent_file, refused, sql
 
@@ -181,6 +183,39 @@ def test_a_damaged_file_is_not_rewritten(build, text):  # noqa: F811
     at = head(f)
     refused(put(f, "opus"), 409, "AGENT_UNREADABLE")
     assert agent_file(f) == text and head(f) == at
+
+
+@pytest.mark.parametrize("content", [None, b"---\nid: A-05\n\xff\n---\n"], ids=["missing", "not UTF-8"])
+def test_a_file_that_cannot_be_read_is_not_written(build, content):  # noqa: F811
+    f = build
+    file = f.repo / ".moshpit" / "agents" / "A-05.md"
+    file.unlink() if content is None else file.write_bytes(content)
+    at = head(f)
+    refused(put(f, "opus"), 409, "AGENT_UNREADABLE")
+    assert head(f) == at and (not file.exists() if content is None else file.read_bytes() == content)
+
+
+def test_a_change_waits_for_whoever_holds_the_repo(build):  # noqa: F811
+    f = build
+    at, got, before = head(f), [], agent_file(f)
+    change = threading.Thread(target=lambda: got.append(put(f, "opus")), daemon=True)
+    with REPO_LOCK:
+        change.start()
+        change.join(1)  # long enough for a change that does not wait
+        assert change.is_alive() and head(f) == at and agent_file(f) == before  # not even the file is written
+    change.join(30)
+    assert got[0].status_code == 200 and head(f) != at
+
+
+def test_two_changes_at_once_make_one_commit_each_way(build):  # noqa: F811
+    f = build
+    at, got = head(f).strip(), []
+    both = [threading.Thread(target=lambda: got.append(put(f, "opus").status_code), daemon=True) for _ in range(2)]
+    for t in both:
+        t.start()
+    for t in both:
+        t.join(30)
+    assert sorted(got) == [200, 409] and len(git(f, "rev-list", f"{at}..HEAD").split()) == 1
 
 
 def test_an_agent_that_is_not_there_or_retired_has_no_model_to_change(build):  # noqa: F811
