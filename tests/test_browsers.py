@@ -389,12 +389,13 @@ def test_idle_sessions_are_ended_without_a_call(world):
 
 
 def test_only_this_module_starts_a_browser():
-    """`Browser.start` takes a command as it is: here it is the accepted one, and there is no other caller."""
+    """`Browser.start` takes a command as it is: in runs/browsers.py it is the accepted one. flow/pictures.py starts the
+    one it is given and no other (tests/test_pictures.py), and its caller gives it the accepted one. No other caller."""
     src = Path(moshpit.__file__).parent
     users = {str(f.relative_to(src)) for f in src.rglob("*.py")
              for n in ast.walk(ast.parse(f.read_text()))
              if isinstance(n, ast.Attribute) and n.attr == "start" and ast.unparse(n.value).split(".")[-1] == "Browser"}
-    assert users == {"runs/browsers.py"}
+    assert users == {"runs/browsers.py", "flow/pictures.py"}
 
 
 # with a real browser and the run's hidden paths --------------------------------------------------------
