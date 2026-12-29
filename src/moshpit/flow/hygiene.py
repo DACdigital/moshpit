@@ -69,26 +69,28 @@ def shown(text: str) -> str:
     return "".join(c if c.isprintable() else c.encode("unicode_escape").decode() for c in text)
 
 
-def _project_yaml(project: dict, *keys: str) -> object:
-    """A value of the project's .moshpit/project.yaml, else None."""
+def _project_yaml(project: dict, *keys: str, missing: object = None) -> object:
+    """A value of the project's .moshpit/project.yaml, `missing` when the file does not name it, None when the file
+    cannot be read."""
     try:
         data = yaml.safe_load(read_text_safe(Path(project["repo_path"]) / ".moshpit" / "project.yaml")) or {}
         for key in keys[:-1]:
             data = data.get(key) or {}
-        return data.get(keys[-1])
+        return data.get(keys[-1], missing)
     except (OSError, ValueError, yaml.YAMLError, RecursionError, AttributeError, KeyError, TypeError):
         # ValueError: not UTF-8. RecursionError: nested too deep
         return None
 
 
 def task_evidence_on(project: dict) -> bool:
-    """Must a builder report what it ran on moshpit_done (`task_evidence` in .moshpit/project.yaml)?"""
-    return _project_yaml(project, "task_evidence") is True
+    """Must a builder report what it ran on moshpit_done? Yes, unless .moshpit/project.yaml has `task_evidence: false`."""
+    return _project_yaml(project, "task_evidence") is not False
 
 
 def agent_browser_on(project: dict) -> bool:
-    """May the builders of UI tasks use a browser (`agent_browser` in .moshpit/project.yaml)? Off unless it says so."""
-    return _project_yaml(project, "agent_browser") is True
+    """May the builders of UI tasks use a browser (`agent_browser` in .moshpit/project.yaml)? On unless it says
+    otherwise: any other value than true, and a file that cannot be read, leave it off."""
+    return _project_yaml(project, "agent_browser", missing=True) is True
 
 
 def ai_attribution_on(project: dict) -> bool:

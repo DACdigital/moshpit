@@ -40,6 +40,15 @@ _BUILTINS = frozenset("! . : alias builtin case cd command eval exec exit export
 
 WHERE = "'Commands to review' on the project home page"  # the screen where the operator accepts a command
 ARCHITECT = "named by the architect"  # the reason of a test command no file holds yet (flow/testline.py)
+# Lock files whose setup line moshpit suggests. Such a suggestion holds nothing back until a person accepts it.
+LOCK_FILES = {"uv.lock": "uv sync", "package-lock.json": "npm ci"}
+SUGGESTED = "suggested by moshpit because of this lock file, nothing runs until you accept it"
+
+
+def suggestions() -> list[str]:
+    """Every setup line moshpit can suggest: one lock file, or both in the order of LOCK_FILES."""
+    lines = list(LOCK_FILES.values())
+    return [*lines, " && ".join(lines)]
 
 
 class CommandError(ValueError):
@@ -453,6 +462,8 @@ def waiting(conn: sqlite3.Connection, project_id: str, name: str) -> str | None:
     row = conn.execute("SELECT code, reason, source_file FROM repo_command WHERE project_id = ? AND name = ?",
                        (project_id, name)).fetchone()
     offer_ = next((p for p in pending(conn, project_id) if p["name"] == name), None)
+    if row and row["source_file"] in LOCK_FILES:
+        return None
     if offer_ and offer_["reason"] == ARCHITECT:
         return f"The {_label(name)} the architect named is not accepted yet. Accept it under {WHERE}."
     if offer_ or (row and row["code"] is None):
@@ -563,5 +574,6 @@ def remove(conn: sqlite3.Connection, project_id: str, name: str, by: str) -> Non
     row = conn.execute("SELECT * FROM repo_command WHERE project_id = ? AND name = ? AND code IS NULL",
                        (project_id, name)).fetchone()
     if row:
-        propose(conn, project_id, name, row["text"], row["source_file"], row["source_commit"], "from the repository",
+        reason = SUGGESTED if row["source_file"] in LOCK_FILES else "from the repository"
+        propose(conn, project_id, name, row["text"], row["source_file"], row["source_commit"], reason,
                 actor_type="human", actor_id=by)

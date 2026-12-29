@@ -24,7 +24,7 @@ from moshpit.command_routes import router as command_router
 from moshpit.appraisals import install as install_appraisal_routes
 from moshpit.compare import install as install_compare_routes
 from moshpit.events import EventBus, event_stream
-from moshpit.flow import next_action
+from moshpit.flow import discovery, next_action
 from moshpit.finding_routes import router as finding_router
 from moshpit.note_routes import router as note_router
 from moshpit.fs_routes import install as install_fs_routes
@@ -275,13 +275,16 @@ async def create_project_from(app: FastAPI, conn: sqlite3.Connection, body: Crea
             branch = register_branch(repo)
             check_not_removed(repo)
             ensure_identity(repo, pid)
+            owner = discovery.decision_owner(app.state.runs.data_dir, pid, app.state.actor)
             write_template(repo, body.name, pid, project_type=types, share=body.share,
-                           max_agents=body.max_parallel_agents, main_branch=branch)
+                           max_agents=body.max_parallel_agents, main_branch=branch,
+                           brief=discovery.brief_with_owner(owner))
             pid = sync_project(conn, repo, actor_id=app.state.actor)
         else:
             # the definition's own id, which the typed name need not give
             pid = sync_project(conn, repo, actor_id=app.state.actor, check=check_committed)
             give_identity(repo, pid)  # the project is saved: a locked config is logged, each run start sets it again
+        discovery.note_decision_owner(conn, pid, repo)
     except LoadError as e:
         raise ApiError(422, "INVALID_DEFINITION", "the .moshpit files are invalid", e.problems)
     except CommitFailed as e:

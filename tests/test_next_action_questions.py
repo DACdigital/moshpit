@@ -82,3 +82,38 @@ def test_a_questions_list_counts_with_single_questions_and_is_not_a_blocker(conn
     ask_list(conn, "backend-dev")
     act = next_action.compute(conn, pid)["action"]
     assert act["kind"] == "answer" and act["screen"] == "questions" and act["count"] == 3
+
+
+KEPT = "An answer you give later is kept as a decision and changes no finished work by itself."
+GOES_ON = {1: f"The crew goes on with its suggested answer. {KEPT}", 2: f"The crew goes on with its suggested answers. {KEPT}"}
+WAITS = "The crew is waiting for your answer."
+
+
+@pytest.mark.parametrize("n", [1, 2])
+def test_numbered_questions_say_the_crew_goes_on_with_its_suggestion(conn, pid, n):
+    ask(conn, "backend-dev", n)
+    assert next_action.compute(conn, pid)["action"]["detail"] == GOES_ON[n]
+
+
+def ask_po(conn, blocking):
+    made = approvals.raise_gate(conn, EventBus(), "demo", "question", "Which name?", agent_id=agent_of(conn, "analyst"),
+                                payload={"question": "Which name?", "blocking": blocking}).approval
+    assert made["mode"] == "human"
+
+
+def test_a_po_question_that_blocks_nothing_leaves_the_crew_going_on(conn, pid):
+    ask(conn, "backend-dev", 2)
+    ask_po(conn, False)
+    assert next_action.compute(conn, pid)["action"]["detail"] == GOES_ON[2]
+
+
+@pytest.mark.parametrize("holding", ["unnumbered", "list", "blocking_po"])
+def test_a_question_an_agent_waits_for_keeps_the_waiting_line(conn, pid, holding):
+    ask(conn, "analyst", 2)
+    if holding == "blocking_po":
+        ask_po(conn, True)
+    elif holding == "list":
+        ask_list(conn, "backend-dev")
+    else:
+        ask(conn, "backend-dev", 1, numbered=False)
+    assert next_action.compute(conn, pid)["action"]["detail"] == WAITS

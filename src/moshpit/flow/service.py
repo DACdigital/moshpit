@@ -539,7 +539,7 @@ class FlowService:
         st = discovery.state(c, project)
         other = "architect" if role == "analyst" else "analyst"
         covers = discovery.group_names(project["repo_path"], st["project_type"], other) or (
-            "the goal, metric, owner, users, scope, acceptance, pre-work, business rules, law, privacy and money"
+            "the goal, metric, users, scope, acceptance, pre-work, business rules, law, privacy and money"
             if other == "analyst" else
             "technical limits, existing systems, data, access, quality targets, deployment and running it")
         lines = [f"Discovery for project '{project['name']}'. You are the {role}. Write your document through the moshpit "
