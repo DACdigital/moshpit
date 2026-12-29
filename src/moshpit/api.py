@@ -260,6 +260,11 @@ async def create_project_from(app: FastAPI, conn: sqlite3.Connection, body: Crea
         raise ApiError(422, "VALIDATION_ERROR", str(e))
     if conn.execute("SELECT 1 FROM project WHERE id = ?", (pid,)).fetchone():
         raise ApiError(409, "PROJECT_EXISTS", f"project '{pid}' already exists")
+    # nothing is written into an attached folder before the person's yes; one that holds .moshpit is added as usual
+    if not (repo / ".moshpit").exists() and conn.execute(
+            "SELECT 1 FROM attach WHERE (id = ? OR repo_path = ?) AND state != 'skipped'", (pid, str(repo))).fetchone():
+        raise ApiError(409, "PROJECT_ATTACHED", "this folder or name is attached and waits for your answer: skip the "
+                       "reading there instead of adding it as a project")
     if not is_repo:
         if repo.exists() and (not repo.is_dir() or any(repo.iterdir())):
             raise ApiError(409, "REPO_NOT_EMPTY",

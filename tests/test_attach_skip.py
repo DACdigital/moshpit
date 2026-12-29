@@ -4,7 +4,7 @@ import threading
 
 import pytest
 
-from moshpit import template
+from moshpit import audit, template
 from moshpit.flow import advisor
 from tests.conftest import init_repo, run_git
 from tests.flow_env import make_api
@@ -51,7 +51,7 @@ def refused(r, code, status=409):
 
 
 def projects(f):
-    return [p["id"] for p in f.c.get("/v1/projects").json()]
+    return [p["id"] for p in f.c.get("/v1/projects").json()["items"]]
 
 
 def test_skipping_puts_the_project_in_build_with_discovery_and_design_closed(env, code):
@@ -61,7 +61,7 @@ def test_skipping_puts_the_project_in_build_with_discovery_and_design_closed(env
     p = env.c.get(f"/v1/projects/{aid}").json()
     assert p["current_phase"] == "build"
     assert {x["id"]: x["status"] for x in p["phases"]} == {"discovery": "done", "design": "done", "build": "active"}
-    assert (p["main_branch"], p["limits"]["max_parallel_agents"], p["limits"]["share"]) == ("master", 3, 25)
+    assert (p["main_branch"], p["max_parallel_agents"], p["share"]) == ("master", 3, 25)
     assert "current_phase: build" in run_git(code, "show", "HEAD:.moshpit/project.yaml")
     assert "type: small" in run_git(code, "show", "HEAD:.moshpit/project.yaml")
     committed = run_git(code, "show", "--name-only", "--format=", "HEAD").split()
@@ -97,11 +97,13 @@ def test_the_planner_is_told_that_there_is_no_brief(env, code):
     assert "Add a dark mode" in text
 
 
-def test_a_skipped_project_that_has_a_brief_since_gets_it_to_the_planner(env, code):
+@pytest.mark.parametrize("doc, more", [("brief", "\n## Goal\n\nSend invoices from the desk.\n"),
+                                       ("architecture", "\n## Current state\n\nSend invoices from the desk.\n")])
+def test_a_skipped_project_that_has_a_document_since_gets_it_to_the_planner(env, code, doc, more):
     aid = attached(env, code)
     env.ok(skip(env), 201)
-    brief = code / ".moshpit" / "discovery" / "brief.md"
-    brief.write_text(brief.read_text() + "\n## Goal\n\nSend invoices from the desk.\n")
+    f = code / ".moshpit" / "discovery" / f"{doc}.md"
+    f.write_text((f.read_text() if f.exists() else f"# {doc.capitalize()}\n") + more)
     text = planner_prompt(env, aid)
     assert "Send invoices from the desk." in text and "This project has no brief" not in text
 
@@ -109,6 +111,8 @@ def test_a_skipped_project_that_has_a_brief_since_gets_it_to_the_planner(env, co
 def test_the_planner_of_any_other_project_gets_the_brief(tmp_path, build_api):
     client, f = build_api()
     with client:
+        for doc in ("brief", "architecture"):  # also with no document: only a skipped project is told so
+            (f.repo / ".moshpit" / "discovery" / f"{doc}.md").unlink(missing_ok=True)
         text = planner_prompt(f, "demo")
     assert "The approved brief and architecture:" in text and "This project has no brief" not in text
 
@@ -171,8 +175,23 @@ def _name_taken(f, code):
         c.commit()
 
 
+def _folder_taken(f, code):
+    with f.c.app.state.flow.conn() as c:
+        c.execute("INSERT INTO project (id, uid, name, repo_path, main_branch, created_at, current_phase)"
+                  " VALUES ('other','u','x',?,'master','2030-01-01','build')", (str(code),))
+        c.commit()
+
+
 def _folder_gone(f, code):
     code.rename(code.with_name(code.name + "-moved"))
+
+
+def test_a_skipped_folder_whose_moshpit_was_removed_can_be_added_anew(env, code):
+    attached(env, code)
+    env.ok(skip(env), 201)
+    run_git(code, "rm", "-q", "-r", ".moshpit")
+    run_git(code, "commit", "-q", "-m", "start over")
+    env.ok(add(env, code, "Another name"), 201)
 
 
 @pytest.mark.parametrize("make, status, error", [
@@ -183,7 +202,8 @@ def _folder_gone(f, code):
     (_detached, 409, "ATTACH_REFUSED"),
     (_removed_moshpit, 409, "ATTACH_REFUSED"),
     (_name_taken, 409, "PROJECT_EXISTS"),
-    (_folder_gone, 404, "NOT_FOUND"),
+    (_folder_taken, 409, "PROJECT_EXISTS"),
+    (_folder_gone, 404, "PATH_NOT_FOUND"),
 ])
 def test_a_skip_that_is_refused_writes_nothing(env, code, make, status, error):
     attached(env, code)
@@ -222,12 +242,16 @@ def test_files_that_cannot_be_written_are_said_plainly(env, code, monkeypatch):
 def test_a_save_that_fails_leaves_no_half_project(env, code, monkeypatch):
     aid = attached(env, code)
 
-    def broken(*a, **k):
-        raise RuntimeError("the disk is full")
-    monkeypatch.setattr("moshpit.attach_routes.audit.record", broken)
-    with pytest.raises(RuntimeError):
-        skip(env)
-    monkeypatch.undo()
+    record = audit.record
+
+    def broken(conn, project_id, action, *a, **k):
+        if action == "skipped reading":
+            raise RuntimeError("the disk is full")
+        return record(conn, project_id, action, *a, **k)
+    with monkeypatch.context() as m:
+        m.setattr(audit, "record", broken)
+        with pytest.raises(RuntimeError):
+            skip(env)
     assert projects(env) == [] and env.c.get(f"/v1/attach/{aid}").json()["state"] == "looking"
     env.ok(add(env, code), 201)  # the files are committed: the folder is added as a project
 

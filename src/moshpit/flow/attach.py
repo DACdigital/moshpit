@@ -7,6 +7,7 @@ file is never shown, and of environment variables only the names are."""
 import json
 import os
 import re
+import sqlite3
 import tempfile
 import tomllib
 from datetime import UTC, datetime
@@ -14,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from moshpit import safe_yaml
+from moshpit.flow import discovery
 from moshpit.flow.codemap import shown
 from moshpit.flow.gitio import git, git_bytes, head
 from moshpit.gates.errors import GateError
@@ -306,3 +308,18 @@ def existing_code(repo: Path | str) -> str | None:
     if names_left:
         text += f"\n... {names_left} of {len(files) - 1} file names not listed"
     return text
+
+
+NO_BRIEF = ("This project has no brief and no architecture: it was added with its code, without a Discovery. Plan only "
+            "what the person asks for, and read the code to learn how it works. If nothing is asked here, ask them what "
+            "they want.")
+
+
+def planner_documents(conn: sqlite3.Connection, project: dict) -> list[str]:
+    """The prompt lines about the brief and the architecture. A project that skipped the reading has neither until
+    somebody writes one; its brief holds the decision owner only."""
+    skipped = conn.execute("SELECT 1 FROM attach WHERE id = ? AND state = 'skipped'", (project["id"],)).fetchone()
+    if skipped and not (set(discovery.read_sections(project["repo_path"], "brief")) - {"owner"}
+                        or discovery.read_sections(project["repo_path"], "architecture")):
+        return [NO_BRIEF]
+    return ["The approved brief and architecture:", discovery.documents_text(conn, project)]

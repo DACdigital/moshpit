@@ -1,7 +1,8 @@
 """Attaching an existing project: look at its folder before anything of moshpit is written there.
 
 An attached folder is only a row of `attach`, not a project: no agent, run, start step or other write route knows it, so
-nothing can change the folder before the person says yes. The one write is the fetch's, to the remote-tracking refs."""
+nothing can change the folder before the person says yes. The one write before that is the fetch's, to the
+remote-tracking refs. "Skip reading" is a yes: it writes `.moshpit/`, commits it and makes the project."""
 
 import json
 import sqlite3
@@ -12,14 +13,17 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, Field, field_validator
 
-from moshpit import db
+from moshpit import audit, db
 from moshpit.db import now
+from moshpit.flow import discovery
 from moshpit.flow.attach import read_state, top
 from moshpit.flow.attach_fetch import fetched_state
 from moshpit.gates.errors import GateError
 from moshpit.pathguard import FsError, check_dir
 from moshpit.project_types import as_list
-from moshpit.template import TemplateError, check_not_removed, register_branch, slugify
+from moshpit.sync import sync_project
+from moshpit.template import (CommitFailed, TemplateError, check_not_removed, give_identity, register_branch, slugify,
+                              write_template)
 
 router = APIRouter(prefix="/v1")
 
@@ -75,6 +79,12 @@ def _row(conn: sqlite3.Connection, aid: str) -> sqlite3.Row:
     return row
 
 
+def _refuse_moshpit(repo: Path) -> None:
+    moshpit = repo / ".moshpit"
+    if moshpit.exists() or moshpit.is_symlink():
+        raise GateError(409, "ALREADY_HAS_MOSHPIT", "this folder already has .moshpit/: add it as a project instead")
+
+
 def _view(row: sqlite3.Row, checkout: dict) -> dict:
     """`folder` is the folder as it is now; `first_look` what the look that made the record found about the remote."""
     # our fetch writes no FETCH_HEAD: the last fetch is the newer of ours and of one the person made
@@ -94,9 +104,7 @@ def _refuse_taken(conn: sqlite3.Connection, aid: str, repo: Path) -> None:
 @router.post("/attach", status_code=201)
 def create(body: NewAttach, request: Request, conn: sqlite3.Connection = Conn) -> dict:
     repo = _folder(request, body.repo_path)
-    moshpit = repo / ".moshpit"
-    if moshpit.exists() or moshpit.is_symlink():
-        raise GateError(409, "ALREADY_HAS_MOSHPIT", "this folder already has .moshpit/: add it as a project instead")
+    _refuse_moshpit(repo)
     try:
         branch = register_branch(repo)  # what a yes will commit on; refused now, not after the reading
         check_not_removed(repo)
@@ -128,3 +136,50 @@ def get(aid: str, request: Request, conn: sqlite3.Connection = Conn) -> dict:
     """The state of the folder as it is now. Nothing is fetched and nothing is written."""
     row = _row(conn, aid)
     return _view(row, read_state(_folder(request, row["repo_path"])))
+
+
+def _write(request: Request, row: sqlite3.Row, repo: Path) -> None:
+    """moshpit's own files, committed on the recorded branch, for a project that starts in Build with no brief."""
+    app = request.app.state
+    owner = discovery.decision_owner(app.runs.data_dir, row["id"], app.actor)
+    types = None if row["project_type"] is None else json.loads(row["project_type"])
+    try:
+        give_identity(repo, row["id"])
+        write_template(repo, row["name"], row["id"], project_type=types, share=row["share"], phase="build",
+                       max_agents=row["max_agents"], main_branch=row["branch"], brief=discovery.brief_with_owner(owner))
+    except CommitFailed as e:
+        what = ".moshpit/ and .gitignore were" if e.gitignore else ".moshpit/ was"
+        raise GateError(409, "COMMIT_FAILED", f"{what} written but git did not commit. Fix what stops the commit, then "
+                        "remove .moshpit/ and skip again, or commit it yourself and add the folder as a project") from None
+    except OSError:
+        raise GateError(409, "WRITE_FAILED", "the project files could not be written; check the folder, remove "
+                        ".moshpit/ if it is there and try again") from None
+
+
+@router.post("/attach/{aid}/skip", status_code=201)
+async def skip(aid: str, request: Request, conn: sqlite3.Connection = Conn) -> dict:
+    """The person's "Skip reading". `async` with no await: two requests cannot both write."""
+    row = _row(conn, aid)
+    if row["state"] != "looking":
+        raise GateError(409, "ATTACH_STATE", f"this folder is '{row['state']}'; there is no reading to skip")
+    repo = _folder(request, row["repo_path"])
+    _refuse_moshpit(repo)
+    try:
+        switched = register_branch(repo) != row["branch"]
+        check_not_removed(repo)
+    except TemplateError as e:
+        raise GateError(409, "ATTACH_REFUSED", str(e)) from None
+    if switched:
+        raise GateError(409, "ATTACH_REFUSED", f"check out {row['branch']}, the branch that was looked at, and try again")
+    if conn.execute("SELECT 1 FROM project WHERE id = ? OR repo_path = ?", (aid, str(repo))).fetchone():
+        raise GateError(409, "PROJECT_EXISTS", "a project with this name or folder is already there")
+    _write(request, row, repo)
+
+    def close(c: sqlite3.Connection, pid: str) -> None:  # in the transaction that makes the project
+        c.execute("UPDATE phase SET status = 'done' WHERE project_id = ? AND id IN ('discovery', 'design')", (pid,))
+        c.execute("UPDATE attach SET state = 'skipped' WHERE id = ?", (pid,))
+        audit.record(c, pid, "skipped reading", "project", pid, {}, actor_id=request.app.state.actor)
+
+    sync_project(conn, repo, actor_id=request.app.state.actor, then=close)
+    discovery.note_decision_owner(conn, aid, repo)
+    return {**_view(_row(conn, aid), read_state(repo)), "project_id": aid}
