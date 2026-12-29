@@ -725,6 +725,35 @@ def test_the_line_names_no_agent_until_the_project_has_loaded(page, server):
     assert fits(page)
 
 
+def test_the_name_button_in_the_line_is_tappable_on_a_phone(page, server):
+    url, path = server
+    work(path, "A-05", 10)
+    page.goto(f"{url}/reviews")
+    lines = page.locator("p.sub", has_text="Time for a review")
+    lines.first.wait_for()
+    button = page.get_by_role("button", name="Garage Gus")
+    if page.viewport_size["width"] <= 900:  # the width the touch-height media query lives under
+        assert button.bounding_box()["height"] >= 44  # the height the other controls keep on a phone
+    assert fits(page)
+
+
+def test_the_count_of_more_agents_waits_for_the_project_to_load(page, server):
+    url, path = server
+    for agent in ("A-01", "A-05", "A-06", "A-08"):
+        work(path, agent, 10)
+    held = []
+    page.route(f"**/v1/projects/{DEMO_ID}", held.append)  # the count needs the detail of the project
+    page.goto(f"{url}/reviews")
+    page.get_by_text("No review yet").wait_for()  # the reviews arrived: a count line would be there if the detail were
+    assert held  # the detail had not arrived
+    assert page.get_by_text("and 1 more").count() == 0
+    for route in held:
+        route.continue_()
+    page.unroute(f"**/v1/projects/{DEMO_ID}")
+    page.get_by_text("and 1 more").wait_for()
+    assert fits(page)
+
+
 def test_under_ten_done_tasks_the_review_view_suggests_nothing(page, server):
     url, path = server
     work(path, "A-05", 9)

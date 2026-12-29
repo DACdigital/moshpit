@@ -299,6 +299,34 @@ def test_the_line_names_no_one_who_left_the_crew_or_writes_the_reviews(client): 
     assert suggestions(client) == []
 
 
+def test_a_retired_agent_gets_no_line(client):  # noqa: F811
+    client.db.execute("UPDATE agent SET def_status = 'retired' WHERE id = 'A-06'")
+    for n in range(20):  # both would reach ten tasks: the retired agent's count must not become a line
+        done(client, f"S-{n}", "A-06" if n < 10 else "A-05", 100 + n)
+    assert suggestions(client) == [{"agent": "A-05", "count": 10, "since_last": False}]
+
+
+def test_a_task_done_exactly_at_the_end_of_the_last_review_counts(client):  # noqa: F811
+    done(client, "S-0", "A-05", 400)  # before the review: not counted
+    appraisal_store.add(client.db, "demo", "A-05", "7d", T - 100, T + 500, "done", "kit", {})
+    done(client, "S-1", "A-05", 500)  # exactly at the review's end: counted, the comparison is >=
+    for n in range(9):
+        done(client, f"S-{n + 2}", "A-05", 600 + n)
+    assert suggestions(client) == [{"agent": "A-05", "count": 10, "since_last": True}]
+
+
+def test_a_finished_review_of_the_whole_crew_is_each_agents_last_review(client):  # noqa: F811
+    for n in range(4):
+        done(client, f"S-{n}", "A-05", 100 + n)  # before the crew review: not counted
+    appraisal_store.add(client.db, "demo", "crew", "7d", T - 100, T + 500, "done", "kit", {})
+    appraisal_store.add(client.db, "demo", "crew", "7d", T + 400, T + 5000, "running", "kit", {})  # not finished
+    for n in range(9):
+        done(client, f"S-{n + 4}", "A-05", 600 + n)
+    assert suggestions(client) == []
+    done(client, "S-13", "A-05", 700)
+    assert suggestions(client) == [{"agent": "A-05", "count": 10, "since_last": True}]
+
+
 def test_a_question_that_nobody_waits_for_has_no_wait(client):  # noqa: F811
     task(client, "T-1")
     client.db.execute("UPDATE task SET agent_id = 'A-05' WHERE id = 'T-1'")
