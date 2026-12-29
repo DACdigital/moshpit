@@ -147,15 +147,17 @@ def card_for(page, screen):
 
 
 @pytest.mark.parametrize("width", [390, 1280], ids=["phone", "desktop"])
-@pytest.mark.parametrize("screen", ["questions", "approvals"])
+@pytest.mark.parametrize("screen", ["questions", "question list", "approvals"])
 def test_an_answered_card_on_a_kept_list_says_sent_and_takes_nothing_more(browser, serve, screen, width):
-    base_url, path, _ = serve(BATCH)
+    base_url, path, _ = serve([] if screen == "question list" else BATCH)
+    if screen == "question list":
+        add_list_card(path)
     if screen == "approvals":
         add_answer_card(path)
     page = browser.new_page(viewport={"width": width, "height": 900})
     try:
-        open_screen(page, base_url, screen)
-        card = card_for(page, screen)
+        open_screen(page, base_url, "questions" if screen == "question list" else screen)
+        card = page.locator("article.pass").first if screen == "question list" else card_for(page, screen)
         card.get_by_role("textbox").fill("yes")
         assert page.get_by_text(OLD).count() == 0
         page.route(LIST_URL, fail_list)
