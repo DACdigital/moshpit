@@ -70,7 +70,7 @@ test is too weak: fix the test.
 
 1. Run `PR_BODY_FILE=<body file> scripts/prepush.sh --ci-set`. It runs the linters, the tracker-id
    and safe-read checks, the guard tests and the tests of the files you touched. Push only on
-   `prepush: PASS`. CI runs the full suite, fail-to-pass and the guard check, and is the final gate;
+   `prepush: PASS`. CI runs the full suite and fail-to-pass, and is the final gate (the guard check runs nightly on `main`);
    `--full` runs more of this locally.
 2. Run [finish-task](../finish-task/SKILL.md) on this round's diff and put its answers under
    your "Round N" section. Item e is the one fix rounds miss most: list what your fix adds

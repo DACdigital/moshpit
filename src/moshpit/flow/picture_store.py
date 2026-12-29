@@ -13,8 +13,9 @@ log = logging.getLogger(__name__)
 RECORD = "record.json"
 
 
-def save(data_dir: Path | str, pid: str, tid: str, taken: Taken, at: str) -> None:
-    """Replace what is kept for the task. The record is written last: without it there is no result. OSError or
+def save(data_dir: Path | str, pid: str, tid: str, taken: Taken, at: str, inputs: dict | None = None) -> None:
+    """Replace what is kept for the task. `inputs`: what the pictures were made from besides the commit. The record is
+    written last: without it there is no result. OSError or
     ReadError when it cannot be written."""
     Path(data_dir).mkdir(parents=True, exist_ok=True)  # the operator's folder, the root of the write
     make_dirs_under(data_dir, ("pictures", pid))
@@ -25,7 +26,7 @@ def save(data_dir: Path | str, pid: str, tid: str, taken: Taken, at: str) -> Non
         write_bytes_under(data_dir, ("pictures", pid, tid), name, shot.png)
         shots.append({"file": name, "page": shot.page, "reached": shot.reached, "size": shot.size})
     record = {"kind": "moshpit", "commit": taken.commit, "at": at, "reason": taken.reason,
-              "old_packages": taken.old_packages, "shots": shots}
+              "old_packages": taken.old_packages, "inputs": inputs, "shots": shots}
     write_bytes_under(data_dir, ("pictures", pid, tid), RECORD, json.dumps(record).encode())
 
 
@@ -42,7 +43,7 @@ def record(data_dir: Path | str, pid: str, tid: str) -> dict | None:
 def picture(data_dir: Path | str, pid: str, tid: str, name: str) -> bytes | None:
     """One picture that the record names, None for every other name."""
     kept = record(data_dir, pid, tid)
-    if kept is None or name not in [s["file"] for s in kept["shots"]]:
+    if kept is None or name not in [s.get("file") for s in kept["shots"] if isinstance(s, dict)]:
         return None
     try:
         return read_bytes_under(data_dir, ("pictures", pid, tid), name)
