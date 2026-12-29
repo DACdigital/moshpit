@@ -131,13 +131,18 @@ def test_a_picture_from_the_tests_is_named_as_theirs(browser, base_url, evidence
         ctx.close()
 
 
-def test_a_failed_scenario_marks_the_folded_tests_line(browser, base_url):
-    scenario = {"id": "S1", "title": "Add", "given": "a", "when": "b", "then": "c", "covers": [], "status": "fail",
+@pytest.mark.parametrize(("status", "said", "mark"), [
+    pytest.param("fail", "From the project's tests: 1 picture, failed", 1, id="fail"),
+    pytest.param("not-run", "From the project's tests: 1 picture, not run", 0, id="not-run"),
+])
+def test_the_folded_tests_line_names_the_status_and_marks_a_fail(browser, base_url, status, said, mark):
+    scenario = {"id": "S1", "title": "Add", "given": "a", "when": "b", "then": "c", "covers": [], "status": status,
                 "run": "r", "ran_at": None, "message": None, "task_id": None,
                 "evidence": {"screenshot": ["/a.png"], "video": [], "trace": []}, "by_viewport": {}}
     view = {"warning": None, "item_id": "R-1", "status": "approved", "path": None, "uncovered": [],
             "no_criteria": False, "note": None, "approval_id": None, "test_task_id": "T-1",
-            "test_task_status": "done", "scenarios": [scenario], "totals": {"pass": 0, "fail": 1, "not_run": 0}}
+            "test_task_status": "done", "scenarios": [scenario],
+            "totals": {"pass": 0, "fail": 1 if status == "fail" else 0, "not_run": 1 if status == "not-run" else 0}}
     ctx = browser.new_context(viewport=PHONE, is_mobile=True, has_touch=True)
     page = ctx.new_page()
     try:
@@ -147,8 +152,8 @@ def test_a_failed_scenario_marks_the_folded_tests_line(browser, base_url):
         card.wait_for(timeout=WAIT_S * 1000)
         summary = card.locator("details.scn summary")
         summary.wait_for(timeout=WAIT_S * 1000)
-        assert card.get_by_text("From the project's tests: 1 picture, failed").count() == 1
-        assert summary.get_by_text("fail", exact=True).count() == 1, "the folded line carries the fail mark"
+        assert card.get_by_text(said).count() == 1
+        assert summary.get_by_text("fail", exact=True).count() == mark, "the folded line carries the fail mark"
     finally:
         close_page(page)
         ctx.close()
