@@ -1,11 +1,11 @@
 """moshpit's own pictures of a UI change, drawn from one commit of the builder's and nothing else.
 
-moshpit checks out with a git dir of its own, beside the checkout, that reads the project's objects: setup and the app see the checkout only,
-so nothing they write is a git setting that moshpit's git would follow. The checkout starts on the task's recorded base
-commit, the accepted setup command runs there, then it moves to the builder's commit. Setup has the network, so it never
-runs the builder's code. The app and the
-browser get a new pair of boxes (flow/browser.py) with no network, and the project folder is hidden from both: nothing
-the builder left there uncommitted can reach a picture.
+moshpit checks out with a git dir of its own, beside the checkout, that reads the project's objects: setup and the app
+see the checkout only, so nothing they write is a git setting that moshpit's git would follow. The checkout starts on the
+task's recorded base commit, the accepted setup command runs there, then it moves to the builder's commit. Setup has the
+network, so it never runs the builder's code. The app and the browser get a new pair of boxes (flow/browser.py) with no
+network, and the project folder is hidden from setup, the app and the browser: nothing the builder left there uncommitted
+can reach a picture.
 
 Design note. Inputs: the commit (the builder: what is run and drawn; boundary: the pair of boxes), the pages (the
 builder: paths of the app only), the base commit, the commands and the address (moshpit's records and the accepted

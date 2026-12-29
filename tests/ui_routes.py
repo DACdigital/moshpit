@@ -34,5 +34,5 @@ def wait_for_frame(page) -> None:
     """Wait until the frame around a project screen is filled in. The project and the overview can land after the
     screen's own data: they grow the header, and on a phone that pushes the screen down under a position a test has
     already read."""
-    page.locator("header.top .mode-chip").wait_for()
+    page.locator("header.top .mode-chip, .strip-words span").wait_for()  # on a phone the mode is in the strip
     page.locator(".side .ver").wait_for(state="attached")  # on a phone the sidebar is a closed drawer

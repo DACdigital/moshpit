@@ -16,7 +16,7 @@ FONTS = "**/*.ttf"
 
 
 def _tall(route):
-    """The overview with the warning that makes the top bar taller."""
+    """The overview with the warning that makes the top bar, on a phone the page, taller."""
     warning = {"ok": False, "missing": ["socat"], "message": "The sandbox cannot start: socat is missing."}
     route.fulfill(json=route.fetch().json() | {"sandbox": warning})
 
@@ -31,7 +31,7 @@ def test_send_stays_where_it_first_shows(browser, app, last, size):  # noqa: F81
         page.route(OVERVIEW, held)
         page.route(FONTS, fonts)
         page.goto(f"{app[0]}/#/p/{DEMO_ID}/discovery", wait_until="domcontentloaded")
-        page.locator(".top .chip", has_text="Seats").wait_for()
+        page.locator(".top .chip:has-text('Seats'), .strip-words span").wait_for()  # the project is in; on a phone: the strip
         _send(page).wait_for(state="attached")
         _drawn(page)
         assert _place(page) is None and held and fonts

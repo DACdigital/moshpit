@@ -1,6 +1,6 @@
 import { useCallback, useRef, useState, type DragEvent, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
-import { api, ApiError, errText, startFailText, type FutureBody, type RoadmapPhase } from '../api'
+import { api, ApiError, startFailText, type FutureBody, type RoadmapPhase } from '../api'
 import { Confirm, ErrorBox, Modal, screenPath } from '../ui'
 
 const MAX_FEATURES = 10
@@ -41,8 +41,8 @@ export function FutureCard({ m, next, onEdit, onPlan, movers, children, onDrop }
   )
 }
 
-/** "Plan more work" filled in from a kept card. The card leaves only once the planner is running: a refused, failed or
- * queued start keeps it. `onClose` must not change between renders. */
+/** "Plan more work" filled in from a kept card: the planner fills that milestone, and the card leaves once its plan is
+ * written. `onClose` must not change between renders. */
 export function PlanBox({ pid, m, onClose, onStarted }: { pid: string; m: RoadmapPhase; onClose: () => void; onStarted: (said: string) => void }) {
   const [note, setNote] = useState(() => [m.name, m.goal, ...(m.features ?? []).map((f) => `- ${f}`)].join('\n'))
   const { busy, setBusy, close } = useBusyClose(onClose)
@@ -51,17 +51,11 @@ export function PlanBox({ pid, m, onClose, onStarted }: { pid: string; m: Roadma
   const send = async () => {
     setBusy(true); setErr(null)
     try {
-      const run = await api.planningStart(pid, note.trim())
+      const run = await api.planningStart(pid, note.trim(), [], m.id)
       if (run.status === 'failed') throw new Error(startFailText(run.exit_reason))
-      if (run.state === 'queued') {
-        onStarted(`The planner is queued and starts when a slot is free. ${m.name} stays here: remove it with Edit once the plan has it.`)
-        return
-      }
-    } catch (e) { setErr(e); setBusy(false); return }
-    try {
-      await api.removeFuture(pid, m.id)
-      onStarted(`The planner started on ${m.name}.`)
-    } catch (e) { onStarted(`The planner started on ${m.name}, but its card could not be removed: ${errText(e)}`) }
+      onStarted((run.state === 'queued' ? 'The planner is queued and starts when a slot is free.' : `The planner started on ${m.name}.`)
+        + ' Its card stays here until the plan has it.')
+    } catch (e) { setErr(e); setBusy(false) }
   }
   return (
     <Modal title={`Plan ${m.id} now`} onClose={close}>
