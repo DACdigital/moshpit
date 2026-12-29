@@ -51,7 +51,7 @@ def test_a_claimed_commit_that_is_not_what_github_merged_stops(m):
     m.merge_now()
     m.merge()
     m.pull["head"] = {"sha": "b" * 40}
-    assert m.step() == github_merge.Step("stop", "head_moved") and m.row()["forge_state"] == "merging"
+    assert m.step() == github_merge.Step("stop", "merged_head") and m.row()["forge_state"] == "merging"
 
 
 def test_checks_that_change_start_the_quiet_time_again(m):

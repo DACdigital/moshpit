@@ -85,6 +85,8 @@ def open_plan_pr(conn: sqlite3.Connection, project: dict, *, merge_on_github: bo
             return Step("wait", "open")
         head = branch_sha(project["repo_path"], main)
         if pull and opened["commit"] == head:  # also merged: after a squash, main lacks it on GitHub until it is joined
+            if pull.merged and pull.base != main:  # main lacks it, and nobody else would say so
+                return Step("stop", "base")
             return Step("wait", "merged") if pull.merged else Step("stop", "closed")
         # 0: main adds nothing; 1: it does; else git does not know GitHub's main: the next look brings it
         adds = git(project["repo_path"], "diff", "--quiet", f"{host.branch_head(main)}...{head}", check=False).returncode
