@@ -433,13 +433,23 @@ def _tests_in(repo: str, commit: str, path: str) -> dict[str, str]:
         tree = ast.parse(r.stdout)
     except (SyntaxError, ValueError):
         return {"(not read as Python)": r.stdout}
-    scopes = [("", tree), *((f"{c.name}.", c) for c in ast.walk(tree) if isinstance(c, ast.ClassDef))]
     found: dict[str, str] = {}
-    for prefix, scope in scopes:
-        for n, blocks in _functions(scope):
+    for prefix, scope, around in [("", tree, ""), *_classes(tree)]:
+        for n, blocks in _functions(scope, around):
             if n.name.startswith("test_"):  # two of one name, as in the branches of an `if`: both count
                 found[f"{prefix}{n.name}"] = found.get(f"{prefix}{n.name}", "") + blocks + ast.dump(n)
     return found
+
+
+def _classes(node: ast.AST, blocks: str = "") -> Iterator[tuple[str, ast.ClassDef, str]]:
+    """Every class of a module, as (its prefix in a test name, the class, the text of the blocks around it)."""
+    for field, value in ast.iter_fields(node):
+        here = blocks if isinstance(node, ast.Module | ast.ClassDef) else blocks + _head(node) + field
+        for child in value if isinstance(value, list) else [value]:
+            if isinstance(child, ast.ClassDef):
+                yield f"{child.name}.", child, here
+            if isinstance(child, ast.stmt | ast.excepthandler | ast.match_case):
+                yield from _classes(child, here)
 
 
 def _functions(node: ast.AST, blocks: str = "") -> Iterator[tuple[ast.FunctionDef | ast.AsyncFunctionDef, str]]:
