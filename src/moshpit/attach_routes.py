@@ -6,6 +6,7 @@ nothing can change the folder before the person says yes. The one write is the f
 import json
 import sqlite3
 from collections.abc import Iterator
+from datetime import datetime
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, Request
@@ -75,11 +76,19 @@ def _row(conn: sqlite3.Connection, aid: str) -> sqlite3.Row:
 
 
 def _view(row: sqlite3.Row, checkout: dict) -> dict:
-    # the fetch writes no FETCH_HEAD, so its time and its problem come from the row
-    checkout = {**checkout, "fetch_problem": row["fetch_problem"],
-                "last_fetch": row["fetched_at"] or checkout["last_fetch"]}
+    """`folder` is the folder as it is now; `first_look` what the look that made the record found about the remote."""
+    # our fetch writes no FETCH_HEAD: the last fetch is the newer of ours and of one the person made
+    times = [t for t in (row["fetched_at"], checkout["last_fetch"]) if t]
+    folder = {k: v for k, v in checkout.items() if k != "fetch_problem"}
+    folder["last_fetch"] = max(times, key=datetime.fromisoformat, default=None)
     return {**{k: row[k] for k in ("id", "name", "repo_path", "state", "branch")}, "commit": row["commit_sha"],
-            "checkout": checkout}
+            "folder": folder, "first_look": {"at": row["created_at"], "fetch_problem": row["fetch_problem"]}}
+
+
+def _refuse_taken(conn: sqlite3.Connection, aid: str, repo: Path) -> None:
+    if conn.execute("SELECT 1 FROM project WHERE id = ? OR repo_path = ? UNION ALL "
+                    "SELECT 1 FROM attach WHERE id = ? OR repo_path = ?", (aid, str(repo)) * 2).fetchone():
+        raise GateError(409, "PROJECT_EXISTS", "a project with this name or folder is already there")
 
 
 @router.post("/attach", status_code=201)
@@ -95,17 +104,15 @@ def create(body: NewAttach, request: Request, conn: sqlite3.Connection = Conn) -
     except TemplateError as e:
         raise GateError(409, "ATTACH_REFUSED", str(e)) from None
     types = None if body.project_type is None else json.dumps(body.project_type)
-    db.begin_write(conn)
-    if conn.execute("SELECT 1 FROM project WHERE id = ? OR repo_path = ? UNION ALL "
-                    "SELECT 1 FROM attach WHERE id = ? OR repo_path = ?", (aid, str(repo)) * 2).fetchone():
-        raise GateError(409, "PROJECT_EXISTS", "a project with this name or folder is already there")
-    conn.execute("INSERT INTO attach (id, name, repo_path, state, branch, commit_sha, project_type, max_agents, share,"
-                 " created_at) VALUES (?,?,?,'looking',?,?,?,?,?,?)",
-                 (aid, body.name, str(repo), branch, top(repo)[1], types, body.max_parallel_agents, body.share, now()))
-    conn.commit()  # no lock is held while the remote answers
+    _refuse_taken(conn, aid, repo)  # a refused folder is not fetched
+    # the look comes before the row: a look that fails leaves none, and no lock is held while git or the remote answers
     checkout = fetched_state(repo)
-    conn.execute("UPDATE attach SET fetched_at = ?, fetch_problem = ? WHERE id = ?",
-                 (None if checkout["fetch_problem"] else checkout["last_fetch"], checkout["fetch_problem"], aid))
+    db.begin_write(conn)
+    _refuse_taken(conn, aid, repo)  # again: another request may have come meanwhile
+    conn.execute("INSERT INTO attach (id, name, repo_path, state, branch, commit_sha, project_type, max_agents, share,"
+                 " fetched_at, fetch_problem, created_at) VALUES (?,?,?,'looking',?,?,?,?,?,?,?,?)",
+                 (aid, body.name, str(repo), branch, checkout["commit"], types, body.max_parallel_agents, body.share,
+                  None if checkout["fetch_problem"] else checkout["last_fetch"], checkout["fetch_problem"], now()))
     conn.commit()
     return _view(_row(conn, aid), checkout)
 

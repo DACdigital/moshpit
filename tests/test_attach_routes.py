@@ -1,8 +1,11 @@
 """Attaching an existing project: the folder is looked at and nothing of it changes before the person says yes."""
 
+import contextlib
 import hashlib
 import os
 import subprocess
+import threading
+from datetime import UTC, datetime
 
 import pytest
 from fastapi.testclient import TestClient
@@ -60,9 +63,9 @@ def test_attaching_says_what_is_there_and_changes_nothing(client, repo):
     commit = run_git(repo, "rev-parse", "HEAD")
     assert (body["id"], body["name"], body["state"], body["branch"], body["commit"]) == (
         "invoice-desk", "Invoice desk", "looking", "master", commit)
-    checkout = body["checkout"]
+    checkout = body["folder"]
     assert (checkout["changed"], checkout["untracked"]) == (["README.md"], ["notes.txt"])
-    assert checkout["fetch_problem"] == "there is no remote to fetch from"
+    assert body["first_look"]["fetch_problem"] == "there is no remote to fetch from"
     assert client.get("/v1/attach/invoice-desk").json() == body
     assert checksum(repo) == before
 
@@ -81,13 +84,13 @@ def test_attaching_fetches_and_moves_only_the_remote_branches(client, tmp_path, 
     head = run_git(clone, "rev-parse", "HEAD")
     run_git(origin, "commit", "-q", "--allow-empty", "-m", "second")
     body = attach(client, clone).json()
-    checkout = body["checkout"]
-    assert (checkout["fetch_problem"], checkout["upstream"], checkout["behind"]) == (None, "origin/main", 1)
+    checkout = body["folder"]
+    assert (body["first_look"]["fetch_problem"], checkout["upstream"], checkout["behind"]) == (None, "origin/main", 1)
     assert checkout["last_fetch"]
     assert run_git(clone, "rev-parse", "HEAD") == head
     # looking again does not fetch: what the first look found stands
     run_git(origin, "commit", "-q", "--allow-empty", "-m", "third")
-    again = client.get(f"/v1/attach/{body['id']}").json()["checkout"]
+    again = client.get(f"/v1/attach/{body['id']}").json()["folder"]
     assert (again["behind"], again["last_fetch"]) == (1, checkout["last_fetch"])
 
 
@@ -194,7 +197,177 @@ def test_a_project_that_is_there_is_not_attached(client, tmp_path):
     assert attach(client, taken, name="New name").json()["error"]["code"] == "PROJECT_EXISTS"
 
 
+def test_two_requests_at_once_make_one_attachment(database, repo, monkeypatch):
+    # Both requests meet between the check and the insert. With the write lock the second never gets there while the
+    # first is in, so the first goes on alone after a short wait.
+    from moshpit import attach_routes  # here, so that the other tests of this file run without the module
+
+    between = threading.Barrier(2)
+    real = attach_routes.now
+
+    def at_the_insert():
+        with contextlib.suppress(threading.BrokenBarrierError):
+            between.wait(timeout=2)
+        return real()
+
+    monkeypatch.setattr(attach_routes, "now", at_the_insert)
+    got = []
+    with TestClient(create_app(database), raise_server_exceptions=False) as client:
+        both = [threading.Thread(target=lambda: got.append(attach(client, repo).status_code)) for _ in range(2)]
+        for one in both:
+            one.start()
+        for one in both:
+            one.join()
+    assert sorted(got) == [201, 409]
+
+
+@pytest.mark.parametrize("config", [".git/config", ".git/config.worktree"])
+def test_only_the_files_of_the_folder_itself_are_named(client, repo, tmp_path, config):
+    elsewhere = tmp_path.parent / f"{tmp_path.name}-elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "name-from-elsewhere.txt").write_text("x\n")
+    run_git(repo, "config", "extensions.worktreeConfig", "true")
+    run_git(repo, "config", "-f", str(repo / config), "core.worktree", str(elsewhere))
+    for body in (attach(client, repo).json(), client.get("/v1/attach/invoice-desk").json()):
+        assert body["folder"]["untracked"] == ["notes.txt"]
+
+
+def test_a_linked_objects_folder_is_not_fetched_into(client, tmp_path, monkeypatch):
+    monkeypatch.setattr(gitsafe, "EXTRA_PROTOCOLS", ("file",))
+    origin = init_repo(tmp_path.parent / f"{tmp_path.name}-origin")
+    clone = tmp_path.parent / f"{tmp_path.name}-clone"
+    subprocess.run(["git", "clone", "-q", f"file://{origin}", str(clone)], check=True)
+    run_git(origin, "commit", "-q", "--allow-empty", "-m", "second")
+    elsewhere = tmp_path.parent / f"{tmp_path.name}-objects"
+    (clone / ".git" / "objects").rename(elsewhere)
+    (clone / ".git" / "objects").symlink_to(elsewhere)
+    before = checksum(elsewhere)
+    look = attach(client, clone).json()["first_look"]
+    assert look["fetch_problem"] == "the repository's objects folder is a link, so nothing was fetched"
+    assert checksum(elsewhere) == before
+
+
+# What git-lfs does when git asks it what a changed file holds: it keeps a copy in its storage folder
+_FAKE_LFS = """#!/bin/sh
+store=$(git config lfs.storage || git rev-parse --git-path lfs)
+mkdir -p "$store/objects"
+cat > "$store/objects/copy"
+printf 'version https://git-lfs.github.com/spec/v1\\noid sha256:%064d\\nsize 1\\n' 0
+"""
+
+
+def test_looking_at_a_git_lfs_project_writes_nothing_into_it(client, repo, tmp_path, monkeypatch):
+    programs = tmp_path / "programs"
+    programs.mkdir()
+    (programs / "git-lfs").write_text(_FAKE_LFS)
+    (programs / "git-lfs").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{programs}{os.pathsep}{os.environ['PATH']}")
+    (repo / "big.bin").write_text("one\n")
+    (repo / ".gitattributes").write_text("*.bin filter=lfs\n")
+    run_git(repo, "add", "big.bin", ".gitattributes")
+    run_git(repo, "commit", "-qm", "a large file")
+    run_git(repo, "config", "filter.lfs.clean", "git-lfs clean -- %f")
+    (repo / "big.bin").write_text("two\n")
+    before = checksum(repo)
+    assert "big.bin" in attach(client, repo).json()["folder"]["changed"]
+    assert client.get("/v1/attach/invoice-desk").status_code == 200
+    assert checksum(repo) == before
+
+
+def test_a_look_that_fails_can_be_tried_again(client, repo):
+    index = (repo / ".git" / "index").read_bytes()
+    (repo / ".git" / "index").write_bytes(b"not an index")
+    assert attach(client, repo).json()["error"]["code"] == "GIT_FAILED"
+    (repo / ".git" / "index").write_bytes(index)
+    assert attach(client, repo).status_code == 201
+
+
+def test_a_refused_folder_is_not_fetched(client, tmp_path, monkeypatch):
+    monkeypatch.setattr(gitsafe, "EXTRA_PROTOCOLS", ("file",))
+    origin = init_repo(tmp_path.parent / f"{tmp_path.name}-origin")
+    clone = tmp_path.parent / f"{tmp_path.name}-clone"
+    subprocess.run(["git", "clone", "-q", f"file://{origin}", str(clone)], check=True)
+    assert client.post("/v1/projects", json={"name": "Todo", "repo_path": str(clone)}).status_code == 201
+    run_git(clone, "rm", "-rq", ".moshpit")
+    run_git(clone, "commit", "-qm", "without moshpit")
+    run_git(origin, "commit", "-q", "--allow-empty", "-m", "second")
+    seen = run_git(clone, "rev-parse", "origin/main")
+    assert attach(client, clone, name="New name").json()["error"]["code"] == "PROJECT_EXISTS"
+    assert run_git(clone, "rev-parse", "origin/main") == seen
+
+
+@pytest.mark.parametrize(("route", "code"), [("/v1/attach", "ATTACH_REFUSED"), ("/v1/projects", "PROJECT_CONFLICT")])
+def test_a_branch_name_that_is_not_utf8_is_refused(client, repo, route, code):
+    run_git(repo, "stash", "-q", "-u")
+    head = os.fsencode(repo / ".git" / "HEAD")
+    commit = run_git(repo, "rev-parse", "HEAD")
+    with open(os.path.join(os.fsencode(repo), b".git", b"packed-refs"), "wb") as packed:
+        packed.write(commit.encode() + b" refs/heads/caf\xe9\n")
+    with open(head, "wb") as f:
+        f.write(b"ref: refs/heads/caf\xe9\n")
+    refused = client.post(route, json={"name": "Todo", "repo_path": str(repo)})
+    assert (refused.status_code, refused.json()["error"]["code"]) == (409, code), refused.text
+
+
+def test_what_the_first_look_found_is_not_said_as_the_state_now(client, repo):
+    made = attach(client, repo).json()
+    assert made["first_look"]["fetch_problem"] == "there is no remote to fetch from"
+    os.utime(repo / ".git" / "index")
+    (repo / ".git" / "FETCH_HEAD").write_text("")  # the person fetches afterwards
+    again = client.get(f"/v1/attach/{made['id']}").json()
+    assert "fetch_problem" not in again["folder"]
+    assert again["folder"]["last_fetch"] > made["first_look"]["at"][:10]
+    assert again["first_look"] == made["first_look"]
+
+
+def test_a_later_fetch_of_the_person_counts_as_the_last_one(client, tmp_path, monkeypatch):
+    monkeypatch.setattr(gitsafe, "EXTRA_PROTOCOLS", ("file",))
+    origin = init_repo(tmp_path.parent / f"{tmp_path.name}-origin")
+    clone = tmp_path.parent / f"{tmp_path.name}-clone"
+    subprocess.run(["git", "clone", "-q", f"file://{origin}", str(clone)], check=True)
+    made = attach(client, clone).json()
+    (clone / ".git" / "FETCH_HEAD").write_text("")
+    later = datetime.now(UTC).timestamp() + 3600
+    os.utime(clone / ".git" / "FETCH_HEAD", (later, later))
+    again = client.get(f"/v1/attach/{made['id']}").json()
+    assert again["folder"]["last_fetch"] > made["folder"]["last_fetch"]
+
+
+def test_the_persons_choices_are_kept_with_the_record(client, database, repo):
+    attach(client, repo, project_type="generic", max_parallel_agents=7, share=40)
+    conn = db.connect(database)
+    row = conn.execute("SELECT project_type, max_agents, share FROM attach").fetchone()
+    conn.close()
+    assert tuple(row) == ('["generic"]', 7, 40)
+
+
+def test_the_database_is_free_while_the_folder_is_looked_at(client, database, repo, monkeypatch):
+    from moshpit import attach_routes
+
+    real = attach_routes.fetched_state
+
+    def looking(path):
+        other = db.connect(database)
+        other.execute("PRAGMA busy_timeout = 0")
+        other.execute("BEGIN IMMEDIATE")  # raises "database is locked" when the look holds the lock
+        other.rollback()
+        other.close()
+        return real(path)
+
+    monkeypatch.setattr(attach_routes, "fetched_state", looking)
+    assert attach(client, repo).status_code == 201
+
+
+@pytest.mark.parametrize(("typed", "code"), [("~nobody-of-this-name/x", "PATH_INVALID"), ("!!!", "ATTACH_REFUSED")])
+def test_a_path_or_name_that_leads_nowhere_is_refused(client, repo, typed, code):
+    refused = attach(client, typed) if typed.startswith("~") else attach(client, repo, name=typed)
+    assert refused.json()["error"]["code"] == code, refused.text
+
+
 @pytest.mark.parametrize("body", [
+    {"name": "x" * 201, "repo_path": "/x"}, {"name": "A", "repo_path": "/x", "share": 101},
+    {"name": "A", "repo_path": "/x", "max_parallel_agents": 201},
+    {"name": "A", "repo_path": "/x", "max_parallel_agents": True},
     {"name": "", "repo_path": "/x"}, {"name": "  ", "repo_path": "/x"}, {"name": "A", "repo_path": ""},
     {"name": "A", "repo_path": "/x", "share": 0}, {"name": "A", "repo_path": "/x", "max_parallel_agents": 0},
     {"name": "A", "repo_path": "/x", "project_type": "no such type"},
