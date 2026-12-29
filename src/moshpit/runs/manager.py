@@ -4183,6 +4183,22 @@ class _Tools:
         """Whether this run gets the lead's team finding tools."""
         return self.lv.lead and team_findings.switched_on(self.m.data_dir, self.lv.project_id)
 
+    @property
+    def scenario_changes(self) -> bool:
+        return self.lv.lead and self.m.flow is not None and self._flow().scenario_changes
+
+    async def scenario_change(self, task_id: str, item: str, scenarios: list[dict], reason: str, source: str,
+                              quote: str) -> str:
+        self._lead_only()
+        flow = self._flow()
+        with flow.conn() as c:
+            out = flow.order_scenario_change(c, self.lv.project_id, task_id, item, scenarios, reason, source or None,
+                                             quote, agent_id=self.lv.agent_id)
+        if out["status"] == "approved":
+            return f"ok. {out['id']} is decided: the tests of {item} change with {task_id}."
+        return (f"ok. {out['id']} waits for a person ({out['approval_id']})"
+                + (f": {out['source_problem']}" if out["source_problem"] else "") + ".")
+
     async def findings_list(self) -> str:
         self._lead_only()
         pid = self.lv.project_id

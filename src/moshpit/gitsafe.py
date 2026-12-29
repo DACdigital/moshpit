@@ -695,9 +695,12 @@ def branch_sha(repo: Path | str, branch: str) -> str:
 
 
 def run(repo: Path | str, *args: str, cwd: Path | str | None = None, text: bool = True,
-        check: bool = False, input: str | None = None) -> subprocess.CompletedProcess:
-    """`git <args>` in `cwd` (default: the repo), pinned as above. Output is captured."""
+        check: bool = False, input: str | None = None,
+        env_extra: dict | None = None) -> subprocess.CompletedProcess:
+    """`git <args>` in `cwd` (default: the repo), pinned as above. Output is captured. `env_extra` is moshpit's own, set
+    over the pinned one (a scratch index)."""
     pre, env = pinned(repo, cwd)
+    env = env | (env_extra or {})
     return subprocess.run(["git", "-C", str(cwd or repo), *pre, *args], capture_output=True, text=text, env=env,
                           check=check, input=input)
 
@@ -710,7 +713,7 @@ _LOCATION_ENV = frozenset({"GIT_CONFIG", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TRE
 
 
 def run_new(git_dir: Path, *args: str, work_tree: Path | None = None,
-            input: str | None = None) -> subprocess.CompletedProcess:
+            input: str | None = None, errors: str | None = None) -> subprocess.CompletedProcess:
     """`git <args>` on a git dir that moshpit is making and no agent can write yet: never call it on one later. The git
     dir is named, so git cannot go up to the project's when it is not there yet."""
     env = {k: v for k, v in git_env().items() if k not in _LOCATION_ENV}
@@ -719,7 +722,7 @@ def run_new(git_dir: Path, *args: str, work_tree: Path | None = None,
         env["GIT_WORK_TREE"] = str(work_tree)
     cwd = work_tree or git_dir.parent
     return subprocess.run(["git", "-C", str(cwd), *no_programs(cwd, env), *args], capture_output=True, text=True,
-                          env=env, input=input)
+                          errors=errors, env=env, input=input)
 
 
 # ---------------------------------------------------------------- git-lfs
@@ -942,6 +945,7 @@ _SCP_URL = re.compile(rf"{_USER}@{_HOST}:{_SEG}(?:/{_SEG})*")
 _FILE_URL = re.compile(rf"file://(?:/{_PSEG})+")
 _TASK_PATTERN = re.compile(rf"refs/heads/task/(?:\*|{_TASK_ID})")
 _PUSH_SPEC = re.compile(rf"(?:{_SHA}|refs/heads/task/{_TASK_ID}):refs/heads/task/{_TASK_ID}")
+_PLAN_SPEC = re.compile(rf"{_SHA}:refs/heads/{branchname.PLAN}")  # from a commit id only
 _BRANCH = re.compile(rf"task/{_TASK_ID}")
 _ABS_PATH = re.compile(rf"(?:/{_PSEG})+")
 _PATH = re.compile(rf"\.?[A-Za-z0-9_+][A-Za-z0-9_+-]*(?:\.[A-Za-z0-9_+-]+)*(?:/{_PSEG})*")  # first char never `-`
@@ -980,8 +984,9 @@ def _refs_ls_remote(refs: Sequence[str], protocols: Sequence[str]) -> None:
 
 
 def _refs_push(refs: Sequence[str], protocols: Sequence[str]) -> None:
-    if len(refs) < 2 or not _url_ok(refs[0], protocols) or not all(_PUSH_SPEC.fullmatch(s) for s in refs[1:]):
-        raise ArgRefused("push takes an allowed remote URL and `<sha>:refs/heads/task/<id>` refspecs")
+    if len(refs) < 2 or not _url_ok(refs[0], protocols) or not all(
+            _PUSH_SPEC.fullmatch(s) or _PLAN_SPEC.fullmatch(s) for s in refs[1:]):
+        raise ArgRefused("push takes an allowed remote URL and `<sha>:refs/heads/task/<id>` or `plan/<n>` refspecs")
 
 
 def _refs_fetch(refs: Sequence[str], protocols: Sequence[str]) -> None:

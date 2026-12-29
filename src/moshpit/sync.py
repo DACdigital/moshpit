@@ -136,6 +136,13 @@ def sync_project(conn: sqlite3.Connection, repo_path: Path | str, actor_id: str 
         raise
 
 
+def check_id_free(conn: sqlite3.Connection, project_id: str, repo: Path) -> None:
+    """Raise ProjectExists when the id belongs to a project of another repository."""
+    row = conn.execute("SELECT repo_path FROM project WHERE id = ?", (project_id,)).fetchone()
+    if row and Path(row["repo_path"]) != repo:
+        raise ProjectExists(f"project '{project_id}' already exists for {row['repo_path']}")
+
+
 def _sync(conn: sqlite3.Connection, repo_path: Path | str, actor_id: str, definition: Definition | None,
           check: Callable[[Path, str], None] | None) -> str:
     repo = Path(repo_path).resolve()
@@ -158,10 +165,9 @@ def _sync(conn: sqlite3.Connection, repo_path: Path | str, actor_id: str, defini
     commit = head_commit(repo)
     committed_files = _as_committed(repo, commit, d)
     uncommitted = bool(committed and committed[0] is not None and _working_gates(repo) != committed[0])
-    row = conn.execute("SELECT repo_path, gates_uncommitted FROM project WHERE id = ?", (p.id,)).fetchone()
+    check_id_free(conn, p.id, repo)
+    row = conn.execute("SELECT gates_uncommitted FROM project WHERE id = ?", (p.id,)).fetchone()
     created = row is None
-    if row and Path(row["repo_path"]) != repo:
-        raise ProjectExists(f"project '{p.id}' already exists for {row['repo_path']}")
     cap = d.gates.gates["budget"].cap if "budget" in d.gates.gates else None
     values = (p.name, str(repo), main_branch, p.worktree_dir, d.gates.default,
               p.limits.max_parallel_agents, p.limits.queue_at, p.limits.share, d.gates.autonomy, d.gates.lead_role,
