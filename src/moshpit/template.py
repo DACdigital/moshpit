@@ -1,7 +1,6 @@
 """Default project template: writes .moshpit/ into a repo and commits it."""
 
 import contextlib
-import json
 import logging
 import re
 import subprocess
