@@ -392,8 +392,9 @@ a.btn { text-decoration: none; }
 a.chip { text-decoration: none; }
 .page { display: contents; }
 .page-held { visibility: hidden; height: 0; overflow: hidden; }
+.top > .chiprow { display: contents; }  /* on a phone the chip row dissolves: the chips are the bar's own items and wrap by their content */
 .top { gap: 10px; flex-wrap: nowrap; }
-.top > .chip { flex-shrink: 1; min-width: 0; overflow: hidden; white-space: nowrap; }
+.top .chip { flex-shrink: 1; min-width: 0; overflow: hidden; white-space: nowrap; }
 .top .meter, .top .btn, .top .seg2 { flex-shrink: 0; }
 /* the meter, the emergency stop and the theme stay together at the right edge, whatever wraps before them */
 .top > .tools { display: flex; align-items: center; justify-content: flex-end; gap: inherit; margin-left: auto; }
@@ -401,10 +402,14 @@ a.chip { text-decoration: none; }
 /* beside the sidebar every chip does not always fit in one row: wrap rather than cut */
 @media (min-width: 901px) {
   .top { flex-wrap: wrap; }
-  .top > .chip { flex-shrink: 0; overflow: visible; }
+  .top .chip { flex-shrink: 0; overflow: visible; }
   .top > .ttl { flex-shrink: 0; }
   /* the meter keeps the room of its widest reading, so a late one rewraps nothing */
   .top .meter { width: 360px; justify-content: flex-end; }
+  /* the project's chips stand on their own row at a fixed height — empty while the detail is on its way, filled
+     when it arrives, empty again when the load fails: the bar's height never depends on the answer, so nothing
+     below moves under a drag that is already aimed (a phone's chips wrap by content, see .chiprow above) */
+  .top > .chiprow { display: flex; flex-basis: 100%; flex-wrap: wrap; align-items: center; gap: inherit; min-height: 28px; }
   /* the bar is as high as its rows, 60px is one: the chat takes what is left, so its box for writing stays on screen */
   .chat { height: calc(100vh - 130px - var(--top-h, 60px)); }
 }
@@ -487,14 +492,14 @@ pre.diff .del { color: var(--danger); }
   .main { min-width: 0; }
 
   .top { position: relative; flex-wrap: wrap; gap: 8px; padding: 10px 14px; }  /* relative keeps the ::after seam attached */
-  .top > .chip { flex-shrink: 0; min-width: 0; max-width: 100%; }
+  .top .chip { flex-shrink: 0; min-width: 0; max-width: 100%; }
   .top .ttl { order: 1; flex: 1 1 calc(100% - 60px); min-width: 0; font-size: 22px; max-width: none; }
   .top .menu-btn { order: 0; }
   .top > .tools { display: contents; }
   .top .btn-kill { order: 2; }
   .top .seg2 { order: 3; }
   .top > .grow { display: none; }
-  .top > .chip, .top .meter { order: 4; }
+  .top .chip, .top .meter { order: 4; }
   .top > .sandbox-warn { order: 5; }  /* after the bar's rows: it arrives late and must not move the stop button */
   .top .meter { flex: 1 0 100%; }  /* its own row: a reading that arrives late moves nothing */
   .menu-btn { display: inline-grid; place-items: center; flex: none; width: 44px; height: 44px; border-radius: 10px; border: 2px solid var(--ink-hard); background: var(--panel); color: var(--text); padding: 0; }
