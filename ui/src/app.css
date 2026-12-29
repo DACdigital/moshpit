@@ -113,7 +113,9 @@ h2.sec small { font: 700 12px/1 var(--cond); letter-spacing: .14em; text-transfo
 [data-theme="neon"] .leg.active { box-shadow: 0 0 18px rgba(232,184,74,.35); }
 .leg .nm { color: var(--text); font-size: 15px; }
 .leg.active .nm { color: var(--gold); }
-.leg .hc { top: 48px; left: 0; width: 240px; }
+/* the card is anchored to the leg's right edge: anchored left, the rightmost leg's card pushed the page
+   sideways (917px in a 901px window); anchored right, no leg's card leaves the window */
+.leg .hc { top: 48px; left: auto; right: 0; width: 240px; }
 .leg:hover .hc, .leg:focus .hc { opacity: 1; transform: none; }
 .legs.small .leg { padding: 6px 8px; font-size: 11px; }
 .legs.small .leg .i { display: none; }
@@ -130,6 +132,7 @@ h2.sec small { font: 700 12px/1 var(--cond); letter-spacing: .14em; text-transfo
 .move.quiet .bulb { background: var(--panel-hi); color: var(--text-2); box-shadow: none; }
 .move .bulb .i { width: 26px; height: 26px; }
 .move > .btn ~ .btn { grid-column: 3; }
+.move-acts { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-start; }
 
 /* all tasks done: one column, what was built and what the lead decided under the card */
 .finished { max-width: 760px; margin: 0 auto; }

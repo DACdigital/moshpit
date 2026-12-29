@@ -159,6 +159,11 @@ def work_stopped_at(c: sqlite3.Connection, pid: str, work: str | None) -> str | 
     return row[0] if row else None
 
 
+def work_held(c: sqlite3.Connection, pid: str, work: str) -> tuple[str | None, str | None]:
+    """When the project's stop and the stop of this work that hold it now were made."""
+    return _project_stop(c, pid, work, False), work_stopped_at(c, pid, work)
+
+
 def lift_work(c: sqlite3.Connection, pid: str, work: str) -> None:
     """A person's run of one piece of work is up: no stop holds that work now, and only that one."""
     c.execute("DELETE FROM stop_work WHERE project_id = ? AND work = ?", (pid, work))
