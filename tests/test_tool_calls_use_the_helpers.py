@@ -15,6 +15,7 @@ TAKES_ENV = {("gitsafe.py", "_read"), ("gates/autonomy.py", "_run")}
 # Calls that build their settings another way: (file, function).
 GIT_OWN_WAY = {
     ("gitsafe.py", "run"),  # `pinned` gives the settings and the env
+    ("gitsafe.py", "run_host"),  # the shared way itself: options and env from one reading of the config
     ("gitsafe.py", "run_bounded"),  # `pinned` gives the settings and the env
     ("gitsafe.py", "run_as_person"),  # adds NO_PROGRAMS itself; the env is the person's, as the shared one has no ssh
     ("gitsafe.py", "_git_version_text"),  # `git --version` reads no repository

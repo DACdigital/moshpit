@@ -147,12 +147,12 @@ def test_a_merged_pull_request_is_taken_over_when_main_already_has_it(m):
 
 # a person merged the pull request -> the step's answer, or the code of the refusal
 MERGED_BUT = {
-    "another head": (pull(head={"sha": "b" * 40}), ("stop", "head_moved")),
-    "another base": (pull(base={"ref": "release"}), ("stop", "base")),
+    "another head": (pull(head={"sha": "b" * 40}), ("stop", "merged_head")),
+    "another base": (pull(base={"ref": "release"}), ("stop", "merged_base")),
     "the gate is withdrawn": (gate("withdrawn"), "GATE_REQUIRED"),
     "the gate names another commit": (lambda m: sql(
         m, f"UPDATE approval SET payload = json_set(payload, '$.head', '{'b' * 40}') WHERE gate = 'merge'"),
-        ("stop", "head_moved")),
+        ("stop", "merged_head")),
     "the review asked for changes": (newer_review_asks_for_changes, "REVIEW_CHANGES"),
 }
 

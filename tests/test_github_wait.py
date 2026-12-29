@@ -3,14 +3,17 @@ project page says why. The repository on the server is a real bare one; `gh` is 
 
 import threading
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
 
 from moshpit import stops
-from moshpit.flow import github_merge, github_wait
+from moshpit.flow import github_merge, github_wait, merge
 from moshpit.gates import approvals
+from moshpit.gates.errors import GateError
 from tests.test_flow import build_flow  # noqa: F401  (build_flow is a fixture)
 from tests.test_github_merge import Server, said
+from tests.test_push_task import run_git
 from tests.test_merge_on_github import approved_at_the_gate
 from tests.test_open_pr import configure
 from tests.test_pr_ready import app  # noqa: F401  (app is a fixture)
@@ -31,7 +34,7 @@ def m(app):  # noqa: F811
     seconds, later = [1000.0], [timedelta()]
     flow = app.flow
     flow.pr_runner = server
-    flow.github_memory = github_merge.Memory(clock=lambda: seconds[0])
+    flow.github_clock = lambda: seconds[0]
     flow.github_now = lambda: datetime.now(UTC) + later[0]
     with flow.conn() as c:
         c.execute("INSERT INTO review_post (project_id, review_uid, task_id, pr, github_review_id, created_at)"
@@ -148,6 +151,7 @@ def test_a_refusal_because_a_person_merged_it_takes_the_merge_over(m):
 
 
 def test_a_stopped_task_is_left_alone(m):
+    m.decide()
     with m.app.flow.conn() as c:
         stops.stop(c, "demo", stops.PROJECT)
         c.commit()
@@ -446,3 +450,159 @@ def test_a_look_at_a_stopped_merge_that_github_does_not_answer_is_quiet(m, caplo
     m.fail["pull"] = "gh: no (HTTP 502)"
     m.look(after=60)
     assert "on GitHub did not run" not in caplog.text and m.page() == [text]
+
+
+def test_a_restart_keeps_the_approval_of_a_waiting_merge(m):
+    m.decide()
+    m.app.f.c.portal.call(m.app.flow._after_boot)
+    m.app.idle()
+    assert [r["status"] for r in m.app.f.sql("SELECT status FROM approval WHERE gate = 'merge'")] == ["approved"]
+
+
+def test_a_restart_asks_again_for_a_commit_made_after_the_approval(m):
+    m.decide()
+    with m.app.flow.conn() as c:
+        work = c.execute("SELECT worktree_path FROM task WHERE id = ?", (m.tid,)).fetchone()[0]
+    (Path(work) / "later.txt").write_text("later\n")
+    run_git(work, "add", "later.txt")
+    run_git(work, "-c", "user.name=a", "-c", "user.email=a@localhost", "commit", "-qm", "later")
+    m.app.f.c.portal.call(m.app.flow._after_boot)
+    m.app.idle()
+    assert len(m.app.f.sql("SELECT 1 FROM approval WHERE gate = 'merge'")) == 2
+
+
+def test_two_projects_with_the_same_task_id_each_have_their_own_quiet_time(m):
+    now = [0.0]
+    m.app.flow.github_clock = lambda: now[0]
+    for project, snapshot in (("a", ("one",)), ("b", ("two",))):
+        assert m.app.flow.github_memory(project).unchanged_for("T-1", snapshot) == 0
+    now[0] = 120
+    for project, snapshot in (("a", ("one",)), ("b", ("two",))):
+        assert m.app.flow.github_memory(project).unchanged_for("T-1", snapshot) == 120
+
+
+# what the task and a newer gate say -> is the task waited for
+DUE = {
+    "built to merge there, no pull request yet": ("UPDATE task SET pr_number = NULL, merges_on_github = 1", True),
+    "has a pull request only": ("UPDATE task SET merges_on_github = 0", True),
+    "neither": ("UPDATE task SET pr_number = NULL, merges_on_github = 0", False),
+    "a newer gate is open": ("INSERT INTO approval (project_id, id, uid, gate, title, task_id, payload, configured_mode,"
+                             " mode, status, created_at) SELECT project_id, 'AP-98', 'u98', gate, title, task_id, payload,"
+                             " configured_mode, mode, 'open', created_at FROM approval WHERE gate = 'merge'", False),
+}
+
+
+def test_which_tasks_are_waited_for(m):
+    m.decide()
+    with m.app.flow.conn() as c:
+        assert [t["id"] for t in github_wait.due(c)] == [m.tid]
+        assert github_wait.due(c, "another") == []
+        for name, (change, waited) in DUE.items():
+            c.execute(change)
+            assert bool(github_wait.due(c, "demo")) is waited, name
+            c.rollback()
+
+
+def test_a_person_who_was_told_still_sees_it_while_the_checks_settle(m):
+    m.decide()
+    m.look(after=2 * HOUR)
+    assert m.page()
+    m.runs = [said()]
+    m.look(after=60)
+    [text] = m.page()
+    assert "unchanged for two minutes" in text
+
+
+@pytest.mark.parametrize(("outcome", "why", "merged"), [
+    *(("wait", why, False) for why in ("off", "no_pull_request", "main", "review", "unreadable", "running", "empty",
+                                       "settling", "draft", "changed", "github", "no_answer", "refused_once")),
+    *(("stop", why, False) for why in ("failed", "merge_check", "refused", "head_moved", "base", "closed",
+                                       "not_in_review", "rule")),
+    ("wait", "take_back", True), ("stop", "newer_work", True), ("stop", "merged_base", True), ("stop", "merged_head", True),
+    ("stop", "merged_rule", True), ("wait", "merged_rule", True)])
+def test_no_text_says_not_merged_of_what_github_has_merged(outcome, why, merged):
+    text = github_wait.text({"outcome": outcome, "why": why, "names": []})
+    assert ("Not merged" in text) is not merged and ("merged on GitHub" in text) if merged else "Not merged" in text
+
+
+INTO_ANOTHER = "It is merged on GitHub, but into another branch than the project's main branch."
+ANOTHER_COMMIT = "It is merged on GitHub, but at another commit than the approved one."
+
+
+@pytest.mark.parametrize(("change", "text"), [
+    ({"base": {"ref": "other"}}, INTO_ANOTHER), ({"head": {"sha": "0" * 40}}, ANOTHER_COMMIT)], ids=["base", "head"])
+def test_a_person_merged_something_else_than_was_approved(m, change, text):
+    m.decide()
+    m.merge()
+    m.pull |= change
+    m.look(after=60)
+    assert m.page() == [text]
+
+
+def test_the_merge_call_happened_and_the_pull_request_is_at_another_commit(m):
+    m.decide()
+    m.runs, m.merge_answer = [said()], "gh: Bad gateway (HTTP 502)"
+    m.look()
+    m.look(after=120)
+    assert m.merge_calls()
+    m.merge()
+    m.pull["head"] = {"sha": "0" * 40}
+    m.look(after=60)
+    assert m.page() == [ANOTHER_COMMIT]
+
+
+@pytest.mark.parametrize(("code", "text"), [
+    ("REPO_DIRTY", "It is merged on GitHub. FAKE reason. moshpit tries again every minute."),
+    ("REVIEW_CHANGES", "It is merged on GitHub, but a rule of moshpit refuses to finish the task: FAKE reason.")])
+def test_a_rule_refuses_to_take_over_what_a_person_merged(m, monkeypatch, code, text):
+    def refuse(*a, **kw):
+        raise GateError(409, code, "FAKE reason.")
+
+    m.decide()
+    m.merge()
+    monkeypatch.setattr(merge, "require_review", refuse)
+    m.look(after=60)
+    assert m.page() == [text]
+    card = m.app.f.sql("SELECT json_extract(detail, '$.message') AS m FROM audit_event WHERE action = ?",
+                       approvals.STEP_FAILED)
+    assert not any("not merged" in r["m"] for r in card)
+    assert bool(card) is (code == "REVIEW_CHANGES")
+
+
+def test_git_failing_right_after_the_merge_call_does_not_say_not_merged(m, monkeypatch):
+    def fail(*a, **kw):
+        raise GateError(409, "GIT_FAILED", "FAKE reason.")
+
+    m.decide()
+    m.runs = [said()]
+    m.look()
+    monkeypatch.setattr(github_merge, "git", fail)
+    m.look(after=120)
+    assert m.merge_calls() and m.page() == ["It is merged on GitHub. FAKE reason. moshpit tries again every minute."]
+
+
+def _copy_to(c, table, where, project):
+    for row in c.execute(f"SELECT * FROM {table} WHERE {where}").fetchall():
+        new = {**dict(row), ("id" if table == "project" else "project_id"): project}
+        if "uid" in new:
+            new["uid"] = f"{new['uid']}-{project}"
+        c.execute(f"INSERT INTO {table} ({', '.join(new)}) VALUES ({', '.join('?' * len(new))})", list(new.values()))
+
+
+def test_the_pass_gives_two_projects_with_the_same_task_id_their_own_quiet_time(m, monkeypatch):
+    m.decide()
+    with m.app.flow.conn() as c:
+        _copy_to(c, "project", "id = 'demo'", "other")
+        _copy_to(c, "task", f"project_id = 'demo' AND id = '{m.tid}'", "other")
+        _copy_to(c, "approval", f"project_id = 'demo' AND id = '{m.gate_id}'", "other")
+        c.commit()
+    seen: dict[str, float] = {}
+
+    def step(conn, project, tid, *, memory, **kw):
+        seen[project["id"]] = memory.unchanged_for(tid, (project["id"],))
+        return github_merge.Step("wait", "running")
+
+    monkeypatch.setattr(github_merge, "step", step)
+    m.look()
+    m.look(after=120)
+    assert seen == {"demo": 120, "other": 120}
