@@ -100,12 +100,31 @@ def test_init_on_a_repository_with_moshpit_files_keeps_its_brief(tmp_path, repo)
     assert (owner_of(brief)["text"], owner_of(brief)["complete"]) == ("", False)
 
 
-def left_half_way(tmp_path, repo):
-    """A first registration that failed after the template commit: the id is taken by another repository."""
+def test_init_on_a_taken_id_writes_nothing(tmp_path, repo, capsys):
     other = init_repo(tmp_path / "other")
-    taken = str(tmp_path / "taken" / "c.db")
-    assert main(["init", str(other), "--name", "Demo", "--db", taken]) == 0
-    assert main(["init", str(repo), "--name", "Demo", "--db", taken]) != 0
+    data = tmp_path / "db"
+    args = ["--name", "Demo", "--db", str(data / "c.db")]
+    assert main(["init", str(other), *args]) == 0
+    # the seat of the project that holds the id: it says nothing about this repository
+    (data / "integrations.yaml").write_text(yaml.safe_dump(
+        {"demo": {"seats": {"label": {"kind": "human", "name": "Kim Example"}}}}))
+    before = run_git(repo, "rev-parse", "HEAD")
+
+    assert main(["init", str(repo), *args]) == 1
+
+    assert "already exists" in capsys.readouterr().err
+    assert run_git(repo, "rev-parse", "HEAD") == before
+    assert not (repo / ".moshpit").exists()
+
+
+def left_half_way(tmp_path, repo):
+    """A first registration that failed after the template commit: the database refused the project."""
+    broken = tmp_path / "broken" / "c.db"
+    db.init_db(broken)
+    conn = db.connect(broken)
+    conn.execute("CREATE TRIGGER refuse BEFORE INSERT ON project BEGIN SELECT RAISE(ABORT, 'no'); END")
+    conn.commit()
+    assert main(["init", str(repo), "--name", "Demo", "--db", str(broken)]) == 1
     assert discovery.read_sections(repo, "brief")["owner"]
 
 
