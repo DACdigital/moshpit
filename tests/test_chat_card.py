@@ -8,6 +8,7 @@ from moshpit import db, stops
 from moshpit.flow import chat_card, lead_chat, plan
 from moshpit.gates import approvals
 from moshpit.gates.errors import GateError
+from moshpit.integrations.config import data_dir_of
 from tests.test_chat_change import PLAN, cut, moved, new
 
 WHY = {"title": "Add an export", "why": "You asked for it.", "cost": "About 4 h", "risk": "None known"}
@@ -105,6 +106,16 @@ def test_there_is_no_card_before_build(conn, put):
     conn.commit()
 
     assert refused(put) == "WRONG_PHASE"
+
+
+def test_the_texts_are_compared_before_the_database_is_locked(api, conn, put):
+    other = db.connect(data_dir_of(conn) / "api.db")
+    other.execute("BEGIN IMMEDIATE")
+    conn.execute("PRAGMA busy_timeout = 0")  # to wait for the lock would fail at once
+    try:
+        assert refused(put, brief={"scope": "x\n" * 2001}, changes_override=[]) == "BAD_CHANGE"
+    finally:
+        other.close()
 
 
 def test_a_move_is_not_on_a_card_yet(put):
