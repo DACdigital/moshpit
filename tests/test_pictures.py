@@ -185,14 +185,18 @@ class Session:
         return True
 
 
-def test_a_stop_during_setup_starts_no_app(project):
+def test_a_stop_during_setup_ends_it_and_starts_no_app(project):
     repo, base, builder = project
     head = commit(builder, {"x.txt": "x\n"})
-    stop, started = threading.Event(), []
+    stop, started, took = threading.Event(), [], []
     threading.Timer(1, stop.set).start()
-    taken = take(repo, base, head, setup=["python3", "-c", "import threading; threading.Event().wait(60)"], stop=stop,
-                 start=lambda *a, **kw: started.append(1))
-    assert started == [] and taken.shots == [] and taken.reason == pictures.STOPPED
+    taking = threading.Thread(target=lambda: took.append(take(
+        repo, base, head, setup=["python3", "-c", "import threading; threading.Event().wait(90)"], stop=stop,
+        start=lambda *a, **kw: started.append(1))), daemon=True)
+    taking.start()
+    taking.join(45)  # well before the command would end by itself
+    assert not taking.is_alive()
+    assert started == [] and took[0].shots == [] and took[0].reason == pictures.STOPPED
 
 
 def test_a_stop_between_two_pages_opens_no_second_one(project):

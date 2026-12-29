@@ -45,7 +45,7 @@ def set_up(f, camera, *, url=True, start=True, evidence=True):
 
 def build(f, *, ui=True, said=SAID, review=True):
     """A builder's done and the review that follows: the task id and the reviewer's start message."""
-    prompts = []
+    prompts, built = [], []
 
     async def behavior(client, text):
         if role_of(client) != "backend-dev":
@@ -53,7 +53,8 @@ def build(f, *, ui=True, said=SAID, review=True):
                 yield m
             return
         yield init_msg()
-        commit_in(client.options.cwd, {"add.py": GOOD_ADD})
+        commit_in(client.options.cwd, {"add.py": GOOD_ADD + "# again\n" * len(built)})
+        built.append(1)
         await tools_of(client).done("implemented", [], None, said)
         yield text_msg("turn over")
         yield result_msg()
@@ -374,6 +375,220 @@ def test_two_starts_at_once_take_the_pictures_once(build_api):
 
         f.c.portal.call(twice)
         assert len(camera.asked) == 2  # the build's, and one for the two
+
+
+def queue_review(f, tid):
+    with f.c.app.state.flow.conn() as c:
+        start_queue.enqueue(c, "demo", tid, "review", "reviewer", {})
+        c.commit()
+
+
+def queued(f, tid):
+    return f.sql("SELECT 1 FROM start_queue WHERE task_id = ?", tid)
+
+
+def not_built_on(build_api_pair, camera):
+    """A task in review that no reviewer was started on."""
+    client, f = build_api_pair
+    set_up(f, camera)
+    tid, _ = build(f, review=False)
+    f.until(lambda: not f.c.app.state.flow.inflight, "the build step is over")
+    return f, tid
+
+
+class Held:
+    """A camera that stays inside its first call until let go."""
+
+    def __init__(self, camera):
+        self.camera, self.inside, self.go, self.stops = camera, threading.Event(), threading.Event(), []
+
+    def __call__(self, repo, **kw):
+        self.stops.append(kw["stop"])
+        if len(self.stops) == 1:
+            self.inside.set()
+            assert self.go.wait(60)
+        return self.camera(repo, **kw)
+
+
+def test_a_kill_during_the_pictures_of_a_persons_review_start_starts_no_reviewer(build_api):
+    client, f = build_api()
+    with client:
+        f, tid = not_built_on((client, f), Camera())
+        flow = f.c.app.state.flow
+        camera = Camera()
+
+        def killed_meanwhile(repo, **kw):
+            assert f.c.post("/v1/stop-all").status_code == 200
+            return camera(repo, **kw)
+
+        flow.take_pictures = killed_meanwhile
+        answer = f.post(f"/tasks/{tid}/review/start")
+        assert answer.status_code == 409 and answer.json()["error"]["code"] == stops.STOPPED, answer.text
+        assert not f.sql("SELECT 1 FROM run WHERE task_id = ? AND agent_id LIKE 'reviewer%'", tid)
+
+
+def test_the_later_rounds_of_a_queued_review_are_pictured_too(build_api):
+    client, f = build_api()
+    with client:
+        camera = Camera()
+        f, tid = not_built_on((client, f), camera)
+        rounds = []
+
+        async def reviewer(client_, text, tools):
+            rounds.append(text)
+            finding = {"severity": "blocking", "file": "add.py", "line": 1, "text": "again"}
+            await tools.review_report("changes" if len(rounds) == 1 else "approve", "s",
+                                      [finding] if len(rounds) == 1 else [])
+
+        f.script.on["reviewer"] = reviewer
+        f.c.app.state.flow.auto_review = True
+        queue_review(f, tid)
+        f.c.portal.call(f.c.app.state.flow.drain_start_queue)
+        f.until(lambda: len(rounds) == 2, "the second review", 60)
+        first, second = [a["commit"] for a in camera.asked]
+        assert first != second and "moshpit took 2 pictures of this commit" in rounds[1]
+
+
+def test_a_queued_review_whose_pictures_failed_starts_without_a_second_try(build_api):
+    client, f = build_api()
+    with client:
+        camera = Camera(reason="the setup command failed")
+        f, tid = not_built_on((client, f), camera)
+        queue_review(f, tid)
+        f.c.portal.call(f.c.app.state.flow.drain_start_queue)
+        f.until(lambda: not queued(f, tid), "the queued review started")
+        assert len(camera.asked) == 1
+
+
+def test_a_waiter_that_ends_after_the_start_leaves_nothing_for_the_next_queued_review(build_api):
+    client, f = build_api()
+    with client:
+        camera = Camera(reason="the setup command failed")
+        f, tid = not_built_on((client, f), camera)
+        flow = f.c.app.state.flow
+        held = Held(camera)
+        flow.take_pictures, flow.picture_limit = held, 1
+        queue_review(f, tid)
+        try:
+            f.c.portal.call(flow.drain_start_queue)
+            assert held.inside.wait(20)
+            flow.picture_limit = 60
+            f.c.portal.call(flow.drain_start_queue)  # a second waiter, which outlasts the first
+            f.until(lambda: not queued(f, tid), "the queued review started")
+        finally:
+            held.go.set()
+        f.until(lambda: not flow.background and not flow.inflight, "the flow is at rest", 60)
+        with flow.conn() as c:
+            c.execute("DELETE FROM review")
+            c.commit()
+        back_in_review(f, tid)
+        queue_review(f, tid)
+        f.c.portal.call(flow.drain_start_queue)
+        f.until(lambda: not queued(f, tid), "the next queued review started")
+        assert len(camera.asked) == 2
+
+
+@pytest.mark.parametrize("why", ["new commit", "told to stop"])
+def test_who_asks_while_a_run_that_is_of_no_use_ends_gets_a_run_of_their_own(build_api, why):
+    client, f = build_api()
+    with client:
+        camera = Camera()
+        f, tid = not_built_on((client, f), camera)
+        flow = f.c.app.state.flow
+        held = Held(camera)
+        flow.take_pictures = held
+        branch = f.task(tid)["branch"]
+
+        async def two():
+            flow.picture_limit = 0.3 if why == "told to stop" else 60
+            first = asyncio.create_task(flow.picture_task("demo", tid))
+            assert await asyncio.to_thread(held.inside.wait, 20)
+            if why == "told to stop":
+                await first
+                flow.picture_limit = 60
+            else:
+                more = run_git(f.repo, "commit-tree", f"{branch}^{{tree}}", "-p", branch, "-m", "more").strip()
+                run_git(f.repo, "update-ref", f"refs/heads/{branch}", more)
+            second = asyncio.create_task(flow.picture_task("demo", tid))
+            await asyncio.sleep(0)
+            held.go.set()
+            await asyncio.gather(first, second)
+
+        f.c.portal.call(two)
+        assert len(camera.asked) == 2 and kept(f, tid)["commit"] == run_git(f.repo, "rev-parse", branch).strip()
+        assert kept(f, tid)["shots"]
+
+
+def test_a_server_stop_ends_the_pictures_and_starts_none(build_api):
+    client, f = build_api()
+    with client:
+        camera = Camera()
+        f, tid = not_built_on((client, f), camera)
+        flow = f.c.app.state.flow
+        held = Held(camera)
+        flow.take_pictures = held
+
+        async def stop_meanwhile():
+            waiting = asyncio.create_task(flow.picture_task("demo", tid))
+            assert await asyncio.to_thread(held.inside.wait, 20)
+            await flow.stop_pushes()
+            told = held.stops[0].is_set()
+            held.go.set()
+            await waiting
+            await flow.picture_task("demo", tid)
+            return told
+
+        assert f.c.portal.call(stop_meanwhile) is True
+        assert len(camera.asked) == 1
+
+
+def test_a_run_that_was_cut_short_is_taken_again(build_api):
+    client, f = build_api()
+    with client:
+        camera = Camera()
+        f, tid = not_built_on((client, f), camera)
+        flow = f.c.app.state.flow
+
+        def cut(repo, **kw):
+            kw["stop"].set()
+            return camera(repo, **kw)
+
+        flow.take_pictures = cut
+        f.c.portal.call(flow.picture_task, "demo", tid)
+        assert kept(f, tid)["shots"]
+        f.c.portal.call(flow.picture_task, "demo", tid)
+        assert len(camera.asked) == 2
+
+
+def test_a_new_stop_during_a_persons_own_start_reaches_the_camera(build_api):
+    client, f = build_api()
+    with client:
+        f, tid = not_built_on((client, f), Camera())
+        flow = f.c.app.state.flow
+        seen = []
+
+        def stop_the_task():
+            with flow.conn() as c:
+                stops.stop_work(c, "demo", tid)
+                c.commit()
+
+        def waits(repo, **kw):
+            stop_the_task()  # a later one than the person started against
+            seen.append(kw["stop"].wait(20))
+            return Taken(kw["commit"], reason="stopped")
+
+        flow.take_pictures = waits
+        stop_the_task()
+        with flow.conn() as c:  # stops are dated to the second: this one is an old one
+            c.execute("UPDATE stop_work SET stopped_at = '2020-01-01T00:00:00+00:00'")
+            c.commit()
+
+        async def by_person():
+            with stops.by_person():
+                await flow.picture_task("demo", tid)
+
+        f.c.portal.call(by_person)
+        assert seen == [True]
 
 
 @pytest.mark.parametrize("record", [None, {"commit": "0" * 40, "shots": [{}], "reason": None}], ids=["none", "older-commit"])
