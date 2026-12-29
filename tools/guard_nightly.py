@@ -1,23 +1,30 @@
-"""The nightly guard check of main: what to check, and the one list a person works off.
+"""The nightly guard check of main: what to check, and the one list that is carried from night to night.
 
-    python3 -m tools.guard_nightly plan [--base COMMIT] [--repo .]
-    python3 -m tools.guard_nightly list --reports DIR --out FILE
+    python3 -m tools.guard_nightly plan --out PLAN.json [--base COMMIT] [--repo .]
+    python3 -m tools.guard_nightly list --plan PLAN.json --reports DIR --out DIR
 
-plan takes each commit main got after the base (first parents only, so one per merged pull request), counts the guards
-it added (tools/guard_mutation.py against its first parent) and prints `matrix=`: one job per commit with a guard,
-split into parts of GUARDS_PER_PART. `over=` holds the jobs past MATRIX_LIMIT. Without --base the base is the commit of
-the last `guard-mutation-list` artifact of main (gh, GH_REPO), and on the first run the last commit older than a day.
+A guard is named by its file and statement. It leaves the list only when a job says `caught`, `exempt` or `gone` for it;
+everything else (it survived, a time limit, no report, no job left) stays and is checked again the next night.
 
-list reads the report of every job named in the PLAN and OVER environment variables (the plan's `matrix=` and `over=`)
-and writes what survived or was not checked. Exit 0: nothing. Exit 1: the list has entries. Exit 2: the tool failed.
+plan makes the jobs. New guards: each commit main got after the base (first parents only, so one per merged pull
+request), its guards against its first parent, GUARDS_PER_PART to a job. Carried guards: the `state.json` of the last
+`guard-mutation-list` artifact of main (gh, GH_REPO), each alone in a job at the head of main, with a longer time limit.
+What never had a result goes first, survivors last; past MATRIX_LIMIT jobs they wait. The base is the commit that last
+list was made at, and on the first run the last commit older than a day. With --base nothing is carried over. It prints
+`base=`, `count=` and `matrix=`, and writes the jobs with their guards to PLAN.json.
+
+list reads the reports of the plan's jobs and writes state.json (for the next night) and list.md (for a person).
+Exit 0: nothing on the list. Exit 1: the list has entries. Exit 2: the tool failed.
 """
 
 import argparse
+import io
 import json
 import os
 import re
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
 
 from tools import guard_mutation, tmpfolder
@@ -25,42 +32,63 @@ from tools.guard_mutation import ToolError, git
 
 GUARDS_PER_PART = 2  # one job's share: few, so that its time limit is normally not reached
 MATRIX_LIMIT = 256  # GitHub runs no more jobs from one matrix
+NEW_LIMIT = (3000, 70)  # a job's seconds of checking and its minutes in all
+RETRY_LIMIT = (9000, 170)  # a guard alone that has no good result yet
 ARTIFACT = "guard-mutation-list"
 MERGED = re.compile(r"Merge pull request #(\d+) from ")
 OPEN = ("SURVIVED ", "NO TEST ", "cannot mutate ", "not checked ")  # the report lines a person has to act on
+SURVIVED = ("SURVIVED ", "NO TEST ")  # of those, the ones that are a result: a person's turn
+GOOD = ("caught ", "exempt ", "gone ")
 ENDS = ("PASS", "FAIL", "INCOMPLETE")
+ENTRY = ("commit", "pr", "path", "text", "status")
+OWN = "not checked: "  # how the statuses this tool words itself begin
+NO_RESULT = OWN + "the job gave no result"
 
 
 def commit_id(repo: Path, name: str) -> str:
     return git(repo, "rev-parse", "--verify", "--quiet", "--end-of-options", f"{name}^{{commit}}").decode().strip()
 
 
-def last_listed(repo: Path) -> str:
-    """The commit the last list of main was made at; the last commit older than a day when there is none yet."""
-    where = f"repos/{os.environ.get('GH_REPO', '')}/actions/artifacts?name={ARTIFACT}&per_page=100"
-    done = subprocess.run(["gh", "api", where], capture_output=True, encoding="utf-8", errors="replace", check=False)
+def gh_api(what: str) -> bytes:
+    done = subprocess.run(["gh", "api", f"repos/{os.environ.get('GH_REPO', '')}/actions/{what}"], capture_output=True,
+                          check=False)
     if done.returncode != 0:
-        raise ToolError("gh api failed; which commits were checked is not known")
+        raise ToolError("gh api failed; what the last run listed is not known")
+    return done.stdout
+
+
+def last_list(repo: Path) -> tuple[str, list[dict]]:
+    """(the commit the last list of main was made at, its entries); the last commit older than a day and no entry when
+    there is no list yet."""
     try:
-        runs = [(a["created_at"], a["workflow_run"]) for a in json.loads(done.stdout)["artifacts"]]
+        found = json.loads(gh_api(f"artifacts?name={ARTIFACT}&per_page=100"))["artifacts"]
+        runs = [(a["created_at"], a["id"], a["expired"], a["workflow_run"]) for a in found]
         # the name alone is not enough: a branch or a fork can upload an artifact with it
-        ours = [(made, run["head_sha"]) for made, run in runs
-                if run["head_branch"] == "main" and run["head_repository_id"] == run["repository_id"]]
+        ours = [(made, int(number), run["head_sha"]) for made, number, expired, run in runs if not expired
+                and run["head_branch"] == "main" and run["head_repository_id"] == run["repository_id"]]
     except (ValueError, KeyError, TypeError):
         raise ToolError("gh api gave no artifact list") from None
-    if ours:
-        return max(ours)[1]
-    before = git(repo, "rev-list", "--first-parent", "-1", "--before=24 hours ago", "HEAD").decode().strip()
-    if not before:
-        raise ToolError("no commit older than a day; give --base")
-    return before
+    if not ours:
+        before = git(repo, "rev-list", "--first-parent", "-1", "--before=24 hours ago", "HEAD").decode().strip()
+        if not before:
+            raise ToolError("no commit older than a day; give --base")
+        return before, []
+    _, number, sha = max(ours)
+    try:
+        with zipfile.ZipFile(io.BytesIO(gh_api(f"artifacts/{number}/zip"))) as archive:
+            entries = json.loads(archive.read("state.json"))
+        if not isinstance(entries, list) or not all(isinstance(e[key], str) for e in entries for key in ENTRY):
+            raise ValueError
+    except (zipfile.BadZipFile, ValueError, KeyError, TypeError):
+        raise ToolError("the last list cannot be read; nothing it carries may be dropped") from None
+    return sha, entries
 
 
-def jobs(repo: Path, base: str) -> list[dict[str, object]]:
-    """One entry per (commit after `base`, part of its guards). The commits are checked out in a scratch worktree."""
+def new_jobs(repo: Path, base: str) -> list[dict]:
+    """One job per (commit after `base`, part of its guards). The commits are checked out in a scratch worktree."""
     log = git(repo, "log", "--first-parent", "--reverse", "--format=%H%x09%s", f"{base}..HEAD")
     commits = [line.split("\t", 1) for line in log.decode("utf-8", errors="replace").splitlines()]
-    found: list[dict[str, object]] = []
+    found: list[dict] = []
     if not commits:
         return found
     with tmpfolder.folder() as tmp:
@@ -69,42 +97,101 @@ def jobs(repo: Path, base: str) -> list[dict[str, object]]:
         try:
             for sha, subject in commits:
                 git(at, "checkout", "-q", "--detach", sha)
-                guards, _, unsearched = guard_mutation.collect(at.resolve(), f"{sha}^1", lambda *_, **__: None)
-                count = len(guards) + unsearched
-                of = -(-count // GUARDS_PER_PART)
+                unsearched: list[list[str]] = []
+                guards, _, _ = guard_mutation.collect(
+                    at.resolve(), f"{sha}^1", lambda _word, path, *_, **__: unsearched.append([path, ""]))
+                of = max(-(-len(guards) // GUARDS_PER_PART), 1 if unsearched else 0)
                 merged = MERGED.match(subject)
-                found += [{"commit": sha, "pr": merged[1] if merged else "", "part": k, "of": of}
-                          for k in range(1, of + 1)]
+                for k in range(1, of + 1):
+                    # the same guards the tool's own --part k/of takes; the first job also answers for unread files
+                    held = [[g.path, g.text] for g in guards[k - 1::of]] + (unsearched if k == 1 else [])
+                    found.append({"commit": sha, "base": f"{sha}^1", "pr": merged[1] if merged else "", "part": k,
+                                  "of": of, "path": "", "text": "", "tests_of": "", "guards": held, "limit": NEW_LIMIT})
         finally:
             git(repo, "worktree", "remove", "--force", str(at))
     return found
 
 
-def open_items(job: dict, reports: Path) -> list[str]:
-    """What of one job's report a person has to look at; a job without a result is one such thing."""
-    unfinished = f"not checked, part {job['part']} of {job['of']}: "
-    report = reports / f"guard-mutation-part-{job['commit']}-{job['part']}" / "guard.txt"
+def retry_job(entry: dict, head: str) -> dict:
+    """A carried guard, alone, where main is now: a test added since then counts."""
+    return {"commit": head, "base": head, "pr": entry["pr"], "part": 1, "of": 1, "path": entry["path"],
+            "text": entry["text"], "tests_of": entry["commit"], "guards": [[entry["path"], entry["text"]]],
+            "limit": RETRY_LIMIT, "entry": entry}
+
+
+def make_plan(repo: Path, base: str, carried: list[dict]) -> dict:
+    head = commit_id(repo, "HEAD")
+    unknown = [retry_job(e, head) for e in carried if not e["status"].startswith(SURVIVED)]
+    survivors = [retry_job(e, head) for e in carried if e["status"].startswith(SURVIVED)]
+    jobs = unknown + new_jobs(repo, base) + survivors
+    waiting = [entry for job in jobs[MATRIX_LIMIT:] for entry in (
+        [job["entry"]] if "entry" in job else
+        [{"commit": job["commit"], "pr": job["pr"], "path": path, "text": text,
+          "status": f"{OWN}over the limit of {MATRIX_LIMIT} jobs"} for path, text in job["guards"]])]
+    jobs = jobs[:MATRIX_LIMIT]
+    for number, job in enumerate(jobs):
+        job["id"] = number
+    return {"jobs": jobs, "waiting": waiting}
+
+
+def matrix(job: dict) -> dict:
+    seconds, minutes = job["limit"]
+    return {**{key: job[key] for key in ("id", "commit", "base", "pr", "part", "of", "path", "text", "tests_of")},
+            "seconds": seconds, "minutes": minutes}
+
+
+def read_report(reports: Path, job: dict) -> list[str]:
     try:
-        text = report.read_text(encoding="utf-8", errors="replace")
+        text = (reports / f"guard-mutation-part-{job['id']}" / "guard.txt").read_text(encoding="utf-8", errors="replace")
     except OSError:
-        return [unfinished + "no report"]
+        return []
     mark = "guard-mutation: "
-    lines = [line.removeprefix(mark) for line in text.splitlines() if line.startswith(mark)]
-    items = [line for line in lines if line.startswith(OPEN)]
-    if not any(line.startswith(ENDS) for line in lines):
-        last = f" ({lines[-1]})" if lines else ""
-        items.append(f"{unfinished}the report ends without a result{last}")
-    return items
+    return [line.removeprefix(mark) for line in text.splitlines() if line.startswith(mark)]
 
 
-def make_list(planned: list[dict], over: list[dict], reports: Path) -> list[str]:
-    def entry(job: dict, item: str) -> str:
-        pr = f" (#{job['pr']})" if job["pr"] else ""
-        return f"- {job['commit'][:9]}{pr}: {item}"
+def still_open(path: str, text: str, lines: list[str]) -> str | None:
+    """Why the guard stays on the list after a job that reported `lines`; None when nothing is left to do."""
+    if text:
+        mine = [ln for ln in lines if f"`{text}`" in ln and (f" {path}:" in ln or f" {path} " in ln)]
+    else:  # a file that could not be searched: every guard of it, and the run's own PASS
+        mine = [ln for ln in lines if f" {path}:" in ln]
+    bad = [ln for ln in mine if ln.startswith(OPEN)]
+    if bad:
+        return bad[-1]
+    if any(ln.startswith(GOOD) for ln in mine) if text else any(ln.startswith("PASS") for ln in lines):
+        return None
+    ended = any(ln.startswith(ENDS) for ln in lines)
+    return NO_RESULT + (f" ({lines[-1]})" if lines and not ended else "")
 
-    found = [entry(job, item) for job in planned for item in open_items(job, reports)]
-    return found + [entry(job, f"not checked, part {job['part']} of {job['of']}: over the limit of {MATRIX_LIMIT} jobs")
-                    for job in over]
+
+def make_state(plan: dict, reports: Path) -> list[dict]:
+    """The entries the next night starts from: every guard of the plan that has no good result, once."""
+    found: dict[tuple[str, str], dict] = {}
+    for job in plan["jobs"]:
+        lines = read_report(reports, job)
+        for path, text in job["guards"]:
+            status = still_open(path, text, lines)
+            if status is None:
+                continue
+            was = job.get("entry")
+            # a survivor stays one until a job says something else about it
+            if was and status.startswith(NO_RESULT) and was["status"].startswith(SURVIVED):
+                status = was["status"]
+            origin = was or job
+            found.setdefault((path, text), {"commit": origin["commit"], "pr": origin["pr"], "path": path, "text": text,
+                                            "status": status})
+    for entry in plan["waiting"]:
+        found.setdefault((entry["path"], entry["text"]), entry)
+    return list(found.values())
+
+
+def as_line(entry: dict) -> str:
+    path, text, status = entry["path"], entry["text"], entry["status"]
+    # a report line names the guard itself; a status of our own does not, though it may quote another guard's line
+    ours = status.startswith(OWN)
+    what = f"{path}" + (f" `{text}`" if text else "") + f": {status}" if ours else status
+    pr = f" (#{entry['pr']})" if entry["pr"] else ""
+    return f"- {entry['commit'][:9]}{pr}: {what}"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -113,22 +200,33 @@ def main(argv: list[str] | None = None) -> int:
     plan = commands.add_parser("plan")
     plan.add_argument("--repo", default=".")
     plan.add_argument("--base", default="")
+    plan.add_argument("--out", required=True)
     listing = commands.add_parser("list")
+    listing.add_argument("--plan", required=True)
     listing.add_argument("--reports", required=True)
     listing.add_argument("--out", required=True)
     args = ap.parse_args(argv)
     try:
         if args.command == "plan":
             repo = Path(args.repo).resolve()
-            base = commit_id(repo, args.base or last_listed(repo))
-            found = jobs(repo, base)
-            run, over = found[:MATRIX_LIMIT], found[MATRIX_LIMIT:]
-            print(f"base={base}\ncount={len(run)}\nmatrix={json.dumps(run)}\nover={json.dumps(over)}")
+            base, carried = (args.base, []) if args.base else last_list(repo)
+            base = commit_id(repo, base)
+            made = make_plan(repo, base, carried)
+            Path(args.out).write_text(json.dumps(made), encoding="utf-8")
+            jobs = [matrix(job) for job in made["jobs"]]
+            print(f"base={base}\ncount={len(jobs)}\nmatrix={json.dumps(jobs)}")
             return 0
-        items = make_list(json.loads(os.environ["PLAN"]), json.loads(os.environ["OVER"]), Path(args.reports))
-        body = "\n".join(items) if items else "Nothing to do: every guard is caught by a test or exempt."
-        Path(args.out).write_text(f"# Guard mutation: {len(items)} to work off\n\n{body}\n", encoding="utf-8")
-        return 1 if items else 0
+        try:
+            made = json.loads(Path(args.plan).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            raise ToolError("the plan cannot be read") from None
+        entries = make_state(made, Path(args.reports))
+        out = Path(args.out)
+        out.mkdir(parents=True, exist_ok=True)
+        body = "\n".join(map(as_line, entries)) or "Nothing to do: every guard is caught by a test or exempt."
+        (out / "list.md").write_text(f"# Guard mutation: {len(entries)} to work off\n\n{body}\n", encoding="utf-8")
+        (out / "state.json").write_text(json.dumps(entries, indent=1), encoding="utf-8")
+        return 1 if entries else 0
     except ToolError as err:
         print(f"guard-nightly: {err}", file=sys.stderr)
         return 2

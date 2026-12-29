@@ -2,7 +2,7 @@ name: guard-mutation
 
 # Once a night on main, not on pull requests: each guard a merged commit added under src/ is removed, and a test must
 # fail without it. What survived or was not checked is one list, in the job summary and in the artifact
-# `guard-mutation-list`. See tools/guard_nightly.py and tools/guard_mutation.py.
+# `guard-mutation-list`; the next night checks those again. See tools/guard_nightly.py and tools/guard_mutation.py.
 
 on:
   schedule:
@@ -29,11 +29,10 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
-      actions: read  # where the last list was made
+      actions: read  # the last list: where it was made and what it carries
     outputs:
       count: ${{ steps.plan.outputs.count }}
       matrix: ${{ steps.plan.outputs.matrix }}
-      over: ${{ steps.plan.outputs.over }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -46,16 +45,24 @@ jobs:
           GH_REPO: ${{ github.repository }}
           BASE: ${{ inputs.base }}
         run: |
-          python3 -m tools.guard_nightly plan --base "$BASE" > "$RUNNER_TEMP/plan.txt"
+          python3 -m tools.guard_nightly plan --base "$BASE" --out "$RUNNER_TEMP/plan.json" > "$RUNNER_TEMP/plan.txt"
           tee -a "$GITHUB_OUTPUT" < "$RUNNER_TEMP/plan.txt"
+      - name: Keep the plan for the list
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: guard-mutation-plan
+          path: ${{ runner.temp }}/plan.json
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
 
   part:
-    # One merged commit, or one part of a large one. The list is made by the `guard-mutation` job below.
+    # Two new guards of a merged commit, or one carried guard at main's head. The list is made by the job below.
     name: guard-mutation part
     needs: plan
     if: needs.plan.outputs.count != '0'
     runs-on: ubuntu-26.04
-    timeout-minutes: 70
+    timeout-minutes: ${{ matrix.minutes }}
     permissions:
       contents: read
       pull-requests: read  # the exemption lines in the pull request's body
@@ -122,30 +129,36 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          COMMIT: ${{ matrix.commit }}
+          BASE: ${{ matrix.base }}
+          GUARD_PATH: ${{ matrix.path }}
+          GUARD_TEXT: ${{ matrix.text }}
+          TESTS_OF: ${{ matrix.tests_of }}
+          LIMIT: ${{ matrix.seconds }}
           PR_NUMBER: ${{ matrix.pr }}
           PART: ${{ matrix.part }}
           PARTS: ${{ matrix.of }}
           GUARD_MUTATION_ALL_FILES: "1"  # every related test file, not the first 12: nothing is "left out" at night
-          TEST_SH_TIMEOUT: "3300"  # above test.sh's own 30 minutes, above the tool's --max-seconds
+          TEST_SH_TIMEOUT: "9300"  # above test.sh's own 30 minutes, above the tool's longest --max-seconds
         run: |
           set -o pipefail  # the tool's exit code, not tee's
           pr=()
           if [ -n "$PR_NUMBER" ]; then pr=(--pr "$PR_NUMBER"); fi
+          one=()
+          if [ -n "$GUARD_PATH" ]; then one=(--guard-path "$GUARD_PATH" --guard-text "$GUARD_TEXT" --tests-of "$TESTS_OF"); fi
           # -u and tee: each line is in the log as soon as it is written, so a cancelled or cut part shows how far it got
-          uv run python -u -m tools.guard_mutation --base "$COMMIT^1" "${pr[@]}" \
-            --part "$PART/$PARTS" --max-mutants 20 --max-seconds 3000 2>&1 | tee "$RUNNER_TEMP/guard.txt"
+          uv run python -u -m tools.guard_mutation --base "$BASE" "${pr[@]}" \
+            --part "$PART/$PARTS" --max-mutants 20 --max-seconds "$LIMIT" "${one[@]}" 2>&1 | tee "$RUNNER_TEMP/guard.txt"
       - name: Keep this part's report for the list
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: guard-mutation-part-${{ matrix.commit }}-${{ matrix.part }}
+          name: guard-mutation-part-${{ matrix.id }}
           path: ${{ runner.temp }}/guard.txt
           retention-days: 7
           overwrite: true  # a re-run of this part replaces it
 
   guard-mutation:
-    # The list. Red when it has entries. A cancelled run makes none, so the next night checks its commits again.
+    # The list. Red when it has entries. A cancelled run makes none, so the next night starts from the list before it.
     needs: [plan, part]
     if: "!cancelled() && needs.plan.result == 'success'"
     runs-on: ubuntu-26.04
@@ -155,18 +168,19 @@ jobs:
         with:
           persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: guard-mutation-plan
+          path: plan
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         if: needs.plan.outputs.count != '0'
         with:
           pattern: guard-mutation-part-*
           path: reports
       - name: The list to work off
-        env:
-          PLAN: ${{ needs.plan.outputs.matrix }}
-          OVER: ${{ needs.plan.outputs.over }}
         run: |
           status=0
-          python3 -m tools.guard_nightly list --reports reports --out "$RUNNER_TEMP/guard-mutation-list.md" || status=$?
-          head -c 900000 "$RUNNER_TEMP/guard-mutation-list.md" >> "$GITHUB_STEP_SUMMARY"  # a summary holds 1 MiB
+          python3 -m tools.guard_nightly list --plan plan/plan.json --reports reports --out "$RUNNER_TEMP/list" || status=$?
+          head -c 900000 "$RUNNER_TEMP/list/list.md" >> "$GITHUB_STEP_SUMMARY"  # a summary holds 1 MiB
           exit "$status"
       - name: Keep the list
         if: always()
@@ -174,6 +188,6 @@ jobs:
         with:
           # the next night goes on from the run of the last guard-mutation-list
           name: ${{ inputs.base && 'guard-mutation-list-manual' || 'guard-mutation-list' }}
-          path: ${{ runner.temp }}/guard-mutation-list.md
+          path: ${{ runner.temp }}/list
           if-no-files-found: error
           overwrite: true
