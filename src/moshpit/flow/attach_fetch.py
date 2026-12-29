@@ -249,7 +249,7 @@ def _fetch(roots: Sequence[Path], timeout: float) -> None:
     if (repo / ".git" / "objects").is_symlink():  # the new objects would be written where it leads
         raise _NoFetch("the repository's objects folder is a link, so nothing was fetched")
     # the full ref name: git's short form of a name that a tag shares is longer
-    branch =_value(repo, "symbolic-ref", "-q", "HEAD").removeprefix("refs/heads/")
+    branch = _value(repo, "symbolic-ref", "-q", "HEAD").removeprefix("refs/heads/")
     name, url = _remote(repo, branch)
     have = _tracking(repo, name)
     limit = _Limit(timeout)

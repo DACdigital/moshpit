@@ -107,6 +107,12 @@ def create(body: NewAttach, request: Request, conn: sqlite3.Connection = Conn) -
     _refuse_taken(conn, aid, repo)  # a refused folder is not fetched
     # the look comes before the row: a look that fails leaves none, and no lock is held while git or the remote answers
     checkout = fetched_state(repo)
+    try:
+        switched = register_branch(repo) != branch
+    except TemplateError:
+        switched = True
+    if switched:
+        raise GateError(409, "ATTACH_REFUSED", "the branch was switched while the folder was looked at; try again")
     db.begin_write(conn)
     _refuse_taken(conn, aid, repo)  # again: another request may have come meanwhile
     conn.execute("INSERT INTO attach (id, name, repo_path, state, branch, commit_sha, project_type, max_agents, share,"

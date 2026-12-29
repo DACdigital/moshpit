@@ -314,9 +314,11 @@ def test_what_the_first_look_found_is_not_said_as_the_state_now(client, repo):
     assert made["first_look"]["fetch_problem"] == "there is no remote to fetch from"
     os.utime(repo / ".git" / "index")
     (repo / ".git" / "FETCH_HEAD").write_text("")  # the person fetches afterwards
+    later = int(datetime.now(UTC).timestamp()) + 3600
+    os.utime(repo / ".git" / "FETCH_HEAD", (later, later))
     again = client.get(f"/v1/attach/{made['id']}").json()
     assert "fetch_problem" not in again["folder"]
-    assert again["folder"]["last_fetch"] > made["first_look"]["at"][:10]
+    assert again["folder"]["last_fetch"] == datetime.fromtimestamp(later, UTC).isoformat()
     assert again["first_look"] == made["first_look"]
 
 
@@ -356,6 +358,22 @@ def test_the_database_is_free_while_the_folder_is_looked_at(client, database, re
 
     monkeypatch.setattr(attach_routes, "fetched_state", looking)
     assert attach(client, repo).status_code == 201
+
+
+@pytest.mark.parametrize("switch", [("switch", "-q", "-c", "other"), ("switch", "-q", "--detach")])
+def test_a_branch_switched_during_the_look_is_refused_and_leaves_no_row(client, repo, monkeypatch, switch):
+    from moshpit import attach_routes
+
+    real = attach_routes.fetched_state
+
+    def switched(path):
+        run_git(repo, *switch)
+        return real(path)
+
+    monkeypatch.setattr(attach_routes, "fetched_state", switched)
+    refused = attach(client, repo)
+    assert (refused.status_code, refused.json()["error"]["code"]) == (409, "ATTACH_REFUSED"), refused.text
+    assert client.get("/v1/attach/invoice-desk").status_code == 404
 
 
 @pytest.mark.parametrize(("typed", "code"), [("~nobody-of-this-name/x", "PATH_INVALID"), ("!!!", "ATTACH_REFUSED")])
