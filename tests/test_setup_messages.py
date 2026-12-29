@@ -92,6 +92,8 @@ def test_serve_says_that_there_are_no_web_pages_and_what_to_do(tmp_path, named):
     assert f"No web pages: {dist} has no index.html." in r.stderr
     assert ("npm install && npm run build" in r.stderr) is not named  # that builds ui/dist, not a folder of your own
     assert ("MOSHPIT_UI_DIST" in r.stderr) is named
+    assert ("then reload the page." in r.stderr) is not named  # a build shows without a restart
+    assert ("then start moshpit again." in r.stderr) is named
     (dist / "index.html").write_text("<html></html>")
     r = serve()
     assert "listening" in r.stdout and "No web pages" not in output(r)
