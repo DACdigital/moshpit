@@ -325,7 +325,7 @@ CREATE TABLE IF NOT EXISTS discovery (
   updated_at TEXT NOT NULL
 );
 
--- The round of a milestone kept for later (schema 50, flow/rounds.py). One open round per project.
+-- The round of a milestone kept for later (schema 49, flow/rounds.py). One open round per project.
 CREATE TABLE IF NOT EXISTS milestone_round (
   project_id TEXT NOT NULL REFERENCES project(id),
   number INTEGER NOT NULL,
