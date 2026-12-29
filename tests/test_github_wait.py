@@ -246,7 +246,7 @@ def test_a_passing_refusal_is_told_at_once_and_merged_once_it_is_over(m):
     assert m.status() == "done"
 
 
-def test_a_task_whose_gate_was_replaced_meanwhile_is_not_stepped(m):
+def test_a_task_whose_gate_was_replaced_meanwhile_is_not_stepped(m, caplog):
     with m.app.flow.conn() as c:
         for table, key, new in (("task", "id", "T-99"), ("approval", "id", "AP-99")):
             old = m.tid if table == "task" else m.gate_id
@@ -266,6 +266,7 @@ def test_a_task_whose_gate_was_replaced_meanwhile_is_not_stepped(m):
     m.before["pull"] = withdraw
     m.decide()
     assert not m.app.f.sql("SELECT 1 FROM audit_event WHERE action = ? AND object_id = 'T-99'", github_wait.ACTION)
+    assert "on GitHub did not run" not in caplog.text  # left out, not broken on
 
 
 UI = {"origin": "http://127.0.0.1"}  # as moshpit's own page sends it
@@ -436,3 +437,12 @@ def test_a_merge_on_github_that_cannot_be_taken_over_is_looked_at_once(m):
     rows = m.app.f.sql("SELECT 1 FROM audit_event WHERE action = ?", github_wait.ACTION)
     m.look(after=60)
     assert len(m.app.f.sql("SELECT 1 FROM audit_event WHERE action = ?", github_wait.ACTION)) == len(rows)
+
+
+def test_a_look_at_a_stopped_merge_that_github_does_not_answer_is_quiet(m, caplog):
+    m.runs = [said(conclusion="failure")]
+    m.decide()
+    [text] = m.page()
+    m.fail["pull"] = "gh: no (HTTP 502)"
+    m.look(after=60)
+    assert "on GitHub did not run" not in caplog.text and m.page() == [text]
