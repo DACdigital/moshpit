@@ -266,7 +266,7 @@ def test_a_newer_send_back_drops_the_older_kept_note(flow, monkeypatch):
     keep_a_note(f, monkeypatch, "First cut")
     sent = allow_starts(f, monkeypatch)
     f.ok(f.post("/discovery/send-back", {"note": "Second cut"}), 201)
-    f.until(lambda: rows(f, DROPPED) or None, "the older note dropped")
+    f.until(lambda: len(rows(f, DROPPED)) == 2 or None, "the older note dropped for both roles")
     dropped = rows(f, DROPPED)
     assert sorted(r["object_id"] for r in dropped) == ["analyst", "architect"]
     assert all("sent back" in json.loads(r["detail"])["reason"] for r in dropped)
@@ -288,7 +288,7 @@ def test_a_newer_fix_round_drops_the_older_kept_note(flow, monkeypatch):
         discovery.write_challenge(c, s.bus, p, "architect", "The brief is testable.", "ok", actor_id="A-02")
         discovery.set_state(c, p, s.bus, stage="verdict")
     f.c.portal.call(s.verdict_write, PID, "A-LEAD", False, "Not yet", ["Scope"])
-    f.until(lambda: rows(f, DROPPED) or None, "the older note dropped")
+    f.until(lambda: len(rows(f, DROPPED)) == 2 or None, "the older note dropped for both roles")
     dropped = rows(f, DROPPED)
     assert sorted(r["object_id"] for r in dropped) == ["analyst", "architect"]
     assert all("fix round" in json.loads(r["detail"])["reason"] for r in dropped)

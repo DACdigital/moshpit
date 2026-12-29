@@ -465,10 +465,14 @@ class FlowService:
         if block:
             prompt += "\n\n" + block
         try:
-            return await self.get_mgr().start_phase_run(pid, agent, prompt, actor_id=self.actor,
-                                                        refs=[ref] if ref else None, on_run_id=on_run_id)
+            run = await self.get_mgr().start_phase_run(pid, agent, prompt, actor_id=self.actor,
+                                                       refs=[ref] if ref else None, on_run_id=on_run_id)
         except RunError as e:
             raise GateError(e.status, e.code, e.message)
+        if role in discovery.DOC_OF_ROLE:  # a role that starts gets the note it was kept, once
+            with contextlib.suppress(Exception):  # the start stands whatever comes of the kept note
+                await self._deliver_kept(pid, role, run["id"])
+        return run
 
     async def _wait_run_end(self, pid: str, run_id: str) -> bool:
         """Wait until the run is gone, and stop it when it takes too long: a builder that said done may go on.
@@ -745,6 +749,74 @@ class FlowService:
                     raise
                 await asyncio.sleep(self.poll_s)
         return None
+
+    async def _deliver_kept(self, pid: str, role: str, run_id: str) -> None:
+        """Hand a role the note kept when its start was refused. The claim comes before the send, so two starts at
+        once send it once; a send that is refused keeps the note again for a later start."""
+        kept = self._claim_kept(pid, role)
+        if kept is None:
+            return
+        try:
+            await self.get_mgr().send_message(pid, run_id, kept["text"], person=kept["person"])
+        except RunError as e:
+            with self.conn() as c:
+                audit.record(c, pid, "fix note not delivered", "discovery", role,
+                             {"kind": kept["kind"], "text": kept["text"],
+                              **({"person": True} if kept["person"] else {}), "reason": short_reason(e.message)},
+                             actor_type="moshpit", actor_id="moshpit")
+                c.commit()
+
+    def _kept_row(self, c, pid: str, role: str):
+        """The latest kept note of a role that no delivered or dropped row has consumed yet."""
+        return c.execute("SELECT id, detail FROM audit_event WHERE project_id = ? AND action = 'fix note not"
+                         " delivered' AND object_id = ? AND id > COALESCE((SELECT MAX(id) FROM audit_event"
+                         " WHERE project_id = ? AND object_id = ? AND action IN ('fix note delivered',"
+                         " 'fix note dropped')), 0) ORDER BY id DESC LIMIT 1", (pid, role, pid, role)).fetchone()
+
+    def _claim_kept(self, pid: str, role: str) -> dict | None:
+        """The latest kept note of a role, claimed: the check and the delivered row are one write lock, so a second
+        start at the same time finds the note delivered. None when there is nothing to send, or the note is stale or
+        kept without its text: it is dropped, not sent."""
+        with self.conn() as c:
+            db.begin_write(c)
+            row = self._kept_row(c, pid, role)
+            out = None
+            if row is not None:
+                kept = json.loads(row["detail"])
+                stale = self._kept_stale(c, pid, row["id"])
+                if stale is None and "text" not in kept:
+                    stale = "the note text was not kept"
+                if stale:
+                    audit.record(c, pid, "fix note dropped", "discovery", role, {"reason": stale, "kept": row["id"]},
+                                 actor_type="moshpit", actor_id="moshpit")
+                else:
+                    audit.record(c, pid, "fix note delivered", "discovery", role,
+                                 {"kept": row["id"], "kind": kept.get("kind")}, actor_type="moshpit", actor_id="moshpit")
+                    out = {"text": kept["text"], "person": bool(kept.get("person")), "kind": kept.get("kind")}
+            c.commit()
+            return out
+
+    def _kept_stale(self, c, pid: str, kept_rowid: int) -> str | None:
+        """Why a kept note is stale: a newer sign, send-back or fix round, or the rows it belonged to are gone."""
+        ev = c.execute("SELECT action FROM audit_event WHERE project_id = ? AND object_id = ? AND rowid > ? AND"
+                       " action IN ('signed documents', 'sent back discovery', 'opened fix round')"
+                       " ORDER BY rowid LIMIT 1", (pid, pid, kept_rowid)).fetchone()
+        if ev:
+            return {"signed documents": "Discovery is signed", "sent back discovery": "Discovery was sent back again",
+                    "opened fix round": "a newer fix round is open"}[ev["action"]]
+        if not c.execute("SELECT 1 FROM project WHERE id = ?", (pid,)).fetchone():
+            return "the project is gone"
+        if not c.execute("SELECT 1 FROM discovery WHERE project_id = ?", (pid,)).fetchone():
+            return "discovery is gone"
+        return None
+
+    def _drop_kept_notes(self, c, pid: str, reason: str) -> None:
+        """Every kept note of the project is stale now: each drop is an audit row of its own. The caller commits."""
+        for role in discovery.DOC_OF_ROLE:
+            row = self._kept_row(c, pid, role)
+            if row is not None:
+                audit.record(c, pid, "fix note dropped", "discovery", role, {"reason": reason, "kept": row["id"]},
+                             actor_type="moshpit", actor_id="moshpit")
 
     def _new_crew_round(self, c, p: dict, by: tuple[str, str] | None = None, **note: str) -> None:
         """`by` None: the person at the screen."""
@@ -1174,19 +1246,23 @@ class FlowService:
         saved = "Discovery is ready to sign." if discovery.ready_verdict(st) else "The human decides: send back or sign."
         return f"ok. The verdict is saved. {saved} {line}"
 
-    async def _note_to_roles(self, pid: str, text: str, base: dict[str, object], *, person: bool = False) -> None:
-        """One Discovery note to both roles, one at a time. A role that cannot take it gets an audit row of its own
-        and the stage line says so: the loss is never silent, and the other role still gets the note."""
+    async def _note_to_roles(self, pid: str, text: str, base: dict[str, object], *, kind: str,
+                             person: bool = False) -> None:
+        """One Discovery note to both roles, one at a time. A role that cannot take it gets an audit row of its own,
+        kept with its text: the loss is never silent, the other role still gets the note, and the kept one goes out
+        when that role next starts."""
         for role in discovery.DOC_OF_ROLE:
             why: dict[str, object] = {"tries": self.max_tries}
             try:
                 run = await self._deliver(pid, role, text, person=person)
             except (RunError, GateError) as e:  # refused for this role: the other one still gets the note
                 run, why = None, {"reason": short_reason(e.message)}
-            if run is None:  # not delivered: the stage line says so and the human decides
+            if run is None:  # not delivered: the row keeps the note, the stage line says so and the human decides
                 with self.conn() as c:
                     audit.record(c, pid, "fix note not delivered", "discovery", role,
-                                 {**base, **why}, actor_type="moshpit", actor_id="moshpit")
+                                 {**base, "text": text, "kind": kind,
+                                  **({"person": True} if person else {}), **why},
+                                 actor_type="moshpit", actor_id="moshpit")
                     c.commit()
                     discovery.publish(self.bus, pid, "discovery", stage=discovery.state(c, self.project(c, pid))["stage"])
 
@@ -1196,7 +1272,7 @@ class FlowService:
                 " both documents are ready.")
         with self.conn() as c:
             text += " " + self.next_line(c, pid, tuple(discovery.DOC_OF_ROLE))  # both get this note now
-        await self._note_to_roles(pid, text, {"round": n})
+        await self._note_to_roles(pid, text, {"round": n}, kind="fix round")
 
     def sign_discovery(self, c, pid: str) -> dict:
         """Raise the phase gate 'Sign the brief, architecture and estimate'. Allowed once both documents have their required sections."""
@@ -1255,7 +1331,7 @@ class FlowService:
                 " when both documents are ready.")
         with self.conn() as c:
             text += " " + self.next_line(c, pid, tuple(discovery.DOC_OF_ROLE))  # both get this note now
-        await self._note_to_roles(pid, text, {}, person=person)  # a person's own goes on after a turn they cut
+        await self._note_to_roles(pid, text, {}, kind="send back", person=person)  # a person's own goes on after a turn they cut
 
     def discovery_rejected(self, c, a: dict) -> dict:
         p = self.project(c, a["project_id"])
@@ -5495,6 +5571,11 @@ class FlowService:
                         c.commit()
                 except StepFailed as e:
                     fx["signed_error"] = e.message
+                try:  # signing closes Discovery: every kept note is stale now; the sign stands whatever comes of it
+                    self._drop_kept_notes(c, pid, "Discovery is signed")
+                    c.commit()
+                except Exception:  # a note not dropped here is dropped when its role next starts: the claim checks staleness
+                    log.exception("kept notes not dropped at the sign of %s", pid)
             if phase == "design":
                 try:  # the gate is decided; say the file was not updated instead of failing the decide
                     with self._step_guard(c, pid, a, "accepted", "the accepted design file was not updated",
