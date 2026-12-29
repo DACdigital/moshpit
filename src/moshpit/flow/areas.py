@@ -67,7 +67,7 @@ def _folder(path: str) -> str:
 
 
 def _split(group: _Group) -> list[_Group]:
-    """The subfolders of a one-folder group, and its own files; [] when there is nothing to split."""
+    """The subfolders of a one-folder group, and its own files. A flat folder comes back as it is, not to be split."""
     [folder], files = group.folders, group.files
     while True:
         prefix = f"{folder}/" if folder else ""
@@ -78,8 +78,6 @@ def _split(group: _Group) -> list[_Group]:
         if len(parts) != 1 or folder in parts:
             break
         [folder] = parts  # one subfolder and nothing else: look inside it
-    if len(parts) < 2:
-        return []
     return [_Group((name,), inside, splittable=name != folder) for name, inside in parts.items()]
 
 
@@ -117,12 +115,8 @@ def _cut_source(files: list[str]) -> list[_Group]:
         if not large:
             break
         largest = _by_size(large)[-1]
-        parts = _split(largest)
-        if not parts:
-            largest.splittable = False
-            continue
         groups.remove(largest)
-        groups += parts
+        groups += _split(largest)
     if len(groups) > 1:
         _join_small(groups)
     while len(groups) > MAX_AREAS:

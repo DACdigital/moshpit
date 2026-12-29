@@ -73,6 +73,11 @@ def test_small_neighbours_are_joined():
     assert _area_of(result, "a/f0.py") != _area_of(result, "big/f0.py")
 
 
+def test_an_area_of_many_folders_names_two_and_counts_the_rest():
+    files = _many("big", MAX_SOURCE) | _many("s1", 10) | _many("s2", 10) | _many("s3", 10)
+    assert [a["name"] for a in cut(files)["areas"]] == ["big", "s1, s2 and 1 more"]
+
+
 def test_there_are_never_more_areas_than_the_limit():
     files: dict = {}
     for n in range(40):
