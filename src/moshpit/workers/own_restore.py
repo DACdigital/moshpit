@@ -1,6 +1,7 @@
 """A builder that undoes its own uncommitted change to one file of its task folder needs no card.
 
-`git checkout F` may also mean a branch, so the text of the agent is never what runs: `restore_command` is."""
+`git checkout F` may also mean a branch, so the text of the agent is never what runs: `restore_command` is. It runs in
+the shell of the agent, in its sandbox; moshpit itself runs no git here."""
 
 import os
 import re

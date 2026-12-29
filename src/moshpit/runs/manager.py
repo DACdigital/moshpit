@@ -23,7 +23,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import AbstractSet, Any, Callable, Iterator, cast
 
-from moshpit import (agent_counts, appraisal_store, appraisal_writer, audit, commands, db, gitsafe, models, own_restore,
+from moshpit import (agent_counts, appraisal_store, appraisal_writer, audit, commands, db, gitsafe, models,
                      run_time_store, sandbox, seats, stops, userconfig)
 from moshpit import seat as seat_rule
 from moshpit.digest import READ_LIMIT, approval_text, cut_words, lead_prompt, signing_print
@@ -49,6 +49,7 @@ from moshpit.run_time import OPEN_CALL_S, SILENT_STOP_S
 from moshpit.servergap import server_gap
 from moshpit.template import give_identity
 from moshpit.worktree import WORKTREE_DIR_LINK, SetupFailed, WorktreeError, WorktreeManager, review_key
+from moshpit.workers import own_restore
 from moshpit.workers.base import (
     Budget,
     Decision,

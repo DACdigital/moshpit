@@ -7,7 +7,8 @@ import subprocess
 
 import pytest
 
-from moshpit import audit, commands, own_restore
+from moshpit import audit, commands
+from moshpit.workers import own_restore
 from moshpit.workers.claude import ClaudeAdapter, PermissionResultAllow
 from moshpit.workers.readonly import read_only_bash
 from tests.fakes import FakeSDK

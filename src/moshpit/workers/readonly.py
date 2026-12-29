@@ -911,7 +911,7 @@ def read_forms(command: str) -> list[str]:
             while rest and rest[0] in GIT_GLOBAL:
                 found.add(rest[0])
                 rest = rest[1:]
-            out.extend(shlex.join(["git", *pick, *rest])
+            out.extend(shlex.join([*words[:1], *pick, *rest])
                        for n in range(len(found) + 1) for pick in itertools.permutations(sorted(found), n))
     return out
 
