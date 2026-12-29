@@ -96,6 +96,8 @@ def test_the_history_lists_every_review_and_one_opens(page, server):
 
 
 def test_the_button_says_that_a_review_is_running_and_about_whom(page, server):
+    from playwright.sync_api import expect
+
     url, path = server
     aid = add(path, "running", "A-05")
     detail, held = f"**/v1/projects/{DEMO_ID}", []
@@ -123,8 +125,7 @@ def test_the_button_says_that_a_review_is_running_and_about_whom(page, server):
     c.commit()
     c.close()
     page.reload()
-    page.get_by_role("button", name="Start review").wait_for()
-    assert page.get_by_role("button", name="Start review").is_enabled()
+    expect(page.get_by_role("button", name="Start review")).to_be_enabled()  # off until the page has its data
 
 
 def test_a_review_of_the_whole_crew_is_named_before_the_detail_of_the_project(page, server):
