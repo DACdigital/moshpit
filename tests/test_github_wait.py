@@ -212,6 +212,61 @@ def test_builders_that_wait_for_tests_go_on_only_when_the_tests_are_merged(m, mo
     assert ("acceptance" in told) is merged
 
 
+PASSING = ("REPO_DIRTY", "WRONG_BRANCH", "GIT_FAILED", "MERGE_SCAN_FAILED", "MERGE_CHECK_ERROR")
+
+
+@pytest.mark.parametrize(("code", "outcome"), [*((c, "wait") for c in PASSING), ("REVIEW_CHANGES", "stop"),
+                                               ("GIT_COMMONDIR", "stop")])
+def test_which_local_refusals_are_tried_again(code, outcome):
+    assert github_wait.refusal(code) == outcome
+
+
+@pytest.mark.parametrize(("why", "names", "outcome"), [("merge_check", ("error",), "wait"),
+                                                       ("merge_check", ("tests_fail",), "stop"),
+                                                       ("failed", ("error",), "stop")])
+def test_a_merge_check_that_could_not_run_is_tried_again(why, names, outcome):
+    assert github_wait.settled(github_merge.Step("stop", why, names)).outcome == outcome
+
+
+def test_a_passing_refusal_is_told_at_once_and_merged_once_it_is_over(m):
+    m.decide()
+    tracked = m.app.f.repo / "README.md"
+    was = tracked.read_text()
+    tracked.write_text("changed by hand\n")
+    m.runs = [said()]
+    m.look()
+    [text] = m.page()
+    assert "uncommitted changes" in text and "tries again" in text and "2 hours" not in text
+    assert not m.app.f.sql("SELECT 1 FROM audit_event WHERE action = ?", approvals.STEP_FAILED)
+    tracked.write_text(was)
+    m.look()
+    assert m.page() == []  # no longer waiting on the person, and not yet two hours
+    m.look(after=120)
+    assert m.status() == "done"
+
+
+def test_a_task_whose_gate_was_replaced_meanwhile_is_not_stepped(m):
+    with m.app.flow.conn() as c:
+        for table, key, new in (("task", "id", "T-99"), ("approval", "id", "AP-99")):
+            old = m.tid if table == "task" else m.gate_id
+            c.execute(f"CREATE TEMP TABLE copy AS SELECT * FROM {table} WHERE {key} = ?", (old,))
+            c.execute(f"UPDATE copy SET {key} = ?, uid = 'u99'", (new,))
+            if table == "approval":
+                c.execute("UPDATE copy SET task_id = 'T-99', status = 'approved', decided_at = created_at")
+            c.execute(f"INSERT INTO {table} SELECT * FROM copy")
+            c.execute("DROP TABLE copy")
+        c.commit()
+
+    def withdraw():
+        with m.app.flow.conn() as c:
+            c.execute("UPDATE approval SET status = 'withdrawn' WHERE id = 'AP-99'")
+            c.commit()
+
+    m.before["pull"] = withdraw
+    m.decide()
+    assert not m.app.f.sql("SELECT 1 FROM audit_event WHERE action = ? AND object_id = 'T-99'", github_wait.ACTION)
+
+
 UI = {"origin": "http://127.0.0.1"}  # as moshpit's own page sends it
 
 
@@ -320,3 +375,12 @@ def test_a_review_posting_setting_nobody_can_read_counts_as_off(m):
 def test_the_setup_step_is_named_only_while_a_task_waits(m):
     configure(m.app.data, "demo", m.app.key, review_posting=False)
     assert m.app.f.ok(m.app.f.c.get("/v1/projects/demo/next"))["merge_waits"] == []
+
+
+def test_a_merge_a_person_made_after_a_stop_is_taken_over_by_try_again(m):
+    m.runs = [said(conclusion="failure")]
+    m.decide()
+    assert m.page()
+    m.merge()  # a person merged the pull request on GitHub all the same
+    assert try_again(m).status_code == 200
+    assert m.status() == "done" and m.page() == [] and not m.merge_calls()

@@ -8,11 +8,15 @@ from datetime import datetime
 
 from moshpit import audit
 from moshpit.flow import forge_flow
+from moshpit.flow.github_merge import Step
 from moshpit.integrations import config
 
 ACTION = "github merge wait"
 EVERY_S = 60  # a green check list has to last two minutes, so this reads it often enough
 TELL_AFTER_S = 2 * 3600
+# Refusals of a local rule that end by themselves or by the person's next step in the project folder: tried again.
+_PASSING = frozenset({"REPO_DIRTY", "WRONG_BRANCH", "GIT_FAILED", "MERGE_SCAN_FAILED", "MERGE_CHECK_ERROR"})
+_AT_ONCE = ("rule", "check_error")  # waits the person hears of without the two hours
 
 _WAITS = {
     "off": "moshpit does not merge on GitHub for this project as it is set up now.",
@@ -29,6 +33,8 @@ _WAITS = {
     "github": "GitHub does not answer.",
     "no_answer": "GitHub did not answer the merge call, so moshpit asks what happened first.",
     "take_back": "It is merged on GitHub, but the project's main does not have it yet.",
+    "rule": "{names} moshpit tries again every minute.",
+    "check_error": "The merge check could not run. moshpit tries again every minute.",
     "refused_once": "GitHub refused the merge once, so moshpit reads the pull request again.",
 }
 _STOPS = {
@@ -42,6 +48,18 @@ _STOPS = {
     "not_in_review": "The task is no longer in review.",
     "rule": "A rule of moshpit refuses the merge{names}.",
 }
+
+
+def refusal(code: str) -> str:
+    """What a local rule's refusal means for the timer: "wait" or "stop"."""
+    return "wait" if code in _PASSING else "stop"
+
+
+def settled(step: Step) -> Step:
+    """The merge check that could not run is no verdict on the commit, so it is not a stop."""
+    if step.why == "merge_check" and step.names == ("error",):
+        return Step("wait", "check_error")
+    return step
 
 
 def due(conn: sqlite3.Connection, pid: str | None = None) -> list[dict]:
@@ -75,7 +93,8 @@ def record(conn: sqlite3.Connection, task: dict, outcome: str, why: str, names: 
     was = last(conn, pid, tid, gate)
     waited = (now - datetime.fromisoformat(task["decided_at"])).total_seconds()
     # "settling" is the one reason that is over by the next look: after a restart it must not be what the person reads
-    told = bool(was.get("told")) or (outcome == "wait" and why != "settling" and waited >= TELL_AFTER_S)
+    told = (why in _AT_ONCE or bool(was.get("told") and was.get("why") not in _AT_ONCE)
+            or (outcome == "wait" and why != "settling" and waited >= TELL_AFTER_S))
     now_said = {"gate": gate, "outcome": outcome, "why": why, "names": list(names), "told": told}
     if was == now_said:
         return False
@@ -89,6 +108,9 @@ def text(said: dict) -> str:
     why = said["why"]
     if said["outcome"] == "stop":
         return f"Not merged on GitHub. {_STOPS.get(why, 'moshpit cannot merge it.').format(names=names)}"
+    if why in _AT_ONCE:
+        reason = " ".join(said.get("names") or [])
+        return f"Not merged on GitHub yet. {_WAITS[why].format(names=reason[:1].upper() + reason[1:])}"
     return (f"Not merged on GitHub after {TELL_AFTER_S // 3600} hours. "
             f"{_WAITS.get(why, 'moshpit is still waiting.').format(names=names)}")
 

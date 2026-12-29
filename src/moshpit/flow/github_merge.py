@@ -1,5 +1,5 @@
-"""Merge an approved task by its pull request on GitHub: one step, which the caller repeats while it says "wait". One step
-at a time per project. Nothing calls it yet.
+"""Merge an approved task by its pull request on GitHub: one step, which the caller (`FlowService.github_pass`) repeats
+while it says "wait". One step at a time per project.
 
 The merge is claimed in the database (`forge_state` 'merging' and an audit row) before the merge call. A claim whose
 answer was lost stays, and the next step asks GitHub first."""

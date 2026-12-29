@@ -2114,6 +2114,10 @@ class FlowService:
 
         def work() -> None:
             with self.conn() as c:
+                # read again: the tasks before this one can have taken long, and a gate can be replaced meanwhile
+                task = next((t for t in github_wait.due(c, pid) if t["id"] == tid), None)
+                if task is None:
+                    return
                 said = github_wait.last(c, pid, tid, task["gate"])
                 if said.get("outcome") == "stop" or stops.holds_posts(c, pid, tid):
                     return
@@ -2129,9 +2133,12 @@ class FlowService:
                         step = self._merge(c, pid, tid, how)["step"]
                 except GateError as e:  # a local rule: said on the gate's card, as after a local merge
                     repo = self.project(c, pid)["repo_path"]
-                    commit = approvals.branch_commit(repo, tasks.get(c, pid, tid)["branch"])
-                    self._merge_not_done(c, pid, task["gate"], commit, e)
-                    step = github_merge.Step("stop", "rule", (clean_error(e, repo),))
+                    reason = clean_error(e, repo).rstrip(".")
+                    if github_wait.refusal(e.code) == "stop":
+                        commit = approvals.branch_commit(repo, tasks.get(c, pid, tid)["branch"])
+                        self._merge_not_done(c, pid, task["gate"], commit, e)
+                    step = github_merge.Step(github_wait.refusal(e.code), "rule", (f"{reason}.",))
+                step = github_wait.settled(step)
                 if step.outcome not in ("wait", "stop"):
                     return
                 if step.why == "refused" and said.get("why") != "refused_once":
