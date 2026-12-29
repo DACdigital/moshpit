@@ -8,7 +8,8 @@ import pytest
 from tests.test_ui_merge_result import served  # noqa: F401  (fixture)
 from tests.test_ui_sign_checks import browser  # noqa: F401  (fixture)
 from tests.ui_demo import DEMO_ID
-from tests.ui_routes import close_page
+from tests.ui_routes import close_page, pump
+from tests.waiting import until
 
 PHONE = {"width": 390, "height": 844}
 AUTONOMY = f"**/v1/projects/{DEMO_ID}/autonomy"
@@ -115,7 +116,36 @@ def test_the_seats_open_to_say_who_holds_each(open_at):
     seats.get_by_text("seats: {label: {kind: human, name: Your name}}").wait_for()  # how to set the owner
 
 
-@pytest.mark.parametrize("close", ["escape", "outside", "bottom menu"])
+def test_the_panel_takes_no_second_choice_while_the_first_is_saved(open_at):
+    held = []
+    page = open_at(before=lambda p: p.route(AUTONOMY, held.append))
+    opened(page)
+    mode(page, "Let it rip").click()
+    until(lambda: held, "the change was sent", pump=pump(page))
+    assert mode(page, "Let it rip").is_disabled() and mode(page, "Crowd control").is_disabled()
+    held[0].continue_()
+    strip(page).get_by_text("Let it rip").wait_for()
+
+
+def test_the_stop_waits_until_the_projects_are_known(browser, served):  # noqa: F811
+    held, release = [], []
+    page = browser.new_page(viewport=PHONE)
+    try:
+        page.route("**/v1/overview", lambda route: route.continue_() if release else held.append(route))
+        page.goto(f"{served[0]}/#/p/{DEMO_ID}")
+        stop = page.locator(".phone-strip .strip-stop")
+        stop.wait_for()
+        assert stop.is_disabled()
+        until(lambda: held, "the overview was asked for", pump=pump(page))
+        release.append(True)
+        for route in held:
+            route.continue_()
+        page.locator(".phone-strip .strip-stop:enabled").wait_for()
+    finally:
+        close_page(page)
+
+
+@pytest.mark.parametrize("close", ["escape", "outside", "bottom menu", "more"])
 def test_the_panel_closes(open_at, close):
     page = open_at()
     opened(page)
@@ -123,6 +153,8 @@ def test_the_panel_closes(open_at, close):
         page.keyboard.press("Escape")
     elif close == "outside":
         page.mouse.click(195, 40)
+    elif close == "more":
+        page.get_by_role("navigation", name="Quick links").get_by_role("button", name="More").click()
     else:
         page.get_by_role("navigation", name="Quick links").get_by_role("link", name="Passes").click()
     panel(page).wait_for(state="detached")
@@ -164,6 +196,8 @@ def test_kill_the_amps_asks_first(open_at, from_where):
     ask.get_by_role("button", name="Cancel").click()
     ask.wait_for(state="detached")
     assert not sent
+    if from_where == "panel":
+        assert strip(page).evaluate("e => e === document.activeElement")  # the panel is gone: focus is on its strip
     page.locator(".phone-strip .strip-stop").click()
     page.get_by_role("button", name="Stop all runs").click()
     page.get_by_role("status").get_by_text("Amps off.").wait_for()
