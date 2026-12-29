@@ -80,6 +80,50 @@ def test_an_accepted_card_is_planning_while_the_planner_writes_then_applied_with
     assert card["specs_wait"] is bool(waiting)
 
 
+def test_an_accepted_card_waits_while_its_planner_cannot_start(api, conn, put):
+    Planner(api, added(EXPORT))
+    a = put(new())
+    api.ok(api.post("/build/dispatcher/pause", {"reason": "a break"}), 200)
+
+    api.ok(api.decide(a["id"]))
+    api.until(lambda: conn.execute("SELECT 1 FROM held_step WHERE step = 'apply_cards'").fetchone())
+
+    assert shown(api)["state"] == "accepted"
+
+
+def test_a_task_that_someone_else_adds_while_the_planner_writes_is_not_the_cards(api, conn, put):
+    release = threading.Event()
+    Planner(api, added(EXPORT), release=release)
+    a = put(new())
+    api.ok(api.decide(a["id"]))
+    api.until(lambda: shown(api)["state"] == "planning", "the planner did not start")
+
+    other = api.ok(api.post("/tasks", {"title": "Tidy up", "owns": ["tidy.py"]}), 201)["id"]
+    release.set()
+    api.until(lambda: outcome(conn, a["id"]), "the card was not finished")
+
+    assert shown(api)["tasks"] == [task_of(conn, "R-20")] != [other]
+
+
+@pytest.mark.parametrize("gate,item,status,waits", [
+    ("spec", "R-20", "open", True),
+    ("spec", "R-20", "approved", False),
+    ("spec", "R-6", "open", False),
+    ("dependency", "R-20", "open", False),
+], ids=["open spec of the card", "decided spec", "spec of another item", "another gate"])
+def test_only_an_open_spec_of_what_the_card_did_waits(api, conn, put, gate, item, status, waits):
+    Planner(api, added(EXPORT))
+    a = put(new())
+    settle(api, conn, a)
+    conn.execute("UPDATE approval SET status = 'approved' WHERE project_id = 'demo' AND gate = 'spec'")
+    other = approvals.raise_gate(conn, api.c.app.state.flow.bus, "demo", "spec", "Spec", payload={"item_id": item})
+    conn.execute("UPDATE approval SET gate = ?, status = ? WHERE project_id = 'demo' AND id = ?",
+                 (gate, status, other.approval["id"]))
+    conn.commit()
+
+    assert shown(api)["specs_wait"] is waits
+
+
 def test_a_card_that_only_changes_an_item_says_that_its_spec_waits(api, conn, put):
     rewritten = {**_item("R-7", "Sign-in link", "Send", "Open"), "spec": "1. It is safe.\n2. It opens."}
     planner = Planner(api, added(rewritten))
