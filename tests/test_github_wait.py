@@ -14,7 +14,7 @@ from moshpit.gates.errors import GateError
 from tests.test_flow import build_flow  # noqa: F401  (build_flow is a fixture)
 from tests.test_github_merge import Server, said
 from tests.test_push_task import run_git
-from tests.test_merge_on_github import approved_at_the_gate
+from tests.test_merge_on_github import SUPERVISED, approved_at_the_gate
 from tests.test_open_pr import FORGE, configure
 from tests.test_pr_ready import app  # noqa: F401  (app is a fixture)
 from tests.test_push_caller import forge, needs_sandbox  # noqa: F401  (forge is a fixture)
@@ -654,3 +654,113 @@ def test_retry_merge_switched_off_is_the_plain_merge_for_any_caller(m):
     m.app.flow.merge_on_github = False
     out = m.app.f.c.post(f"/v1/projects/demo/tasks/{m.tid}/merge")
     assert out.status_code == 200 and m.status() == "done"  # no stopped merge on GitHub to guard
+
+
+def test_a_phone_does_not_clear_a_stop_with_retry_merge(m):  # noqa: F811
+    from starlette.testclient import TestClient
+
+    from tests.test_phone_gate import LAN, sign_in
+
+    m.runs = [said(conclusion="failure")]
+    m.decide()
+    [text] = m.page()
+    phone = sign_in(m.app.f.c.app)
+    client = TestClient(m.app.f.c.app, base_url=LAN)
+    out = client.post(f"/v1/projects/demo/tasks/{m.tid}/merge",
+                      headers={**phone["write"], "host": "192.168.1.20:8765", "origin": "http://192.168.1.20:8765"})
+    assert out.status_code == 403 and out.json()["error"]["code"] == "COMPUTER_ONLY" and m.page() == [text]
+
+
+def test_a_stopped_project_does_not_look_at_a_stopped_merge(m):  # noqa: F811
+    _stopped_then_merged_by_a_person(m)
+    calls = len(m.calls)
+    with m.app.flow.conn() as c:
+        stops.stop(c, "demo", stops.PROJECT)
+        c.commit()
+        assert not github_merge.merged_there(c, m.app.flow.project(c, "demo"), m.tid, runner=m)
+    assert m.calls[calls:] == []
+
+
+def _listed(f, gate_id, query="", key="items"):
+    items = f.ok(f.c.get("/v1/projects/demo/approvals" + query))[key]
+    return next((a for a in items if a["id"] == gate_id), None)
+
+
+def _count(app):  # noqa: F811
+    with app.flow.conn() as c:
+        return approvals.waiting_for_person(c, "demo")["approvals"]
+
+
+def _mcp_retry(f, gate_id):
+    from tests.test_control_mcp import Mcp
+
+    items = Mcp(f.c.app).ok("list_approvals", project_id="demo")["items"]
+    return next(a["merge_retry"] for a in items if a["id"] == gate_id)
+
+
+@pytest.mark.parametrize("posting", [True, False], ids=["posting on", "posting off"])
+def test_switched_off_a_failed_local_merge_reads_as_it_always_did(app, posting):  # noqa: F811
+    tid, gate_id = approved_at_the_gate(app, on=False)
+    if not posting:
+        configure(app.data, "demo", app.key, review_posting=False)
+    app.f.repo.joinpath("README.md").write_text("dirty\n")
+    app.f.ok(app.f.decide(gate_id))
+    app.idle()
+    card = _listed(app.f, gate_id)
+    assert card["merge_retry"] and "merge_wait" not in card and "not merged" in card["decision_warning"]
+    assert _listed(app.f, gate_id, "?waiting=true") and _count(app) == 1 and _mcp_retry(app.f, gate_id)
+    for nxt in (app.f.ok(app.f.c.get("/v1/projects/demo/next")), _mcp_next(app.f)):
+        assert nxt["merge_waits"] == []
+
+
+def _mcp_next(f):
+    from tests.test_control_mcp import Mcp
+
+    return Mcp(f.c.app).ok("status", project_id="demo")["next"]
+
+
+def _forge_off(m):
+    configure(m.app.data, "demo", m.app.key, forge={k: v for k, v in FORGE.items() if k != "approved"})
+
+
+@pytest.mark.parametrize("leave", [lambda m: _change(m, SUPERVISED), _forge_off], ids=["supervised", "forge not approved"])
+def test_a_project_that_no_longer_merges_on_github_offers_no_try_again(m, leave):
+    m.runs = [said(conclusion="failure")]
+    m.decide()
+    leave(m)
+    [(wait, retry)] = cards(m)
+    assert not wait["try_again"] and not retry and "does not merge on GitHub" in wait["text"]
+    [entry] = m.app.f.ok(m.app.f.c.get("/v1/projects/demo/next"))["merge_waits"]
+    assert entry["id"] == m.tid and not entry["try_again"] and entry["text"] == wait["text"]
+    assert _mcp_next(m.app.f)["merge_waits"] == [entry]
+    assert _listed(m.app.f, m.gate_id, "?waiting=true") is None and _count(m.app) == 0
+    assert try_again(m).status_code == 409
+
+
+@pytest.mark.parametrize("why, start", [("failed", "Not merged on GitHub. "), ("merged_head", "It is merged on GitHub, but")])
+def test_what_is_said_of_a_stop_once_the_project_no_longer_merges_on_github(why, start):
+    said_ = {"outcome": "stop", "why": why, "names": [], "told": False}
+    shown = github_wait.shown(said_, False)
+    assert shown["text"].startswith(start) and "does not merge on GitHub" in shown["text"] and not shown["try_again"]
+
+
+def test_a_stop_is_listed_as_waiting_for_the_person_and_counted(m):
+    m.runs = [said(conclusion="failure")]
+    m.decide()
+    assert _listed(m.app.f, m.gate_id, "?waiting=true")["merge_retry"] and _count(m.app) == 1
+    assert _mcp_retry(m.app.f, m.gate_id)
+
+
+def test_after_try_again_nothing_waits_for_the_person(m):
+    m.decide()
+    (m.app.f.repo / "add.py").write_text("mine\n")
+    m.runs = [said()]
+    m.look(after=120)
+    m.look(after=120)
+    assert _count(m.app) == 1 and "not finished" in _listed(m.app.f, m.gate_id)["decision_warning"]
+    (m.app.f.repo / "add.py").unlink()
+    m.runs = [said("queued", None)]
+    assert try_again(m).status_code == 200
+    card = _listed(m.app.f, m.gate_id)
+    assert card["decision_warning"] is None and not card["merge_retry"]
+    assert _listed(m.app.f, m.gate_id, "?waiting=true") is None and _count(m.app) == 0
