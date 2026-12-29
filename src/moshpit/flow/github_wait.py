@@ -16,6 +16,7 @@ TELL_AFTER_S = 2 * 3600
 # Refusals of a local rule that end by themselves or by the person's next step in the project folder: tried again.
 _PASSING = frozenset({"REPO_DIRTY", "WRONG_BRANCH", "GIT_FAILED", "MERGE_SCAN_FAILED", "MERGE_CHECK_ERROR"})
 _AT_ONCE = ("rule", "check_error")  # waits the person hears of without the two hours
+_ON_GITHUB = ("take_back", "newer_work")  # reasons that come after GitHub merged
 
 _WAITS = {
     "off": "moshpit does not merge on GitHub for this project as it is set up now.",
@@ -105,11 +106,14 @@ def text(said: dict) -> str:
     """The sentences for the person. `said`: what `last` gave."""
     names = f": {', '.join(said['names'])}" if said.get("names") else ""
     why = said["why"]
-    if said["outcome"] == "stop":
+    if said["outcome"] == "stop" and why not in _ON_GITHUB:
         return f"Not merged on GitHub. {_STOPS.get(why, 'moshpit cannot merge it.').format(names=names)}"
     if why in _AT_ONCE:
         reason = " ".join(said.get("names") or [])
         return f"Not merged on GitHub yet. {_WAITS[why].format(names=reason[:1].upper() + reason[1:])}"
+    if why in _ON_GITHUB:  # GitHub has the merge: "not merged" would say the opposite
+        start = "" if said["outcome"] == "stop" else f"Not finished after {TELL_AFTER_S // 3600} hours. "
+        return start + (_STOPS if said["outcome"] == "stop" else _WAITS)[why]
     return (f"Not merged on GitHub after {TELL_AFTER_S // 3600} hours. "
             f"{_WAITS.get(why, 'moshpit is still waiting.').format(names=names)}")
 

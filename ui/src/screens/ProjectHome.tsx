@@ -213,7 +213,7 @@ export default function ProjectHome() {
       )}
       {next?.merge_waits && next.merge_waits.length > 0 && (
         <section className="card" aria-label="Waiting to merge" style={{ marginTop: 14 }}>
-          <div className="eyebrow"><Icon name="alert" />Approved work that is not merged on GitHub</div>
+          <div className="eyebrow"><Icon name="alert" />Approved work that is not finished</div>
           <div className="stack">{next.merge_waits.map((t) => (
             <div key={t.id}>
               <div className="row"><strong style={{ whiteSpace: 'nowrap' }}>{t.id}</strong><span className="plain">{t.title}</span></div>

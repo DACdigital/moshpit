@@ -12,6 +12,7 @@ import logging
 import os
 import re
 import threading
+import time
 from collections import defaultdict
 from datetime import UTC, datetime
 from pathlib import Path
@@ -270,7 +271,8 @@ class FlowService:
         self.inflight: dict[tuple[str, str], int] = {}  # (project, task) -> flow steps that move it on (a count, not a set)
         self.auto_merge_request = True  # an approving review asks for the merge gate by itself
         self.merge_on_github = False  # merging by the pull request is not finished, so off
-        self.github_memory = github_merge.Memory()  # how long the checks of a task have looked the same
+        self.github_clock = time.monotonic  # for the quiet time of the checks; tests set it
+        self._github_memories: dict[str, github_merge.Memory] = {}  # task ids are counted per project
         self.github_now = lambda: datetime.now(UTC)  # for the two hours; tests set it
         self._github_timer: asyncio.Task | None = None
         # project -> the host of its pull requests, or None; tests inject a fake (no gh, no network)
@@ -2085,6 +2087,12 @@ class FlowService:
             with contextlib.suppress(asyncio.CancelledError):
                 await self._github_timer
 
+    def github_memory(self, pid: str) -> github_merge.Memory:
+        """What the merge steps of this project remember between looks."""
+        if pid not in self._github_memories:
+            self._github_memories[pid] = github_merge.Memory(clock=lambda: self.github_clock())
+        return self._github_memories[pid]
+
     async def github_pass(self) -> None:
         """Take each approved task that merges on GitHub one step on, in the background, one at a time per project."""
         if not self.merge_on_github:
@@ -2124,7 +2132,7 @@ class FlowService:
 
                 def how() -> dict:
                     step = github_merge.step(
-                        c, self.project(c, pid), tid, bus=self.bus, memory=self.github_memory, take_main=take_main,
+                        c, self.project(c, pid), tid, bus=self.bus, memory=self.github_memory(pid), take_main=take_main,
                         actor_type="human", actor_id=self.actor, auto_review=self.auto_review, runner=self.pr_runner,
                         stopping=self._stopping)
                     return {"task": tasks.get(c, pid, tid), "step": step}
@@ -2847,11 +2855,16 @@ class FlowService:
         if not self.auto_merge_request:
             return
         with self.conn() as c:
+            # task -> the approved commit that waits for the merge on GitHub: the timer has it, and nothing was cut off
+            waits = {(t["project_id"], t["id"]): t["payload"].get("head")
+                     for t in github_wait.due(c)} if self.merge_on_github else {}
             for t in c.execute("SELECT * FROM task WHERE status = 'review' ORDER BY rowid").fetchall():
                 pid, tid = t["project_id"], t["id"]
                 try:
                     p = self.project(c, pid)
                     commit = branch_sha(p["repo_path"], t["branch"])
+                    if (pid, tid) in waits and waits[pid, tid] == commit:
+                        continue
                     if (not self._gate_of_commit(c, pid, tid, commit)  # also one from before another review
                             and reviewed.merge_left(c, pid, tid, commit)
                             and not acceptance.merge_wait(c, p, dict(t))):  # that one is asked for when the wait is over
