@@ -240,7 +240,31 @@ def test_the_list_is_empty_when_every_guard_was_caught_exempt_or_is_gone(tmp_pat
 
     code, state, lines = the_list(tmp_path, [job(0, 0, 1, 2)], {0: report})
 
-    assert (code, state, lines) == (0, [], [])
+    assert (code, state) == (0, [])
+    assert lines == ["- aaaaaaaaa (#7): src/calc.py `assert a != 2`"]  # named: a moved guard leaves this way too
+    assert "gone" in (tmp_path / "out" / "list.md").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("word", ["caught", "exempt", "gone"])
+def test_a_good_line_of_a_report_without_an_end_clears_nothing(tmp_path, word):
+    # two guards of one file with the same statement: the job died after the first
+    line = said(word, 0) if word != "gone" else "guard-mutation: gone src/calc.py `assert a != 0`\n"
+
+    code, state, lines = the_list(tmp_path, [job(0, 0, 0)], {0: line})
+
+    assert code == 1 and [(e["text"], e["status"].startswith("not checked: the job gave no result")) for e in state] == [
+        ("assert a != 0", True)]
+    assert len(lines) == 1  # nothing is named as dropped either
+
+
+@pytest.mark.parametrize("report", [None, "guard-mutation: caught src/calc.py:2 `assert a`\n"],
+                         ids=["no report", "cut off after a guard of the file"])
+def test_a_file_that_could_not_be_searched_stays_when_its_job_gives_no_result(tmp_path, report):
+    unsearched = {"id": 0, "commit": "a" * 40, "pr": "7", "part": 1, "of": 1, "guards": [["src/calc.py", ""]]}
+
+    code, state, _ = the_list(tmp_path, [unsearched], {} if report is None else {0: report})
+
+    assert code == 1 and [(e["path"], e["text"]) for e in state] == [("src/calc.py", "")]
 
 
 def test_a_survivor_and_an_unchecked_guard_are_kept_with_their_commit(tmp_path):
