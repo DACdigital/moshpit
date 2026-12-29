@@ -4,6 +4,7 @@ on its proposals.
 Skipped when playwright, a browser or ui/dist is missing."""
 
 import json
+import re
 from types import SimpleNamespace
 
 import pytest
@@ -680,6 +681,47 @@ def test_the_suggestion_counts_since_the_last_review_and_not_all(page, server):
     lines.first.wait_for()
     assert lines.count() == 1
     assert lines.first.inner_text().endswith("10 finished tasks since the last review. Time for a review.")
+    assert fits(page)
+
+
+def test_clicking_the_name_in_the_line_selects_that_agent_under_who(page, server):
+    url, path = server
+    work(path, "A-05", 10)
+    page.goto(f"{url}/reviews")
+    lines = page.locator("p.sub", has_text="Time for a review")
+    lines.first.wait_for()
+    page.get_by_role("button", name="Garage Gus").click()
+    assert page.get_by_label("Who").input_value() == "A-05"
+    assert page.get_by_role("button", name="Start review").is_visible()  # a selection starts nothing
+    assert page.locator("p.sub", has_text=re.compile(r"and \d+ more")).count() == 0  # one due: no count line
+    assert fits(page)
+
+
+def test_more_than_three_agents_due_show_three_lines_and_a_count(page, server):
+    url, path = server
+    for agent in ("A-01", "A-05", "A-06", "A-08"):
+        work(path, agent, 10)
+    page.goto(f"{url}/reviews")
+    lines = page.locator("p.sub", has_text="Time for a review")
+    lines.first.wait_for()
+    assert lines.count() == 3
+    assert page.get_by_text("and 1 more").is_visible()
+    assert fits(page)
+
+
+def test_the_line_names_no_agent_until_the_project_has_loaded(page, server):
+    url, path = server
+    work(path, "A-05", 10)
+    held = []
+    page.route(f"**/v1/projects/{DEMO_ID}", held.append)  # who A-05 is stands in the detail of the project
+    page.goto(f"{url}/reviews")
+    page.get_by_text("No review yet").wait_for()  # the reviews arrived: a line would be there if the name were known
+    assert held  # the detail had not arrived
+    assert page.locator("p.sub", has_text="Time for a review").count() == 0
+    for route in held:
+        route.continue_()
+    page.unroute(f"**/v1/projects/{DEMO_ID}")
+    page.locator("p.sub", has_text="Time for a review").first.wait_for()
     assert fits(page)
 
 

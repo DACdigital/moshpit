@@ -282,6 +282,13 @@ def test_the_line_counts_since_the_last_review_and_not_all_time(client):  # noqa
     assert suggestions(client) == [{"agent": "A-05", "count": 10, "since_last": True}]
 
 
+def test_a_done_task_with_no_builder_is_not_anyone_suggestion(client):  # noqa: F811
+    for n in range(10):
+        done(client, f"S-{n}", "A-05", 100 + n)
+    task(client, "S-20")  # done and with no builder: not anyone's to count
+    assert suggestions(client) == [{"agent": "A-05", "count": 10, "since_last": False}]
+
+
 def test_the_line_names_no_one_who_left_the_crew_or_writes_the_reviews(client):  # noqa: F811
     client.db.execute("DELETE FROM agent WHERE id = 'A-06'")  # removed from the project
     client.db.execute("UPDATE agent SET role_id = 'appraiser' WHERE id = 'A-07'")
