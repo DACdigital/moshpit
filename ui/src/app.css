@@ -648,9 +648,11 @@ pre.diff .del { color: var(--danger); }
 .ran-summary { white-space: pre-wrap; overflow-wrap: anywhere; }
 .ran .verdict { margin: 0 6px 4px 0; }
 details.scn summary { cursor: pointer; min-height: 44px; display: flex; align-items: center; gap: 6px; }
+details.scn > summary::after { content: '+'; margin-left: auto; font-size: 18px; }
+details.scn[open] > summary::after { content: '−'; }
 
 /* moshpit's pictures of a task: one block per page; desktop beside phone on a wide screen, phone first on a phone */
-.pics .pair-h { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 14px 0 6px; }
+.pics .pair-h { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 14px 0 6px; overflow-wrap: anywhere; }
 .pics .pair-h .detail { margin: 0; }
 .pics .pair { display: grid; grid-template-columns: minmax(0, 3.55fr) minmax(0, 1fr); gap: 10px; align-items: start; }
 .pics figure { margin: 0; min-width: 0; }
