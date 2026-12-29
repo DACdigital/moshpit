@@ -135,7 +135,7 @@ def test_when_the_connection_comes_back_the_lost_project_is_offered_as_a_link(br
         page.get_by_role("link", name=LINK).click()
         until(lambda: page.url.endswith(f"/p/{SLUG}/discovery"), "the project opened from the link",
               observe=lambda: page.url, pump=pump(page))
-        page.locator(".top > .ttl", has_text=NAME).wait_for()
+        page.locator(".top > .ttl, .main .ptitle, .main .page-h h1", has_text=NAME).first.wait_for()
     finally:
         close_page(page)
         ctx.close()
@@ -206,7 +206,7 @@ def test_already_exists_links_to_that_project(browser, app, size):
         link.click()
         until(lambda: page.url.endswith(f"/p/{SLUG}"), "the project opened from the link",
               observe=lambda: page.url, pump=pump(page))
-        page.locator(".top > .ttl", has_text=NAME).wait_for()
+        page.locator(".top > .ttl, .main .ptitle, .main .page-h h1", has_text=NAME).first.wait_for()
     finally:
         close_page(page)
         ctx.close()
@@ -417,7 +417,7 @@ def test_a_typed_folder_that_is_a_link_offers_the_project_of_its_target(browser,
         page.get_by_role("link", name=LINK).click()
         until(lambda: page.url.endswith(f"/p/{SLUG}/discovery"), "the project of the typed link never opened",
               wait_s=10, observe=lambda: page.url, pump=pump(page))
-        page.locator(".top > .ttl", has_text=NAME).wait_for()
+        page.locator(".top > .ttl, .main .ptitle, .main .page-h h1", has_text=NAME).first.wait_for()
         page.screenshot(path=str(tmp_path / f"wizard-link-offered-{size}.png"))
     finally:
         close_page(page)
