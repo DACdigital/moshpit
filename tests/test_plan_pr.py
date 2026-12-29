@@ -151,6 +151,23 @@ def test_a_closed_pull_request_is_not_opened_again_for_the_same_commit(p):
     assert p.open() == Step("done", "opened") and p.gh.pulls[2]["branch"] == "plan/2"
 
 
+def test_a_squash_merge_that_main_has_not_joined_makes_no_second_pull_request(p):
+    p.open()
+    repo = p.w.project["repo_path"]
+    base = run_git(p.w.server, "rev-parse", "refs/heads/main")
+    squash = run_git(repo, "commit-tree", run_git(repo, "rev-parse", "main^{tree}"), "-p", base, "-m", "squash")
+    run_git(repo, "push", "-q", str(p.w.server), f"{squash}:refs/heads/main")
+    p.gh.pulls[1]["pull"] |= {"state": "closed", "merged": True, "merge_commit_sha": squash}
+    assert p.open() == Step("wait", "merged") and len(p.gh.pulls) == 1
+
+
+def test_a_lost_answer_and_a_changed_base_make_no_second_pull_request(p):
+    lose_the_answer(p)
+    p.gh.pulls[1]["pull"]["base"] = {"ref": "develop"}
+    p.commit(".moshpit/more.md", "more\n")
+    assert p.open() == Step("stop", "base") and len(p.gh.pulls) == 1
+
+
 def test_a_main_that_github_has_sends_nothing(p):
     run_git(p.w.work, "reset", "-q", "--hard", p.w.first)
     assert p.open() == Step("wait", "nothing") and not p.records()
