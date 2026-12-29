@@ -283,20 +283,8 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
             why = g["payload"].get("lead_rounds") and g["payload"].get("human_reason")  # the lead's rejects made it yours
             return act("sign", title, g["title"] + " is waiting for your decision" + (f": {why}." if why else "."),
                        screen, "Review", 1)
-        qs = [a for a in open_ap if a["gate"] == "stuck" and routing.is_crew_question(a["gate"], a["payload"])]
-        if qs:
-            roles = {role_of.get(a["agent_id"]) for a in qs}
-            who = roles.pop() if len(roles) == 1 and None not in roles else "agent"
-            crew_line = "The crew is waiting for your answer."
-            po_blocks = any(a["gate"] == "question" and a["payload"].get("blocking") for a in open_ap)
-            if not po_blocks and all(a["payload"].get("number") for a in qs):  # no run waits for an ask_batch one
-                crew_line = (f"The crew goes on with its suggested {'answer' if len(qs) == 1 else 'answers'}. An answer you "
-                             "give later is kept as a decision and changes no finished work by itself.")
-            return act("answer", f"Answer {_plural(len(qs), f'{who} question', f'{who} questions')}",
-                       crew_line, "questions", "Answer", len(qs))
         # business questions and proposals are answered in the inbox; the Approvals screen lists neither
         asked = sorted((a for a in open_ap if a["gate"] == "question"), key=lambda a: not a["payload"].get("blocking"))
-        rest = [a for a in open_ap if a not in qs and a["gate"] not in ("question", "proposal")]
 
         def answer_in_inbox():
             roles = {role_of.get(a["agent_id"]) for a in asked}
@@ -305,7 +293,23 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
             return act("answer", f"Answer {_plural(len(asked), f'{who} question', f'{who} questions')}",
                        str(text)[:300], "inbox", "Answer", len(asked))
 
-        if asked and (asked[0]["payload"].get("blocking") or not rest):
+        # A blocking question stops the run that asked it, and it is in the inbox, not on the Open questions list.
+        # It comes before an agent question the asker goes on with, so that the card opens where the question that
+        # holds the work is.
+        if asked and asked[0]["payload"].get("blocking"):
+            return answer_in_inbox()
+        qs = [a for a in open_ap if a["gate"] == "stuck" and routing.is_crew_question(a["gate"], a["payload"])]
+        if qs:
+            roles = {role_of.get(a["agent_id"]) for a in qs}
+            who = roles.pop() if len(roles) == 1 and None not in roles else "agent"
+            crew_line = "The crew is waiting for your answer."
+            if all(a["payload"].get("number") for a in qs):  # from ask_batch: no run waits for one of these
+                crew_line = (f"The crew goes on with its suggested {'answer' if len(qs) == 1 else 'answers'}. An answer you "
+                             "give later is kept as a decision and changes no finished work by itself.")
+            return act("answer", f"Answer {_plural(len(qs), f'{who} question', f'{who} questions')}",
+                       crew_line, "questions", "Answer", len(qs))
+        rest = [a for a in open_ap if a not in qs and a["gate"] not in ("question", "proposal")]
+        if asked and not rest:
             return answer_in_inbox()
         if rest:
             return act("approve", f"Check {_plural(len(rest), 'backstage pass', 'backstage passes')}",
