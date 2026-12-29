@@ -334,6 +334,7 @@ time { text-transform: none; }  /* "19 Dec 22:41", also inside the uppercase hea
 .c-l .rl { justify-self: start; } .c-n { display: block; font-size: 13px; color: var(--card-text-2); }
 .c-e { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; font-size: 13px; margin: 10px 0 0; }
 .c-e span:nth-child(odd) { color: var(--card-text-2); }
+.rcard .row + .detail { margin-top: 8px; }
 .doc .sec { padding: 10px 0; border-bottom: 1px dashed var(--seam-soft); }
 .doc .sec h4 { margin: 0 0 6px; display: flex; align-items: center; gap: 8px; font: 700 14px/1 var(--cond); letter-spacing: .1em; text-transform: uppercase; }
 .doc .sec .txt { white-space: pre-wrap; font-size: 14.5px; }
@@ -575,6 +576,7 @@ pre.diff .del { color: var(--danger); }
   .chat.lead .compose { position: fixed; left: 0; right: 0; bottom: calc(58px + env(safe-area-inset-bottom)); z-index: 70; padding-right: 80px; }  /* the note button floats at its right end */
   .chat.lead .compose .hint { display: none; }
   .chat .msg.wide { width: 100%; max-width: 100%; flex-wrap: wrap; } .chat .msg.wide:not(.me) .rcard { margin-left: -50px; }
+  .rcard summary { padding: 18px 0; }
   .chat.lead .compose textarea { min-height: 48px; }
   .legs { overflow-x: auto; }
   .leg { flex: none; }

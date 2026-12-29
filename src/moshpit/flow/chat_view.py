@@ -31,15 +31,13 @@ def _state(conn: sqlite3.Connection, pid: str, a: dict) -> tuple[str, str | None
     return "planning" if started and started[0] == replan.ACTION else "accepted", None, []
 
 
-def _specs_wait(conn: sqlite3.Connection, pid: str, tasks: list[str]) -> bool:
-    """A spec of an item that got one of these tasks waits for a decision."""
-    if not tasks:
-        return False
-    marks = ",".join("?" * len(tasks))
+def _specs_wait(conn: sqlite3.Connection, pid: str, tasks: list[str], changed: list[str]) -> bool:
+    """A spec of an item the card changed, or of one that got one of these tasks, waits for a decision."""
+    marks, items = ",".join("?" * len(tasks)), ",".join("?" * len(changed))
     return bool(conn.execute(
         f"SELECT 1 FROM approval WHERE project_id = ? AND gate = 'spec' AND status = 'open' AND"
-        f" json_extract(payload, '$.item_id') IN (SELECT item_id FROM task WHERE project_id = ? AND id IN ({marks}))",
-        (pid, pid, *tasks)).fetchone())
+        f" (json_extract(payload, '$.item_id') IN (SELECT item_id FROM task WHERE project_id = ? AND id IN ({marks}))"
+        f" OR json_extract(payload, '$.item_id') IN ({items}))", (pid, pid, *tasks, *changed)).fetchone())
 
 
 def view(conn: sqlite3.Connection, pid: str, a: dict) -> dict:
@@ -47,8 +45,10 @@ def view(conn: sqlite3.Connection, pid: str, a: dict) -> dict:
     pl = a["payload"]
     card = pl["card"]
     state, reason, tasks = _state(conn, pid, a)
+    changed = [c["item"] for c in card["changes"] if c["kind"] == "changed"]
+    specs_wait = state == "applied" and _specs_wait(conn, pid, tasks, changed)
     return {"id": a["id"], "at": a["created_at"], "decided_at": a["decided_at"], "state": state, "reason": reason,
-            "tasks": tasks, "specs_wait": _specs_wait(conn, pid, tasks), "title": pl["title"], "why": pl["why"],
+            "tasks": tasks, "specs_wait": specs_wait, "title": pl["title"], "why": pl["why"],
             "cost": pl["effect_cost"], "risk": pl["effect_risk"], "milestones": card["milestones"],
             "running": card["running"], "untouched": card["untouched"],
             "brief": [{"title": b["title"], "lines": b["lines"]} for b in card["brief"]]}
