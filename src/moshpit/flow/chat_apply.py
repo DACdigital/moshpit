@@ -23,6 +23,7 @@ if TYPE_CHECKING:
     from moshpit.flow.service import FlowService
 
 APPLIED, NOT_APPLIED = "applied proposal", "card not applied"
+WROTE = "card tasks"  # the tasks one plan write of the card's planner made
 BY = {"actor_type": "moshpit", "actor_id": "moshpit"}
 log = logging.getLogger(__name__)
 
@@ -121,6 +122,7 @@ async def _step(flow: "FlowService", pid: str, aid: str) -> bool:
             else:
                 audit.record(c, pid, APPLIED, "approval", aid, {}, **BY)
                 c.commit()
+                _changed(flow, pid)
             return True
         try:  # the roadmap and the brief may be other ones than on the card
             chat_change.card(c, project, card["changes"], {})
@@ -177,6 +179,23 @@ def _missing(conn: sqlite3.Connection, pid: str, aid: str, card: dict) -> str | 
     return f"the planner {', '.join(out)}" if out else None
 
 
+def note_tasks(conn: sqlite3.Connection, pid: str, aid: str, made: list[str]) -> None:
+    audit.record(conn, pid, WROTE, "approval", aid, {"tasks": made}, **BY)
+    conn.commit()
+
+
+def _new_tasks(conn: sqlite3.Connection, pid: str, aid: str) -> list[str]:
+    """The tasks that the planner of the card made, not those that others added while it wrote."""
+    rows = conn.execute("SELECT detail FROM audit_event WHERE project_id = ? AND object_id = ? AND action = ?"
+                        " ORDER BY id", (pid, aid, WROTE))
+    return [tid for r in rows.fetchall() for tid in json.loads(r["detail"])["tasks"]]
+
+
+def _changed(flow: "FlowService", pid: str) -> None:
+    """A card moved on: the pages that show it read again."""
+    flow.bus.publish({"project_id": pid, "run_id": None, "kind": "chat"})
+
+
 def _finish(flow: "FlowService", conn: sqlite3.Connection, project: dict, a: dict, run_id: str) -> None:
     """The planner of the card ended: is every line in the plan? Only then are the brief texts written."""
     pid, aid, card = project["id"], a["id"], a["payload"]["card"]
@@ -187,13 +206,15 @@ def _finish(flow: "FlowService", conn: sqlite3.Connection, project: dict, a: dic
     if why:
         _fail(flow, conn, pid, a, why)
         return
-    audit.record(conn, pid, APPLIED, "approval", aid, {"run_id": run_id}, **BY)
+    audit.record(conn, pid, APPLIED, "approval", aid, {"run_id": run_id, "tasks": _new_tasks(conn, pid, aid)}, **BY)
     conn.commit()
+    _changed(flow, pid)
 
 
 def _fail(flow: "FlowService", conn: sqlite3.Connection, pid: str, a: dict, why: str) -> None:
     audit.record(conn, pid, NOT_APPLIED, "approval", a["id"], {"reason": why}, **BY)
     conn.commit()
+    _changed(flow, pid)
     flow._later(flow._tell_lead_proposal, pid, a["id"],
                 f"The accepted card {a['id']} ({a['payload']['title']}) could not be applied in full: {why}. Tell the "
                 "person in the chat, and make a new card if the change is still wanted.")
