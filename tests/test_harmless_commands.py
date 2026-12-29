@@ -7,7 +7,7 @@ import subprocess
 
 import pytest
 
-from moshpit import commands, own_restore
+from moshpit import audit, commands, own_restore
 from moshpit.workers.claude import ClaudeAdapter, PermissionResultAllow
 from moshpit.workers.readonly import read_only_bash
 from tests.fakes import FakeSDK
@@ -325,3 +325,20 @@ def test_a_card_for_a_restore_does_not_name_the_rule_as_the_test_command_card_do
     _, cards = calls(build_flow, {"command": "git checkout index.js"}, both)
     [card] = until(cards, "a card")
     assert "Bash(git checkout*)" not in card["title"] and "asked_by" not in card["payload"]
+
+
+def test_a_yes_from_before_the_flags_were_named_covers_the_exact_command_only(store):  # noqa: F811
+    offered(store, TEST, unasked=False)
+    audit.record(store, "p", "command.unasked", "command", "test",  # the record of such a yes
+                 {"name": "test", "argv": commands.get(store, "p", "test"), "unasked": True}, actor_type="human",
+                 actor_id="po")
+    assert commands.runs_unasked(store, "p", TEST) == TEST
+    assert commands.runs_unasked(store, "p", f"{TEST} -q") is None
+
+
+@pytest.mark.parametrize("with_the_accept", [True, False], ids=["accept", "allow afterwards"])
+def test_a_yes_to_the_text_that_names_the_flags_covers_them(store, with_the_accept):  # noqa: F811
+    offered(store, TEST, unasked=with_the_accept)
+    if not with_the_accept:
+        commands.allow_unasked(store, "p", TEST, by="po")
+    assert commands.runs_unasked(store, "p", f"{TEST} -q") == TEST
