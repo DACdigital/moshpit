@@ -1,61 +1,73 @@
 name: guard-mutation
 
-# Review input, not a required check: each guard a PR adds under src/ is removed, and a test must fail without it.
-# The report is in the job summaries. See tools/guard_mutation.py.
+# Once a night on main, not on pull requests: each guard a merged commit added under src/ is removed, and a test must
+# fail without it. What survived or was not checked is one list, in the job summary and in the artifact
+# `guard-mutation-list`. See tools/guard_nightly.py and tools/guard_mutation.py.
 
 on:
-  pull_request:
+  schedule:
+    - cron: "23 1 * * *"
+  workflow_dispatch:
+    inputs:
+      base:
+        description: "Check what main got after this commit (empty: since the last list)"
+        required: false
+        type: string
 
 concurrency:
-  group: guard-mutation-${{ github.ref }}
-  cancel-in-progress: true
+  group: guard-mutation-nightly
+  cancel-in-progress: false
 
 permissions:
   contents: read
-  pull-requests: read
 
 jobs:
-  pick:
-    # Counts the guards, so that nothing is installed without one, and says into how many parts they are split.
-    name: guard-mutation pick
-    if: github.base_ref == 'main'
+  plan:
+    name: guard-mutation plan
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-26.04
-    timeout-minutes: 5
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read  # where the last list was made
     outputs:
-      count: ${{ steps.guards.outputs.count }}
-      of: ${{ steps.guards.outputs.of }}
-      parts: ${{ steps.guards.outputs.parts }}
+      count: ${{ steps.plan.outputs.count }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+      over: ${{ steps.plan.outputs.over }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Any guard added?
-        id: guards
+      - name: Which commits have guards to check?
+        id: plan
         env:
-          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BASE: ${{ inputs.base }}
         run: |
-          python3 -m tools.guard_mutation --base "origin/$BASE_REF" --pick > "$RUNNER_TEMP/pick.txt"
-          tee -a "$GITHUB_OUTPUT" < "$RUNNER_TEMP/pick.txt"
-          if grep -qx 'count=0' "$RUNNER_TEMP/pick.txt"; then
-            printf '## Guard mutation\n\nNo guard added under `src/`.\n' | tee -a "$GITHUB_STEP_SUMMARY"
-          fi
+          python3 -m tools.guard_nightly plan --base "$BASE" > "$RUNNER_TEMP/plan.txt"
+          tee -a "$GITHUB_OUTPUT" < "$RUNNER_TEMP/plan.txt"
 
   part:
-    # Every Nth guard. The result of the workflow is the `guard-mutation` job below.
-    name: guard-mutation part ${{ matrix.part }}
-    needs: pick
-    if: needs.pick.outputs.count != '0'
+    # One merged commit, or one part of a large one. The list is made by the `guard-mutation` job below.
+    name: guard-mutation part
+    needs: plan
+    if: needs.plan.outputs.count != '0'
     runs-on: ubuntu-26.04
-    timeout-minutes: 40
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      pull-requests: read  # the exemption lines in the pull request's body
     strategy:
       fail-fast: false
-      max-parallel: 3  # the required jobs share the runners
+      max-parallel: 6
       matrix:
-        part: ${{ fromJSON(needs.pick.outputs.parts) }}
+        include: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          ref: ${{ matrix.commit }}
           fetch-depth: 0
           persist-credentials: false
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
@@ -110,66 +122,56 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          COMMIT: ${{ matrix.commit }}
+          PR_NUMBER: ${{ matrix.pr }}
           PART: ${{ matrix.part }}
-          PARTS: ${{ needs.pick.outputs.of }}
+          PARTS: ${{ matrix.of }}
         run: |
           set -o pipefail  # the tool's exit code, not tee's
-          status=0
+          pr=()
+          if [ -n "$PR_NUMBER" ]; then pr=(--pr "$PR_NUMBER"); fi
           # -u and tee: each line is in the log as soon as it is written, so a cancelled or cut part shows how far it got
-          uv run python -u -m tools.guard_mutation --base "origin/$BASE_REF" --pr "$PR_NUMBER" \
-            --part "$PART/$PARTS" --max-mutants 50 --max-seconds 1500 2>&1 | tee "$RUNNER_TEMP/guard.txt" || status=$?
-          {
-            printf '## Guard mutation, part %s of %s\n\n```\n' "$PART" "$PARTS"
-            grep '^guard-mutation' "$RUNNER_TEMP/guard.txt" || echo "no report: see the job log"
-            printf '```\n'
-          } >> "$GITHUB_STEP_SUMMARY"
-          if [ "$status" = 0 ] && ! grep -q '^guard-mutation: PASS' "$RUNNER_TEMP/guard.txt"; then status=1; fi
-          exit "$status"
-      - name: Keep this part's report for the result job
+          uv run python -u -m tools.guard_mutation --base "$COMMIT^1" "${pr[@]}" \
+            --part "$PART/$PARTS" --max-mutants 20 --max-seconds 3000 2>&1 | tee "$RUNNER_TEMP/guard.txt"
+      - name: Keep this part's report for the list
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: guard-mutation-part-${{ matrix.part }}
+          name: guard-mutation-part-${{ matrix.commit }}-${{ matrix.part }}
           path: ${{ runner.temp }}/guard.txt
-          retention-days: 7  # a re-run of one red part, days later, still needs the others' reports
+          retention-days: 7
           overwrite: true  # a re-run of this part replaces it
 
   guard-mutation:
-    # Red for a survived or not-checked guard in any part, and for a part or a pick that did not run to its end.
-    needs: [pick, part]
-    if: always() && github.base_ref == 'main'
+    # The list. Red when it has entries. A cancelled run makes none, so the next night checks its commits again.
+    needs: [plan, part]
+    if: "!cancelled() && needs.plan.result == 'success'"
     runs-on: ubuntu-26.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        if: needs.pick.outputs.of != '' && needs.pick.outputs.of != '0'
+        if: needs.plan.outputs.count != '0'
         with:
           pattern: guard-mutation-part-*
           path: reports
-      - name: Every part passed
-        if: always()
+      - name: The list to work off
         env:
-          PICK: ${{ needs.pick.result }}
-          COUNT: ${{ needs.pick.outputs.count }}
-          OF: ${{ needs.pick.outputs.of }}
-          PARTS: ${{ needs.part.result }}
+          PLAN: ${{ needs.plan.outputs.matrix }}
+          OVER: ${{ needs.plan.outputs.over }}
         run: |
-          echo "pick: $PICK, guards: $COUNT, parts: $PARTS" | tee -a "$GITHUB_STEP_SUMMARY"
-          test "$PICK" = success
-          bad=0
-          for k in $(seq "$OF"); do
-            report="reports/guard-mutation-part-$k/guard.txt"
-            if [ ! -f "$report" ]; then
-              echo "part $k: no report (cancelled, timed out or stopped before it ran the check)" | tee -a "$GITHUB_STEP_SUMMARY"
-            elif ! grep -q '^guard-mutation: PASS' "$report"; then
-              last="$(grep '^guard-mutation' "$report" | tail -n 1 || true)"
-              echo "part $k: ${last:-no PASS line}" | tee -a "$GITHUB_STEP_SUMMARY"
-            else
-              continue
-            fi
-            bad=1
-          done
-          test "$bad" = 0
-          test "$COUNT" = 0 || test "$PARTS" = success
+          status=0
+          python3 -m tools.guard_nightly list --reports reports --out "$RUNNER_TEMP/guard-mutation-list.md" || status=$?
+          head -c 900000 "$RUNNER_TEMP/guard-mutation-list.md" >> "$GITHUB_STEP_SUMMARY"  # a summary holds 1 MiB
+          exit "$status"
+      - name: Keep the list
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          # the next night goes on from the run of the last guard-mutation-list
+          name: ${{ inputs.base && 'guard-mutation-list-manual' || 'guard-mutation-list' }}
+          path: ${{ runner.temp }}/guard-mutation-list.md
+          if-no-files-found: error
+          overwrite: true

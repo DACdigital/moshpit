@@ -241,9 +241,9 @@ fi
 notes=()
 if [ -z "$full" ]; then
   if [ -n "$ci_run" ]; then
-    notes+=("CI set: fail-to-pass and guard mutation are left to CI")
+    notes+=("CI set: fail-to-pass is left to CI, guard mutation to the nightly run")
   else
-    notes+=("short: importing tests, fail-to-pass and guard mutation are left to CI")
+    notes+=("short: importing tests and fail-to-pass are left to CI, guard mutation to the nightly run")
   fi
 fi
 if [ "${#skipped[@]}" -gt 0 ]; then

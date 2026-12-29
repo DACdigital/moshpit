@@ -1,7 +1,7 @@
 """List the guards a branch adds under src/ that no related test notices: tools/guard_mutation.py --base origin/main
 
 Run from the repo root: uv run python -m tools.guard_mutation [--base origin/main] [--repo .] [--pr N | --pr-body-file FILE]
-     [--max-mutants 10] [--max-seconds 600] [--part K/N] [--pick]
+     [--max-mutants 10] [--max-seconds 600] [--part K/N]
 
 For each guard line the branch adds under src/ (committed, uncommitted or untracked), the guard is removed in a scratch
 copy and the related tests run. A guard no test fails without is listed and makes the check fail. Added lines are found
@@ -35,8 +35,7 @@ is followed), plus a ui/dist link. It has no .venv and no .git. The tests run wi
 PYTHONPATH=<copy>/src first, and nothing is installed. If a guard's module does not import from inside the copy, the
 guard is "cannot mutate: environment" (a skip, never a pass).
 
-Parts: CI runs the check as parallel jobs. --pick runs nothing and prints how many guards there are and which parts to
-start. --part K/N checks every Nth guard, from the Kth: the N parts together take each guard exactly once. The caps are
+Parts: the nightly CI run (tools/guard_nightly.py) splits the work into jobs. --part K/N checks every Nth guard, from the Kth: the N parts together take each guard exactly once. The caps are
 per run, so per part.
 
 Caps: --max-mutants (env PREPUSH_MUTANT_MAX, default 10) and --max-seconds (env PREPUSH_MUTANT_SECONDS, default 600).
@@ -76,8 +75,6 @@ NEWLINE = re.compile(r"\r\n|\r|\n")
 EXEMPT_PREFIX = "guard-mutation exempt: "
 TIMEOUT_MARK = "from pytest-timeout"  # in the message of a test that pytest-timeout cut off
 TIME_CAP = "not checked (time cap)"
-MAX_PARTS = 6  # parallel CI jobs
-GUARDS_PER_PART = 2  # fewer guards than this do not pay for another job's setup
 FAR_CAP = 12  # test files run for a guard besides the changed tests and the module's own files
 
 
@@ -508,11 +505,6 @@ def collect(repo: Path, base: str, say: Callable[..., None]) -> tuple[list[Guard
     return guards, sources, incomplete
 
 
-def parts_for(count: int) -> int:
-    """How many parallel parts `count` guards are checked in; 0 for none."""
-    return min(MAX_PARTS, -(-count // GUARDS_PER_PART))
-
-
 def parse_part(value: str) -> tuple[int, int]:
     k, _, n = value.partition("/")
     if not (k.isdecimal() and n.isdecimal() and 1 <= int(k) <= int(n)):
@@ -690,16 +682,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--max-mutants", type=int)
     ap.add_argument("--max-seconds", type=float)
     ap.add_argument("--part", default="1/1", metavar="K/N", help="check part K of N parts of the guards")
-    ap.add_argument("--pick", action="store_true",
-                    help="run nothing; print count= (guards and unreadable files), of= and parts= for the CI jobs")
     args = ap.parse_args(argv)
     try:
-        if args.pick:
-            guards, _, unsearched = collect(Path(args.repo).resolve(), args.base, lambda *_, **__: None)
-            count = len(guards) + unsearched
-            of = parts_for(count)
-            print(f"count={count}\nof={of}\nparts={list(range(1, of + 1))}")
-            return 0
         part = parse_part(args.part)
         max_mutants = args.max_mutants if args.max_mutants is not None else _int_env("PREPUSH_MUTANT_MAX", DEFAULT_MAX_MUTANTS)
         max_seconds = args.max_seconds if args.max_seconds is not None else _int_env("PREPUSH_MUTANT_SECONDS", DEFAULT_MAX_SECONDS)
