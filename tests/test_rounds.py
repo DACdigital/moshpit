@@ -101,7 +101,7 @@ def test_both_write_their_changes_and_the_round_waits_for_a_signature(round_):
     to_architect(f)
     assert CHANGE["delivers"] in f.crew.told["architect"][0]
     assert CHANGE["sections"]["scope"] in f.crew.told["architect"][0]
-    write(f, "architect", **ARCH_CHANGE)
+    assert "waits for a signature" in write(f, "architect", **ARCH_CHANGE)
     [row] = rounds(f)
     assert row["status"] == "sign"
     assert (row["delivers"], row["screens"], row["data_access"]) == (CHANGE["delivers"], 0, 0)
