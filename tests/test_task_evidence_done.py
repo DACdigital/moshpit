@@ -302,3 +302,4 @@ def test_a_builder_role_names_the_evidence_argument(role):
 def test_the_reviewer_no_longer_waits_to_be_given_a_report():
     text = ROLES.joinpath("reviewer.md").read_text()
     assert "If you are given" not in text and "your first message" in text
+    assert "Only backend-dev, frontend-dev and qa are asked for a \"Self-check\"" in text
