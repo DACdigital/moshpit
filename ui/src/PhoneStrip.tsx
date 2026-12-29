@@ -21,8 +21,7 @@ export function usePhone() {
 
 interface Mode { pid: string; autonomy: Autonomy; onChanged: () => void; onError: (text: string) => void }
 
-function ModeChoice({ pid, autonomy, onChanged, onError }: Mode) {
-  const { busy, choose } = useModeChange(pid, onChanged, onError)
+function ModeChoice({ autonomy, busy, choose }: { autonomy: Autonomy; busy: boolean; choose: (mode: Autonomy) => void }) {
   return (
     <div className="panel-modes" role="group" aria-label="Mode">
       {MODES.map((m) => (
@@ -42,6 +41,8 @@ export function PhoneStrip({ open, setOpen, counts, mode, canKill, onKill, child
   const strip = useRef<HTMLButtonElement>(null)
   const panel = useRef<HTMLDivElement>(null)
   const { pathname } = useLocation()
+  // held here, not in the panel: a panel closed and opened again takes no second choice while the first is saved
+  const { busy, choose } = useModeChange(mode?.pid ?? '', mode?.onChanged ?? (() => {}), mode?.onError ?? (() => {}))
   useEffect(() => { setOpen(false) }, [pathname, setOpen])
   const close = () => { setOpen(false); strip.current?.focus() }
   useEffect(() => {
@@ -59,8 +60,8 @@ export function PhoneStrip({ open, setOpen, counts, mode, canKill, onKill, child
   return (
     <>
       <div className="phone-strip">
-        <button ref={strip} type="button" className="strip-open" aria-label="Show controls" aria-expanded={open} onClick={() => setOpen(true)}>
-          <span className="strip-words">
+        <button ref={strip} type="button" className="strip-open" aria-label="Show controls" aria-describedby="strip-words" aria-expanded={open} onClick={() => setOpen(true)}>
+          <span id="strip-words" className="strip-words">
             <b>{counts}</b>
             {now && <span className={mode.autonomy === 'autonomous' ? 'gold' : ''}><Icon name={now.icon} /> {now.name}</span>}
           </span>
@@ -72,7 +73,7 @@ export function PhoneStrip({ open, setOpen, counts, mode, canKill, onKill, child
         <>
           <div className="panel-scrim" onClick={close} aria-hidden="true" />
           <div ref={panel} className="phone-panel" role="dialog" aria-label="Controls">
-            {mode && <ModeChoice {...mode} />}
+            {mode && <ModeChoice autonomy={mode.autonomy} busy={busy} choose={choose} />}
             {children}
             <button type="button" className="btn btn-kill" disabled={!canKill} onClick={kill}><Icon name="power" />Kill the amps</button>
             <button type="button" className="sr-only" onClick={close}>Close controls</button>

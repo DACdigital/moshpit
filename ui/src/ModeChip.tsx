@@ -5,7 +5,7 @@ import { Icon } from './lib/avatar'
 
 export const MODES: { id: Autonomy; name: string; icon: string; means: string; short: string }[] = [
   { id: 'supervised', name: 'Crowd control', icon: 'lock', means: 'You decide every gate. Agents wait for your pass.', short: 'You approve plans and merges' },
-  { id: 'autonomous', name: 'Let it rip', icon: 'flame', means: 'The lead agent decides most gates and pushes task branches once push is set up.', short: 'The lead agent decides, you can step in' },
+  { id: 'autonomous', name: 'Let it rip', icon: 'flame', means: 'The lead agent decides most gates for you. Task branches are pushed once push is set up.', short: 'The lead agent decides, you can step in' },
 ]
 
 /** One try to change the mode. The project is read again after it, whatever the answer was. */
