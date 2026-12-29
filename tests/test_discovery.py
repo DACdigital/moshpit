@@ -828,6 +828,23 @@ def test_a_question_bank_that_cannot_be_read_is_a_clean_error(tmp_path):
     assert discovery.read_bank(tmp_path) == discovery.read_bank(None)     # a directory is not the project's file: the template serves
 
 
+@pytest.mark.parametrize("bank", ["- hunter2\n", "types: [hunter2\n", "types:\n- name: hunter2\n",
+                                  "types: {hunter2: x}\n", "types:\n- id: generic\n  analyst: hunter2\n"])
+def test_a_broken_question_bank_is_refused_by_name(flow, repo, bank):
+    """A hand-edited question-bank.yaml is refused on the route that reads it, by the name of the file and the reason,
+    not by a raw AttributeError, ParserError, KeyError or TypeError. The refusal holds no path and no text of the file."""
+    f = flow
+    d = discovery.ddir(repo)
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "question-bank.yaml").write_text(bank)
+    r = f.post("/discovery/messages", {"text": "go"})
+    assert r.status_code == 422, r.text
+    err = r.json()["error"]
+    assert err["code"] == "BANK_UNREADABLE"
+    assert "question-bank.yaml cannot be read" in err["message"]
+    assert str(repo) not in err["message"] and "hunter2" not in err["message"]
+
+
 def test_tools_refuse_the_wrong_role_and_the_wrong_stage(flow):
     f = flow
     out = {}
