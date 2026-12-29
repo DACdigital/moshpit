@@ -157,3 +157,30 @@ def test_the_folded_tests_line_names_the_status_and_marks_a_fail(browser, base_u
     finally:
         close_page(page)
         ctx.close()
+
+
+@pytest.mark.parametrize(("evidence", "said"), [
+    pytest.param({"screenshot": ["/p.png", "/d.png"], "video": ["/v.webm"], "trace": []},
+                 "From the project's tests: 2 pictures, 1 video, passed", id="pictures-and-video"),
+    pytest.param({"screenshot": [], "video": ["/v.webm"], "trace": []},
+                 "From the project's tests: 1 video, passed", id="video-only"),
+])
+def test_the_folded_tests_line_counts_pictures_and_videos_apart(browser, base_url, evidence, said):
+    scenario = {"id": "S1", "title": "Add", "given": "a", "when": "b", "then": "c", "covers": [], "status": "pass",
+                "run": "r", "ran_at": None, "message": None, "task_id": None,
+                "evidence": evidence, "by_viewport": {}}
+    view = {"warning": None, "item_id": "R-1", "status": "approved", "path": None, "uncovered": [], "no_criteria": False,
+            "note": None, "approval_id": None, "test_task_id": "T-1", "test_task_status": "done",
+            "scenarios": [scenario], "totals": {"pass": 1, "fail": 0, "not_run": 0}}
+    ctx = browser.new_context(viewport=PHONE, is_mobile=True, has_touch=True)
+    page = ctx.new_page()
+    try:
+        page.route("**/acceptance/items/R-1", lambda route: route.fulfill(json=view))
+        page.goto(f"{base_url}/#/p/{DEMO_ID}/outcomes/R-1")
+        card = page.locator("main.content article.scenario")
+        card.wait_for(timeout=WAIT_S * 1000)
+        assert card.get_by_text(said).count() == 1, "videos are not counted as pictures, a zero part is left out"
+        assert card.get_by_text("Agents write those tests, so a picture or video here can show anything.").count() == 1
+    finally:
+        close_page(page)
+        ctx.close()
