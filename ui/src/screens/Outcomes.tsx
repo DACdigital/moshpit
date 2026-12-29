@@ -64,8 +64,8 @@ function TaskOutcome({ pid, tid, tick }: { pid: string; tid: string; tick: numbe
         {d && (
           <>
             {d.done_summary && <div className="card"><div className="t">What changed</div><p className="detail">{d.done_summary}</p></div>}
-            {d.evidence && <EvidenceCard e={d.evidence} />}
             <MoshpitPictures pid={pid} tid={tid} tick={tick} />
+            {d.evidence && <EvidenceCard e={d.evidence} />}
             <ItemBody pid={pid} it={d} />
           </>
         )}
