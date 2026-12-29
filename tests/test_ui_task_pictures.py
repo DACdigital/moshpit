@@ -40,6 +40,7 @@ def site(tmp_path_factory):
         create_task(conn, DEMO_ID, "A task with a page that has one shot", actor_id="A-01")  # T-6
         create_task(conn, DEMO_ID, "A task whose pictures and a reason stand together", actor_id="A-01")  # T-7
         create_task(conn, DEMO_ID, "A task with a long page address", actor_id="A-01")  # T-8
+        create_task(conn, DEMO_ID, "A task whose asked page carries a query, a hash or a bad address", actor_id="A-01")  # T-9
         # UI tasks: their report carries the no-pictures line, which the pictures section then answers
         conn.execute("UPDATE task SET role_id = 'frontend-dev' WHERE project_id = ? AND id IN ('T-1', 'T-5')", (DEMO_ID,))
         conn.execute("UPDATE run SET task_id = 'T-1' WHERE project_id = ? AND id = 'R-91'", (DEMO_ID,))
@@ -77,6 +78,13 @@ def site(tmp_path_factory):
     picture_store.save(app.state.runs.data_dir, DEMO_ID, "T-8",
                        Taken("4be1c079d2e5f0a1b2c3d4e5f60718293a4b5c6d",
                              [Shot(LONG, f"http://localhost:4173{LONG}?filter=...", "desktop", PNG)]), AT)
+    # a page asked with a query or a hash route, a page that ended elsewhere, and an address no browser could end on
+    picture_store.save(app.state.runs.data_dir, DEMO_ID, "T-9",
+                       Taken("4be1c079d2e5f0a1b2c3d4e5f60718293a4b5c6d",
+                             [Shot("/book?day=1", "http://localhost:4173/book?day=...", "desktop", PNG),
+                              Shot("/#/book", "http://localhost:4173#...", "desktop", PNG),
+                              Shot("/my", "http://localhost:4173/sign-in?next=...", "desktop", PNG),
+                              Shot("/broken", "http://localhost:99999/x", "desktop", PNG)]), AT)
     with serve(app) as base:
         yield base
 
@@ -277,5 +285,32 @@ def test_the_tests_block_starts_folded_and_opens_on_click(site, browser):  # noq
         img.wait_for(state="visible")
         assert details.evaluate("(el) => el.open")
         assert details.locator("summary").evaluate("(el) => getComputedStyle(el, '::after').content") == '"−"'
+    finally:
+        close_page(page)
+
+
+def test_a_page_asked_with_a_query_or_a_hash_is_not_marked_as_ended_elsewhere(site, browser):  # noqa: F811
+    page = open_task(site, browser, "T-9", DESKTOP)
+    try:
+        sec = page.get_by_role("region", name=SECTION)
+        sec.get_by_text("Taken by moshpit from commit 4be1c07").wait_for()
+        plain = sec.get_by_text("ended on /book", exact=True)
+        assert plain.count() == 1 and plain.get_attribute("class") == "detail", "the query holds what was typed in"
+        hashed = sec.get_by_text("ended on /", exact=True)
+        assert hashed.count() == 1 and hashed.get_attribute("class") == "detail", "the hash route is the page itself"
+        marked = sec.get_by_text("ended on /sign-in", exact=True)
+        assert marked.count() == 1 and marked.get_attribute("class") == "verdict open", "a page that ended elsewhere"
+    finally:
+        close_page(page)
+
+
+def test_an_address_no_browser_could_end_on_shows_as_text(site, browser):  # noqa: F811
+    page = open_task(site, browser, "T-9", DESKTOP)
+    try:
+        sec = page.get_by_role("region", name=SECTION)
+        sec.get_by_text("Taken by moshpit from commit 4be1c07").wait_for()
+        said = sec.get_by_text("ended on http://localhost:99999/x", exact=True)
+        assert said.count() == 1, "the address itself, as text: no address parses it"
+        assert said.get_attribute("class") == "verdict open"
     finally:
         close_page(page)
