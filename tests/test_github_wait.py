@@ -15,7 +15,7 @@ from tests.test_flow import build_flow  # noqa: F401  (build_flow is a fixture)
 from tests.test_github_merge import Server, said
 from tests.test_push_task import run_git
 from tests.test_merge_on_github import approved_at_the_gate
-from tests.test_open_pr import configure
+from tests.test_open_pr import FORGE, configure
 from tests.test_pr_ready import app  # noqa: F401  (app is a fixture)
 from tests.test_push_caller import forge, needs_sandbox  # noqa: F401  (forge is a fixture)
 from tests.waiting import WAIT_S
@@ -606,3 +606,51 @@ def test_the_pass_gives_two_projects_with_the_same_task_id_their_own_quiet_time(
     m.look()
     m.look(after=120)
     assert seen == {"demo": 120, "other": 120}
+
+
+def _stopped_then_merged_by_a_person(m):
+    m.runs = [said(conclusion="failure")]
+    m.decide()
+    m.merge()
+
+
+def _change(m, sql):
+    with m.app.flow.conn() as c:
+        c.execute(sql)
+        c.commit()
+
+
+def test_a_stopped_merge_is_not_looked_at_while_the_forge_section_is_not_approved(m):
+    _stopped_then_merged_by_a_person(m)
+    unapproved = {k: v for k, v in FORGE.items() if k != "approved"}
+    configure(m.app.data, "demo", m.app.key, forge=unapproved)
+    calls = len(m.calls)
+    m.look(after=60)
+    assert m.calls[calls:] == [] and m.status() == "review"
+
+
+def test_a_stopped_merge_of_a_task_without_a_pull_request_is_not_looked_up(m, caplog):
+    _stopped_then_merged_by_a_person(m)
+    _change(m, "UPDATE task SET pr_number = NULL")
+    calls = len(m.calls)
+    m.look(after=60)
+    assert m.calls[calls:] == [] and "on GitHub did not run" not in caplog.text
+
+
+def test_a_server_that_is_ending_does_not_look_at_a_stopped_merge(m):
+    _stopped_then_merged_by_a_person(m)
+    ending = threading.Event()
+    ending.set()
+    calls = len(m.calls)
+    with m.app.flow.conn() as c:
+        project = m.app.flow.project(c, "demo")
+        assert not github_merge.merged_there(c, project, m.tid, runner=m, stopping=ending)
+    assert m.calls[calls:] == []
+
+
+def test_retry_merge_switched_off_is_the_plain_merge_for_any_caller(m):
+    m.runs = [said(conclusion="failure")]
+    m.decide()
+    m.app.flow.merge_on_github = False
+    out = m.app.f.c.post(f"/v1/projects/demo/tasks/{m.tid}/merge")
+    assert out.status_code == 200 and m.status() == "done"  # no stopped merge on GitHub to guard
