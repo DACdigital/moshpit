@@ -52,7 +52,7 @@ export default function Wizard() {
   const [create, setCreate] = useState(true)
   const [picked, setPicked] = useState<string[]>(['generic'])
   const [share, setShare] = useState(1)
-  const [maxAgents, setMaxAgents] = useState<number | null>(null)  // null: the server's default
+  const [maxAgents, setMaxAgents] = useState<number | '' | null>(null)  // null: the server's default; '': emptied while editing
   const [msg, setMsg] = useState('')
   const [srcs, setSrcs] = useState<SourceDraft[]>([])
   const [creating, setCreating] = useState(false)
@@ -61,7 +61,7 @@ export default function Wizard() {
   const kinds = useAsync(() => api.sourceKinds(), [])
   const queue = useAsync(() => api.queue(), [])
   const defaultAgents = queue.data?.default_max_agents ?? DEFAULT_MAX_AGENTS
-  const agents = maxAgents ?? defaultAgents
+  const agents = maxAgents === null ? defaultAgents : Number(maxAgents)  // '': 0, so ok2 keeps Next off until the field holds 1-200
   const cap = queue.data ? queue.data.cap : undefined  // null: no global limit; undefined: not loaded
   const toggle = (id: string) => setPicked(picked.includes(id) ? picked.filter((x) => x !== id) : [...picked, id])
   const list = types.data && types.data.length ? types.data : FALLBACK_TYPES
@@ -206,7 +206,7 @@ export default function Wizard() {
             </div>
             <div className="field">
               <label htmlFor="w-agents">Max agents at once</label>
-              <input id="w-agents" type="number" min={1} max={200} step={1} value={agents} onChange={(e) => setMaxAgents(Math.floor(Number(e.target.value)) || 1)} style={{ maxWidth: 140 }} />
+              <input id="w-agents" type="number" min={1} max={200} step={1} value={maxAgents === null ? String(defaultAgents) : maxAgents} onChange={(e) => setMaxAgents(e.target.value === '' ? '' : Math.floor(Number(e.target.value)))} style={{ maxWidth: 140 }} />
               <span className="help">How many agents may work in this project at the same time. Each one uses memory and CPU on this machine. {globalLimitText(cap)}</span>
             </div>
             <details className="field">
