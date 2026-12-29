@@ -1,6 +1,7 @@
 """The merge check also runs the acceptance tests of the items that are already on main. A unittest project: item R-0 is
 built and tested on main, R-1 is being built."""
 
+import os
 from pathlib import Path
 
 import pytest
@@ -205,6 +206,7 @@ def test_a_folder_with_its_own_git_dir_left_in_the_tree_is_gone_too(two_items, l
     assert (Path(f.c.app.state.runs.data_dir) / "earlier" / "demo" / "R-0" / "S1").is_dir()  # it did run
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
 def test_a_scratch_tree_that_cannot_be_cleaned_is_a_failed_check_not_a_pass(two_items):
     f = two_items
     body = ('os.makedirs("tests/stuck/in", exist_ok=True); pathlib.Path("tests/stuck/in/x").write_text(""); '
