@@ -17,12 +17,13 @@ from pathlib import Path
 from moshpit import audit, branchname, db, gitsafe, mirror, mirror_import, mirror_remote, sandbox, stops
 from moshpit.integrations import config, task_push
 from moshpit.integrations.push import LFS_PROJECT
-from moshpit.integrations.task_push import SERVER_STOPPED, _Stop
+from moshpit.integrations.task_push import _Stop
 
 log = logging.getLogger(__name__)
 
 ACTION = "forge plan push"  # the audit action of every attempt
-STOPPED = "Not pushed: the project is stopped or paused"
+SERVER_STOPPED = "Not pushed: moshpit was stopped during the push"  # no retry of its own: the caller asks again
+STOPPED ="Not pushed: the project is stopped or paused"
 NO_HISTORY = "the commit for the plan branch shares no history with the main branch"
 
 
@@ -73,8 +74,8 @@ def _push(conn: sqlite3.Connection, project: dict, number: int, sha: str,
         task_push._scan(m, server.base, sha)
         there = mirror_remote.plan_on_server(*at, **net, number=number)
         if there == sha:
-            mirror_remote.set_pushed(*at, remote=settings.remote, ref=ref, sha=sha)
-            raise _Stop("skipped", "NO_NEW_COMMITS", "the server already has this commit", server.sha)
+            note = _note(at, settings.remote, ref, sha)
+            raise _Stop("skipped", "NO_NEW_COMMITS", f"the server already has this commit. {note}".strip(), server.sha)
         if there:
             raise _Stop("refused", "PLAN_BRANCH_TAKEN", f"the server already has a branch {branch} with another commit")
         if mirror_remote.pushed_sha(*at, remote=settings.remote, ref=ref):
@@ -90,11 +91,17 @@ def _push(conn: sqlite3.Connection, project: dict, number: int, sha: str,
         except mirror_remote.RemoteFailed:
             if not _server_has(at, net, number, sha):
                 raise
-        try:
-            mirror_remote.set_pushed(*at, remote=settings.remote, ref=ref, sha=sha)
-        except mirror.MirrorUnavailable as e:  # the push itself worked
-            return f"moshpit could not note this push: {mirror.MESSAGES[e.category]}.", server.sha
-    return "", server.sha
+        note = _note(at, settings.remote, ref, sha)
+    return note, server.sha
+
+
+def _note(at: tuple[Path, str, str], remote: str, ref: str, sha: str) -> str:
+    """Record that the server has `sha` as `ref`. It has it either way, so a failure is only said: the text of it, or ""."""
+    try:
+        mirror_remote.set_pushed(*at, remote=remote, ref=ref, sha=sha)
+    except mirror.MirrorUnavailable as e:
+        return f"moshpit could not note this push: {mirror.MESSAGES[e.category]}."
+    return ""
 
 
 def _server_has(at: tuple[Path, str, str], net: dict, number: int, sha: str) -> bool:
