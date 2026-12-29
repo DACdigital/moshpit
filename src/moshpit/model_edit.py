@@ -111,9 +111,10 @@ def set_model(c: sqlite3.Connection, project: sqlite3.Row, aid: str, model: str 
                 text = f"---\n{yaml.safe_dump(meta, sort_keys=False, allow_unicode=True)}---{rest}"
                 try:
                     write_bytes_under(repo, FOLDER, f"{aid}.md", text.encode())
-                    commit = commit_paths(repo, [rel], f"Change the model of agent {aid}")
-                    if commit is None:
+                    made = commit_paths(repo, [rel], f"Change the model of agent {aid}")
+                    if made is None:
                         raise GateError(409, "NOTHING_COMMITTED", "git saw no change")
+                    commit = made
                 except Exception as e:
                     restore_file(repo, rel, raw)  # never raises
                     raise GateError(409, "MODEL_NOT_SAVED", f"Saving failed: {clean_error(e, repo)}") from None
