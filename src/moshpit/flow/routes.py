@@ -704,6 +704,50 @@ def acceptance_waive(pid: str, item: str, body: Waive, request: Request, c: sqli
     return _flow(request).waive_acceptance(c, pid, item, body.note)
 
 
+class ScenarioWaiver(BaseModel):
+    item: str = Field(min_length=1, max_length=20)
+    scenarios: list[str] = Field(max_length=acceptance.MAX_SCENARIOS)
+    note: str = Field(min_length=1, max_length=2000)
+    reason: Literal["broke", "red", "not_run"]  # why the check named them, as the person was shown it
+
+
+@router.post("/tasks/{tid}/acceptance-waiver", status_code=201)
+def acceptance_merge_waiver(pid: str, tid: str, body: ScenarioWaiver, request: Request, c: sqlite3.Connection = Conn):
+    """A person lets the named scenarios of an earlier item go for this merge of the task, with a note (required). Only
+    what the last refused merge check named, for the commit it ran on; a new commit voids it.
+    Returns {item, scenarios, note, head}. Only from moshpit's own UI: a person."""
+    if refused := refuse_unless_operator_ui(request):
+        return refused
+    _proj(request, c, pid)
+    return _flow(request).waive_scenarios(c, pid, tid, body.item, body.scenarios, body.note, body.reason)
+
+
+class ScenarioChange(BaseModel):
+    item: str = Field(min_length=1, max_length=20)
+    scenarios: list[dict] = Field(max_length=acceptance.MAX_SCENARIOS)
+    reason: str = Field(min_length=1, max_length=2000)
+    source: str | None = Field(default=None, max_length=40)
+    quote: str | None = Field(default=None, max_length=2000)
+
+
+@router.post("/tasks/{tid}/scenario-change", status_code=201)
+def scenario_change(pid: str, tid: str, body: ScenarioChange, request: Request, c: sqlite3.Connection = Conn):
+    """A person orders that scenarios of an earlier item change with this task. Only from moshpit's own UI."""
+    if refused := refuse_unless_operator_ui(request):
+        return refused
+    _proj(request, c, pid)
+    return _flow(request).order_scenario_change(c, pid, tid, body.item, body.scenarios, body.reason, body.source, body.quote)
+
+
+@router.post("/scenario-changes/{change_id}/withdraw")
+def withdraw_scenario_change(pid: str, change_id: str, request: Request, c: sqlite3.Connection = Conn):
+    """A person takes back an ordered change that is not merged. Only from moshpit's own UI."""
+    if refused := refuse_unless_operator_ui(request):
+        return refused
+    _proj(request, c, pid)
+    return _flow(request).withdraw_scenario_change(c, pid, change_id)
+
+
 @router.post("/acceptance/items/{item}/retry", status_code=202, dependencies=PERSON)
 async def acceptance_retry(pid: str, item: str, request: Request, c: sqlite3.Connection = Conn):
     """A person starts the po-agent again on an item whose scenarios are not being written. Only from moshpit's own

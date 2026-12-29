@@ -7,6 +7,7 @@ import subprocess
 import pytest
 
 from moshpit.flow import github_main, github_merge
+from moshpit.gates.errors import GateError
 from tests.test_flow import build_flow  # noqa: F401  (build_flow is a fixture)
 from tests.test_merge_on_github import approved_at_the_gate
 from tests.test_pr_ready import app  # noqa: F401  (app is a fixture)
@@ -265,3 +266,12 @@ def test_the_quiet_time_is_counted_from_the_last_change():
     memory.forget("T-1")
     now[0] += 3
     assert memory.unchanged_for("T-1", ("b",)) == 0
+
+
+def test_a_wanted_scenario_change_is_not_merged_on_github(m):
+    # GitHub merges the branch as it is: the new tests of the change would not reach main
+    sql(m, "UPDATE approval SET payload = json_set(payload, '$.scenario_changes', json('[{\"id\": \"SC-1\"}]'))"
+           " WHERE gate = 'merge'")
+    with pytest.raises(GateError) as e:
+        m.step()
+    assert e.value.code == "CHANGE_NOT_ON_GITHUB" and not m.merge_calls()
