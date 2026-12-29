@@ -25,7 +25,9 @@ _LOCKS = frozenset(("uv.lock poetry.lock Pipfile.lock package-lock.json npm-shri
 _VENDORED = frozenset("node_modules vendor third_party dist generated __pycache__ .venv .next .yarn".split())
 _GENERATED = re.compile(r"\.min\.(js|css)$|\.map$|_pb2(_grpc)?\.pyi?$")
 _TEST_DIRS = frozenset("tests test __tests__ spec".split())
-_TEST_NAME = re.compile(r"^test_(?P<a>.+)$|^(?P<b>.+?)[._-](test|spec)$")
+_TEST_NAME = re.compile(r"^test_(?P<a>.+)$|^(?P<b>.+?)[._-](?P<kind>test|spec)$")
+_DOCS = frozenset("md rst adoc".split())  # never a test
+_DATA = frozenset("json yaml yml txt".split())  # in these `spec` means a specification, not a test
 
 
 @dataclass
@@ -59,7 +61,15 @@ def _stem(path: str) -> str:
 
 
 def _is_test(path: str) -> bool:
-    return bool(_TEST_DIRS.intersection(path.split("/")[:-1]) or _TEST_NAME.match(_stem(path)))
+    *folders, name = path.split("/")
+    ext = name.rpartition(".")[2].lower()
+    if ext in _DOCS:
+        return False
+    dirs, named = _TEST_DIRS, _TEST_NAME.match(_stem(path))
+    if ext in _DATA:
+        dirs = dirs - {"spec"}
+        named = None if named and named["kind"] == "spec" else named
+    return bool(dirs.intersection(folders) or named)
 
 
 def _folder(path: str) -> str:
@@ -110,7 +120,7 @@ def _cut_source(files: list[str]) -> list[_Group]:
     if not files:
         return []
     groups = [_Group(("",), files)]
-    while len(groups) < MAX_AREAS:
+    while True:  # every large folder, also past the area limit: the joins below bring the count back
         large = [g for g in groups if g.splittable and len(g.files) > MAX_SOURCE]
         if not large:
             break
