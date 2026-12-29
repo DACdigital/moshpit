@@ -4,7 +4,6 @@ on its proposals.
 Skipped when playwright, a browser or ui/dist is missing."""
 
 import json
-import re
 from types import SimpleNamespace
 
 import pytest
@@ -693,7 +692,7 @@ def test_clicking_the_name_in_the_line_selects_that_agent_under_who(page, server
     page.get_by_role("button", name="Garage Gus").click()
     assert page.get_by_label("Who").input_value() == "A-05"
     assert page.get_by_role("button", name="Start review").is_visible()  # a selection starts nothing
-    assert page.locator("p.sub", has_text=re.compile(r"and \d+ more")).count() == 0  # one due: no count line
+    assert page.locator("p.sub", has_text="more").count() == 0  # one due: no count line at all
     assert fits(page)
 
 
