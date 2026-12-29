@@ -1765,7 +1765,7 @@ class FlowService:
             roles = [f"{r['id']}: {r['purpose']}" for r in c.execute(
                 "SELECT id, purpose FROM role WHERE project_id = ? AND status = 'active'", (pid,))]
             prompt = [f"Build planning for project '{p['name']}'. You are the planner. Write the roadmap, specs and tasks "
-                      "with moshpit_plan_write.", "", "The approved brief and architecture:", discovery.documents_text(c, p)]
+                      "with moshpit_plan_write.", "", *attach.planner_documents(c, p)]
             est = discovery.estimate_view(c, p)
             if est:
                 prompt += ["", "Estimate from Discovery (tasks with role, hours and priority; plan from it):"] + [

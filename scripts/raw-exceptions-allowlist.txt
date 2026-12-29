@@ -9,6 +9,7 @@ src/moshpit/api.py :: raise ApiError(409, "PROJECT_CONFLICT", str(e)) :: respons
 src/moshpit/api.py :: problem = str(e) :: stored field
 src/moshpit/api.py :: raise ApiError(409, "WORKTREE_FAILED", str(e)) :: response
 src/moshpit/attach_routes.py :: raise GateError(409, "ATTACH_REFUSED", str(e)) from None :: response; a TemplateError, moshpit's own sentence about the branch of the person's repository
+src/moshpit/attach_routes.py :: raise GateError(409, "ATTACH_REFUSED", str(e)) from None :: response; a TemplateError, moshpit's own sentence about the branch of the person's repository
 src/moshpit/handoff.py :: raise ConfigError(str(e)) from None :: response
 src/moshpit/lead.py :: if self._once(project_id, f"model:{err}"): :: comparison
 src/moshpit/loader.py :: raise LoadError([str(e)]) from None :: response
