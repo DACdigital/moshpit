@@ -402,11 +402,19 @@ def test_new_tests_put_in_place_keep_the_edits_of_a_submodule(submodule):
 def test_no_host_call_swaps_the_files_of_the_work_tree():
     """moshpit has no host call that swaps the files of a work tree, `.gitmodules` among them. A new one needs its own
     check of what it does with submodules. `git lfs checkout` writes only the files whose blob is an LFS pointer, never
-    a submodule, and runs in the sandbox. flow/earlier.py checks out one acceptance test folder, by path, in a scratch
-    tree: see the test above."""
+    a submodule, and runs in the sandbox. flow/pictures.py checks out only into a new folder with a git dir of its
+    own, so no submodule, filter or hook of the project is in reach (tests/test_pictures.py shows it). flow/earlier.py
+    checks out one acceptance test folder, by path, in a scratch tree: see the test above."""
     swap = re.compile(r"""["'](checkout|switch|stash|restore|cherry-pick|rebase|pull|revert|am|apply)["']""")
     src = Path(gitsafe.__file__).parent
-    found = [path.name for path in src.rglob("*.py")
-             if "workers" not in path.parts
-             and swap.search(path.read_text(encoding="utf-8").replace('lfs("checkout")', ""))]
+    # pictures.py: the name of its temp folder, and a checkout through its `git`, which is on the git dir it made
+    own_folder = {src / "flow" / "pictures.py": ('folder / "checkout"', 'git(*gitsafe.NO_LFS_FILTER, "checkout"')}
+
+    def left(path):
+        text = path.read_text(encoding="utf-8").replace('lfs("checkout")', "")
+        for form in own_folder.get(path, ()):
+            text = text.replace(form, "")
+        return text
+
+    found = [path.name for path in src.rglob("*.py") if "workers" not in path.parts and swap.search(left(path))]
     assert found == ["earlier.py"]
