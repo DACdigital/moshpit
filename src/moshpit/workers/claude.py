@@ -8,6 +8,7 @@ import asyncio
 import contextlib
 import errno
 import fnmatch
+import functools
 import hashlib
 import json
 import logging
@@ -45,7 +46,7 @@ from moshpit.db import default_db_path, now
 from moshpit.gates.engine import match_action
 from moshpit.privacy import minimal_env, safe_text, short_reason, unseen
 from moshpit.safe_read import ReadError, make_dirs_under, read_text_safe, write_new_under
-from moshpit.shellwords import (MAX_COMMAND, CommandTooLong, covered_parts, is_compound,
+from moshpit.shellwords import (MAX_COMMAND, CommandTooLong, command_strings, covered_parts, is_compound,
                                 simple_commands)
 from moshpit.workers.mcp import ALL_NAMES
 from moshpit.workers import browser_log, connectors, runspace
@@ -1039,9 +1040,11 @@ class ClaudeAdapter:
                         and not read_only_bash(command, spec.workdir)):
                     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                                    "permissionDecisionReason": COMPOUND_DENY}}
-                if read_only_bash(command, spec.workdir) and any(  # the CLI matches a deny rule by its first words only
-                        match_action(d, f"Bash({form}{end})", whole_text=True)  # `x *` covers a bare `x` for the CLI
-                        for d in spec.disallowed_tools for form in read_forms(command) for end in ("", " ")):
+                forms = read_forms(command) if read_only_bash(command, spec.workdir) else []
+                parse = functools.cache(command_strings)  # each form is parsed once, however long the deny list is
+                if any(  # the CLI matches a deny rule by its first words only, and `x *` covers a bare `x` for it
+                        match_action(d, f"Bash({form}{end})", whole_text=True, commands=parse)
+                        for d in spec.disallowed_tools for form in forms for end in ("", " ")):
                     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                                    "permissionDecisionReason": ROLE_DENIES}}
                 if _read_only(spec):  # the CLI would allow a plain read by itself: every command goes to the callback
