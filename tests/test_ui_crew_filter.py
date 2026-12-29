@@ -235,7 +235,10 @@ def test_the_header_and_the_home_card_say_what_the_cards_show(browser, crew_url,
     base_url, _ = crew_url
     page = open_crew(browser, base_url, viewport)
     try:
-        page.locator(".chip", has_text=WORDS).wait_for()
+        if viewport == PHONE:  # the strip says what runs and what waits for the person, not the whole count
+            page.locator(".phone-strip", has_text="1 running").wait_for()
+        else:
+            page.locator(".chip", has_text=WORDS).wait_for()
         page.get_by_role("tab", name=re.compile(r"^Idle\s*8$", re.IGNORECASE)).wait_for()
         assert page.evaluate("innerWidth") == viewport["width"], "the words made the page wider than the screen"
         page.goto(f"{base_url}/#/")

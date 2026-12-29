@@ -45,7 +45,7 @@ function Body({ card }: { card: ChatCardView }) {
           <ul className="c-l">{b.lines.map((l, i) => <Line key={i} kind={l.kind} title={l.text} />)}</ul>
         </div>
       ))}
-      <div className="c-e"><span>Cost</span><span>{card.cost} (the lead's guess)</span><span>Risk</span><span>{card.risk}</span></div>
+      <div className="c-e"><span>Cost</span><span>{card.cost.replace(/\.+$/, '')}. The lead's guess.</span><span>Risk</span><span>{card.risk}</span></div>
     </>
   )
 }
@@ -72,7 +72,8 @@ function Outcome({ card, pid }: { card: ChatCardView; pid: string }) {
         {state === 'not_applied' && <span className="rl" style={{ ['--c' as string]: 'var(--pink)' }}>Not applied in full</span>}
       </div>
       {reason && <p className="detail">{reason}</p>}
-      {tasks.length > 0 && <p className="detail">{count(tasks.length, 'new task')}: {tasks.join(', ')}.{card.specs_wait && ' Their specs wait for you.'}</p>}
+      {(tasks.length > 0 || card.specs_wait) && <p className="detail">
+        {tasks.length > 0 && `${count(tasks.length, 'new task')}: ${tasks.join(', ')}. `}{card.specs_wait && 'Their specs wait for you.'}</p>}
       {card.specs_wait && <div className="acts"><Link className="btn btn-go" to={`/p/${pid}/spec-review`}>Read the specs<Icon name="chevron" /></Link></div>}
     </>
   )
@@ -83,9 +84,11 @@ export function ChatCard({ card, pid, onDone }: { card: ChatCardView; pid: strin
   const act = useAction()
   const [sent, setSent] = useState(false) // a decided card takes no second call while the list reloads
   const [dlg, setDlg] = useState<null | 'change' | 'reject'>(null)
+  const [said, setSaid] = useState(false) // the words of "Change it" are sent: a second try only closes the card
   const open = card.state === 'open'
   const busy = act.busy || sent
   const go = async (fn: () => Promise<unknown>) => { await act.run(async () => { await fn(); setSent(true) }); onDone() }
+  const sendBack = () => api.decide(pid, card.id, 'reject', 'You asked for a change.')
   return (
     <article className={`pass rcard g-pass${open ? '' : ' done'}`} aria-label={`Proposal: ${card.title}`}>
       <div className="strip"><span className="hole" /><Icon name="scroll" /><span className="vt">Proposal</span><span className="hole" /></div>
@@ -93,11 +96,11 @@ export function ChatCard({ card, pid, onDone }: { card: ChatCardView; pid: strin
         <div className="top2"><span>{card.id}</span><span className="age"><Time ts={card.at} /></span></div>
         <div className="t">{card.title}</div>
         {open ? <Body card={card} />
-          : <details><summary>What changed: {summary(card)}</summary><Body card={card} /></details>}
+          : <details><summary className="plain">What changed: {summary(card)}</summary><Body card={card} /></details>}
         {open ? (
           <div className="acts">
             <button className="btn btn-go" disabled={busy} onClick={() => go(() => api.decide(pid, card.id, 'approve'))}><Icon name="check" />Accept</button>
-            <button className="btn btn-no" disabled={busy} onClick={() => setDlg('change')}><Icon name="msg" />Change it</button>
+            <button className="btn btn-no" disabled={busy} onClick={() => (said ? go(sendBack) : setDlg('change'))}><Icon name="msg" />Change it</button>
             <button className="btn btn-no" disabled={busy} onClick={() => setDlg('reject')}><Icon name="x" />Reject</button>
           </div>
         ) : <Outcome card={card} pid={pid} />}
@@ -105,7 +108,7 @@ export function ChatCard({ card, pid, onDone }: { card: ChatCardView; pid: strin
       </div>
       {dlg === 'change' && <NoteDialog title="Change this proposal" text="Say what should be different. It goes to the lead as your message, and this card is closed." ok="Send" required onCancel={() => setDlg(null)}
         // the message first: if the second call fails, the words are saved and the card stays open
-        onOk={(n) => { setDlg(null); go(async () => { await api.leadSend(pid, `About ${card.id} "${card.title}": ${n}`); await api.decide(pid, card.id, 'reject', 'You asked for a change.') }) }} />}
+        onOk={(n) => { setDlg(null); go(async () => { await api.leadSend(pid, `About ${card.id} "${card.title}": ${n}`); setSaid(true); await sendBack() }) }} />}
       {dlg === 'reject' && <NoteDialog title="Reject this proposal" text="Say why. The lead reads your note." ok="Reject" required onCancel={() => setDlg(null)} onOk={(n) => { setDlg(null); go(() => api.decide(pid, card.id, 'reject', n)) }} />}
     </article>
   )

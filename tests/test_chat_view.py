@@ -9,7 +9,7 @@ from moshpit.gates import approvals
 from moshpit.integrations.config import data_dir_of
 from tests.test_chat_apply import EXPORT, Planner, added, outcome, task_of
 from tests.test_chat_card import api, conn, mid, put  # noqa: F401  (fixtures)
-from tests.test_chat_change import cut, new
+from tests.test_chat_change import _item, changed, cut, new
 
 
 def messages(api) -> list[dict]:
@@ -78,6 +78,28 @@ def test_an_accepted_card_is_planning_while_the_planner_writes_then_applied_with
     waiting = conn.execute("SELECT COUNT(*) FROM approval WHERE project_id = 'demo' AND gate = 'spec' AND status = 'open'"
                            " AND json_extract(payload, '$.item_id') = 'R-20'").fetchone()[0]
     assert card["specs_wait"] is bool(waiting)
+
+
+def test_a_card_that_only_changes_an_item_says_that_its_spec_waits(api, conn, put):
+    rewritten = {**_item("R-7", "Sign-in link", "Send", "Open"), "spec": "1. It is safe.\n2. It opens."}
+    planner = Planner(api, added(rewritten))
+    a = put(changed("R-7"))
+
+    settle(api, conn, a)
+
+    card = shown(api)
+    assert (card["state"], planner.refused) == ("applied", [])
+    assert [g for g in api.ok(api.get("/approvals?status=open"))["items"]
+            if g["gate"] == "spec" and g["payload"]["item_id"] == "R-7"], "no spec gate to wait for"
+    assert card["specs_wait"] is True
+
+
+def test_an_open_card_does_not_speak_of_a_spec_that_waits_already(api, conn, put):
+    approvals.raise_gate(conn, api.c.app.state.flow.bus, "demo", "spec", "Spec of R-7", payload={"item_id": "R-7"})
+    conn.commit()
+    put(changed("R-7"))
+
+    assert shown(api)["specs_wait"] is False
 
 
 def test_a_card_that_could_not_be_applied_says_why(api, conn, put):

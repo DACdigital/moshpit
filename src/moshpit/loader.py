@@ -145,7 +145,7 @@ class ProjectDef(Strict):
     acceptance: bool = True
     acceptance_command: str | None = None
     acceptance_viewports: list[str] | None = None
-    task_evidence: bool | None = None  # builders report what they ran
+    task_evidence: bool | None = None  # builders report what they ran; only false switches it off
     agent_browser: bool | None = None  # builders of UI tasks use a browser
     mobile_check: MobileCheck | None = None
     mobile: MobileSettings | None = None
