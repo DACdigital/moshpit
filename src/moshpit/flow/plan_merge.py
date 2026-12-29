@@ -16,6 +16,7 @@ from moshpit.flow import forge_flow, github_merge, merge_checks, merge_guard, pl
 from moshpit.flow.gitio import REPO_LOCK, branch_sha, git
 from moshpit.flow.github_merge import Memory, Step
 from moshpit.flow.hygiene import display_keys
+from moshpit.gates.errors import GateError
 from moshpit.integrations import forge, forge_merge
 
 # What moshpit writes itself and nothing runs or obeys as a setting. Everything else in the definition folder says what
@@ -43,15 +44,17 @@ def merge_plan_pr(conn: sqlite3.Connection, project: dict, *, memory: Memory, ta
     def ask() -> None:
         if (stopping is not None and stopping.is_set()) or stops.holds_posts(conn, pid):
             raise forge.Stopped
+        if forge_flow._wanted(conn, project) != mode:  # read again: the calls take long
+            raise plan_pr._Off
 
     try:
         ask()
-        last = plan_pr._last(conn, pid, plan_pr.ACTION)
+        last = plan_pr._last_pr(conn, pid, mode.config.owner_repo)
         if not last:
             return Step("wait", "no_pull_request")
         if last["outcome"] == "merged":
             return Step("wait", "nothing")
-        state = {k: last[k] for k in ("number", "pr", "commit")}
+        state = {k: last[k] for k in ("repo", "number", "pr", "commit")}
         host = forge_merge.GitHubMerge(mode.config.owner_repo, mode.config.token(), forge.asked_first(runner, ask),
                                        mode.config.data_dir)
         pull = host.pull(state["pr"])
@@ -59,15 +62,21 @@ def merge_plan_pr(conn: sqlite3.Connection, project: dict, *, memory: Memory, ta
             return _take_back(conn, project, state, str(pull.merge_commit), take_main, ask)
         if last["outcome"] == "claimed":
             _record(conn, pid, {"outcome": "released", **state, "why": "not merged"})
-        return _merge(conn, project, state, pull, host, memory=memory, take_main=take_main, ask=ask)
+        return _merge(conn, project, state, pull, host, no_checks=mode.config.no_checks,
+                      unchanged=lambda: forge_flow._wanted(conn, project) == mode, memory=memory, take_main=take_main,
+                      ask=ask)
+    except plan_pr._Off:
+        return Step("wait", "off")
     except forge.Stopped:
         return Step("held", "stopped")
+    except GateError:  # git could not read the project repo
+        return Step("wait", "main")
     except (forge.ForgeError, ValueError):  # ValueError: a token file that cannot be used
         return Step("wait", "github")
 
 
 def _merge(conn: sqlite3.Connection, project: dict, state: dict, pull: forge_merge.Pull, host: forge_merge.GitHubMerge, *,
-           memory: Memory, take_main: Callable[[], dict | None], ask: Callable[[], None]) -> Step:
+           no_checks: bool, unchanged: Callable[[], bool], memory: Memory, take_main: Callable[[], dict | None], ask: Callable[[], None]) -> Step:
     pid, repo, main, sha = project["id"], project["repo_path"], project["main_branch"], state["commit"]
     number = state["pr"]
 
@@ -99,8 +108,6 @@ def _merge(conn: sqlite3.Connection, project: dict, state: dict, pull: forge_mer
     except forge.ForgeError:
         memory.forget(key)
         return Step("wait", "unreadable")
-    mode = forge_flow._wanted(conn, project)
-    no_checks = bool(mode and mode.config and mode.config.no_checks)
     said = merge_checks.decide(got, no_checks=no_checks,
                                unchanged_for=memory.unchanged_for(key, merge_checks.snapshot(sha, got)))
     if said.verdict != "go":
@@ -112,11 +119,9 @@ def _merge(conn: sqlite3.Connection, project: dict, state: dict, pull: forge_mer
 
     db.begin_write(conn)
     try:
-        now = forge_flow._wanted(conn, project)  # the reads took long
         if stops.holds_posts(conn, pid):
             raise forge.Stopped
-        if now is None or not now.on or now.config is None or now.config.owner_repo != host.repo \
-                or said.why == "no_checks" and not now.config.no_checks:
+        if not unchanged():  # the settings, since the last call
             return Step("wait", "changed")
         _record(conn, pid, {"outcome": "claimed", **state})
     finally:

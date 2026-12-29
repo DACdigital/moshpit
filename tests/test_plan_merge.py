@@ -260,7 +260,7 @@ def test_the_settings_are_read_again_before_the_claim(m, change):
         else:
             m.configure()
     m.server.before["main"] = alter
-    assert m.step(later=120) == Step("wait", "changed") and not m.server.merges
+    assert m.step(later=120) == Step("wait", "off") and not m.server.merges
     assert m.log() == ["opened"]
 
 
