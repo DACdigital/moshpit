@@ -187,6 +187,13 @@ h2.sec small { font: 700 12px/1 var(--cond); letter-spacing: .14em; text-transfo
 .agentview dl { display: grid; grid-template-columns: minmax(96px, max-content) minmax(0, 1fr); gap: 6px 14px; margin: 12px 0 16px; font-size: 14px; }
 .agentview dt { color: var(--card-text-2); }
 .agentview dd { margin: 0; overflow-wrap: anywhere; }
+.agentview .modelnow, .agentview .modelpick, .agentview .modelpick .acts { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.agentview .modelpick p, .agentview .modelpick [role='alert'] { flex-basis: 100%; margin: 0; }
+@media (max-width: 600px) {  /* the choice takes the whole width, under its label */
+  .agentview dt:has(+ dd .modelpick), .agentview dd:has(.modelpick) { grid-column: 1 / -1; }
+  .agentview .modelpick select, .agentview .modelpick .acts { width: 100%; }
+  .agentview .modelpick .acts .btn { flex: 1; justify-content: center; }
+}
 .agentview summary { cursor: pointer; padding: 8px 0; font-weight: 700; }
 .agentview .note, .agentview .row { margin: 10px 0; }
 .agentview .versions { margin: 0; padding-left: 20px; }

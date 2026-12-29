@@ -25,8 +25,6 @@ const Text = ({ name, text, empty = '(empty)' }: { name: string; text: string; e
   </details>
 )
 
-const LEFT = { justifyContent: 'flex-start', margin: 0 } // the dialog puts its button rows right
-
 /** The agent's model, and the person's change of it. An empty choice is the role's model. */
 function Model({ pid, a, onSaved }: { pid: string; a: Detail; onSaved: () => void }) {
   const [choice, setChoice] = useState<string | null>(null) // not null while the person chooses
@@ -40,25 +38,25 @@ function Model({ pid, a, onSaved }: { pid: string; a: Detail; onSaved: () => voi
   })
   if (choice === null) {
     return (
-      <div className="row wrap" style={LEFT}>
+      <div className="modelnow">
         {a.model}
-        {a.status !== 'retired' && <button className="btn btn-line btn-sm" type="button" onClick={() => setChoice(now)}>Change the model</button>}
+        {a.status !== 'retired' && <button className="btn btn-line btn-sm" type="button" onClick={() => setChoice(now)}>Change</button>}
       </div>
     )
   }
   return (
-    <>
-      <div className="row wrap" style={LEFT}>
-        <select aria-label="New model" value={choice} disabled={act.busy} onChange={(e) => setChoice(e.target.value)}>
-          <option value="">{a.role.model} (role default)</option>
-          {others.map((m) => <option key={m} value={m}>{m}</option>)}
-        </select>
+    <div className="modelpick">
+      <select aria-label="New model" value={choice} disabled={act.busy} onChange={(e) => setChoice(e.target.value)}>
+        <option value="">{a.role.model} (role default)</option>
+        {others.map((m) => <option key={m} value={m}>{m}</option>)}
+      </select>
+      <div className="acts">
         <button className="btn btn-go btn-sm" type="button" disabled={act.busy || choice === now} onClick={save}>Save</button>
         <button className="btn btn-line btn-sm" type="button" disabled={act.busy} onClick={() => setChoice(null)}>Cancel</button>
       </div>
-      <p className="sub">The next run uses it. A run that is going keeps the old one.</p>
+      <p className="sub">Used from the next run on. A run in progress keeps the old model.</p>
       {act.error ? <ErrorBox error={act.error} what="The model was not changed." /> : null}
-    </>
+    </div>
   )
 }
 

@@ -37,7 +37,7 @@ interface Where { pid: string; rid: string; section: ReviewSection; item: number
 
 const modelName = (m: string): string => {
   const [, endpoint, model] = /^local:([^/]+)\/(.+)$/.exec(m) ?? []
-  return endpoint ? `${model}, local model on endpoint ${endpoint}` : m
+  return endpoint ? `${model} (local, on ${endpoint})` : m
 }
 
 /** The person's change of a proposed text. For a text of an agent or a role it shows the difference to the one in use. */
@@ -63,7 +63,8 @@ function Change({ p, pid, text, setText }: { p: ReviewProposal; pid: string; tex
   )
 }
 
-function Proposal({ p, where, name }: { p: ReviewProposal; where: Where; name: Name }) {
+/** `said`: the text of the problem above it, so a reason that repeats it is shown once. */
+function Proposal({ p, where, name, said }: { p: ReviewProposal; where: Where; name: Name; said?: string }) {
   const { pid, rid, section, item, reload } = where
   const [text, setText] = useState<string | null>(null) // not null while the person changes it
   const [sent, setSent] = useState(false) // decided: the buttons stay off until the review is read again
@@ -83,15 +84,11 @@ function Proposal({ p, where, name }: { p: ReviewProposal; where: Where; name: N
   return (
     <>
       <p><b>{p.kind === 'none' ? KIND.none : `Proposal${who ? ` for ${who}` : ''}: ${KIND[p.kind]}`}</b></p>
-      {p.text && <pre>{p.text}</pre>}
-      {p.kind === 'model' && p.state === 'open' && old && (
-        <dl aria-label="Model change">
-          <dt>Model now</dt><dd>{modelName(old)}</dd>
-          <dt>Model after Accept</dt><dd>{modelName(text ?? p.text ?? '')}</dd>
-        </dl>
-      )}
-      <p>{p.reason}</p>
-      {p.kind !== 'none' && (
+      {p.kind === 'model'
+        ? <p>{p.state === 'open' && old ? `Model: ${modelName(old)} -> ${modelName(text ?? p.text ?? '')}` : `Proposed model: ${modelName(p.text ?? '')}`}</p>
+        : p.text && <pre>{p.text}</pre>}
+      {p.reason !== said && <p>{p.reason}</p>}
+      {p.kind !== 'none' && p.state !== 'open' && ( // while it is open, the buttons say so
         <p className="sub">
           {p.state === 'accepted' && p.kind === 'task_mix' ? 'accepted, recorded for the planner'
             : p.state === 'accepted' && p.kind === 'model' ? 'accepted, the model is changed' : p.state}
@@ -124,7 +121,7 @@ function Item({ item, review, where, name }: { item: ReviewItem; review: Review;
       <p className="sub">{who ?? '\u00A0'}</p>
       <p>{item.text ?? item.why}</p>
       <Evidence ids={item.evidence} review={review} />
-      {item.proposal && <Proposal p={item.proposal} where={where} name={name} />}
+      {item.proposal && <Proposal p={item.proposal} where={where} name={name} said={item.text ?? item.why} />}
     </div>
   )
 }
