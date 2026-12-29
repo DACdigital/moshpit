@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { Link, Navigate, useNavigate } from 'react-router-dom'
 import { ApiError, api, isMissing, startFailText, type Agent, type AdvisorReport, type Next, type NextAction, type Dispatcher } from '../api'
 import { useAsync, useCardFonts } from '../hooks'
@@ -90,7 +90,7 @@ function AdvisorCard({ pid, tick }: { pid: string; tick: number }) {
 }
 
 export default function ProjectHome() {
-  const { pid, detail, detailError, tick } = useProject()
+  const { pid, detail, detailError, tick, addNote } = useProject()
   const nav = useNavigate()
   const { overview, overviewLoading } = useStore()
   const fonts = useCardFonts()
@@ -169,7 +169,7 @@ export default function ProjectHome() {
             <h2>{act.title}</h2>
             {act.detail && <p>{act.detail}</p>}
           </div>
-          {act.do && <MoveButton key={act.do} folded={!!next?.done} pid={pid} act={act} onDone={nextQ.reload} onSaid={(text, left = 1) => setSaid({ pid, text, card: drawn, left })} />}
+          {act.do && <MoveButton key={act.do} folded={!!next?.done} beside={next?.done && <button className="btn btn-line btn-big" onClick={addNote}>Give feedback</button>} pid={pid} act={act} onDone={nextQ.reload} onSaid={(text, left = 1) => setSaid({ pid, text, card: drawn, left })} />}
           {!act.do && act.kind !== 'human_done' && target && act.primary && <button className="btn btn-go btn-big" onClick={() => nav(screenPath(pid, target))}>{act.primary}<Icon name="chevron" /></button>}
           {act.also && <MoveButton key="also" pid={pid} act={{ ...act, ...act.also }} onDone={nextQ.reload} onSaid={(text, left = 1) => setSaid({ pid, text, card: drawn, left })} />}
           <ToCommands detail={act.detail} listed={listed} />
@@ -249,7 +249,7 @@ export default function ProjectHome() {
 const drafts = new Map<string, string>()
 
 /** The card's button when it does the thing itself. `folded`: the box for more work opens on the first press. */
-function MoveButton({ pid, act, onDone, onSaid, folded }: { pid: string; act: NextAction; onDone: () => void; onSaid: (text: string, left?: number) => void; folded?: boolean }) {
+function MoveButton({ pid, act, onDone, onSaid, folded, beside }: { pid: string; act: NextAction; onDone: () => void; onSaid: (text: string, left?: number) => void; folded?: boolean; beside?: ReactNode }) {
   const nav = useNavigate()
   const run = useAction()
   const [asks, setAsks] = useState('')  // the planner was not started: the page that lists what it asks
@@ -286,7 +286,7 @@ function MoveButton({ pid, act, onDone, onSaid, folded }: { pid: string; act: Ne
     if (done) { write(''); setTicked([]); notesChanged(); onDone() }
   }
   const button = <button className="btn btn-go btn-big" disabled={run.busy || (more && !note.trim() && !taken.length)} onClick={go}>{act.primary}<Icon name="chevron" /></button>
-  if (more && folded && !opened) return <button className="btn btn-go btn-big" style={{ justifySelf: 'start' }} onClick={() => setOpened(true)}>{act.primary}</button>
+  if (more && folded && !opened) return <div className="move-acts"><button className="btn btn-go btn-big" onClick={() => setOpened(true)}>{act.primary}</button>{beside}</div>
   return (
     <>
       {!more && button}
@@ -305,7 +305,7 @@ function MoveButton({ pid, act, onDone, onSaid, folded }: { pid: string; act: Ne
             <label htmlFor="plan-more">{open.length ? 'Anything else to plan?' : 'What do you want planned?'}</label>
             <textarea id="plan-more" rows={3} maxLength={8000} value={note} disabled={run.busy} onChange={(e) => write(e.target.value)} placeholder={open.length ? 'Optional when a note is ticked' : 'For example: add CSV export to the report page'} />
           </div>
-          {button}
+          {beside ? <div className="move-acts">{button}{beside}</div> : button}
         </div>
       )}
       {run.error && <div style={{ gridColumn: '1 / -1' }}><ErrorBox error={run.error} /></div>}
