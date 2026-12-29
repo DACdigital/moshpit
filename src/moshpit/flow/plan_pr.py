@@ -12,7 +12,7 @@ from moshpit import audit, stops
 from moshpit.flow import forge_flow
 from moshpit.flow.gitio import branch_sha, git
 from moshpit.flow.github_merge import Step
-from moshpit.integrations import config, forge, forge_merge, plan_push
+from moshpit.integrations import forge, forge_merge, plan_push
 
 ACTION = "plan pr"  # one audit row for each pull request that was opened; the last one is the state
 TRIES = 5  # plan branches that somebody else took, in one step
