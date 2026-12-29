@@ -4,6 +4,7 @@ while it says "wait". One step at a time per project.
 The merge is claimed in the database (`forge_state` 'merging' and an audit row) before the merge call. A claim whose
 answer was lost stays, and the next step asks GitHub first."""
 
+import functools
 import sqlite3
 import threading
 import time
@@ -15,6 +16,7 @@ from moshpit.events import EventBus
 from moshpit.flow import acceptance, checks, forge_flow, merge, merge_checks, merge_guard
 from moshpit.flow.gitio import REPO_LOCK, branch_sha, git
 from moshpit.gates import tasks
+from moshpit.gates.errors import GateError
 from moshpit.integrations import config, forge, forge_config, forge_merge
 
 ACTION = "github merge"
@@ -188,13 +190,26 @@ def _merge(run: _Run) -> Step:
     return _take_back(run, claim, commit)
 
 
+def _on_merged[**P](part: Callable[P, Step]) -> Callable[P, Step]:
+    """`part` runs when GitHub has the merge: a local rule that refuses there says so."""
+    @functools.wraps(part)
+    def marked(*args: P.args, **kwargs: P.kwargs) -> Step:
+        try:
+            return part(*args, **kwargs)
+        except GateError as e:
+            e.merged = True
+            raise
+    return marked
+
+
+@_on_merged
 def _take_over(run: _Run, task: dict, pull: forge_merge.Pull) -> Step:
     """A person merged the pull request. The gate and the review must cover what they merged."""
     conn, project, pid, tid = run.conn, run.project, run.project["id"], run.tid
     if pull.base != project["main_branch"]:
-        return Step("stop", "base")
+        return Step("stop", "merged_base")
     if merge.approved_gate(conn, pid, tid)["payload"].get("head") != pull.head:
-        return Step("stop", "head_moved")
+        return Step("stop", "merged_head")
 
     def covered(task: dict) -> bool | None:
         merge.approved_gate(conn, pid, tid)  # still approved; its head was compared above
@@ -217,7 +232,7 @@ def _ask_first(run: _Run, task: dict) -> Step | None:
     claim = {"commit": row["commit_id"], "pr": row["pr"], "keep": bool(row["keep"]), "was": row["was"]}
     pull = run.host.pull(claim["pr"])
     if pull.merged:
-        return _take_back(run, claim, str(pull.merge_commit)) if pull.head == claim["commit"] else Step("stop", "head_moved")
+        return _take_back(run, claim, str(pull.merge_commit)) if pull.head == claim["commit"] else Step("stop", "merged_head")
     _release(run, claim, "not merged")
     return None if pull.state == "open" else Step("stop", "closed")
 

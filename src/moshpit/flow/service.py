@@ -2153,7 +2153,7 @@ class FlowService:
                     if github_wait.refusal(e.code) == "stop":
                         commit = approvals.branch_commit(repo, tasks.get(c, pid, tid)["branch"])
                         self._merge_not_done(c, pid, task["gate"], commit, e)
-                    step = github_merge.Step(github_wait.refusal(e.code), "rule", (f"{reason}.",))
+                    step = github_merge.Step(github_wait.refusal(e.code), "merged_rule" if e.merged else "rule", (f"{reason}.",))
                 step = github_wait.settled(step)
                 if step.outcome not in ("wait", "stop"):
                     return
@@ -4325,7 +4325,7 @@ class FlowService:
         reason = clean_error(e, self.project(c, pid)["repo_path"])
         try:
             audit.record(c, pid, approvals.STEP_FAILED, "approval", aid,
-                         {"step": approvals.MERGE_STEP, "code": e.code, "commit": commit, "error": reason, "message": f"approved, but not merged: {reason}"},
+                         {"step": approvals.MERGE_STEP, "code": e.code, "commit": commit, "error": reason, "message": f"approved, {'merged on GitHub, but not finished' if e.merged else 'but not merged'}: {reason}"},
                          actor_type="moshpit", actor_id="moshpit")
             c.commit()
             approvals._publish(self.bus, "step_failed", approvals.get(c, pid, aid))  # open tabs show the reason

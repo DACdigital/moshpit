@@ -8,8 +8,9 @@ from pathlib import Path
 import pytest
 
 from moshpit import stops
-from moshpit.flow import github_merge, github_wait
+from moshpit.flow import github_merge, github_wait, merge
 from moshpit.gates import approvals
+from moshpit.gates.errors import GateError
 from tests.test_flow import build_flow  # noqa: F401  (build_flow is a fixture)
 from tests.test_github_merge import Server, said
 from tests.test_push_task import run_git
@@ -335,7 +336,79 @@ def test_a_person_who_was_told_still_sees_it_while_the_checks_settle(m):
                                        "settling", "draft", "changed", "github", "no_answer", "refused_once")),
     *(("stop", why, False) for why in ("failed", "merge_check", "refused", "head_moved", "base", "closed",
                                        "not_in_review", "rule")),
-    ("wait", "take_back", True), ("stop", "newer_work", True)])
+    ("wait", "take_back", True), ("stop", "newer_work", True), ("stop", "merged_base", True), ("stop", "merged_head", True),
+    ("stop", "merged_rule", True), ("wait", "merged_rule", True)])
 def test_no_text_says_not_merged_of_what_github_has_merged(outcome, why, merged):
     text = github_wait.text({"outcome": outcome, "why": why, "names": []})
     assert ("Not merged" in text) is not merged and ("merged on GitHub" in text) if merged else "Not merged" in text
+
+
+INTO_ANOTHER = "It is merged on GitHub, but into another branch than the project's main branch."
+ANOTHER_COMMIT = "It is merged on GitHub, but at another commit than the approved one."
+
+
+@pytest.mark.parametrize(("change", "text"), [
+    ({"base": {"ref": "other"}}, INTO_ANOTHER), ({"head": {"sha": "0" * 40}}, ANOTHER_COMMIT)], ids=["base", "head"])
+def test_a_person_merged_something_else_than_was_approved(m, change, text):
+    m.decide()
+    m.merge()
+    m.pull |= change
+    m.look(after=60)
+    assert m.page() == [text]
+
+
+def test_the_merge_call_happened_and_the_pull_request_is_at_another_commit(m):
+    m.decide()
+    m.runs, m.merge_answer = [said()], "gh: Bad gateway (HTTP 502)"
+    m.look()
+    m.look(after=120)
+    assert m.merge_calls()
+    m.merge()
+    m.pull["head"] = {"sha": "0" * 40}
+    m.look(after=60)
+    assert m.page() == [ANOTHER_COMMIT]
+
+
+@pytest.mark.parametrize(("code", "text"), [
+    ("REPO_DIRTY", "It is merged on GitHub. FAKE reason. moshpit tries again every minute."),
+    ("REVIEW_CHANGES", "It is merged on GitHub, but a rule of moshpit refuses to finish the task: FAKE reason.")])
+def test_a_rule_refuses_to_take_over_what_a_person_merged(m, monkeypatch, code, text):
+    def refuse(*a, **kw):
+        raise GateError(409, code, "FAKE reason.")
+
+    m.decide()
+    m.merge()
+    monkeypatch.setattr(merge, "require_review", refuse)
+    m.look(after=60)
+    assert m.page() == [text]
+    card = m.app.f.sql("SELECT json_extract(detail, '$.message') AS m FROM audit_event WHERE action = ?",
+                       approvals.STEP_FAILED)
+    assert not any("not merged" in r["m"] for r in card)
+    assert bool(card) is (code == "REVIEW_CHANGES")
+
+
+def _copy_to(c, table, where, project):
+    for row in c.execute(f"SELECT * FROM {table} WHERE {where}").fetchall():
+        new = {**dict(row), ("id" if table == "project" else "project_id"): project}
+        if "uid" in new:
+            new["uid"] = f"{new['uid']}-{project}"
+        c.execute(f"INSERT INTO {table} ({', '.join(new)}) VALUES ({', '.join('?' * len(new))})", list(new.values()))
+
+
+def test_the_pass_gives_two_projects_with_the_same_task_id_their_own_quiet_time(m, monkeypatch):
+    m.decide()
+    with m.app.flow.conn() as c:
+        _copy_to(c, "project", "id = 'demo'", "other")
+        _copy_to(c, "task", f"project_id = 'demo' AND id = '{m.tid}'", "other")
+        _copy_to(c, "approval", f"project_id = 'demo' AND id = '{m.gate_id}'", "other")
+        c.commit()
+    seen: dict[str, float] = {}
+
+    def step(conn, project, tid, *, memory, **kw):
+        seen[project["id"]] = memory.unchanged_for(tid, (project["id"],))
+        return github_merge.Step("wait", "running")
+
+    monkeypatch.setattr(github_merge, "step", step)
+    m.look()
+    m.look(after=120)
+    assert seen == {"demo": 120, "other": 120}

@@ -15,8 +15,8 @@ EVERY_S = 60  # a green check list has to last two minutes, so this reads it oft
 TELL_AFTER_S = 2 * 3600
 # Refusals of a local rule that end by themselves or by the person's next step in the project folder: tried again.
 _PASSING = frozenset({"REPO_DIRTY", "WRONG_BRANCH", "GIT_FAILED", "MERGE_SCAN_FAILED", "MERGE_CHECK_ERROR"})
-_AT_ONCE = ("rule", "check_error")  # waits the person hears of without the two hours
-_ON_GITHUB = ("take_back", "newer_work")  # reasons that come after GitHub merged
+_AT_ONCE = ("rule", "merged_rule", "check_error")  # waits the person hears of without the two hours
+_ON_GITHUB = ("take_back", "newer_work", "merged_base", "merged_head", "merged_rule")  # reasons that come after GitHub merged
 
 _WAITS = {
     "off": "moshpit does not merge on GitHub for this project as it is set up now.",
@@ -35,6 +35,7 @@ _WAITS = {
     "take_back": "It is merged on GitHub, but the project's main does not have it yet.",
     "rule": "{names} moshpit tries again every minute.",
     "check_error": "The merge check could not run. moshpit tries again every minute.",
+    "merged_rule": "It is merged on GitHub. {names} moshpit tries again every minute.",
     "refused_once": "GitHub refused the merge once, so moshpit reads the pull request again.",
 }
 _STOPS = {
@@ -44,6 +45,9 @@ _STOPS = {
     "head_moved": "The pull request is at another commit than the approved one.",
     "base": "The pull request does not go into the project's main branch.",
     "closed": "The pull request is closed.",
+    "merged_base": "It is merged on GitHub, but into another branch than the project's main branch.",
+    "merged_head": "It is merged on GitHub, but at another commit than the approved one.",
+    "merged_rule": "It is merged on GitHub, but a rule of moshpit refuses to finish the task{names}",
     "newer_work": "It is merged on GitHub, but the task branch has newer work.",
     "not_in_review": "The task is no longer in review.",
     "rule": "A rule of moshpit refuses the merge{names}",  # the refusal ends with its own dot
@@ -106,14 +110,17 @@ def text(said: dict) -> str:
     """The sentences for the person. `said`: what `last` gave."""
     names = f": {', '.join(said['names'])}" if said.get("names") else ""
     why = said["why"]
-    if said["outcome"] == "stop" and why not in _ON_GITHUB:
+    reason = " ".join(said.get("names") or [])
+    reason = reason[:1].upper() + reason[1:]
+    if why in _ON_GITHUB:  # GitHub has the merge: "not merged" would say the opposite
+        if said["outcome"] == "stop":
+            return _STOPS[why].format(names=names)
+        start = "" if why in _AT_ONCE else f"Not finished after {TELL_AFTER_S // 3600} hours. "
+        return start + _WAITS[why].format(names=reason)
+    if said["outcome"] == "stop":
         return f"Not merged on GitHub. {_STOPS.get(why, 'moshpit cannot merge it.').format(names=names)}"
     if why in _AT_ONCE:
-        reason = " ".join(said.get("names") or [])
-        return f"Not merged on GitHub yet. {_WAITS[why].format(names=reason[:1].upper() + reason[1:])}"
-    if why in _ON_GITHUB:  # GitHub has the merge: "not merged" would say the opposite
-        start = "" if said["outcome"] == "stop" else f"Not finished after {TELL_AFTER_S // 3600} hours. "
-        return start + (_STOPS if said["outcome"] == "stop" else _WAITS)[why]
+        return f"Not merged on GitHub yet. {_WAITS[why].format(names=reason)}"
     return (f"Not merged on GitHub after {TELL_AFTER_S // 3600} hours. "
             f"{_WAITS.get(why, 'moshpit is still waiting.').format(names=names)}")
 
