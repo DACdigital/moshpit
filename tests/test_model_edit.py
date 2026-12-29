@@ -186,7 +186,19 @@ def test_a_damaged_file_is_not_rewritten(build, text):  # noqa: F811
     assert agent_file(f) == text and head(f) == at
 
 
-def test_the_model_in_the_file_is_taken_again_over_what_a_handoff_wrote(build):  # noqa: F811
+def test_a_value_that_would_not_read_back_is_not_written(build):  # noqa: F811
+    f = build
+    file = f.repo / ".moshpit" / "agents" / "A-05.md"
+    lines = [x for x in file.read_text().split("\n") if not x.startswith("stage_name:")]
+    lines.insert(1, 'stage_name: "a\\x2d--b"')  # YAML reads `a---b`; written back plain it would end the front matter
+    file.write_text("\n".join(lines))
+    git(f, "commit", "-qam", "escaped")
+    before, at = agent_file(f), head(f)
+    refused(put(f, "opus"), 409, "MODEL_NOT_SAVED")
+    assert agent_file(f) == before and head(f) == at
+
+
+def test_the_model_in_the_file_is_taken_again_over_what_a_handoff_wrote(build):  # noqa: F811  # noqa: F811
     f = build
     f.ok(put(f, "opus"))
     at = head(f)
