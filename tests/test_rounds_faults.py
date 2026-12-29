@@ -43,8 +43,7 @@ def test_an_architect_that_cannot_sign_in_is_started_by_the_next_write(round_, m
     login_expires(f, monkeypatch)
     assert "could not start" in write(f, "analyst", **CHANGE)
     assert rounds(f)[0]["architect_run"] is None
-    monkeypatch.undo()
-    f.service.get_mgr().auth_check = False
+    f.service.get_mgr().auth_check = False  # signed in again
     write(f, "analyst", **CHANGE)
     started(f, "architect")
 
