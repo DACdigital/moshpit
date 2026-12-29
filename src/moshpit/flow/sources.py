@@ -70,6 +70,25 @@ def _kinds_file(repo: Path | str | None) -> str:
                           follow_symlinks=True)  # a package file, may be linked
 
 
+def _sendable(text: str) -> bool:
+    return text.encode(errors="ignore").decode() == text  # False for a lone surrogate, which no answer can carry
+
+
+def _all_sendable(doc: Any) -> bool:
+    """True when every text among the keys and values of a parsed document can be sent."""
+    todo, seen = [doc], set()
+    while todo:
+        value = todo.pop()
+        if isinstance(value, str) and not _sendable(value):
+            return False
+        if isinstance(value, (dict, list, tuple, set)) and id(value) not in seen:  # an alias may hold itself
+            seen.add(id(value))
+            todo.extend(value)
+            if isinstance(value, dict):
+                todo.extend(value.values())
+    return True
+
+
 def kinds(repo: Path | str | None = None) -> dict[str, dict]:
     """The source kinds of a project: .moshpit/discovery/sources.yaml (the template's for older projects),
     plus the built-in ones. Refused when a kind lists a write-like tool."""
@@ -84,6 +103,8 @@ def kinds(repo: Path | str | None = None) -> dict[str, dict]:
     raw = doc.get("kinds") or {}
     if not isinstance(raw, dict):
         raise GateError(422, "BAD_SOURCE_KINDS", "sources.yaml: kinds must be a mapping")
+    if not _all_sendable(doc):  # before any message below quotes a part of it
+        raise GateError(422, "BAD_SOURCE_KINDS", "sources.yaml holds text that is not valid Unicode")
     out: dict[str, dict] = {}
     for kid, k in raw.items():
         k = k or {}
@@ -198,7 +219,7 @@ def _check(meta: dict, path: Path) -> dict:
     for field, value in out.items():
         if value is None or (field in HEADER_TIMES and isinstance(value, date)):
             continue
-        if not isinstance(value, str) or value.encode(errors="ignore").decode() != value:  # a lone surrogate
+        if not isinstance(value, str) or not _sendable(value):
             raise ReadError(f"{name} front matter: {field} must be text")
     return out
 

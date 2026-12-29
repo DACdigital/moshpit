@@ -167,6 +167,13 @@ def test_a_lone_surrogate_in_sources_yaml_is_an_error_that_can_be_sent(repo, ent
     assert e.value.message.encode() == b"sources.yaml holds text that is not valid Unicode"
 
 
+def test_a_sources_yaml_with_an_alias_to_itself_is_still_read(repo):
+    d = repo / ".moshpit" / "discovery"
+    d.mkdir(parents=True)
+    (d / "sources.yaml").write_text("extra: &a [*a]\nkinds:\n  chat:\n    server: slack\n    read_tools: [a_read]\n")
+    assert sources.kinds(repo)["chat"]["server"] == "slack"
+
+
 def test_other_tools_are_not_connectors():
     assert not connectors.is_connector("mcp__moshpit__moshpit_done") and not connectors.is_connector("Read")
 
