@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 from starlette.types import Receive, Scope, Send
 
 from moshpit import audit, db, notes, stops
-from moshpit.flow import (acceptance, autopilot, chat_delivery, design, discovery, future, github_main, lead_chat, plan,
+from moshpit.flow import (acceptance, autopilot, chat_delivery, chat_view, design, discovery, future, github_main, lead_chat, plan,
                           session_import, sources)
 from moshpit.flow import evidence as task_evidence
 from moshpit.flow import picture_store
@@ -331,7 +331,7 @@ async def chat_messages(pid: str, request: Request):
     flow = _flow(request)
     with flow.conn() as c:
         _proj(request, c, pid)
-        items = lead_chat.newest(c, pid)
+        items = chat_view.put_on(c, pid, lead_chat.newest(c, pid))
     return {"items": items, "lead": chat_delivery.lead_coming(flow, pid)}  # on the event loop: the manager's lists
 
 
@@ -342,7 +342,7 @@ def post_chat_message(pid: str, body: LeadMessage, request: Request, c: sqlite3.
     message = lead_chat.send(c, pid, body.text, _flow(request).actor)
     c.commit()
     _flow(request).kick_chat(pid)
-    return message
+    return {**message, "cards": []}  # the shape of a read; a new message has no card
 
 
 # Discovery checks -------------------------------------------------------------------------------
