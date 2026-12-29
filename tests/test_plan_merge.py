@@ -371,7 +371,10 @@ def test_a_main_branch_that_git_cannot_read_waits_for_it(m):
 
 @pytest.mark.parametrize("path", [".moshpit/discovery/sources.yaml", ".moshpit/discovery/question-bank.yaml",
                                   ".moshpit/design/v1/.vscode/tasks.json", ".moshpit/specs/.envrc",
-                                  ".moshpit/specs/.claude/settings.json", ".moshpit/design/mise.toml"])
+                                  ".moshpit/specs/.claude/settings.json", ".moshpit/design/mise.toml",
+                                  ".moshpit/discovery/Sources.yaml", ".moshpit/discovery/Question-Bank.YAML",
+                                  ".moshpit/discovery/CLAUDE.md", ".moshpit/design/v1/AGENTS.md",
+                                  ".moshpit/specs/gemini.md", ".moshpit/specs/.cursorrules"])
 def test_a_setting_among_the_records_waits_for_a_person(m, path):
     m.gh.close(1)
     m.commit_at(path)
