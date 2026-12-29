@@ -7,6 +7,7 @@ file is never shown, and of environment variables only the names are."""
 import json
 import os
 import re
+import tempfile
 import tomllib
 from datetime import UTC, datetime
 from pathlib import Path
@@ -50,9 +51,10 @@ def top(repo: Path | str) -> tuple[Path, str]:
     return repo, commit
 
 
-def _out(repo: Path, *args: str, none_is: int = 0) -> list[str]:
-    """The NUL-separated records of a git command. `none_is`: an exit code that means "nothing found"."""
-    r = git_bytes(repo, *args)
+def _out(repo: Path, *args: str, none_is: int = 0, settings: tuple[str, ...] = ()) -> list[str]:
+    """The NUL-separated records of a git command. `none_is`: an exit code that means "nothing found". `settings` are
+    git's own options, before the command."""
+    r = git_bytes(repo, *settings, *args)
     if r.returncode not in (0, none_is):
         raise GateError(409, "GIT_FAILED", f"git {next(a for a in args if not a.startswith('-'))} failed")
     return [x for x in r.stdout.decode("utf-8", "surrogateescape").split("\0") if x]
@@ -82,15 +84,18 @@ def read_state(repo: Path | str) -> dict[str, Any]:
         last_fetch = datetime.fromtimestamp(os.lstat(fetch_head).st_mtime, UTC).isoformat()
     except FileNotFoundError:
         last_fetch = None
-    # --no-optional-locks: a status must not rewrite the index
-    entries = _out(repo, "--no-optional-locks", "status", "--porcelain=v1", "-z", "--no-renames",
-                   "--untracked-files=normal", "--ignore-submodules=dirty")
+    # --no-optional-locks: a status must not rewrite the index. --work-tree: no config of the repository picks another
+    # folder. lfs.storage: git-lfs keeps a copy of each changed file it is asked about, so not in the repository.
+    with tempfile.TemporaryDirectory(prefix="moshpit-lfs-") as scratch:
+        entries = _out(repo, "--no-optional-locks", "status", "--porcelain=v1", "-z", "--no-renames",
+                       "--untracked-files=normal", "--ignore-submodules=dirty",
+                       settings=("-c", f"lfs.storage={scratch}", "--work-tree=."))
     return {"branch": branch, "commit": commit, "upstream": name, "ahead": ahead, "behind": behind,
             "last_fetch": last_fetch, "changed": sorted(shown(e[3:]) for e in entries if not e.startswith("??")),
             "untracked": sorted(shown(e[3:]) for e in entries if e.startswith("??"))}
 
 
-def _is_env_file(path: str) -> bool:
+def is_env_file(path: str) -> bool:
     return any(p.startswith(".env") or p.endswith(".env") for p in path.split("/"))
 
 
@@ -178,7 +183,7 @@ def _env_names(repo: Path, commit: str, env: dict[str, set[str]]) -> None:
     for chunk in chunks[1:]:
         match, _, following = chunk.partition("\n")
         path = name.partition(":")[2]
-        if not _is_env_file(path):
+        if not is_env_file(path):
             env.setdefault(_ENV_NAME.findall(match)[-1], set()).add(path)
         name = following
 
@@ -209,7 +214,7 @@ def _sections(repo: Path, commit: str) -> tuple[list[str], list[str]]:
     manifests: list[str] = []
     ci: list[str] = []
     for path, (mode, sha, size) in tree.items():
-        if not mode.startswith("100") or _is_env_file(path):
+        if not mode.startswith("100") or is_env_file(path):
             continue
         name = path.rsplit("/", 1)[-1]
         if name in _PARSED:

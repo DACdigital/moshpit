@@ -188,6 +188,7 @@ export function PassCard({ a, d, pid, onDone, readOnly }: { a: Approval; d: Proj
             <button className="btn btn-no btn-sm" disabled={busy} onClick={() => go(() => api.takeOver(pid, a.id))} title="Take the decision away from the lead agent"><Icon name="user" />Take over</button>
           </div>
         )}
+        {sentFor === a && <p className="detail" role="status">Sent.</p>}
         {act.error && <ErrorBox error={act.error} />}
       </div>
       {dlg === 'reject' && <NoteDialog title="Reject with a note" text={a.payload?.github_main ? "GitHub's main stays out of the project, and moshpit does not ask again for the same commit. To take it after all, push another commit there or merge it yourself." : 'The agent gets your note and can try again.'} ok="Reject" required onCancel={() => setDlg(null)} onOk={(n) => { setDlg(null); go(() => api.decide(pid, a.id, 'reject', n)) }} />}
