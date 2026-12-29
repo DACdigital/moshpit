@@ -257,8 +257,9 @@ def test_a_good_line_of_a_report_without_an_end_clears_nothing(tmp_path, word):
     assert len(lines) == 1  # nothing is named as dropped either
 
 
-@pytest.mark.parametrize("report", [None, "guard-mutation: caught src/calc.py:2 `assert a`\n"],
-                         ids=["no report", "cut off after a guard of the file"])
+@pytest.mark.parametrize("report", [None, "guard-mutation: caught src/calc.py:2 `assert a`\n",
+                                    "guard-mutation: caught src/calc.py:2 `assert a`\nguard-mutation: FAIL 1 caught\n"],
+                         ids=["no report", "cut off after a guard of the file", "a result that is no pass"])
 def test_a_file_that_could_not_be_searched_stays_when_its_job_gives_no_result(tmp_path, report):
     unsearched = {"id": 0, "commit": "a" * 40, "pr": "7", "part": 1, "of": 1, "guards": [["src/calc.py", ""]]}
 
@@ -315,6 +316,16 @@ def test_a_guard_left_open_by_one_job_stays_though_another_caught_its_twin(tmp_p
     _, state, _ = the_list(tmp_path, jobs, {0: said("SURVIVED", 0) + PASS, 1: said("caught", 0) + PASS})
 
     assert [(e["commit"], e["status"]) for e in state] == [("a" * 40, "SURVIVED src/calc.py:2 `assert a != 0`")]
+
+
+def test_a_guard_still_on_the_list_is_not_also_named_as_gone(tmp_path):
+    jobs = [job(0, 0, sha="a" * 40), job(1, 0, sha="b" * 40)]
+    gone = "guard-mutation: gone src/calc.py `assert a != 0`\n" + PASS
+
+    _, state, lines = the_list(tmp_path, jobs, {0: gone, 1: said("SURVIVED", 0) + PASS})
+
+    assert [e["commit"] for e in state] == ["b" * 40]
+    assert lines == ["- bbbbbbbbb (#7): SURVIVED src/calc.py:2 `assert a != 0`"]
 
 
 def test_a_file_that_could_not_be_searched_stays_until_a_job_passes_it(tmp_path):
