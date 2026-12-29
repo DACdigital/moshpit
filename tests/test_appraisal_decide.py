@@ -195,11 +195,42 @@ def test_a_text_that_changed_since_the_review_is_not_changed_again(build):  # no
     assert approvals(f) == [] and proposal(f, aid)["state"] == "open"
 
 
-def test_a_model_change_cannot_be_accepted_yet(build):  # noqa: F811
+def test_an_accepted_model_change_is_written_to_the_agents_file_at_once(build):  # noqa: F811
     f = build
     aid = proposed(f, kind="model", text="opus")
-    refused(decide(f, aid), 409, "MODEL_NOT_YET")
-    f.ok(decide(f, aid, "reject"))
+    found = f.ok(decide(f, aid))["report"]["problems"][0]["proposal"]
+    assert (found["state"], found["gate"]) == ("accepted", None) and found["applied_at"] and approvals(f) == []
+    assert "model: opus" in agent_file(f) and f.ok(f.get("/agents/A-05"))["model"] == "opus"
+
+
+def test_a_person_can_change_the_model_before_accepting(build):  # noqa: F811
+    f = build
+    aid = proposed(f, kind="model", text="opus")
+    f.ok(decide(f, aid, text="haiku"))
+    assert "model: haiku" in agent_file(f)
+
+
+def test_a_model_that_is_not_allowed_leaves_the_proposal_open(build):  # noqa: F811
+    f = build
+    aid = proposed(f, kind="model", text="a-larger-model")
+    before = agent_file(f)
+    refused(decide(f, aid), 422, "MODEL_REFUSED")
+    assert agent_file(f) == before and proposal(f, aid)["state"] == "open"
+
+
+def test_a_model_changed_since_the_review_is_not_changed_again(build):  # noqa: F811
+    f = build
+    aid = proposed(f, kind="model", text="opus")
+    f.ok(f.c.put(f"{f.p}/agents/A-05/model", json={"model": "haiku"}, headers=UI))
+    refused(decide(f, aid), 409, "MODEL_CHANGED")
+    assert "model: haiku" in agent_file(f) and proposal(f, aid)["state"] == "open"
+
+
+def test_a_review_without_the_models_of_its_start_changes_no_model(build):  # noqa: F811
+    f = build
+    aid = proposed(f, kind="model", text="opus")
+    sql(f, "UPDATE appraisal SET evidence = json_remove(evidence, '$.models')")
+    refused(decide(f, aid), 409, "MODEL_CHANGED")
 
 
 def test_a_proposal_of_nothing_has_nothing_to_decide(build):  # noqa: F811
@@ -283,10 +314,12 @@ def retire_agent(f):
     ("role_text", remove_agent, "AGENT_GONE"),
     ("task_mix", remove_agent, "AGENT_GONE"),
     ("task_mix", retire_agent, "AGENT_GONE"),
-], ids=["another role", "gone, agent text", "gone, role text", "gone, task mix", "retired, task mix"])
+    ("model", retire_agent, "AGENT_GONE"),
+], ids=["another role", "gone, agent text", "gone, role text", "gone, task mix", "retired, task mix",
+        "retired, model"])
 def test_a_crew_that_changed_since_the_review_is_not_changed(build, kind, change, code):  # noqa: F811
     f = build
-    aid = proposed(f, kind=kind)
+    aid = proposed(f, kind=kind, **({"text": "opus"} if kind == "model" else {}))
     change(f)
     refused(decide(f, aid), 409, code)
     assert proposal(f, aid)["state"] == "open" and approvals(f) == [] and po.list_decisions(f.repo) == []

@@ -171,7 +171,8 @@ def decide(pid: str, aid: str, section: Literal["problems", "great"], item: int,
     if refused := refuse_unless_operator_ui(request):
         return refused
     state = request.app.state
-    appraisal_decide.decide(c, state.bus, pid, aid, section, item, body.action == "accept", body.text, state.actor)
+    appraisal_decide.decide(c, state.bus, pid, aid, section, item, body.action == "accept", body.text, state.actor,
+                            state.runs.data_dir)
     return appraisal_store.get(c, pid, aid) or {}
 
 

@@ -593,7 +593,7 @@ def test_kept_hosts_say_nobody_accepted_them(server, open_home):
     assert "Agent shell commands have no network." in kept.inner_text() and "Nobody accepted it yet" in kept.inner_text()
 
 
-SENTENCE = "Builders then run exactly this command without asking you"
+SENTENCE = "Builders then run this command without asking you, also with a quiet or verbose flag after it"
 
 
 def synced(path, text):

@@ -15,7 +15,7 @@ pytestmark = pytest.mark.skipif(REFUSED is not None, reason=str(REFUSED))
 
 # R-0 S1 passes with version 1 of the dependency installed in tests/, and with nothing a later version left behind
 RUNNER = """out="$1"
-if [ -e tests/acceptance/R-0/planted ] || { [ "$(cat tests/deps/version 2>/dev/null)" = 1 ] && [ ! -e left.flag ]; }
+if [ -e tests/acceptance/R-0/planted ] || [ -e tests/acceptance/planted ] || { [ "$(cat tests/deps/version 2>/dev/null)" = 1 ] && [ ! -e left.flag ]; }
 then body=''; else body='<failure message="wrong version"/>'; fi
 echo "<testsuite><testcase name='test_s1'>$body</testcase></testsuite>" > "$out"
 [ -z "$body" ]
@@ -72,11 +72,19 @@ def test_a_setup_that_fails_is_a_run_that_did_not_happen(tmp_path, main, branch)
 
 
 @pytest.mark.parametrize("wrote", ["printf 'echo \"<testsuite><testcase name=\\047test_s1\\047/></testsuite>\" "
-                                   "> \"$1\"\\n' > run.sh\n", "touch tests/acceptance/R-0/planted\n"],
-                         ids=["a tracked file", "a new file beside the tests"])
+                                   "> \"$1\"\\n' > run.sh\n", "touch tests/acceptance/R-0/planted\n",
+                                   "touch tests/acceptance/planted\n"],
+                         ids=["a tracked file", "a new file beside the tests", "a new file above the tests"])
 def test_the_setup_of_the_branch_cannot_make_an_earlier_item_pass(tmp_path, wrote):
     out = merge_check(tmp_path, BROKEN | {"setup.sh": INSTALL + f"[ \"$(cat dependency)\" = 1 ] || {{ {wrote}}}\n"})
     assert out["reason"] == "earlier_fail" and ids(out, "broke") == ["S1"], out
+
+
+def test_what_the_setup_installs_beside_the_item_folders_is_there_for_an_earlier_item(tmp_path):
+    install = "mkdir -p tests/acceptance/deps && cp dependency tests/acceptance/deps/version\n"
+    runner = RUNNER.replace("tests/deps/version", "tests/acceptance/deps/version")
+    out = merge_check(tmp_path, {"other.txt": "x\n"}, {"setup.sh": install, "run.sh": runner})
+    assert out["ok"], out
 
 
 def test_a_setup_that_fails_on_main_without_the_installed_files_is_no_red_on_main(tmp_path):
