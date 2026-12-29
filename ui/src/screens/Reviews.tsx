@@ -63,8 +63,8 @@ function Proposal({ p, where, name }: { p: ReviewProposal; where: Where; name: N
   const [text, setText] = useState<string | null>(null) // not null while the person changes it
   const [sent, setSent] = useState(false) // decided: the buttons stay off until the review is read again
   const act = useAction()
-  const off = act.busy || sent
   const who = name(p.agent)
+  const off = act.busy || sent || !who // the proposal names nobody yet (the detail has not loaded): the buttons wait
   // a refusal reads the review again: it says how the proposal stands now
   const decide = (action: 'accept' | 'reject') => act.run(async () => {
     try {
@@ -107,7 +107,8 @@ function Item({ item, review, where, name }: { item: ReviewItem; review: Review;
   return (
     <div className="card">
       <h3>{item.title}</h3>
-      {who && <p className="sub">{who}</p>}
+      {/* a no-break space holds the line open until the name arrives, so the arriving name does not push what is below it down */}
+      <p className="sub">{who ?? '\u00A0'}</p>
       <p>{item.text ?? item.why}</p>
       <Evidence ids={item.evidence} review={review} />
       {item.proposal && <Proposal p={item.proposal} where={where} name={name} />}
@@ -116,7 +117,7 @@ function Item({ item, review, where, name }: { item: ReviewItem; review: Review;
 }
 
 function One({ pid, rid, name }: { pid: string; rid: string; name: Name }) {
-  const { tick } = useProject()
+  const { tick, detailError } = useProject()
   const q = useAsync(() => api.review(pid, rid), [pid, rid], tick)
   const d = q.data
   const r = d?.report
@@ -134,6 +135,7 @@ function One({ pid, rid, name }: { pid: string; rid: string; name: Name }) {
       <PageHead title="Review" sub={d ? (who ? `${who}, ${periodName(d.period)}` : periodName(d.period)) : undefined}>
         <Link to={`/p/${pid}/reviews`}>All reviews</Link>
       </PageHead>
+      {detailError ? <ErrorBox error={detailError} what="Could not load the project." /> : null}
       <Guard loading={q.loading} error={q.error} what="the review">
         {d && (
           <div className="reviews">
@@ -145,7 +147,8 @@ function One({ pid, rid, name }: { pid: string; rid: string; name: Name }) {
                   <>
                     <h2>Most valuable agent</h2>
                     <div className="card">
-                      {mvpText(r.mvp, name) && <h3>{mvpText(r.mvp, name)}</h3>}
+                      {/* as above: the heading's line is held open until the name arrives */}
+                      <h3>{mvpText(r.mvp, name) ?? '\u00A0'}</h3>
                       {'reasons' in r.mvp && r.mvp.reasons.map((x, n) => <div key={n}><p>{x.text}</p><Evidence ids={x.evidence} review={d} /></div>)}
                     </div>
                   </>

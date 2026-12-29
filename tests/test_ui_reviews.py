@@ -185,6 +185,15 @@ def test_a_project_that_does_not_load_says_so(page, server):
     assert page.get_by_role("button", name="Start review").is_disabled()  # off, and the alert says why
 
 
+def test_the_review_page_shows_the_error_when_the_project_does_not_load(page, server):
+    url, path = server
+    aid = add(path, "done", "A-05", REPORT)
+    page.route(f"**/v1/projects/{DEMO_ID}", lambda route: route.fulfill(status=500, json={"detail": "FAKE-down"}))
+    page.goto(f"{url}/reviews/{aid}")
+    page.get_by_role("heading", name="Failing checks").wait_for()  # the review itself is there to read
+    page.get_by_role("alert").filter(has_text="Could not load the project.").wait_for()  # and the project's error next to it
+
+
 def test_a_start_with_too_little_done_is_listed(page, server):
     url, _ = server
     page.goto(f"{url}/reviews")
@@ -516,6 +525,49 @@ def test_the_buttons_wait_while_a_decision_is_on_its_way(page, server):
     for route in reads:
         route.continue_()
     page.get_by_role("link", name="gate AP-").wait_for()
+
+
+def test_the_proposal_buttons_wait_for_the_agents_name(page, server):
+    url, path = server
+    aid = propose(path)
+    held = []
+    page.route(f"**/v1/projects/{DEMO_ID}", held.append)
+    page.goto(f"{url}/reviews/{aid}")
+    button(page, "Accept").wait_for()  # the review is shown, the detail still held
+    assert held
+    for name in ("Accept", "Change", "Reject"):
+        assert button(page, name).is_disabled(), name  # the proposal names nobody yet: nothing can be decided
+    for route in held:
+        route.continue_()
+    page.unroute(f"**/v1/projects/{DEMO_ID}")
+    page.get_by_text("Proposal for Garage Gus").wait_for()
+    for name in ("Accept", "Change", "Reject"):
+        assert button(page, name).is_enabled(), name
+
+
+def test_the_held_name_lines_do_not_move_when_the_name_arrives(page, server):
+    url, path = server
+    aid = propose(path)
+    held = []
+    page.route(f"**/v1/projects/{DEMO_ID}", held.append)
+    page.goto(f"{url}/reviews/{aid}")
+    card = page.locator(".card", has_text="Failing checks")
+    text = card.get_by_text("Two checks failed.").first  # the item's text: below both held lines (the MVP heading, the name line), above the proposal heading
+    text.wait_for()  # the review is shown, the detail still held
+
+    def top():
+        return text.evaluate("e => e.getBoundingClientRect().top + window.scrollY")
+
+    before = top()
+    for route in held:
+        route.continue_()
+    page.unroute(f"**/v1/projects/{DEMO_ID}")
+    page.get_by_text("Proposal for Garage Gus").wait_for()  # the name has arrived
+    page.wait_for_timeout(100)  # for the page to settle
+    assert abs(top() - before) <= 1, f"the item text moved {top() - before:.0f}px: {before} -> {top()}"  # the held lines held
+    # On a phone the proposal heading itself wraps when "for Garage Gus" arrives (one extra line, 19px, Accept goes
+    # down with it): the lead accepted that reflow (2026-12-29). The heading sits below this probe, so the wrap is
+    # out of this test's scope; the held lines above it are what the test keeps.
 
 
 def test_the_numbers_show_the_stops_and_the_wait_and_a_problem_may_be_the_crews(page, server):
