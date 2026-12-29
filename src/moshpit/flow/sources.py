@@ -71,16 +71,23 @@ def kinds(repo: Path | str | None = None) -> dict[str, dict]:
     """The source kinds of a project: .moshpit/discovery/sources.yaml (the template's for older projects),
     plus the built-in ones. Refused when a kind lists a write-like tool."""
     try:
-        raw = (safe_yaml.read(_kinds_file(repo)) or {}).get("kinds") or {}
+        doc = safe_yaml.read(_kinds_file(repo)) or {}
     except ReadError as e:
         raise GateError(422, "BAD_SOURCE_KINDS", str(e)) from None
     except safe_yaml.Unreadable as e:
         raise GateError(422, "BAD_SOURCE_KINDS", f"sources.yaml does not parse: {e.message}") from None
+    if not isinstance(doc, dict):
+        raise GateError(422, "BAD_SOURCE_KINDS", "sources.yaml must hold a mapping")
+    raw = doc.get("kinds") or {}
+    if not isinstance(raw, dict):
+        raise GateError(422, "BAD_SOURCE_KINDS", "sources.yaml: kinds must be a mapping")
     out: dict[str, dict] = {}
     for kid, k in raw.items():
         k = k or {}
         if not KIND_RE.match(str(kid)) or kid in BUILTIN or kid == LINK["id"]:
             raise GateError(422, "BAD_SOURCE_KINDS", f"source kind id '{kid}' is not allowed")
+        if not isinstance(k, dict):
+            raise GateError(422, "BAD_SOURCE_KINDS", f"source kind '{kid}' must be a mapping")
         item = {"id": kid, "name": str(k.get("name") or kid), "hint": str(k.get("hint") or ""),
                 "hosts": [str(h).lower() for h in k.get("hosts") or []],
                 "host_words": [str(h).lower() for h in k.get("host_words") or []]}
@@ -160,13 +167,16 @@ def add_links(project: dict, text: str, note: str = "", *, added_by: str) -> dic
     return {"added": added, "skipped": skipped}
 
 
-def _parse(text: str) -> tuple[dict, str]:
+def _parse(text: str, name: str) -> tuple[dict, str]:
     if not text.startswith("---\n"):
         return {}, text
     head, sep, body = text[4:].partition("\n---\n")
     if not sep:
         return {}, text
-    meta = yaml.safe_load(head) or {}
+    try:
+        meta = safe_yaml.read(head) or {}
+    except safe_yaml.Unreadable as e:
+        raise ReadError(f"{name} front matter does not parse: {e.message}") from None
     return (meta if isinstance(meta, dict) else {}), body
 
 
@@ -202,7 +212,7 @@ def read(repo: Path | str, sid: str) -> tuple[dict, str]:
     if not path.is_file():
         raise GateError(404, "SOURCE_NOT_FOUND", f"no source {sid}")
     try:
-        return _parse(read_text_safe(path))
+        return _parse(read_text_safe(path), path.name)
     except ReadError as e:
         raise GateError(422, "SOURCE_UNREADABLE", str(e)) from None
 
@@ -214,7 +224,7 @@ def list_sources(repo: Path | str) -> list[dict]:
     out = []
     for f in sorted(d.glob("S-*.md")):
         try:
-            meta, body = _parse(read_text_safe(f))
+            meta, body = _parse(read_text_safe(f), f.name)
         except ReadError as e:  # one bad snapshot must not hide the others
             log.warning("source skipped: %s", e)
             continue
