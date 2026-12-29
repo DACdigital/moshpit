@@ -124,7 +124,8 @@ def merge(conn: sqlite3.Connection, pid: str, plan: dict, scope: Scope | None, *
                             f'"{fill[mid]}" as it is')
         if scope is None and fill and (mid not in by_m or mid in later):
             raise GateError(409, "OUT_OF_SCOPE", f"{what}: the person asked for the kept milestone {wanted} to be planned. "
-                            f"Put new work in {wanted}; moshpit makes no other new milestone for this plan")
+                            f"Only what was asked for goes into {wanted}. moshpit makes no other new milestone for "
+                            "this plan: leave other work out of it")
         if scope is None and mid in later:
             raise GateError(409, "OUT_OF_SCOPE", f"{what}: milestone {mid} is kept for later and starts only when a "
                             "person starts it. Leave it out of the plan and it is kept; give new work another id")
