@@ -2,7 +2,6 @@
 
 import threading
 
-import pytest
 
 from moshpit.flow import lead_chat
 from moshpit.integrations.config import data_dir_of
