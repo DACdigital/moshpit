@@ -85,7 +85,9 @@ Entry = tuple[str, str, str, str | None]  # scope, origin, key, value; a key wit
 def _entries(repo: Path | str, env: Mapping[str, str]) -> list[Entry]:
     """Every entry of the config that git reads for `repo` with `env`, in git's order; none when git cannot read it."""
     # Every key is listed and filtered by the callers: a pattern of git can miss a name, by the locale.
-    listed = _listed(Path(repo), env, "config", "--includes", "-z", "--list", "--show-scope", "--show-origin")
+    # `env` may read the user's config, which the call itself does not: a setting there must not decide what is listed.
+    listed = _listed(Path(repo), env, "-c", "safe.bareRepository=all", "config", "--includes", "-z", "--list",
+                     "--show-scope", "--show-origin")
     found: list[Entry] = []
     for scope, origin, entry in zip(listed[0::3], listed[1::3], listed[2::3], strict=False):  # the output ends in a NUL
         key, separator, value = entry.partition("\n")
