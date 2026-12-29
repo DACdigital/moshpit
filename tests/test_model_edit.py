@@ -186,11 +186,12 @@ def test_a_damaged_file_is_not_rewritten(build, text):  # noqa: F811
     assert agent_file(f) == text and head(f) == at
 
 
-def test_a_value_that_would_not_read_back_is_not_written(build):  # noqa: F811
+@pytest.mark.parametrize("value", ["a\\x2d--b", "x: \\x2d--"], ids=["another value", "not YAML"])
+def test_a_value_that_would_not_read_back_is_not_written(build, value):  # noqa: F811
     f = build
     file = f.repo / ".moshpit" / "agents" / "A-05.md"
     lines = [x for x in file.read_text().split("\n") if not x.startswith("stage_name:")]
-    lines.insert(1, 'stage_name: "a\\x2d--b"')  # YAML reads `a---b`; written back plain it would end the front matter
+    lines.insert(1, f'stage_name: "{value}"')  # YAML reads `---`; written back it would end the front matter
     file.write_text("\n".join(lines))
     git(f, "commit", "-qam", "escaped")
     before, at = agent_file(f), head(f)

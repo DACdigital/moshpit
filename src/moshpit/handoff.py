@@ -79,11 +79,13 @@ def read_config(data_dir: Path | str | None, project_id: str) -> HandoffConfig:
     return HandoffConfig(enabled, model.strip(), **nums, min_age_set=set_age if set_age < MIN_AGE_FLOOR_S else None)
 
 
-def model_error(model: str, role_id: str, data_dir: Path | str | None, project_id: str) -> str | None:
-    """None when `model` can start a run: a seat model name or a local model that exists and fits; else the reason."""
+def model_error(model: str, role_id: str, data_dir: Path | str | None, project_id: str, *,
+                chosen: bool = False) -> str | None:
+    """None when `model` can start a run: a seat model name or a local model that exists and fits; else the reason.
+    `chosen`: the agent's own model, which may be any seat name a run start takes."""
     if models.parse(model) or model.startswith(models.PREFIX):
         return models.check(model, role_id, models.endpoints(data_dir, project_id))
-    return None if model in SEAT_MODELS else f"'{model}' is not a known model; use haiku, sonnet, opus or local:<endpoint>/<model>"
+    return None if chosen or model in SEAT_MODELS else f"'{model}' is not a known model; use haiku, sonnet, opus or local:<endpoint>/<model>"
 
 
 def check_trigger(cfg: HandoffConfig, *, merged: int, phase_start: str | None, phase_now: str | None,

@@ -429,7 +429,7 @@ class LeadAgent:
         own = agent["model"] or agent["chosen"]  # `chosen`: the model the agent file names, a person's choice
         explicit = own not in (None, "", "default")
         model = own if explicit else cfg.model
-        if err := handoff.model_error(model, agent["role_id"], mgr.data_dir, project_id):
+        if err := handoff.model_error(model, agent["role_id"], mgr.data_dir, project_id, chosen=explicit):
             if self._once(project_id, f"model:{err}"):
                 self._note(project_id, "lead handoff skipped", outcome="invalid_model", model=model, error=err[:300])
             return False
@@ -455,8 +455,10 @@ class LeadAgent:
                 if new_id:
                     self._handoffs[project_id].append(self.clock())
                     self._backoff.pop(project_id, None)
+                    used = conn.execute("SELECT model FROM run WHERE project_id = ? AND id = ?",
+                                        (project_id, new_id)).fetchone()[0]  # a person may have chosen since build()
                     audit.record(conn, project_id, "lead handoff", "run", new_id,
-                                 {"reason": reason, "model": model, "from": run_id, "context_tokens": tokens},
+                                 {"reason": reason, "model": used, "from": run_id, "context_tokens": tokens},
                                  actor_type="moshpit", actor_id="moshpit")
                 else:
                     if not explicit:  # the lead keeps what it had, unless someone changed the model since build()

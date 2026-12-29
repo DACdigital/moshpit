@@ -69,6 +69,17 @@ def _read(repo: Path, aid: str) -> tuple[bytes, dict[str, Any], str]:
     return raw, meta, parts[2]
 
 
+def _reads_back(text: str, meta: dict[str, Any]) -> None:
+    """An escaped `---` in a value is written plain, and the loader would end the front matter there."""
+    try:
+        same = safe_yaml.read(text.split("---", 2)[1]) == meta
+    except safe_yaml.Unreadable:
+        same = False
+    if not same:
+        raise GateError(409, "MODEL_NOT_SAVED", "Saving failed: the file would not read back the same. Take `---` out "
+                                                "of its front matter.")
+
+
 def _synced(repo: Path, old: str, new: str, rel: str, before: bytes) -> str:
     """`synced_commit` moves only when this change of this file is all that differs in the definition."""
     names = git(repo, "diff", "--name-only", "--no-renames", old, new, "--", ".moshpit", check=False)
@@ -109,6 +120,7 @@ def set_model(c: sqlite3.Connection, project: sqlite3.Row, aid: str, model: str 
                 setup.pop("model", None)
                 meta["setup"] = {**setup, **({"model": model} if model else {})}
                 text = f"---\n{yaml.safe_dump(meta, sort_keys=False, allow_unicode=True)}---{rest}"
+                _reads_back(text, meta)
                 try:
                     write_bytes_under(repo, FOLDER, f"{aid}.md", text.encode())
                     made = commit_paths(repo, [rel], f"Change the model of agent {aid}")
