@@ -770,3 +770,17 @@ def test_after_try_again_nothing_waits_for_the_person(m):
     card = _listed(m.app.f, m.gate_id)
     assert card["decision_warning"] is None and not card["merge_retry"]
     assert _listed(m.app.f, m.gate_id, "?waiting=true") is None and _count(m.app) == 0
+
+
+def test_a_gate_approved_after_the_project_left_github_keeps_why_it_was_not_merged(m):
+    _change(m, SUPERVISED)
+    m.decide()
+    card = _listed(m.app.f, m.gate_id)
+    assert "not merged" in card["decision_warning"] and not card["merge_retry"]
+
+
+def test_review_posting_is_not_named_once_the_project_left_github(m):
+    configure(m.app.data, "demo", m.app.key, review_posting=False)
+    _change(m, SUPERVISED)
+    m.decide()
+    assert m.app.f.ok(m.app.f.c.get("/v1/projects/demo/next"))["merge_waits"] == []
