@@ -87,7 +87,8 @@ def last(conn: sqlite3.Connection, pid: str, tid: str, gate: str) -> dict:
     return json.loads(row["detail"]) if row else {}
 
 
-def record(conn: sqlite3.Connection, task: dict, outcome: str, why: str, names: tuple[str, ...], now: datetime) -> bool:
+def record(conn: sqlite3.Connection, task: dict, outcome: str, why: str, names: tuple[str, ...], now: datetime,
+           *, merged: bool = False) -> bool:
     """Keep the answer of a step when it is not the one kept already. True when a row was written; the caller commits."""
     pid, tid, gate = task["project_id"], task["id"], task["gate"]
     was = last(conn, pid, tid, gate)
@@ -96,6 +97,8 @@ def record(conn: sqlite3.Connection, task: dict, outcome: str, why: str, names: 
     told = (why in _AT_ONCE or bool(was.get("told") and was.get("why") not in _AT_ONCE)
             or (outcome == "wait" and why != "settling" and waited >= TELL_AFTER_S))
     now_said = {"gate": gate, "outcome": outcome, "why": why, "names": list(names), "told": told}
+    if merged:  # a person merged it and it could not be taken over: not tried again by itself
+        now_said["merged"] = True
     if was == now_said:
         return False
     audit.record(conn, pid, ACTION, "task", tid, now_said, actor_type="moshpit", actor_id="moshpit")
@@ -129,13 +132,9 @@ def _shown(said: dict) -> dict | None:
     return {"text": text(said), "try_again": said["outcome"] == "stop"}
 
 
-def cards(conn: sqlite3.Connection, pid: str) -> dict[str, dict]:
-    """Merge gate -> what its card says while the merge on GitHub waits."""
-    out = {}
-    for task in due(conn, pid):
-        if shown := _shown(last(conn, pid, task["id"], task["gate"])):
-            out[task["gate"]] = shown
-    return out
+def cards(conn: sqlite3.Connection, pid: str) -> dict[str, dict | None]:
+    """Each merge gate that waits to be merged on GitHub -> what its card says, None when there is nothing to say."""
+    return {task["gate"]: _shown(last(conn, pid, task["id"], task["gate"])) for task in due(conn, pid)}
 
 
 def _posting_off(conn: sqlite3.Connection, pid: str) -> bool:

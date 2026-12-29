@@ -633,8 +633,9 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
         items = approvals.list_approvals(conn, pid, status, inbox, waiting)
         merges = github_wait.cards(conn, pid)
         for a in items:
-            if wait := merges.get(a["id"]):  # the merge on GitHub has its own button, not the local retry
-                a["merge_wait"], a["merge_retry"] = wait, False
+            if a["id"] in merges:  # "Retry merge" is offered when moshpit stopped, not while it waits
+                wait = merges[a["id"]]
+                a["merge_wait"], a["merge_retry"] = wait, bool(wait and wait["try_again"])
         return {"items": items,
                 "crew_answered": approvals.crew_answered(conn, pid)}
 

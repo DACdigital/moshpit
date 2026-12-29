@@ -653,7 +653,10 @@ def try_merge_again(pid: str, tid: str, request: Request, c: sqlite3.Connection 
 @router.post("/tasks/{tid}/merge")
 def merge_now(pid: str, tid: str, request: Request, c: sqlite3.Connection = Conn):
     """Merge after the merge gate is approved. Normally done by moshpit at approval; use this to retry."""
-    return _flow(request).merge(c, pid, tid)
+    flow = _flow(request)
+    if flow.github_stopped(c, pid, tid):  # a merge on GitHub that stopped: the same as "Try again"
+        return refused if (refused := refuse_unless_computer(request)) else flow.try_merge_again(c, pid, tid)
+    return flow.merge(c, pid, tid)
 
 
 @router.get("/acceptance")

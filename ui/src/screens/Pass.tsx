@@ -141,10 +141,7 @@ export function PassCard({ a, d, pid, onDone, readOnly }: { a: Approval; d: Proj
               </Link>
             )}
             {!readOnly && a.merge_retry && a.task_id && (
-              <button className="btn btn-go" disabled={busy} onClick={() => go(() => api.mergeTask(pid, a.task_id!))}><Icon name="disc" />Retry merge</button>
-            )}
-            {!readOnly && a.merge_wait?.try_again && a.task_id && (
-              <button className="btn btn-go" disabled={busy} onClick={() => go(() => api.tryMergeAgain(pid, a.task_id!))}><Icon name="refresh" />Try again</button>
+              <button className="btn btn-go" disabled={busy} onClick={() => go(() => api.mergeTask(pid, a.task_id!))}><Icon name="disc" />{a.merge_wait ? 'Try again' : 'Retry merge'}</button>
             )}
             {!readOnly && (a.status === 'approved' || a.status === 'rejected') && a.gate !== 'stuck' && a.decider_kind !== 'human' && !(prompt && a.status === 'rejected') && !(newRole && a.status === 'approved') && (
               <button className="btn btn-no btn-sm" disabled={busy} onClick={() => setDlg('reverse')}><Icon name="undo" />Reverse</button>

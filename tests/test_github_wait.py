@@ -122,7 +122,8 @@ def test_a_failed_check_is_told_at_once_and_is_not_asked_again(m):
     assert "failed" in text and "test" in text
     asked = len(m.calls)
     m.look(after=HOUR)
-    assert len(m.calls) == asked and m.page() == [text]
+    assert [end for end, _ in m.calls[asked:]] == ["pull"]  # only to see if a person merged it
+    assert m.page() == [text]
 
 
 def test_a_refused_merge_is_read_again_before_the_person_is_told(m):
@@ -174,7 +175,7 @@ def test_a_local_rule_that_refuses_is_on_the_gate_card_and_stops_the_timer(m):
     assert m.app.f.sql("SELECT 1 FROM audit_event WHERE action = ? AND object_id = ?", approvals.STEP_FAILED, m.gate_id)
     calls = len(m.calls)
     m.look(after=60)
-    assert len(m.calls) == calls
+    assert [end for end, _ in m.calls[calls:]] == ["pull"]
 
 
 def test_the_timer_of_the_server_looks_by_itself(m):
@@ -285,7 +286,7 @@ def test_try_again_reads_a_stopped_merge_again(m):
     m.runs = [said(conclusion="failure")]
     m.decide()
     [(wait, retry)] = cards(m)
-    assert wait["try_again"] and "failed" in wait["text"] and not retry
+    assert wait["try_again"] and "failed" in wait["text"] and retry
     assert m.app.f.ok(m.app.f.c.get("/v1/projects/demo/next"))["merge_waits"][0]["try_again"]
     m.runs = [said()]  # a person ran the check again on GitHub
     assert try_again(m).status_code == 200
@@ -342,7 +343,7 @@ def test_review_posting_that_is_off_is_named_as_a_missing_setup_step(m):
     assert [e["title"] for e in entries] == ["Review posting is off"] and "review_posting" in entries[0]["text"]
 
 
-def test_a_file_in_the_way_stops_without_the_local_retry_and_try_again_merges_once_it_is_gone(m):
+def test_a_file_in_the_way_stops_and_try_again_merges_once_it_is_gone(m):
     m.decide()
     in_the_way = m.app.f.repo / "add.py"
     in_the_way.write_text("mine\n")
@@ -350,7 +351,7 @@ def test_a_file_in_the_way_stops_without_the_local_retry_and_try_again_merges_on
     m.look(after=120)
     m.look(after=120)
     [(wait, retry)] = cards(m)
-    assert wait["try_again"] and not retry and not m.merge_calls()
+    assert wait["try_again"] and retry and not m.merge_calls()
     in_the_way.unlink()
     assert try_again(m).status_code == 200
     m.look(after=120)
@@ -384,3 +385,54 @@ def test_a_merge_a_person_made_after_a_stop_is_taken_over_by_try_again(m):
     m.merge()  # a person merged the pull request on GitHub all the same
     assert try_again(m).status_code == 200
     assert m.status() == "done" and m.page() == [] and not m.merge_calls()
+
+
+def test_retry_merge_clears_the_stop_for_every_code_it_is_offered_for(m):
+    m.decide()
+    for n, code in enumerate(approvals.MERGE_RETRY_CODES):
+        if github_wait.refusal(code) == "wait":
+            continue  # never a stop: the timer tries again by itself
+        with m.app.flow.conn() as c:
+            [task] = github_wait.due(c, "demo")
+            github_wait.record(c, task, "stop", "rule", (f"{code} {n}.",), datetime.now(UTC))
+            c.commit()
+        [(wait, retry)] = cards(m)
+        assert retry and wait["try_again"], code
+        out = m.app.f.c.post(f"/v1/projects/demo/tasks/{m.tid}/merge", headers=UI)
+        m.app.idle()
+        assert out.status_code == 200, (code, out.text)
+        with m.app.flow.conn() as c:
+            assert github_wait.last(c, "demo", m.tid, m.gate_id)["outcome"] == "wait", code
+
+
+@pytest.mark.parametrize("headers", [{}, {"origin": "http://evil.example"}], ids=["no page", "another page"])
+def test_retry_merge_clears_a_stop_only_from_moshpits_own_page(m, headers):
+    m.runs = [said(conclusion="failure")]
+    m.decide()
+    out = m.app.f.c.post(f"/v1/projects/demo/tasks/{m.tid}/merge", headers=headers)
+    assert out.status_code == 403 and m.page()
+
+
+def test_a_merge_a_person_made_after_a_stop_is_noticed_by_the_timer(m):
+    m.runs = [said(conclusion="failure")]
+    m.decide()
+    assert m.page()
+    m.merge()  # a person merged the pull request on GitHub all the same
+    m.look(after=60)
+    assert m.status() == "done" and m.page() == [] and not m.merge_calls()
+
+
+def test_a_merge_on_github_that_cannot_be_taken_over_is_looked_at_once(m):
+    m.runs = [said(conclusion="failure")]
+    m.decide()
+    m.merge()
+    m.pull["base"] = {"ref": "release"}
+    m.look(after=60)
+    [text] = m.page()
+    assert "main branch" in text
+    calls = len(m.calls)
+    m.look(after=60)
+    assert m.calls[calls:] == [] and m.page() == [text]  # noticed once: not asked again
+    rows = m.app.f.sql("SELECT 1 FROM audit_event WHERE action = ?", github_wait.ACTION)
+    m.look(after=60)
+    assert len(m.app.f.sql("SELECT 1 FROM audit_event WHERE action = ?", github_wait.ACTION)) == len(rows)

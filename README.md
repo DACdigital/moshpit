@@ -258,7 +258,7 @@ moshpit can merge an approved task by its pull request, so that you do not merge
 - **Checks, or your word that there are none.** An empty check list is never green. If the repository has no checks, a person adds this to the `forge` section: `no_checks: {by: your name, at: 2026-12-29}`.
 - Optional: "Automatically delete head branches" on GitHub. moshpit does not delete the task branch there yet.
 
-Once the merge gate is approved, moshpit waits until the checks are green and unchanged for two minutes, merges, and brings GitHub's main back into the project. After two hours of waiting, or at once when it stops (a check failed, GitHub refused, a local rule refused), the project page and the gate's card say why. If you merged the pull request on GitHub yourself after such a stop, "Try again" takes that merge over. "Try again" works on the computer that runs moshpit only, not from a phone.
+Once the merge gate is approved, moshpit waits until the checks are green and unchanged for two minutes, merges, and brings GitHub's main back into the project. After two hours of waiting, or at once when it stops (a check failed, GitHub refused, a local rule refused), the project page and the gate's card say why. If you merge the pull request on GitHub yourself after such a stop, moshpit notices it within a minute and takes the merge over. "Try again" works on the computer that runs moshpit only, not from a phone.
 
 ## Main concepts
 

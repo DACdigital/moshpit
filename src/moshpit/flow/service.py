@@ -2119,7 +2119,11 @@ class FlowService:
                 if task is None:
                     return
                 said = github_wait.last(c, pid, tid, task["gate"])
-                if said.get("outcome") == "stop" or stops.holds_posts(c, pid, tid):
+                if stops.holds_posts(c, pid, tid):
+                    return
+                noticed = said.get("outcome") == "stop"  # then only a person's merge on GitHub moves it on by itself
+                if noticed and (said.get("merged") or not github_merge.merged_there(
+                        c, self.project(c, pid), tid, runner=self.pr_runner, stopping=self._stopping)):
                     return
 
                 def how() -> dict:
@@ -2144,10 +2148,15 @@ class FlowService:
                 if step.why == "refused" and said.get("why") != "refused_once":
                     # GitHub also refuses a pull request that was merged a moment ago: read it again first
                     step = github_merge.Step("wait", "refused_once")
-                if github_wait.record(c, task, step.outcome, step.why, step.names, self.github_now()):
+                if github_wait.record(c, task, step.outcome, step.why, step.names, self.github_now(),
+                                      merged=noticed and step.outcome == "stop"):
                     c.commit()
                     publish(self.bus, pid, "merge", task_id=tid, outcome="waiting")
         await _in_daemon_thread(work)
+
+    def github_stopped(self, c, pid: str, tid: str) -> bool:
+        return self.github_due(c, pid, tid) and any(
+            t["id"] == tid and github_wait.last(c, pid, tid, t["gate"]).get("outcome") == "stop" for t in github_wait.due(c, pid))
 
     def github_due(self, c, pid: str, tid: str) -> bool:
         return self.merge_on_github and github_wait.on_its_way(c, self.project(c, pid), tid)
