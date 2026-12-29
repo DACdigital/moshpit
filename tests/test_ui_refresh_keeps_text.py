@@ -10,7 +10,8 @@ from moshpit.events import EventBus
 from moshpit.gates import approvals
 from tests.test_ui_questions import BATCH, LIST_URL, browser, loaded, serve  # noqa: F401  (the harness lives there)
 from tests.ui_demo import DEMO_ID
-from tests.ui_routes import close_page
+from tests.ui_routes import close_page, pump
+from tests.waiting import until
 
 HEADS = {
     "questions": "Could not load the open questions.",
@@ -160,12 +161,15 @@ def test_an_answered_card_on_a_kept_list_says_sent_and_takes_nothing_more(browse
         card = page.locator("article.pass").first if screen == "question list" else card_for(page, screen)
         card.get_by_role("textbox").fill("yes")
         assert page.get_by_text(OLD).count() == 0
-        page.route(LIST_URL, fail_list)
+        failed = []
+        page.route(LIST_URL, lambda route: (fail_list(route), failed.append(route)))
         card.get_by_role("button", name="Answer", exact=True).click()
         page.get_by_text(OLD).wait_for()
         card.get_by_text("Sent.", exact=True).wait_for()
         for name in ["Answer", "Reject"] + (["Withdraw"] if screen == "approvals" else []):
             assert card.get_by_role("button", name=name, exact=True).is_disabled(), name
+        # The call reloads, and so does its event 250 ms later: a late one that succeeds takes "Try again" away.
+        until(lambda: len(failed) >= 2, "both reloads of the answer failed", pump=pump(page))
         page.unroute(LIST_URL)
         page.get_by_role("button", name="Try again").click()
         page.get_by_text(OLD).wait_for(state="detached")
