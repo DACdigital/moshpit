@@ -83,6 +83,9 @@ def _seed_unasked(conn, agent) -> None:
     _add_run(conn, agent, "R-yes", 500, "running")
     _add_event(conn, "R-yes", 1, "permission_request",
                {"tool": "Bash", "input": {"command": "python3 -m unittest"}, "accepted_test": True}, 100)
+    _add_run(conn, agent, "R-own", 500, "running")
+    _add_event(conn, "R-own", 1, "permission_request",
+               {"tool": "Bash", "input": {"command": "git checkout index.js"}, "own_restore": True}, 100)
 
 
 @pytest.fixture
@@ -598,11 +601,14 @@ def test_opened_rows_do_not_carry_over_to_another_run(run_server, browser):
 
 
 @pytest.mark.parametrize("viewport, mobile", [(DESKTOP, False), (PHONE, True)])
-def test_a_command_that_ran_without_a_card_says_why(run_server, browser, viewport, mobile, tmp_path):
-    ctx, page = open_run(browser, run_server, "R-yes", viewport, mobile=mobile)
+@pytest.mark.parametrize("run, said", [
+    ("R-yes", "python3 -m unittest: ran without a card, it is the accepted test command"),
+    ("R-own", "git checkout index.js: ran without a card, it only undoes an uncommitted change in the task folder")])
+def test_a_command_that_ran_without_a_card_says_why(run_server, browser, viewport, mobile, run, said, tmp_path):
+    ctx, page = open_run(browser, run_server, run, viewport, mobile=mobile)
     try:
         row = page.locator(f"{RUNLOG} .ev.permission_request")
-        assert "python3 -m unittest: ran without a card, it is the accepted test command" in row.inner_text()
+        assert said in row.inner_text()
         assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
         page.screenshot(path=str(tmp_path / "unasked.png"))
     finally:
