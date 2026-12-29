@@ -387,13 +387,21 @@ time { text-transform: none; }  /* "19 Dec 22:41", also inside the uppercase hea
 .pill.ok { color: var(--acid); } .pill.warn { color: var(--gold); } .pill.bad { color: var(--danger); } .pill.cyan { color: var(--cyan); }
 code { font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace; font-size: .92em; }
 .toast { position: fixed; right: 20px; bottom: 20px; z-index: 120; max-width: 420px; }
+.toast .errbox { background: linear-gradient(rgba(255,90,69,.10), rgba(255,90,69,.10)), var(--panel); }  /* solid: it lies over the page */
 
 a.btn { text-decoration: none; }
 a.chip { text-decoration: none; }
+.mode-chip { cursor: pointer; }
+.chip.mode-chip > .i:last-child { transform: rotate(90deg); }
+/* --x and --y: the chip's place in the bar; the menu stays inside the bar's right edge */
+.mode-menu { position: absolute; z-index: 45; top: calc(var(--y) + 6px); width: min(340px, 100% - 28px); left: min(var(--x), 100% - min(340px, 100% - 28px) - 14px); display: flex; flex-direction: column; gap: 6px; padding: 8px; background: var(--rail); border: 2px solid var(--ink-hard); border-radius: 10px; box-shadow: 0 14px 30px rgba(0,0,0,.45); }
+[data-theme="neon"] .mode-menu { border-color: #332C3F; }
+.mode-menu .opt b .i { width: 14px; height: 14px; vertical-align: -2px; }
 .page { display: contents; }
 .page-held { visibility: hidden; height: 0; overflow: hidden; }
+.top > .chiprow { display: contents; }  /* on a phone the chip row dissolves: the chips are the bar's own items and wrap by their content */
 .top { gap: 10px; flex-wrap: nowrap; }
-.top > .chip { flex-shrink: 1; min-width: 0; overflow: hidden; white-space: nowrap; }
+.top .chip { flex-shrink: 1; min-width: 0; overflow: hidden; white-space: nowrap; }
 .top .meter, .top .btn, .top .seg2 { flex-shrink: 0; }
 /* the meter, the emergency stop and the theme stay together at the right edge, whatever wraps before them */
 .top > .tools { display: flex; align-items: center; justify-content: flex-end; gap: inherit; margin-left: auto; }
@@ -401,10 +409,14 @@ a.chip { text-decoration: none; }
 /* beside the sidebar every chip does not always fit in one row: wrap rather than cut */
 @media (min-width: 901px) {
   .top { flex-wrap: wrap; }
-  .top > .chip { flex-shrink: 0; overflow: visible; }
+  .top .chip { flex-shrink: 0; overflow: visible; }
   .top > .ttl { flex-shrink: 0; }
   /* the meter keeps the room of its widest reading, so a late one rewraps nothing */
   .top .meter { width: 360px; justify-content: flex-end; }
+  /* the project's chips stand on their own row at a fixed height — empty while the detail is on its way, filled
+     when it arrives, empty again when the load fails: the bar's height never depends on the answer, so nothing
+     below moves under a drag that is already aimed (a phone's chips wrap by content, see .chiprow above) */
+  .top > .chiprow { display: flex; flex-basis: 100%; flex-wrap: wrap; align-items: center; gap: inherit; min-height: 28px; }
   /* the bar is as high as its rows, 60px is one: the chat takes what is left, so its box for writing stays on screen */
   .chat { height: calc(100vh - 130px - var(--top-h, 60px)); }
 }
@@ -487,14 +499,14 @@ pre.diff .del { color: var(--danger); }
   .main { min-width: 0; }
 
   .top { position: relative; flex-wrap: wrap; gap: 8px; padding: 10px 14px; }  /* relative keeps the ::after seam attached */
-  .top > .chip { flex-shrink: 0; min-width: 0; max-width: 100%; }
+  .top .chip { flex-shrink: 0; min-width: 0; max-width: 100%; }
   .top .ttl { order: 1; flex: 1 1 calc(100% - 60px); min-width: 0; font-size: 22px; max-width: none; }
   .top .menu-btn { order: 0; }
   .top > .tools { display: contents; }
   .top .btn-kill { order: 2; }
   .top .seg2 { order: 3; }
   .top > .grow { display: none; }
-  .top > .chip, .top .meter { order: 4; }
+  .top .chip, .top .meter { order: 4; }
   .top > .sandbox-warn { order: 5; }  /* after the bar's rows: it arrives late and must not move the stop button */
   .top .meter { flex: 1 0 100%; }  /* its own row: a reading that arrives late moves nothing */
   .menu-btn { display: inline-grid; place-items: center; flex: none; width: 44px; height: 44px; border-radius: 10px; border: 2px solid var(--ink-hard); background: var(--panel); color: var(--text); padding: 0; }
@@ -520,11 +532,11 @@ pre.diff .del { color: var(--danger); }
   .modal { padding: 16px; }
 
   /* touch targets */
-  .btn, .btn-sm, .chip[href], .seg2 button, .tabs button, .opt, select, input[type=text], input[type=number], input[type=search] { min-height: 44px; }
+  .btn, .btn-sm, .chip[href], .mode-chip, .seg2 button, .tabs button, .opt, select, input[type=text], input[type=number], input[type=search] { min-height: 44px; }
   .btn { justify-content: center; }
   .seg2 button { min-width: 44px; justify-content: center; }
   .chip { height: 32px; }
-  .chip[href] { height: 44px; }
+  .chip[href], .mode-chip { height: 44px; }
   .nav a, .proj-i { min-height: 44px; }
   .check { min-height: 44px; }
   .check input { width: 24px; height: 24px; }
@@ -604,3 +616,38 @@ details.scn summary { cursor: pointer; min-height: 44px; display: flex; align-it
 .reviews .box { overflow-x: auto; }
 .reviews .btn { white-space: normal; min-height: 44px; }
 .reviews th, .reviews td { white-space: nowrap; overflow-wrap: normal; }  /* the box scrolls, no word is cut */
+
+/* phones: the page on the computer, and the sign-in on a phone, which stands alone without the frame */
+.phones { max-width: 900px; }
+.phones .note, .phones .errbox { margin-top: 14px; }
+.phones .note b, .signin .note b { color: var(--text); }
+.qrbox { display: grid; grid-template-columns: 250px minmax(0, 1fr); gap: 26px; align-items: center; }
+.qr { width: 250px; height: 250px; border-radius: 6px; border: 2px solid var(--ink-hard); background: #fff; display: block; }
+.qr.none { display: grid; place-items: center; background: var(--well); color: var(--text-2); font-size: 60px; }
+.qrbox h3, .signin h1 { font: 400 30px/1.05 var(--display); margin: 0; color: var(--text); text-shadow: 0 2px 0 var(--ink-hard); }
+.qrbox ol { margin: 0; padding-left: 20px; font-size: 15px; line-height: 1.6; }
+.linkrow { display: flex; gap: 8px; }
+.linkrow code { flex: 1; min-width: 0; background: var(--well); border-radius: 6px; padding: 9px 11px; font-size: 13px; overflow-wrap: anywhere; }
+.phone-list { list-style: none; margin: 0; }
+.phone-list li { display: flex; align-items: center; gap: 14px; padding: 12px 0; border-bottom: 1px solid var(--seam-soft); }
+.phone-list li:first-child { padding-top: 0; }
+.phone-list li:last-child { border: 0; padding-bottom: 0; }
+.phone-list .who { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.phone-list .n { font-weight: 700; font-size: 15px; }
+.phones .end-all { justify-content: flex-end; margin-top: 12px; }
+.signin, .signin form { display: flex; flex-direction: column; gap: 20px; }
+.signin { min-height: 100vh; max-width: 480px; margin: 0 auto; padding: 40px 22px 28px; }
+.signin form { flex: 1; }
+.signin h1 { font-size: 36px; }
+.signin p { margin: 0; font-size: 16px; line-height: 1.45; color: var(--text-2); }
+.signin p.small { font-size: 14px; margin-top: auto; }
+.signin ol { margin: 0; padding-left: 22px; font-size: 16px; line-height: 1.7; }
+.signin .field { margin: 0; }
+.signin input { min-height: 48px; font-size: 16px; }
+.signin .btn { min-height: 52px; font-size: 17px; }
+.field .help.off-why { font-size: 14px; color: var(--text); }
+@media (max-width: 900px) {
+  .qrbox { grid-template-columns: minmax(0, 1fr); }
+  .linkrow { flex-wrap: wrap; }
+  .phones .btn { min-height: 44px; }
+}

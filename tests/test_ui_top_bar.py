@@ -10,7 +10,7 @@ from tests.ui_demo import DEMO_ID
 from tests.ui_routes import close_page
 
 # the name and the chips whose own text reaches past their box
-CUT = """() => [...document.querySelectorAll('.top > .ttl, .top > .chip')].filter((box) =>
+CUT = """() => [...document.querySelectorAll('.top > .ttl, .top .chip')].filter((box) =>
     [...box.childNodes].filter((n) => n.nodeType === 3).some((n) => {
         const text = document.createRange()
         text.selectNodeContents(n)
@@ -24,8 +24,8 @@ def test_the_top_bar_cuts_no_text(browser, served, width):  # noqa: F811
     page = browser.new_page(viewport={"width": width, "height": 800})
     try:
         page.goto(f"{url}/#/p/{DEMO_ID}")
-        page.locator(".top > .chip", has_text="running").wait_for()
-        page.locator(".top > .chip", has_text="Seats").wait_for()
+        page.locator(".top .chip", has_text="running").wait_for()
+        page.locator(".top .chip", has_text="Seats").wait_for()
         page.wait_for_function("document.fonts.status === 'loaded'")
         assert page.evaluate(CUT) == []
     finally:
@@ -37,7 +37,7 @@ def _open_demo(browser, url, size, sandbox, where=""):
     if sandbox == "warns":
         page.route("**/v1/overview", _warned)
     page.goto(f"{url}/#/p/{DEMO_ID}{where}")
-    page.locator(".top > .chip", has_text="Seats").wait_for()
+    page.locator(".top .chip", has_text="Seats").wait_for()
     page.locator(".sandbox-warn").wait_for(state="visible" if sandbox == "warns" else "detached")
     page.wait_for_function("document.fonts.status === 'loaded'")
     return page
@@ -85,7 +85,7 @@ def test_the_emergency_stop_stands_at_the_right_edge_beside_the_meter(browser, s
         if sandbox == "warns":
             page.route("**/v1/overview", _warned)
         page.goto(f"{url}/#/p/{DEMO_ID}")
-        page.locator(".top > .chip", has_text="Seats").wait_for()
+        page.locator(".top .chip", has_text="Seats").wait_for()
         page.locator(".sandbox-warn").wait_for(state="visible" if sandbox == "warns" else "detached")
         page.wait_for_function("document.fonts.status === 'loaded'")
         bar, meter, kill, theme = (page.locator(f".top{part}").bounding_box()

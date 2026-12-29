@@ -1,10 +1,11 @@
 import json
 import os
+import re
 import subprocess
 
 import pytest
 
-from moshpit.flow.attach import MAX_PARTS, PART_CHARS, inventory, read_state
+from moshpit.flow.attach import LINE_CHARS, MAX_PARTS, PART_CHARS, existing_code, inventory, read_state
 from moshpit.gates.errors import GateError
 
 # FAKE values: the inventory must never repeat one
@@ -186,6 +187,160 @@ def test_inventory_comes_in_parts_and_says_what_it_left_out(tmp_path):
     shown = sum(p.count("n" * 180) for p in parts)
     assert 0 < shown < 2000
     assert parts[-1].splitlines()[-1] == f"... {2000 - shown} more lines not listed"  # `a` sorts before the folder
+
+
+def _many_files(repo, count):
+    """`count` more files of the last commit, under a folder of long names."""
+    blob = _git(repo, "rev-parse", "HEAD:a.py")
+    listed = "".join(f"100644 {blob}\td/{'n' * 180}{i:05}\n" for i in range(count))
+    subprocess.run(["git", "-C", str(repo), "update-index", "--index-info"], input=listed, text=True, check=True)
+    _git(repo, "commit", "-qm", "many")
+
+
+def _shown_names(said):
+    """The file names the text shows, without the lines that say what was left out."""
+    return [line for line in _section(said, "Files (lines)").splitlines() if not line.startswith(("... ", "("))]
+
+
+def _scripts_repo(path, count, files):
+    """A repository whose manifests fill a part: `count` scripts of 400 characters, which the text cuts to LINE_CHARS,
+    plus `files`."""
+    scripts = {f"s{i:04}": "x " * 200 for i in range(count)}
+    return _repo(path, {"package.json": json.dumps({"scripts": scripts}), **files})
+
+
+def test_the_file_names_are_there_even_when_the_manifests_fill_the_part(tmp_path):
+    """A repository whose manifests alone are longer than one part: its file names still appear, in their own share of
+    the part, the text still says that the front was cut, and the whole text still fits one part."""
+    scripts = {"long": "y " * 400, **{f"s{i:04}": "x " * 120 for i in range(300)}}
+    repo = _repo(tmp_path / "r", {"package.json": json.dumps({"scripts": scripts}),
+                                  "a.py": "def add(a, b):\n    return a + b\n"})
+    _many_files(repo, 2000)
+    said = existing_code(repo)
+    names = _shown_names(said)
+    assert "## Files (lines)" in said and "a.py (2)" in said
+    assert len(names) > 20  # the share holds many names, not the one that happens to fit
+    assert max(map(len, said.splitlines())) <= LINE_CHARS  # the 800-character script is cut, not shown whole
+    assert "Only the first part of the inventory is shown" in said  # the scripts were cut, not the names
+    assert len(said) <= PART_CHARS
+
+
+def test_the_file_list_says_plainly_how_many_names_were_left_out(tmp_path):
+    repo = _repo(tmp_path / "r", {"a.py": "1\n"})
+    _many_files(repo, 2000)
+    said = existing_code(repo)
+    names = _shown_names(said)
+    left_out = re.search(r"\.\.\. (\d+) of (\d+) file names not listed", said)
+    assert left_out, f"the text says how many names were left out: {said[-200:]}"
+    assert (int(left_out.group(2)), int(left_out.group(1))) == (2001, 2001 - len(names)) and len(names) < 2001
+    assert len(said) <= PART_CHARS
+    assert said.startswith("Commit ")  # however long the file list, the front is still there
+
+
+def test_a_short_file_list_does_not_cost_the_front_a_share_it_does_not_need(tmp_path):
+    """A repository whose file list is two names: the whole inventory fits one part, so no manifest line is dropped to
+    reserve a share the names do not need."""
+    repo = _scripts_repo(tmp_path / "r", 80, {"a.py": "def add(a, b):\n    return a + b\n"})
+
+    said = existing_code(repo)
+
+    assert len(said) <= PART_CHARS
+    assert "script s0079:" in said  # the last of the 80 scripts is there, not cut off by a reserved share
+    assert "a.py (2)" in said
+    assert "Only the first part of the inventory is shown" not in said and "not listed" not in said
+
+
+def test_a_long_file_name_reserves_only_the_length_the_text_keeps(tmp_path):
+    """File names longer than LINE_CHARS are cut in the text, so they reserve only the cut. Here 20 names of about 510
+    characters, package.json, and a front of 68 scripts: the inventory fits one part with the cut names, and the uncut
+    length must not drop the front."""
+    repo = _scripts_repo(tmp_path / "r", 68, {f"{'d' * 250}/{'e' * 250}/f{i}.py": "x\n" for i in range(20)})
+
+    said = existing_code(repo)
+    names = _shown_names(said)
+
+    assert len(said) <= PART_CHARS
+    assert "script s0067:" in said  # the whole front is there
+    assert len(names) == 21  # the 20 long names and package.json, none left out
+    assert all(len(line) <= LINE_CHARS for line in names)
+    assert "Only the first part of the inventory is shown" not in said and "not listed" not in said
+
+
+def test_a_small_repository_lists_every_name_and_says_nothing_about_what_is_missing(tmp_path):
+    repo = _repo(tmp_path / "r", {"README.md": "# r\n", "todo.py": "def add(a, b):\n    return a + b\n"})
+    said = existing_code(repo)
+    assert said.endswith("README.md (1)\ntodo.py (2)")
+    assert "not listed" not in said and "Only the first part" not in said
+
+
+def test_an_orphan_branch_with_files_says_one_plain_line(tmp_path):
+    """An orphan branch holds files but has no commit to list: Discovery is told so in one plain line, with no path
+    and no git output, instead of starting in silence."""
+    repo = _repo(tmp_path / "r", {"todo.py": "def add(a, b):\n    return a + b\n"})
+    _git(repo, "checkout", "-q", "--orphan", "other")
+
+    said = existing_code(repo)
+
+    assert said == "The existing code could not be listed."
+
+
+def test_a_repository_whose_git_call_fails_says_one_plain_line(tmp_path):
+    """`git grep` stops on a bad setting: the repository has files but cannot be listed, and the line says so without
+    any git output."""
+    repo = _repo(tmp_path / "r", {"a.py": "x = 1\n"})
+    _git(repo, "config", "grep.threads", "nonsense")
+
+    said = existing_code(repo)
+
+    assert said == "The existing code could not be listed."
+
+
+def test_an_unreadable_repository_with_no_files_says_nothing(tmp_path):
+    """A fresh repository holds only its `.git`: there is no code to say anything of, and no files to point at."""
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    _git(empty, "init", "-q")
+
+    assert existing_code(empty) is None
+
+
+def test_a_folder_that_is_not_a_repository_says_nothing_even_with_files(tmp_path):
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    (plain / "todo.py").write_text("x\n")
+
+    assert existing_code(plain) is None
+
+
+@pytest.mark.parametrize("papers", [{"README.md": "# r\n"}, {".gitignore": "x\n"}, {".moshpit/state.json": "{}\n"}])
+def test_a_fresh_repository_with_only_papers_says_nothing(tmp_path, papers):
+    """A fresh repository whose uncommitted files are all papers holds no code, readable or not: silence, not the
+    line."""
+    fresh = tmp_path / "fresh"
+    fresh.mkdir()
+    _git(fresh, "init", "-q")
+    _write(fresh, papers)  # never committed and never added
+
+    assert existing_code(fresh) is None
+
+
+def test_an_orphan_branch_with_only_papers_says_nothing(tmp_path):
+    """An orphan branch whose working tree holds only papers has no code to say anything of: silence, not the
+    line."""
+    repo = _repo(tmp_path / "r", {"README.md": "# r\n"})
+    _git(repo, "checkout", "-q", "--orphan", "other")
+
+    assert existing_code(repo) is None
+
+
+def test_a_worktree_of_only_papers_says_nothing(tmp_path):
+    """A worktree's `.git` is a file, not a folder, and git's own files are not working-tree files: a worktree whose
+    files are all papers has no code to say anything of."""
+    repo = _repo(tmp_path / "r", {"README.md": "# r\n"})
+    wt = tmp_path / "wt"
+    _git(repo, "worktree", "add", "-q", "--detach", str(wt))
+
+    assert existing_code(wt) is None
 
 
 def test_inventory_does_not_parse_links_or_huge_files_and_cuts_long_lines(tmp_path):

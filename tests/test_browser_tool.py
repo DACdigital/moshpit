@@ -41,7 +41,8 @@ def with_run(env, check, *, switch="true", owns='["ui/"]'):
     """Run `check(live, started)` in a live builder run of a task that owns `owns`."""
     env.sdk.behavior = hang()
     started = with_browser(env)
-    switch_on(env, switch)
+    if switch is not None:
+        switch_on(env, switch)
 
     async def go():
         tid = env.task()
@@ -164,8 +165,16 @@ def test_others_neither_see_the_tool_nor_get_an_answer(env, change):
     with_run(env, check)
 
 
-@pytest.mark.parametrize("switch, owns", [("false", '["ui/"]'), ("'yes'", '["ui/"]'), ("true", '["src/"]')],
-                         ids=["switched-off", "not-a-yes", "not-a-ui-task"])
+def test_a_project_that_says_nothing_about_the_switch_has_the_browser(env):
+    async def check(live, started):
+        assert offered(env, live)
+
+    with_run(env, check, switch=None)
+
+
+@pytest.mark.parametrize("switch, owns", [("false", '["ui/"]'), ("'yes'", '["ui/"]'), ("", '["ui/"]'),
+                                          ("[", '["ui/"]'), ("true", '["src/"]')],
+                         ids=["switched-off", "not-a-yes", "left-empty", "file-not-readable", "not-a-ui-task"])
 def test_the_switch_and_a_ui_task_are_needed(env, switch, owns):
     async def check(live, started):
         assert not offered(env, live)

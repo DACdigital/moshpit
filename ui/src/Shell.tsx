@@ -1,12 +1,14 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, NavLink, Outlet, useLocation, useMatch, useNavigate } from 'react-router-dom'
-import { api, errText, STOPPED_EVENT, type MeterSeat, type MeterWindow, type ProjectDetail, type SeatHolder, type SeatName } from './api'
+import { api, errText, ON_COMPUTER, STOPPED_EVENT, type MeterSeat, type MeterWindow, type ProjectDetail, type SeatHolder, type SeatName } from './api'
 import { useAsync, useCardFonts, useProjectEvents } from './hooks'
 import { Icon, Logo, Sprite } from './lib/avatar'
 import { useStore, PHASE_FUN } from './store'
+import { SignOut } from './PhoneDoor'
 import { Confirm, Loading, Time, Toast } from './ui'
 import { agentWords } from './lib/counts'
 import { NoteDialog } from './screens/Notes'
+import { ModeChip } from './ModeChip'
 
 interface ProjectCtx { pid?: string; detail: ProjectDetail | null; detailError: unknown; reload: () => void; tick: number; addNote: () => void; notesSaved: number; notesChanged: () => void }
 const PC = createContext<ProjectCtx>({ detail: null, detailError: null, reload: () => {}, tick: 0, addNote: () => {}, notesSaved: 0, notesChanged: () => {} })
@@ -249,7 +251,10 @@ export default function Shell() {
             ))}
           </nav>
           <div className="grow" />
-          <div className="foot">Full metal control room.<br />Local only, 127.0.0.1.{overview?.version && <><br /><span className="ver">moshpit v{overview.version}</span></>}</div>
+          {ON_COMPUTER
+            ? <nav className="nav" aria-label="This computer"><NavLink to="/phones" className={({ isActive }) => (isActive ? 'on' : '')} title="Use moshpit on your phone"><Icon name="phone" />Phones</NavLink></nav>
+            : <SignOut onError={(text) => setToast({ kind: 'err', text })} />}
+          <div className="foot">Full metal control room.<br />This computer and signed-in phones.{overview?.version && <><br /><span className="ver">moshpit v{overview.version}</span></>}</div>
         </aside>
 
         {menu && <div className="side-scrim" onClick={() => setMenu(false)} aria-hidden="true" />}
@@ -257,19 +262,6 @@ export default function Shell() {
           <header ref={bar} className={`top${overview?.sandbox && !overview.sandbox.ok && overview.sandbox.message ? ' warn' : ''}`}>
             <button ref={menuBtn} className="menu-btn" onClick={() => setMenu((v) => !v)} aria-label="Menu" aria-expanded={menu} aria-controls="side"><Icon name="menu" /></button>
             <span className="ttl">{d?.name ?? ov?.name ?? (loc.pathname === '/new' ? 'New project' : 'All projects')}</span>
-            {d && <span className="chip" tabIndex={0} title={`${PHASE_FUN[d.current_phase] ?? ''} (${phaseName})`}><Icon name="map" />{phaseName}
-              <span className="hc" role="tooltip"><b>{PHASE_FUN[d.current_phase] ?? phaseName}</b><br />Current phase: {phaseName}.</span></span>}
-            {d?.seat_waiting && <span className="chip" title={d.seat_waiting}><Icon name="user" />Claude seat: not accepted yet</span>}
-            {d?.seat_owner && !d.seat_waiting && <span className="chip" title="Every agent of this project runs on this person's Claude seat"><Icon name="user" />Claude seat: {d.seat_owner.name}</span>}
-            {d?.seats && !d.config_error && <span className="chip" tabIndex={0} aria-label="Project seats"><Icon name="users" />Seats
-              <span className="hc seats" role="tooltip"><b>Project seats</b>
-                {SEAT_ORDER.map((s) => <span key={s} className="seat-row" data-seat={s}><span>{SEAT_LABEL[s]}</span> {holderText(d.seats![s])}</span>)}</span></span>}
-            {d?.seats && !d.config_error && !d.seats.label.kind && <span className="chip" title={`Nobody is set as the project owner yet. Nothing is blocked. To set one, add this to integrations.yaml in the moshpit data folder, under ${pid}: seats: {label: {kind: human, name: Your name}}`}><Icon name="user" />Project owner not set</span>}
-            {d && (
-              <Link to={`/p/${pid}/gates`} className={`chip ${d.autonomy === 'autonomous' ? 'gold' : ''}`} title={d.autonomy === 'autonomous' ? 'Let it rip: autonomous. The lead agent decides most gates.' : 'Crowd control: supervised. You decide the gates.'}>
-                <Icon name={d.autonomy === 'autonomous' ? 'flame' : 'lock'} />{d.autonomy === 'autonomous' ? 'Let it rip' : 'Crowd control'}
-              </Link>
-            )}
             <span className={`chip ${running ? 'live' : ''}`} title="Agents now. Idle: never ran, or its run waits for a message."><Icon name="zap" />{agentWords(counted)}</span>
             <span className="grow" />
             {canNote && <button className="btn btn-line btn-sm nbtn" onClick={addNote}><Icon name="pen" />Add note</button>}
@@ -283,6 +275,23 @@ export default function Shell() {
                 <button aria-pressed={theme === 'jacket'} onClick={() => theme !== 'jacket' && toggleTheme()} title="Jacket theme (denim, light)" aria-label="Jacket theme"><Icon name="needle" /></button>
               </div>
             </div>
+            {/* the project's chips keep their own row at a fixed height — before the detail arrives, after it and
+                after a failed load — so a late answer grows nothing under a pointer already aimed at a row below:
+                after the controls, so the bar keeps its shape and the chips' row stands below it; see .chiprow in
+                app.css and tests/test_ui_header_shift.py */}
+            {pid && (
+              <span className="chiprow">
+                {d && <span className="chip" tabIndex={0} title={`${PHASE_FUN[d.current_phase] ?? ''} (${phaseName})`}><Icon name="map" />{phaseName}
+                  <span className="hc" role="tooltip"><b>{PHASE_FUN[d.current_phase] ?? phaseName}</b><br />Current phase: {phaseName}.</span></span>}
+                {d?.seat_waiting && <span className="chip" title={d.seat_waiting}><Icon name="user" />Claude seat: not accepted yet</span>}
+                {d?.seat_owner && !d.seat_waiting && <span className="chip" title="Every agent of this project runs on this person's Claude seat"><Icon name="user" />Claude seat: {d.seat_owner.name}</span>}
+                {d?.seats && !d.config_error && <span className="chip" tabIndex={0} aria-label="Project seats"><Icon name="users" />Seats
+                  <span className="hc seats" role="tooltip"><b>Project seats</b>
+                    {SEAT_ORDER.map((s) => <span key={s} className="seat-row" data-seat={s}><span>{SEAT_LABEL[s]}</span> {holderText(d.seats![s])}</span>)}</span></span>}
+                {d?.seats && !d.config_error && !d.seats.label.kind && <span className="chip" title={`Nobody is set as the project owner yet. Nothing is blocked. To set one, add this to integrations.yaml in the moshpit data folder, under ${pid}: seats: {label: {kind: human, name: Your name}}`}><Icon name="user" />Project owner not set</span>}
+                {d && <ModeChip pid={pid!} autonomy={d.autonomy} onChanged={() => { detail.reload(); refresh() }} onError={(text) => setToast({ kind: 'err', text })} />}
+              </span>
+            )}
             {overview?.sandbox && !overview.sandbox.ok && overview.sandbox.message && (
               <div className="sandbox-warn" role="alert"><Icon name="lock" />{overview.sandbox.message}</div>
             )}

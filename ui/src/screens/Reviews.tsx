@@ -11,7 +11,6 @@ const STATE = { running: 'Being written', done: 'Done', too_few: 'Too few done t
 const KIND = { role_text: 'Add to the role text', agent_text: 'Add to the extra instructions', model: 'Change the model', task_mix: 'Change the mix of tasks', none: 'No change' }
 const GATE = { waiting: 'waiting at gate', applied: 'applied by gate', refused: 'refused at gate', undone: 'undone, gate' }
 export const WRITER = 'appraiser'
-const HERE = ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname)  // the server takes a decision only from there
 
 type Name = (subject: string) => string
 const pct = (v: number) => `${Math.round(v * 100)}%`
@@ -64,7 +63,7 @@ function Proposal({ p, where, name }: { p: ReviewProposal; where: Where; name: N
   const [text, setText] = useState<string | null>(null) // not null while the person changes it
   const [sent, setSent] = useState(false) // decided: the buttons stay off until the review is read again
   const act = useAction()
-  const off = act.busy || sent || !HERE
+  const off = act.busy || sent
   // a refusal reads the review again: it says how the proposal stands now
   const decide = (action: 'accept' | 'reject') => act.run(async () => {
     try {
@@ -88,7 +87,6 @@ function Proposal({ p, where, name }: { p: ReviewProposal; where: Where; name: N
         <>
           {text !== null && <Change p={p} pid={pid} text={text} setText={setText} />}
           {p.kind === 'model' && <p className="sub">moshpit cannot change an agent&apos;s model yet.</p>}
-          {!HERE && <p className="note">Only on the computer that runs moshpit: open this page there to decide.</p>}
           <div className="row">
             {p.kind !== 'model' && <button type="button" className="btn btn-go" disabled={off} onClick={() => decide('accept')}>Accept</button>}
             {p.kind !== 'model' && (text === null
@@ -191,7 +189,7 @@ function Listed({ pid, v, name }: { pid: string; v: ReviewListed; name: Name }) 
 }
 
 export default function Reviews() {
-  const { pid, detail, tick } = useProject()
+  const { pid, detail, detailError, tick } = useProject()
   const { rv } = useParams()
   const [search] = useSearchParams()
   const [subject, setSubject] = useState(search.get('agent') ?? 'crew')
@@ -206,6 +204,8 @@ export default function Reviews() {
   const name: Name = (s) => (s === 'crew' ? 'the whole crew' : detail?.agents.find((a) => a.id === s)?.stage_name ?? s)
   if (rv) return <One pid={pid} rid={rv} name={name} />
   const running = q.data?.items.find((v) => v.state === 'running')
+  // an agent's name comes with the project's detail: until that is there, say nobody rather than the id
+  const whose = running && (running.subject === 'crew' || detail) ? name(running.subject) : null
   // a refused start reads the list again: somebody else's review may be the reason
   const start = () => act.run(async () => { try { await api.startReview(pid, who, period) } finally { q.reload() } })
   return (
@@ -228,12 +228,13 @@ export default function Reviews() {
               </select>
             </label>
             <button type="button" className="btn btn-go" disabled={!!running || act.busy || !q.data || !detail} onClick={start}>
-              {running ? `A review is running: ${name(running.subject)}` : 'Start review'}
+              {!running ? 'Start review' : whose ? `A review is running: ${whose}` : 'A review is running'}
             </button>
           </div>
           {running && (
-            <p>Writing the review of {name(running.subject)}{running.run_id && <>. <Link to={`/p/${pid}/runs/${running.run_id}`}>Watch the run</Link></>}</p>
+            <p>Writing the review{whose && ` of ${whose}`}{running.run_id && <>. <Link to={`/p/${pid}/runs/${running.run_id}`}>Watch the run</Link></>}</p>
           )}
+          {detailError ? <ErrorBox error={detailError} what="Could not load the project." /> : null}
           {act.error ? <ErrorBox error={act.error} what="The review did not start." /> : null}
         </div>
         <Guard loading={q.loading} error={q.error} what="the reviews">

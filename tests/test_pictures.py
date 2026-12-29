@@ -161,6 +161,50 @@ def test_a_changed_dependency_file_says_the_packages_are_old(project):
     assert take(repo, base, head).old_packages is True
 
 
+def test_the_checkout_enters_no_submodule_and_runs_no_filter_or_hook_of_the_project(project, tmp_path):
+    """moshpit checks out with a git dir of its own: what the project's config names is not there."""
+    repo, _, builder = project
+    ran = tmp_path / "ran"
+    hooks = repo / ".git" / "hooks"
+    (hooks / "post-checkout").write_text(f"#!/bin/sh\necho hook >> {ran}\n")
+    (hooks / "post-checkout").chmod(0o755)
+    for key, value in (("filter.mark.smudge", f"sh -c 'echo filter >> {ran}; cat'"), ("submodule.recurse", "true"),
+                       ("submodule.sm.url", str(repo)), ("submodule.sm.active", "true")):
+        run_git(repo, "config", key, value)
+    (builder / ".gitattributes").write_text("*.txt filter=mark\n")
+    (builder / ".gitmodules").write_text(f'[submodule "sm"]\n\tpath = sm\n\turl = {repo}\n\tupdate = checkout\n')
+    (builder / "a.txt").write_text("x\n")
+    sub = run_git(repo, "rev-parse", "HEAD").strip()
+    run_git(builder, "add", ".gitattributes", ".gitmodules", "a.txt")
+    run_git(builder, "update-index", "--add", "--cacheinfo", f"160000,{sub},sm")
+    run_git(builder, "commit", "-qm", "a submodule and a filter")
+    head = run_git(builder, "rev-parse", "HEAD").strip()
+    ran.unlink(missing_ok=True)  # the builder's own commands may have run them
+    seen = {}
+
+    def start(command, url, *, cwd, **kw):
+        seen.update(entered=sorted(p.name for p in (cwd / "sm").iterdir()), text=(cwd / "a.txt").read_text())
+        raise browser.BrowserError("enough was seen")
+
+    take(repo, head, head, setup=None, start=start)
+    assert seen == {"entered": [], "text": "x\n"} and not ran.exists()
+
+
+def test_it_starts_the_command_it_was_given_and_none_the_commit_names(project):
+    repo, base, builder = project
+    other = "mobile_start: [sh, -c, other]\nmobile_check: {url: 'http://127.0.0.1:{port}/other'}\n"
+    (builder / ".moshpit").mkdir(exist_ok=True)
+    head = commit(builder, {".moshpit/project.yaml": other, "package.json": '{"scripts": {"start": "other"}}'})
+    seen = []
+
+    def start(command, url, **kw):
+        seen.append((command, url))
+        raise browser.BrowserError("enough was seen")
+
+    take(repo, base, head, setup=None, start=start)
+    assert seen == [(START, URL)]
+
+
 @pytest.mark.parametrize("name", ["main", "task/T-1", "HEAD", "", "--force", "abc123"])
 @pytest.mark.parametrize("which", ["base", "commit"])
 def test_only_a_whole_commit_id_is_taken(project, which, name):

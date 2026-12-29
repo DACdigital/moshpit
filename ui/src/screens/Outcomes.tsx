@@ -131,6 +131,9 @@ function ScenarioCard({ s }: { s: ScenarioView }) {
       {s.covers.length > 0 && <p className="detail">Covers criteria {s.covers.join(', ')}.</p>}
       {s.message && s.status === 'fail' && <pre className="fail-msg">{s.message}</pre>}
       {s.message && s.status === 'not-run' && <p className="detail">Not run: {s.message}.</p>}
+      {s.evidence.screenshot.length + s.evidence.video.length > 0 && (  // evidence holds every file, by_viewport only groups them
+        <p className="detail">From the project's tests: agents write those tests, so a picture or video here can show anything.</p>
+      )}
       {Object.keys(s.by_viewport ?? {}).length > 0
         ? Object.entries(s.by_viewport ?? {}).map(([vp, ev]) => (
             <div key={vp}>

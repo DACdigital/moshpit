@@ -98,7 +98,17 @@ def test_the_history_lists_every_review_and_one_opens(page, server):
 def test_the_button_says_that_a_review_is_running_and_about_whom(page, server):
     url, path = server
     aid = add(path, "running", "A-05")
+    detail, held = f"**/v1/projects/{DEMO_ID}", []
+    page.route(detail, held.append)  # who A-05 is stands in the detail of the project
     page.goto(f"{url}/reviews")
+    button = page.get_by_role("button", name="A review is running")
+    button.wait_for()  # the page is shown after a while, the detail or not
+    assert button.inner_text().casefold() == "a review is running"  # no name yet, and no id in its place
+    assert button.is_disabled() and page.get_by_text("Writing the review", exact=True).is_visible()
+
+    for route in held:
+        route.continue_()
+    page.unroute(detail)
     button = page.get_by_role("button", name="A review is running:")
     button.wait_for()
     assert button.is_disabled() and "A-05" not in button.inner_text()  # by the name a person knows
@@ -115,6 +125,25 @@ def test_the_button_says_that_a_review_is_running_and_about_whom(page, server):
     page.reload()
     page.get_by_role("button", name="Start review").wait_for()
     assert page.get_by_role("button", name="Start review").is_enabled()
+
+
+def test_a_review_of_the_whole_crew_is_named_before_the_detail_of_the_project(page, server):
+    url, path = server
+    add(path, "running")
+    held = []
+    page.route(f"**/v1/projects/{DEMO_ID}", held.append)
+    page.goto(f"{url}/reviews")
+    page.get_by_role("button", name="A review is running: the whole crew").wait_for()  # no agent to look up
+    assert page.get_by_text("Writing the review of the whole crew", exact=True).is_visible()
+    assert held  # and the detail had not arrived
+
+
+def test_a_project_that_does_not_load_says_so(page, server):
+    url, _ = server
+    page.route(f"**/v1/projects/{DEMO_ID}", lambda route: route.fulfill(status=500, json={"detail": "FAKE-down"}))
+    page.goto(f"{url}/reviews")
+    page.get_by_role("alert").filter(has_text="Could not load the project.").wait_for()
+    assert page.get_by_role("button", name="Start review").is_disabled()  # off, and the alert says why
 
 
 def test_a_start_with_too_little_done_is_listed(page, server):
@@ -479,32 +508,3 @@ def test_an_older_review_without_these_numbers_still_shows(page, server):
     table = page.locator("table[aria-label='Numbers']")
     table.wait_for()
     assert "n/a" in table.inner_text() and page.get_by_text("Questions to a person").count() == 0
-
-
-def test_on_another_address_the_page_says_before_the_click_that_it_cannot_decide(page, server):
-    url, path = server
-    aid = propose(path)
-    here = url.split("#")[0]
-    here = here.rstrip("/")
-    there = "http://192.0.2.7"  # as a phone opens it, by an address in the home network
-
-    def answer(route):
-        if "/events" in route.request.url:
-            return route.abort()
-        sent = route.request.url.replace(there, here)
-        return route.fulfill(response=route.fetch(url=sent, headers={"origin": here}))
-
-    page.route("**/*", answer)
-    page.goto(f"{url.replace(here, there)}/reviews/{aid}")  # url has no slash before its #
-    page.get_by_text("Only on the computer that runs moshpit").wait_for()
-    assert button(page, "Accept").is_disabled() and button(page, "Reject").is_disabled()
-    assert button(page, "Change").is_disabled()
-    assert fits(page)
-
-
-def test_on_the_computers_own_address_nothing_is_said(page, server):
-    url, path = server
-    aid = propose(path)
-    page.goto(f"{url}/reviews/{aid}")
-    button(page, "Accept").wait_for()
-    assert button(page, "Accept").is_enabled() and page.get_by_text("Only on the computer").count() == 0

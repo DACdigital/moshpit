@@ -74,13 +74,22 @@ def pytest_runtest_makereport(item, call):
 @pytest.fixture(autouse=True, scope="session")
 def _client_on_loopback():
     """moshpit answers only on localhost or an IP address, so a TestClient that names no base_url uses loopback in
-    place of its own "testserver". A websocket test gives a full ws:// URL: the client ignores base_url there."""
+    place of its own "testserver". A websocket test gives a full ws:// URL: the client ignores base_url there.
+    A base_url with "localhost" arrives on 127.0.0.1, as over a real socket: its address is never a name."""
     from fastapi.testclient import TestClient
 
     real = TestClient.__init__
 
     def init(self, app, base_url="http://127.0.0.1", *args, **kwargs):
         real(self, app, base_url, *args, **kwargs)
+        inner = self._transport.app
+
+        async def connected(scope, receive, send):
+            if (scope.get("server") or [""])[0] == "localhost":
+                scope["server"] = ("127.0.0.1", scope["server"][1])
+            await inner(scope, receive, send)
+
+        self._transport.app = connected
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(TestClient, "__init__", init)
@@ -441,3 +450,17 @@ def user_config(tmp_path, monkeypatch) -> Path:
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(path))
     return path
+
+
+@pytest.fixture
+def task_evidence_default():
+    """Ask for this to run with moshpit's own default of `task_evidence` (on)."""
+
+
+@pytest.fixture(autouse=True)
+def _task_evidence_off(request, monkeypatch):
+    """Most tests call moshpit_done without evidence: here a project is asked only when project.yaml says true."""
+    if "task_evidence_default" in request.fixturenames:
+        return
+    from moshpit.flow import hygiene
+    monkeypatch.setattr(hygiene, "task_evidence_on", lambda p: hygiene._project_yaml(p, "task_evidence") is True)

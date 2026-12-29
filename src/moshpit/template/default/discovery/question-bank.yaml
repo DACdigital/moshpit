@@ -13,10 +13,6 @@ types:
     questions: &id010
     - Which number tells us in six months that this worked, and what is it today?
     - What value of that number counts as success, and who measures it?
-  - group: owner
-    questions: &id002
-    - Who decides on the human side, and who can stand in for them?
-    - How fast can that person answer questions, in days?
   - group: users
     questions: &id003
     - Who uses the result, and how many of them are there?
@@ -72,8 +68,6 @@ types:
     questions:
     - Which model metric matters (precision, recall, error) and what is the baseline to beat?
     - Which business number should move because of that metric?
-  - group: owner
-    questions: *id002
   - group: users
     questions: *id003
   - group: scope and phases
@@ -114,8 +108,6 @@ types:
     questions: *id001
   - group: metric
     questions: *id010
-  - group: owner
-    questions: *id002
   - group: users
     questions: *id003
   - group: scope and phases
@@ -156,8 +148,6 @@ types:
     questions: *id001
   - group: metric
     questions: *id010
-  - group: owner
-    questions: *id002
   - group: users
     questions: *id003
   - group: scope and phases
@@ -198,8 +188,6 @@ types:
     questions: *id001
   - group: metric
     questions: *id010
-  - group: owner
-    questions: *id002
   - group: users
     questions:
     - Which user tiers exist (anonymous, registered, staff) and what may each see?
@@ -244,8 +232,6 @@ types:
     questions: *id001
   - group: metric
     questions: *id010
-  - group: owner
-    questions: *id002
   - group: users
     questions: *id003
   - group: scope and phases
