@@ -98,7 +98,17 @@ def test_the_history_lists_every_review_and_one_opens(page, server):
 def test_the_button_says_that_a_review_is_running_and_about_whom(page, server):
     url, path = server
     aid = add(path, "running", "A-05")
+    detail, held = f"**/v1/projects/{DEMO_ID}", []
+    page.route(detail, held.append)  # who A-05 is stands in the detail of the project
     page.goto(f"{url}/reviews")
+    button = page.get_by_role("button", name="A review is running")
+    button.wait_for()  # the page is shown after a while, the detail or not
+    assert button.inner_text().casefold() == "a review is running"  # no name yet, and no id in its place
+    assert button.is_disabled() and page.get_by_text("Writing the review", exact=True).is_visible()
+
+    page.unroute(detail)
+    for route in held:
+        route.continue_()
     button = page.get_by_role("button", name="A review is running:")
     button.wait_for()
     assert button.is_disabled() and "A-05" not in button.inner_text()  # by the name a person knows
