@@ -45,6 +45,10 @@ each one:
 
 One test per row. The states in your brief are only the start of this list.
 
+**Judge each row, do not only list it.** End it with what the person then sees or loses, and
+"right" or "wrong". A caller that "passes nothing", a second start that replaces the first, a run
+that ends without a result: play it through to the end. "Wrong" is fixed before the review.
+
 ## c. Error paths
 For every call you added or changed that can fail (file, yaml, json, git, subprocess, DB,
 network, a parse of user or agent text), one line: what it raises, who catches it, what the
