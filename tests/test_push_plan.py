@@ -123,6 +123,14 @@ def test_a_list_without_the_plan_branch_refuses_it(p, branches):
     assert p.w.calls() == [] and p.rows()[0]["code"] == "BRANCH_NOT_ALLOWED"
 
 
+@pytest.mark.parametrize("over", [{"remote": None}, {"key": None}, {"task_branches": "yes"}])
+def test_a_wrong_push_setting_is_told_as_that_and_not_as_the_branch_list(p, over):
+    p.w.configure(**{"branches": None, "task_branches": True, **over})
+    out = p.push()
+    assert (out["ok"], out["code"]) == (False, "PUSH_CONFIG")
+    assert "push.branches" not in out["text"] and p.w.calls() == []
+
+
 @pytest.mark.parametrize("number", [0, -1, 10**9, True, "1", 1.0, None, "1/x"])
 def test_a_number_that_is_not_one_is_refused(p, number):
     out = p.push(number=number)
