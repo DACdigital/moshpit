@@ -75,7 +75,9 @@ def _pages(given: object) -> list[str]:
         except ValueError:
             continue
         pages[path] = None
-    return list(pages)[:MAX_PAGES]
+        if len(pages) == MAX_PAGES:
+            break
+    return list(pages)
 
 
 def _text(value: object) -> str:
@@ -196,7 +198,19 @@ def view(conn: sqlite3.Connection, project: dict, task: dict) -> dict | None:
         return {"error": UNREADABLE}
 
 
-def _read(conn: sqlite3.Connection, project: dict, task: dict) -> dict | None:
+def pages(conn: sqlite3.Connection, project: dict, task: dict) -> list[str] | None:
+    """The pages the last report names. None when there is no change to picture: no report, one that cannot be read, or
+    one that says nothing changes at run time."""
+    try:
+        said = _done(conn, project, task)[0].get("evidence")
+        return None if not said or "no_runtime_change" in said else list(said.get("pages") or [])
+    except (sqlite3.Error, ValueError, KeyError, TypeError, AttributeError) as e:
+        log.warning("the pages of task %s in %s could not be read: %s", task["id"], project["id"], type(e).__name__)
+        return None
+
+
+def _done(conn: sqlite3.Connection, project: dict, task: dict) -> tuple[dict, str | None]:
+    """What the task's last moshpit_done logged, and the role of who called it."""
     row = conn.execute(
         "SELECT e.payload, a.role_id FROM run_event e"
         " JOIN run r ON r.project_id = e.project_id AND r.id = e.run_id"
@@ -204,13 +218,17 @@ def _read(conn: sqlite3.Connection, project: dict, task: dict) -> dict | None:
         " WHERE r.project_id = ? AND r.task_id = ? AND a.role_id != 'reviewer' AND e.kind = 'system'"
         " AND json_extract(e.payload, '$.event') = 'done' ORDER BY r.rowid DESC, e.seq DESC LIMIT 1",
         (project["id"], task["id"])).fetchone()
-    done = json.loads(row["payload"]) if row else {}
+    return (json.loads(row["payload"]), row["role_id"]) if row else ({}, None)
+
+
+def _read(conn: sqlite3.Connection, project: dict, task: dict) -> dict | None:
+    done, role_id = _done(conn, project, task)
     said = done.get("evidence")
     if not said:
         return None
     out: dict = {"no_pictures": True} if mobilecheck.is_frontend(task) else {}
-    if row["role_id"] not in SELF_CHECK_ROLES:
-        out["no_self_check"] = row["role_id"]
+    if role_id not in SELF_CHECK_ROLES:
+        out["no_self_check"] = role_id
     out["summary"] = safe_text(_text(done.get("summary")), secrets=True)[:SUMMARY["page"]]
     if "no_runtime_change" in said:
         return {**out, "no_runtime_change": _clean("note", said["no_runtime_change"], SHOWN)}
@@ -243,7 +261,23 @@ def card(conn: sqlite3.Connection, project: dict, task: dict) -> dict:
     return {"evidence": said} if said else {}
 
 
-def for_reviewer(seen: dict | None) -> str:
+def pictures_line(kept: dict | None, commit: str) -> str:
+    """What the reviewer is told of moshpit's pictures of the commit it reads. The reason holds page paths of the
+    builder's: one JSON string, so none of it starts a line."""
+    if not kept or kept.get("commit") != commit:
+        return "This task changes the UI: moshpit has no pictures of this commit."
+    count, reason = len(kept["shots"]), kept.get("reason")
+    said = (f"This task changes the UI: moshpit took {count} pictures of this commit. They are not copied to you."
+            if count else "This task changes the UI: moshpit has no pictures of this commit"
+            + (f": {json.dumps(str(reason))}." if reason else "."))
+    if count and reason:
+        said += f" Not every page: {json.dumps(str(reason))}."
+    if kept.get("old_packages"):
+        said += " The packages are from main, not from this branch."
+    return said + " A picture in the repository is not from moshpit."
+
+
+def for_reviewer(seen: dict | None, kept: dict | None = None, commit: str = "") -> str:
     """The report for the reviewer's start message. One JSON line each, so no text of the builder starts a line."""
     if seen is None:
         return ""
@@ -263,4 +297,4 @@ def for_reviewer(seen: dict | None) -> str:
             + "\n".join(lines) + "\n"
             + (f'The builder ({seen["no_self_check"]}) is not asked for a "Self-check": a missing one is no finding.\n'
                if "no_self_check" in seen else "")
-            + ("This task changes the UI: no pictures yet.\n" if seen.get("no_pictures") else ""))
+            + (pictures_line(kept, commit) + "\n" if seen.get("no_pictures") else ""))

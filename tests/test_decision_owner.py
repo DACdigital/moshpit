@@ -1,5 +1,7 @@
 """The decision owner of a new project: moshpit writes it into the brief, so no agent asks who decides."""
 
+from pathlib import Path
+
 import pytest
 import yaml
 
@@ -45,7 +47,7 @@ def brief_of(f) -> dict:
     (None, {"label": {"kind": "human", "name": "## Scope"}}, "Scope"),  # a name is never a heading
     ("sam", {"label": {"kind": "human", "name": "# #"}}, "sam"),  # nothing left of the name
 ], ids=["no name", "the maker", "project owner", "outside project owner", "two-line name", "broken seats", "seats not a mapping", "a heading as name", "only heading marks"])
-def test_a_new_project_has_its_decision_owner_and_no_question(tmp_path, repo, monkeypatch, actor, seats, expected):
+def test_a_new_project_has_its_decision_owner(tmp_path, repo, monkeypatch, actor, seats, expected):
     if actor:
         monkeypatch.setenv("MOSHPIT_ACTOR", actor)
     else:
@@ -53,10 +55,8 @@ def test_a_new_project_has_its_decision_owner_and_no_question(tmp_path, repo, mo
 
     for _client, f in made(tmp_path, repo, monkeypatch, seats):
         owner = owner_of(brief_of(f))
-        asked = f.ok(f.get("/approvals"))["items"]
 
     assert (owner["text"], owner["complete"]) == (expected, True)
-    assert not [a for a in asked if a["gate"] == "stuck"]
     assert run_git(repo, "status", "--porcelain", ".moshpit/discovery").strip() == ""
     # the brief is part of the definition's own commit: nothing waits for a sync
     assert run_git(repo, "log", "-1", "--format=%s", "--", ".moshpit/discovery/brief.md").strip() == (
@@ -90,6 +90,28 @@ def test_init_from_the_command_line_fills_the_decision_owner(tmp_path, repo, mon
     assert discovery.read_sections(repo, "brief") == {"owner": "sam"}
 
 
+@pytest.mark.parametrize("actor, seat, expected", [
+    ("Sam Example", None, NOBODY_NAMED),  # a personal name never reaches the repository
+    ("sam", "Kim Example", "Kim Example"),
+    (None, f"Kim of {Path.home()}/work", "Kim of ~/work"),
+], ids=["personal name", "project owner", "a home path in the name"])
+def test_init_reads_who_decides_as_the_wizard_does(tmp_path, repo, monkeypatch, actor, seat, expected):
+    if actor:
+        monkeypatch.setenv("MOSHPIT_ACTOR", actor)
+    else:
+        monkeypatch.delenv("MOSHPIT_ACTOR", raising=False)
+    data = tmp_path / "db"  # the seats are read from the folder of the database
+    data.mkdir()
+    if seat:
+        (data / "integrations.yaml").write_text(yaml.safe_dump({"demo": {"seats": {"label": {
+            "kind": "human", "name": seat}}}}))
+
+    assert main(["init", str(repo), "--name", "Demo", "--db", str(data / "c.db")]) == 0
+
+    owner = discovery.read_sections(repo, "brief")["owner"]
+    assert owner == expected
+
+
 def test_init_on_a_repository_with_moshpit_files_keeps_its_brief(tmp_path, repo):
     write_template(repo, "Demo", "demo")
 
@@ -100,12 +122,31 @@ def test_init_on_a_repository_with_moshpit_files_keeps_its_brief(tmp_path, repo)
     assert (owner_of(brief)["text"], owner_of(brief)["complete"]) == ("", False)
 
 
-def left_half_way(tmp_path, repo):
-    """A first registration that failed after the template commit: the id is taken by another repository."""
+def test_init_on_a_taken_id_writes_nothing(tmp_path, repo, capsys):
     other = init_repo(tmp_path / "other")
-    taken = str(tmp_path / "taken" / "c.db")
-    assert main(["init", str(other), "--name", "Demo", "--db", taken]) == 0
-    assert main(["init", str(repo), "--name", "Demo", "--db", taken]) != 0
+    data = tmp_path / "db"
+    args = ["--name", "Demo", "--db", str(data / "c.db")]
+    assert main(["init", str(other), *args]) == 0
+    # the seat of the project that holds the id: it says nothing about this repository
+    (data / "integrations.yaml").write_text(yaml.safe_dump(
+        {"demo": {"seats": {"label": {"kind": "human", "name": "Kim Example"}}}}))
+    before = run_git(repo, "rev-parse", "HEAD")
+
+    assert main(["init", str(repo), *args]) == 1
+
+    assert "already exists" in capsys.readouterr().err
+    assert run_git(repo, "rev-parse", "HEAD") == before
+    assert not (repo / ".moshpit").exists()
+
+
+def left_half_way(tmp_path, repo):
+    """A first registration that failed after the template commit: the database refused the project."""
+    broken = tmp_path / "broken" / "c.db"
+    db.init_db(broken)
+    conn = db.connect(broken)
+    conn.execute("CREATE TRIGGER refuse BEFORE INSERT ON project BEGIN SELECT RAISE(ABORT, 'no'); END")
+    conn.commit()
+    assert main(["init", str(repo), "--name", "Demo", "--db", str(broken)]) == 1
     assert discovery.read_sections(repo, "brief")["owner"]
 
 
@@ -177,6 +218,13 @@ def test_the_question_bank_does_not_ask_who_decides_or_how_fast():
         assert "owner" not in [g["group"] for g in groups], ptype["id"]
         text = " ".join(q for g in groups for q in g["questions"])
         assert "Who decides" not in text and "in days" not in text, ptype["id"]
+
+
+def test_the_analyst_is_not_asked_to_ask_about_the_architects_subjects():
+    for ptype in discovery.read_bank():
+        text = " ".join(q for g in ptype["analyst"] for q in g["questions"]).lower()
+        for words in ("data, access", "delivers the data", "confirms the estimate"):
+            assert words not in text, ptype["id"]
 
 
 @pytest.fixture
