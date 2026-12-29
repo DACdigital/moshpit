@@ -45,7 +45,7 @@ def browser():
         b.close()
 
 
-@pytest.mark.parametrize("width", [360, 1280])
+@pytest.mark.parametrize("width", [901, 1280])  # a phone says it in its panel: test_ui_phone_strip.py
 def test_the_owner_chip_is_neutral_and_names_the_seat_and_file(browser, base_url, width):
     ctx = browser.new_context(viewport={"width": width, "height": 800})
     page = ctx.new_page()

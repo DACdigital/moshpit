@@ -457,17 +457,20 @@ def approve_design(pid: str, request: Request, body: ApproveDesign | None = None
 class PlanNote(BaseModel):
     note: str | None = Field(default=None, max_length=8000)
     note_ids: list[str] = Field(default=[], max_length=100)  # feedback notes to take in
+    milestone: str | None = Field(default=None, max_length=40)  # a kept one to plan now ("Plan this now")
 
 
 @router.post("/planning/start", status_code=201, dependencies=PERSON)
 async def start_planning(pid: str, request: Request, body: PlanNote | None = None):
     """Start the planner. A replan passes the PO's note; the planner gets the full context either way. Feedback notes
     in `note_ids` go with it and are marked taken once it started; only moshpit's own page may send them. Text typed on that page is
-    saved as a note too: the person's own request. From elsewhere it only goes to the planner."""
+    saved as a note too: the person's own request. From elsewhere it only goes to the planner.
+    `milestone` lets the planner fill that kept milestone; a start from the page without it takes that back."""
     flow = _flow(request)
     note, ids = (body.note, list(dict.fromkeys(body.note_ids))) if body else (None, [])
     refused = refuse_unless_moshpit_page(request)
-    if ids and refused:
+    milestone = body.milestone if body else None
+    if (ids or milestone) and refused:
         return refused
     typed = (note or "").strip()
     typed_id = db.new_uid() if typed and not refused else None
@@ -478,7 +481,8 @@ async def start_planning(pid: str, request: Request, body: PlanNote | None = Non
         if ids or typed_id:
             note = f"{note}\n\n{notes.source_line(typed_id)}"
         async with flow.noted(pid, note):
-            run = await flow.start_planning(pid, note=note, to_open=True)
+            run = await flow.start_planning(pid, note=note, to_open=True,
+                                            kept=None if refused else milestone or "")
         with flow.conn() as c:
             if typed_id:
                 notes.add(c, pid, typed, f"/p/{pid}", flow.actor, typed_id)

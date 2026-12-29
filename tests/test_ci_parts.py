@@ -84,6 +84,33 @@ def test_a_worker_writes_no_report(pytester, monkeypatch):
     assert probe.read_text().split() == ["False", "False"]
 
 
+@pytest.mark.parametrize("workers", ["0", "2"])
+def test_a_part_names_its_failed_tests(pytester, monkeypatch, workers):
+    monkeypatch.setenv("PYTHONPATH", str(ROOT))
+    pytester.makepyfile(test_red="""
+        import pytest
+
+        @pytest.fixture
+        def broken():
+            raise RuntimeError("set-up")
+
+        def test_green():
+            pass
+
+        def test_in_the_call():
+            assert False
+
+        def test_in_the_set_up(broken):
+            pass
+    """)
+    pytester.makepyfile(test_unreadable="import there_is_no_such_module\n")
+    path = pytester.path / "part.json"
+    pytester.runpytest_subprocess("-p", "tests.ci_part", "--ci-part=1/1", f"--ci-part-report={path}",
+                                  "-p", "no:cacheprovider", "--continue-on-collection-errors", "-n", workers)
+    assert json.loads(path.read_text())["failed"] == [
+        "test_red.py::test_in_the_call", "test_red.py::test_in_the_set_up", "test_unreadable.py"]
+
+
 def report(part, ran, collected=("a", "b", "c", "d"), of=2):
     return {"part": part, "of": of, "collected": list(collected), "ran": list(ran)}
 

@@ -16,7 +16,7 @@ from tests.ui_routes import close_page
 
 LATE = {"project": re.compile(rf"/v1/projects/{DEMO_ID}$"), "overview": re.compile(r"/v1/overview$"),
         "meter": re.compile(r"/v1/usage/meter$")}
-DRAWN = {"project": "header.top .mode-chip", "overview": ".sandbox-warn"}
+DRAWN = {"project": "header.top .mode-chip, .strip-words span","overview": ".sandbox-warn"}
 SIZES = {"phone": {"width": 390, "height": 844}, "tablet": {"width": 768, "height": 1024},
          "laptop": {"width": 1041, "height": 800}, "desktop": {"width": 1280, "height": 800}}
 NORMAL = {"seat": "default", "five_hour": 0.91, "seven_day": 0.4, "age_s": 30}
@@ -103,7 +103,7 @@ def test_the_buttons_do_not_wait_for_the_meter_or_move_when_it_answers(browser, 
                 seat = READINGS[reading]
                 route.fulfill(json={"seats": [seat]}) if seat else route.fulfill(status=500, body="no")
         answer.value.finished()
-        if reading != "missing":
+        if reading != "missing" and SIZES[size]["width"] > 900:  # a phone has the reading in its panel, not the page
             page.locator(".meter .age").wait_for()
         assert _places(page) == before
         approve.scroll_into_view_if_needed()

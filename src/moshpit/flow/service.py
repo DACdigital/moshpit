@@ -23,7 +23,7 @@ import anyio
 from moshpit import audit, commands, db, notes as feedback, prompt_edit, role_edit, stops
 from moshpit.events import append_run_event
 from moshpit.flow.dispatcher import Dispatcher
-from moshpit.flow import acceptance, advisor, attach, autopilot, buildstart, chat_apply, chat_delivery, checks, codemap, deps, design, discovery, discovery_next, forge_flow, github_main, hygiene, lead_chat, merge, merge_guard, mobilecheck, order, picture_store, pictures, plan, plan_scope, po, replan, retry, review_pictures, reviewed, sources, stall, start_queue, takeover, testline
+from moshpit.flow import acceptance, advisor, attach, autopilot, buildstart, chat_apply, chat_delivery, checks, codemap, deps, design, discovery, discovery_next, forge_flow, future, github_main, hygiene, lead_chat, merge, merge_guard, mobilecheck, order, picture_store, pictures, plan, plan_scope, po, replan, retry, review_pictures, reviewed, sources, stall, start_queue, takeover, testline
 from moshpit.flow import evidence as task_evidence
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import FileKept, branch_sha, clean_error, git, restore_file, snapshot
@@ -1702,12 +1702,15 @@ class FlowService:
         finally:
             self._build_notices.discard(key)
 
-    async def start_planning(self, pid: str, note: str | None = None, *, to_open: bool = False) -> dict:
+    async def start_planning(self, pid: str, note: str | None = None, *, to_open: bool = False,
+                             kept: str | None = None, answers: list[str] | None = None) -> dict:
         """Start the planner with the full context: brief, architecture, estimate, design, roles, and every current
         task. A replan the PO asks for passes its note: every planner start goes through here."""
         with self.conn() as c:
             p = self.project(c, pid)
             self.require_phase(p, "build")
+            if kept:
+                future.only_kept(c, pid, kept)
             mgr = self.get_mgr()
             open_run = self.live_run(pid, "planner") if to_open else None
             lv = mgr.live[pid, open_run] if open_run else None
@@ -1766,11 +1769,29 @@ class FlowService:
                 prompt += ["", "The PO asks for this replan. Change only what it asks; keep every other item, task, "
                            "owns list and spec as it is. Name every roadmap item you change by its exact id."
                            if current else "Also for this plan:", note.strip()]
+            # what this start asks for, and what the open run it is handed to already has; "" takes that back
+            asked = [kept] if kept else [] if kept == "" else future.answered_in(c, pid, answers or [])
+            held = [m["id"] for m in future.told(c, pid, handed)] if handed else []
+            wanted = future.kept(c, pid, asked + ([] if kept == "" else held))
+            if wanted:
+                names = "; ".join(f"id {m['id']} and name {json.dumps(m['name'])}" for m in wanted)
+                prompt += ["", "The person asked for milestones kept for later to be planned. Put their items in the "
+                           f"milestone with {names}, each to be planned, and make no other new milestone."]
+        tell = asked or ([""] if kept == "" and held else [])
+
+        def told(run_id: str) -> None:  # before the planner can write
+            if tell:
+                with self.conn() as c:
+                    future.tell(c, pid, run_id, tell, "human" if kept is not None else "moshpit",
+                                self.actor if kept is not None else "moshpit")
+                    c.commit()
+
         if handed:  # a person's start: its run is still open
+            told(handed)
             await mgr.send_message(pid, handed, "\n".join(prompt), person=stops.asked())  # a refusal reaches them as it is
             run = {"id": handed}
         else:
-            run = await self._start(pid, "planner", "\n".join(prompt))
+            run = await self._start(pid, "planner", "\n".join(prompt), on_run_id=told)
         if stops.asked():
             self._uncounted.pop(pid, None)  # the tries count anew
             with self.conn() as c:
@@ -1838,7 +1859,8 @@ class FlowService:
             if card:
                 chat_apply.refuse_beyond(c, pid, card[1], plan_doc)
             res = plan.write_plan(c, self.bus, self.project(c, pid), plan_doc, agent_id=agent_id,
-                                  scope=chat_apply.scope(card[1]) if card else None)
+                                  scope=chat_apply.scope(card[1]) if card else None,
+                                  fill={m["id"]: m["name"] for m in future.told(c, pid, run_id)})
         return (f"ok. Created {len(res['tasks'])} task(s): " + ", ".join(t["task_id"] for t in res["tasks"]) +
                 ". Each has a spec gate; the human approves the specs."
                 + (f" Cancelled the replaced task(s): {', '.join(res['cancelled'])}." if res["cancelled"] else ""))
@@ -3952,6 +3974,10 @@ class FlowService:
             if run:
                 if mgr.turn_active(pid, run) or mgr.going(pid, run):
                     return  # its turn end comes back here, or its run end does
+                with self.conn() as c:
+                    if mids := future.answered_in(c, pid, [a[1] for a in waiting]):
+                        future.tell(c, pid, run, mids, "moshpit", "moshpit")
+                        c.commit()
                 try:
                     await mgr.send_message(pid, run, text)
                 except RunError:  # paused or ending: tried again later
@@ -3974,7 +4000,8 @@ class FlowService:
                                                                   or autopilot.tries(c, pid, "planning") >= autopilot.TRIES)):
                         return  # no planner starts until a person, or the lead, decides
             try:
-                started = await self.start_planning(pid, note=text)  # the full context, not only the note
+                started = await self.start_planning(pid, note=text,  # the full context, not only the note
+                                                    answers=[a[1] for a in waiting])
             except GateError as e:
                 if e.code not in ("AGENT_BUSY", stops.STOPPED, stops.HELD):
                     self._note_starts[pid] = self._note_starts.get(pid, 0) + 1
@@ -4663,6 +4690,10 @@ class FlowService:
         if planner:  # its run may be over: the answer is kept for the next planner
             if not changes and (not lv or mgr.going(pid, run_id)):
                 return
+            with self.conn() as c:
+                if mids := [m["id"] for m in future.told(c, pid, run_id)]:
+                    future.answered(c, pid, text, mids)
+                    c.commit()
             await self._to_planner(pid, text)
             return
         if not lv:

@@ -378,14 +378,15 @@ def _check_replaces(conn: sqlite3.Connection, pid: str, plan: dict) -> list[tupl
 
 
 def write_plan(conn: sqlite3.Connection, bus, project: dict, plan: dict, *, agent_id: str | None,
-               actor_type: str = "agent", actor_id: str = "planner", scope: plan_scope.Scope | None = None) -> dict:
+               actor_type: str = "agent", actor_id: str = "planner", scope: plan_scope.Scope | None = None,
+               fill: dict[str, str] | None = None) -> dict:
     """Replace roadmap.yaml, write the specs, create tasks for new (item, title) pairs and raise their spec gates.
     Without a `scope` the plan may change everything but finished milestones."""
     pid, repo = project["id"], Path(project["repo_path"])
     roles = {r["id"]: r["status"] for r in conn.execute("SELECT id, status FROM role WHERE project_id = ?", (pid,))
              if r["status"] == "active"}
     db.begin_write(conn)  # from here the checks, the cancels and the writes are one step (then REPO_LOCK, in restoring)
-    plan, kept, closed = plan_scope.merge(conn, pid, plan, scope, item_done=item_done, norm=_norm)
+    plan, kept, closed = plan_scope.merge(conn, pid, plan, scope, item_done=item_done, norm=_norm, fill=fill)
     _check(plan, roles, kept, closed, _stored_waits(conn, pid))
     phase = conn.execute("SELECT current_phase FROM project WHERE id = ?", (pid,)).fetchone()[0]
     if phase != "build":  # a design approval a person reversed: the plan would be for a design they refused
@@ -401,6 +402,8 @@ def write_plan(conn: sqlite3.Connection, bus, project: dict, plan: dict, *, agen
     new_tasks, specs_changed, previous, files = [], [], {}, {}
     for mi, m in enumerate(plan["milestones"]):
         goal, features = later.get(m["id"], (None, None))  # a person wrote these; a plan never does
+        if goal is not None and not m.get("items"):
+            m = {**m, "after": []}  # kept for later: it waits for nothing until it is planned
         conn.execute("INSERT INTO milestone (project_id, id, name, position, after_items, goal, features)"
                      " VALUES (?,?,?,?,?,?,?)", (pid, m["id"], m["name"].strip(), mi,
                                                 json.dumps(m["after"]) if m.get("after") else None, goal, features))

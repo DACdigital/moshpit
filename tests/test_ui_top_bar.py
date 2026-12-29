@@ -37,7 +37,7 @@ def _open_demo(browser, url, size, sandbox, where=""):
     if sandbox == "warns":
         page.route("**/v1/overview", _warned)
     page.goto(f"{url}/#/p/{DEMO_ID}{where}")
-    page.locator(".top .chip", has_text="Seats").wait_for()
+    page.locator(".top .chip:has-text('Seats'), .strip-words span").first.wait_for()  # the project has arrived
     page.locator(".sandbox-warn").wait_for(state="visible" if sandbox == "warns" else "detached")
     page.wait_for_function("document.fonts.status === 'loaded'")
     return page
@@ -48,7 +48,7 @@ def test_the_warning_moves_no_stop_button_on_a_phone(browser, served):  # noqa: 
     for sandbox in ("works", "warns"):
         page = _open_demo(browser, served[0], (390, 844), sandbox)
         try:
-            boxes[sandbox] = page.locator(".top .btn-kill").bounding_box()
+            boxes[sandbox] = page.locator(".phone-strip .strip-stop").bounding_box()
             if sandbox == "warns":
                 warning = page.locator(".sandbox-warn").bounding_box()
                 assert warning["y"] + warning["height"] <= page.locator(".tabbar").bounding_box()["y"]
