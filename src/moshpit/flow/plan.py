@@ -379,7 +379,7 @@ def _check_replaces(conn: sqlite3.Connection, pid: str, plan: dict) -> list[tupl
 
 def write_plan(conn: sqlite3.Connection, bus, project: dict, plan: dict, *, agent_id: str | None,
                actor_type: str = "agent", actor_id: str = "planner", scope: plan_scope.Scope | None = None,
-               fill: str | None = None) -> dict:
+               fill: dict[str, str] | None = None) -> dict:
     """Replace roadmap.yaml, write the specs, create tasks for new (item, title) pairs and raise their spec gates.
     Without a `scope` the plan may change everything but finished milestones."""
     pid, repo = project["id"], Path(project["repo_path"])

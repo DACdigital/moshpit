@@ -99,12 +99,14 @@ def _idle(iid: str, running: list[str]) -> None:
 
 
 def merge(conn: sqlite3.Connection, pid: str, plan: dict, scope: Scope | None, *,
-          item_done: Callable[[sqlite3.Connection, str, str], bool], norm: Callable[[str], str], fill: str | None = None
+          item_done: Callable[[sqlite3.Connection, str, str], bool], norm: Callable[[str], str], fill: dict[str, str] | None = None
           ) -> tuple[dict, set[str], set[str]]:
     """Check the plan against what it may change and fill in the rest. Returns (the whole plan, the ids of the items
-    kept as they are, the ids of the closed milestones). The caller holds the write lock. `fill` is the kept milestone a
-    person asked to have planned: an unscoped plan may give it items, and may make no new milestone meanwhile."""
+    kept as they are, the ids of the closed milestones). The caller holds the write lock. `fill` (id to name) are the
+    kept milestones this planner was told to plan: an unscoped plan may give them items, and makes no new milestone."""
     sent = _sent(plan)
+    fill = fill or {}
+    wanted = ", ".join(fill)
     old = _current(conn, pid, item_done)
     closed = {m["id"] for m in old if m["closed"]}
     if sent is None:
@@ -117,9 +119,12 @@ def merge(conn: sqlite3.Connection, pid: str, plan: dict, scope: Scope | None, *
         if mid in closed:
             raise GateError(409, "MILESTONE_CLOSED", f"{what}: milestone {mid} is finished, no plan changes it. Leave it "
                             "out of the plan and it is kept as it is")
-        if scope is None and fill and mid not in by_m:
-            raise GateError(409, "OUT_OF_SCOPE", f"{what}: the person asked for the kept milestone {fill} to be planned. "
-                            f"Put its items in {fill}; moshpit makes no other new milestone until it has them")
+        if scope is None and mid in fill:
+            raise GateError(409, "OUT_OF_SCOPE", f'{what}: {mid} is a milestone to plan now: send it with its name '
+                            f'"{fill[mid]}" as it is')
+        if scope is None and fill and (mid not in by_m or mid in later):
+            raise GateError(409, "OUT_OF_SCOPE", f"{what}: the person asked for the kept milestone {wanted} to be planned. "
+                            f"Put new work in {wanted}; moshpit makes no other new milestone for this plan")
         if scope is None and mid in later:
             raise GateError(409, "OUT_OF_SCOPE", f"{what}: milestone {mid} is kept for later and starts only when a "
                             "person starts it. Leave it out of the plan and it is kept; give new work another id")
@@ -136,7 +141,7 @@ def merge(conn: sqlite3.Connection, pid: str, plan: dict, scope: Scope | None, *
             return mid in scope.new_in
         if fill and mid not in by_m:
             return False
-        return mid == fill or mid not in later
+        return mid in fill or mid not in later
 
     def running(iid: str) -> list[str]:
         return [t["title"] for t in by_item[iid][1]["tasks"] if t["status"] in RUNNING]
@@ -168,8 +173,7 @@ def merge(conn: sqlite3.Connection, pid: str, plan: dict, scope: Scope | None, *
                     frozen.add(iid)
             elif mid != omid or _differs(oit, it, norm, partial=True):
                 refuse(mid if mid in closed else omid, f"item {iid}")
-    if any(str(m.get("id")) == fill and m.get("items") for m in sent):
-        later.discard(fill)  # it has its items now: written from what was sent
+    later -= {str(m.get("id")) for m in sent if str(m.get("id")) in fill and m.get("items")}  # written as sent
     remove = _ids(plan.get("remove")) or set()  # a wrong shape is refused by the drop check
     for iid in sorted(remove & set(by_item)):
         if not may_change(iid):

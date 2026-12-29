@@ -1695,7 +1695,7 @@ class FlowService:
             self._build_notices.discard(key)
 
     async def start_planning(self, pid: str, note: str | None = None, *, to_open: bool = False,
-                             kept: str | None = None) -> dict:
+                             kept: str | None = None, answers: list[str] | None = None) -> dict:
         """Start the planner with the full context: brief, architecture, estimate, design, roles, and every current
         task. A replan the PO asks for passes its note: every planner start goes through here."""
         with self.conn() as c:
@@ -1761,22 +1761,25 @@ class FlowService:
                 prompt += ["", "The PO asks for this replan. Change only what it asks; keep every other item, task, "
                            "owns list and spec as it is. Name every roadmap item you change by its exact id."
                            if current else "Also for this plan:", note.strip()]
-            wanted = future.asked(c, pid)
-            if kept is not None:  # this start says what is asked for now
-                wanted = c.execute("SELECT id, name FROM milestone WHERE project_id = ? AND id = ?", (pid, kept)).fetchone()
+            # what this start asks for, and what the open run it is handed to already has; "" takes that back
+            asked = [kept] if kept else [] if kept == "" else future.answered_in(c, pid, answers or [])
+            held = [m["id"] for m in future.told(c, pid, handed)] if handed else []
+            wanted = future.kept(c, pid, asked + ([] if kept == "" else held))
             if wanted:
-                prompt += ["", f"The person asked for the milestone kept for later {wanted['id']} to be planned. Put its "
-                           f"items in the milestone with id {wanted['id']} and name {json.dumps(wanted['name'])}, and make "
-                           f"no other new milestone: moshpit refuses one until {wanted['id']} has its items."]
+                names = "; ".join(f"id {m['id']} and name {json.dumps(m['name'])}" for m in wanted)
+                prompt += ["", "The person asked for milestones kept for later to be planned. Put their items in the "
+                           f"milestone with {names}, each to be planned, and make no other new milestone."]
+        tell = asked or ([""] if kept == "" and held else [])
 
-        def told(_run: str | None = None) -> None:  # before the planner can write
-            with self.conn() as c:
-                if kept or kept == "" and future.asked(c, pid):
-                    future.ask(c, pid, kept, "human", self.actor)
+        def told(run_id: str) -> None:  # before the planner can write
+            if tell:
+                with self.conn() as c:
+                    future.tell(c, pid, run_id, tell, "human" if kept is not None else "moshpit",
+                                self.actor if kept is not None else "moshpit")
                     c.commit()
 
         if handed:  # a person's start: its run is still open
-            told()
+            told(handed)
             await mgr.send_message(pid, handed, "\n".join(prompt), person=stops.asked())  # a refusal reaches them as it is
             run = {"id": handed}
         else:
@@ -1847,12 +1850,9 @@ class FlowService:
             card = chat_apply.card_of_run(c, pid, run_id)
             if card:
                 chat_apply.refuse_beyond(c, pid, card[1], plan_doc)
-            kept = future.asked(c, pid)  # a card's scope is narrower and goes first
             res = plan.write_plan(c, self.bus, self.project(c, pid), plan_doc, agent_id=agent_id,
-                                  scope=chat_apply.scope(card[1]) if card else None, fill=kept["id"] if kept else None)
-            if kept and not future.asked(c, pid):  # it has its items: the ask is over, also if they are cut again
-                future.ask(c, pid, "", "moshpit", "moshpit")
-                c.commit()
+                                  scope=chat_apply.scope(card[1]) if card else None,
+                                  fill={m["id"]: m["name"] for m in future.told(c, pid, run_id)})
         return (f"ok. Created {len(res['tasks'])} task(s): " + ", ".join(t["task_id"] for t in res["tasks"]) +
                 ". Each has a spec gate; the human approves the specs."
                 + (f" Cancelled the replaced task(s): {', '.join(res['cancelled'])}." if res["cancelled"] else ""))
@@ -3876,6 +3876,10 @@ class FlowService:
             if run:
                 if mgr.turn_active(pid, run) or mgr.going(pid, run):
                     return  # its turn end comes back here, or its run end does
+                with self.conn() as c:
+                    if mids := future.answered_in(c, pid, [a[1] for a in waiting]):
+                        future.tell(c, pid, run, mids, "moshpit", "moshpit")
+                        c.commit()
                 try:
                     await mgr.send_message(pid, run, text)
                 except RunError:  # paused or ending: tried again later
@@ -3898,7 +3902,8 @@ class FlowService:
                                                                   or autopilot.tries(c, pid, "planning") >= autopilot.TRIES)):
                         return  # no planner starts until a person, or the lead, decides
             try:
-                started = await self.start_planning(pid, note=text)  # the full context, not only the note
+                started = await self.start_planning(pid, note=text,  # the full context, not only the note
+                                                    answers=[a[1] for a in waiting])
             except GateError as e:
                 if e.code not in ("AGENT_BUSY", stops.STOPPED, stops.HELD):
                     self._note_starts[pid] = self._note_starts.get(pid, 0) + 1
@@ -4587,6 +4592,10 @@ class FlowService:
         if planner:  # its run may be over: the answer is kept for the next planner
             if not changes and (not lv or mgr.going(pid, run_id)):
                 return
+            with self.conn() as c:
+                if mids := [m["id"] for m in future.told(c, pid, run_id)]:
+                    future.answered(c, pid, text, mids)
+                    c.commit()
             await self._to_planner(pid, text)
             return
         if not lv:

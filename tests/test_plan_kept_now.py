@@ -53,6 +53,24 @@ def start(f, answers, n, **body):
     f.c.portal.call(f.c.app.state.runs.stop_role, "demo", "planner")
 
 
+def ask_and_leave_open(f, mid):
+    """"Plan this now" with a planner that writes nothing: its run stays open, so the next start goes to it."""
+    prompts, _ = planner_writes(f)
+    r = f.post("/planning/start", json={"note": NOTE, "milestone": mid}, headers=PAGE)
+    assert r.status_code == 201, r.text
+    run = r.json()["id"]
+    f.until(lambda: prompts and not f.c.app.state.runs.turn_active("demo", run), "the planner's turn is over")
+    assert f.get(f"/runs/{run}").json()["status"] == "running"
+    return run
+
+
+def set_slots(f, n):
+    with f.c.app.state.flow.conn() as c:
+        c.execute("UPDATE project SET max_parallel_agents = ? WHERE id = 'demo'", (n,))  # 0: every start is queued
+        c.commit()
+    f.c.portal.call(f.c.app.state.runs.wake_queue)
+
+
 def phases(f):
     return {p["id"]: p for p in f.get("/roadmap/view").json()["phases"]}
 
@@ -123,8 +141,7 @@ def test_the_answer_to_its_question_still_fills_it(kept):
     assert answers[0].startswith("ok.") and "to be planned" in prompts[-1], answers
 
 
-@pytest.mark.parametrize("who", ["a later start", "an open run of another start"])
-def test_a_planner_not_told_of_it_is_not_bound_by_it(kept, who):
+def test_a_planner_not_told_of_it_is_not_bound_by_it(kept):
     """A lead's replan or a kept note after a failed run: its new work must not land in the kept milestone."""
     f, mid = kept, kept.mid
     _, answers = planner_writes(f, [])
@@ -138,9 +155,7 @@ def test_a_planner_not_told_of_it_is_not_bound_by_it(kept, who):
 
 def test_plan_more_work_without_it_takes_it_back_from_the_open_run(kept):
     f, mid = kept, kept.mid
-    prompts, answers = planner_writes(f, [])
-    r = f.post("/planning/start", json={"note": NOTE, "milestone": mid}, headers=PAGE)
-    f.until(lambda: f.run_idle(r.json()["id"]), "the planner's turn ended")
+    ask_and_leave_open(f, mid)
     prompts, answers = planner_writes(f, [milestone(mid)], [milestone("M9")])
     start(f, answers, 2, note="Something else")
     assert "kept for later" in answers[0], answers
@@ -149,16 +164,14 @@ def test_plan_more_work_without_it_takes_it_back_from_the_open_run(kept):
 
 
 def test_a_second_ask_keeps_the_first(kept):
+    """The second goes to the planner run that is still open: it is told of both."""
     f, mid = kept, kept.mid
     second = f.c.post("/v1/projects/demo/roadmap/future", json={"name": "Numbers", "goal": GOAL}).json()["id"]
-    _, answers = planner_writes(f, [])
-    r = f.post("/planning/start", json={"note": NOTE, "milestone": mid}, headers=PAGE)
-    f.until(lambda: f.run_idle(r.json()["id"]), "the planner's turn ended")
-    both = [milestone(mid), milestone(second, item="R-10", name="Numbers")]
-    prompts, answers = planner_writes(f, both)
+    idle = ask_and_leave_open(f, mid)
+    prompts, answers = planner_writes(f, [milestone(mid), milestone(second, item="R-10", name="Numbers")])
     start(f, answers, 1, note="Numbers", milestone=second)
     assert answers[0].startswith("ok."), answers
-    assert mid in prompts[0] and second in prompts[0]
+    assert f"id {mid} " in prompts[0] and f"id {second} " in prompts[0] and idle
     assert not phases(f)[mid]["future"] and not phases(f)[second]["future"]
 
 
@@ -167,6 +180,40 @@ def test_a_renamed_milestone_is_refused_with_its_name(kept):
     _, answers = planner_writes(f, [milestone(mid, name="Old name")])
     start(f, answers, 1, note=NOTE, milestone=mid)
     assert 'name "Search"' in answers[0] and "another id" not in answers[0], answers
+
+
+def test_a_start_from_elsewhere_does_not_take_it_back(kept):
+    f, mid = kept, kept.mid
+    ask_and_leave_open(f, mid)
+    _, answers = planner_writes(f, [milestone(mid)])
+    assert f.post("/planning/start", json={"note": "Go on."}).status_code == 201
+    f.until(lambda: answers, "the planner wrote")
+    assert answers[0].startswith("ok."), answers
+
+
+def test_the_answer_sent_to_another_open_planner_takes_the_request_with_it(kept):
+    f, mid = kept, kept.mid
+    prompts, answers = [], []
+
+    async def planner(client, text, tools):
+        prompts.append(text)
+        if len(prompts) == 1:
+            await tools.ask_po("Which search?", "An invented toy.", ["Word", "Date"], "Word", False, "legal")
+        elif "Answer: By word" in text:
+            answers.append(await tools.plan_write({"milestones": PLAN["milestones"] + [milestone(mid)]}))
+
+    f.script.on["planner"] = planner
+    r = f.post("/planning/start", json={"note": NOTE, "milestone": mid}, headers=PAGE)
+    f.until(lambda: f.run_idle(r.json()["id"]), "the planner asked")
+    f.c.portal.call(f.c.app.state.runs.stop_role, "demo", "planner")
+    f.c.portal.call(f.c.app.state.flow.start_planning, "demo", "Other work.")  # stays open, not told
+    f.until(lambda: len(prompts) == 2, "the other planner is at work")
+    f.until(lambda: not any(lv.turn_active for lv in f.c.app.state.runs.live.values()), "its turn is over")
+    question, = [a for a in f.approvals("question") + f.approvals("stuck")
+                 if a["gate"] == "question" or a["payload"].get("number")]
+    f.ok(f.decide(question["id"], "answer", answer="By word"))
+    f.until(lambda: answers, "the open planner wrote")
+    assert answers[0].startswith("ok."), answers
 
 
 @pytest.mark.parametrize("target, code", [("M0", "MILESTONE_STARTED"), ("M77", "NOT_FOUND")])
@@ -200,16 +247,11 @@ def test_a_milestone_emptied_again_keeps_no_after(kept):
 def test_a_queued_start_fills_it_once_the_planner_has_run(kept):
     f, mid = kept, kept.mid
     _, answers = planner_writes(f, [milestone(mid)])
-    with f.c.app.state.flow.conn() as c:
-        c.execute("UPDATE project SET max_parallel_agents = 0 WHERE id = 'demo'")  # every start waits in the queue
-        c.commit()
+    set_slots(f, 0)
     r = f.post("/planning/start", json={"note": NOTE, "milestone": mid}, headers=PAGE)
     assert r.status_code == 201 and r.json()["state"] == "queued", r.text
     assert phases(f)[mid]["future"]
-    with f.c.app.state.flow.conn() as c:
-        c.execute("UPDATE project SET max_parallel_agents = 6 WHERE id = 'demo'")
-        c.commit()
-    f.c.portal.call(f.c.app.state.runs.wake_queue)
+    set_slots(f, 6)
     f.until(lambda: answers, "the planner wrote")
     assert answers[0].startswith("ok."), answers
     assert not phases(f)[mid]["future"]
