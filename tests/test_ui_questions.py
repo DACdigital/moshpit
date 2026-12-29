@@ -220,7 +220,7 @@ def s_error_ends_with_a_period(page, path, made):
     card.get_by_role("textbox").fill("SQLite")
     card.get_by_role("button", name="Answer").click()
     alert = page.get_by_role("alert")
-    alert.wait_for()
+    alert.filter(has_text="The list is refreshed.").wait_for()  # said once the reload is in
     assert alert.inner_text().strip().endswith("Already decided. The list is refreshed.")
     assert ".." not in alert.inner_text()
 
