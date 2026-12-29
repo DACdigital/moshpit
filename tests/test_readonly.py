@@ -139,7 +139,7 @@ REVIEW_BYPASSES = [
     "rg foo *", "sort *", "find *", "git log *", "tree *", "cat ?", "cat [a]", "cat a*",
     # 9 and 10 are below (paths); more characters bash would interpret
     "echo ~", "cat ~/x", "echo $HOME", "echo ${HOME}", "echo \"$HOME\"", "echo \"`id`\"", "echo \"\\x\"",
-    "echo 'a\\b'", "echo a!b", "echo #x", "echo a ;", "echo a;echo b", "echo a\rb", "echo a\x00b", "echo é",
+    "echo 'a\\b'", "echo a!b", "echo #x", "echo a ;", "echo a\rb", "echo a\x00b", "echo é",
     "echo a\nb", "cat a || cat b", "cat a |& cat", "cat a && && cat", "cat a &&", "&& cat a", "| cat a",
     "cat a &&& cat b", "echo (a)", "echo a<b", "echo $'a'", "echo $\"a\"", "echo {a,b}", "echo \"a\"'",
 ]
@@ -155,7 +155,7 @@ OPTION_FORMS = [
     "cat -nofile", "wc -lofile a", "sort --made-up=1 a",
 ]
 REFUSED_EVERYDAY = [  # common reads that the character allow list sends to the gate
-    "wc -l src/*.py", "git diff HEAD~1", "grep -n TODO src/*.py", "echo a#b", "cat a # note", "echo x ; echo y",
+    "wc -l src/*.py", "git diff HEAD~1", "grep -n TODO src/*.py", "echo a#b", "cat a # note",
     'cd specs && for f in R-1 R-2; do cat $f.md; done', "grep 'a$' f", "find . ( -name a -o -name b )",
     "do cat a", "then ls", "done", "fi", "grep --include=*.py x .", "cat a || cat b",
 ]

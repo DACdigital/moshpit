@@ -5,11 +5,13 @@ check does not try to model bash. It fails closed: anything bash could expand or
 
 * The whole command may use only letters, digits, space, tab and `- _ . / = : , @ + %`, plus single and double
   quotes. Inside quotes any printable ASCII character is plain text except `$`, a backtick and a backslash.
-  Everything else goes to the gate: `$ ` \\ { } * ? [ ] ~ ! # ( ) < > ;`, `&` alone, newline, CR, NUL and non-ASCII
-  characters. So there is no glob, expansion, substitution, redirection, comment, loop or `;`.
-* Only `|` and `&&` join commands, and each side is checked on its own. `||`, `|&`, `&` and empty sides are gated.
+  Everything else goes to the gate: `$ ` \\ { } * ? [ ] ~ ! # ( ) < >`, `&` alone, newline, CR, NUL and non-ASCII
+  characters. So there is no glob, expansion, substitution, redirection, comment or loop.
+* Only `|`, `&&` and `;` join commands, and each side is checked on its own. `||`, `|&`, `&`, `;;` and empty sides
+  are gated.
 * The command word must be a listed read command (or `git` with a listed subcommand). Shell keywords and builtins,
-  paths to programs and a leading `NAME=value` are gated.
+  paths to programs and a leading `NAME=value` are gated. Before the subcommand git may have `--no-pager` and
+  `--no-optional-locks` only. `git grep` takes the options of a read-only role's list (GIT_OPTIONS).
 * Options are checked from an allow list, letter by letter in a combined word (`-Lo`), by exact long name (no GNU
   abbreviations). A value glued to an option is accepted only for options that take a value. `uniq` takes at most
   one operand. Nothing is listed that writes a file or runs a program.
@@ -57,10 +59,12 @@ check does not try to model bash. It fails closed: anything bash could expand or
 """
 
 import fnmatch
+import itertools
 import json
 import logging
 import os
 import re
+import shlex
 import stat
 from html.parser import HTMLParser
 
@@ -155,7 +159,7 @@ FIND_OK = {"-P", "-name", "-iname", "-path", "-ipath", "-wholename", "-regex", "
 
 
 def _split(command: str) -> tuple[list[list[str]], list[str]] | None:
-    """Words of each `|` / `&&` part and the joiner after each part, or None when a character is not allowed."""
+    """Words of each `|` / `&&` / `;` part and the joiner after each part, or None when a character is not allowed."""
     parts: list[list[str]] = []
     seps: list[str] = []
     words: list[str] = []
@@ -179,11 +183,11 @@ def _split(command: str) -> tuple[list[list[str]], list[str]] | None:
             quote = c
             if cur is None:
                 cur = []
-        elif c in " \t" or c in "|&":
+        elif c in " \t" or c in "|&;":
             if cur is not None:
                 words.append("".join(cur))
                 cur = None
-            if c in "|&":
+            if c in "|&;":
                 nxt = command[i] if i < n else ""
                 if c == "|" and nxt in ("|", "&") or c == "&" and (nxt != "&" or command[i + 1:i + 2] in ("&", "|")):
                     return None
@@ -191,7 +195,7 @@ def _split(command: str) -> tuple[list[list[str]], list[str]] | None:
                 if not words:
                     return None
                 parts.append(words)
-                seps.append("|" if c == "|" else "&&")
+                seps.append("&&" if c == "&" else c)
                 words = []
         elif c.isascii() and (c.isalnum() or c in PLAIN):
             cur = cur if cur is not None else []
@@ -218,7 +222,11 @@ def _segment_ok(words: list[str]) -> bool:
     cmd, args = words[0], words[1:]
     if cmd in KEYWORDS or "=" in cmd or "/" in cmd or any(_path_bad(w) or w.startswith("=") for w in args):
         return False
-    if cmd == "git":  # no option before the subcommand (-c, -C, --exec-path ...)
+    if cmd == "git":  # before the subcommand only GIT_GLOBAL: never -c, -C, --exec-path ...
+        while args and args[0] in GIT_GLOBAL:
+            args = args[1:]
+        if args[:1] == ["grep"]:  # its own list: nothing that opens a pager or reads patterns from a file
+            return _operands(GIT_OPTIONS["grep"], args[1:]) is not None
         return bool(args) and args[0] in GIT_READ and _options_ok("git", args[1:])
     return cmd in READ_COMMANDS and _options_ok(cmd, args)
 
@@ -888,6 +896,24 @@ def _paths_ok(parts: list[list[str]], root: str) -> bool:
         if cmd == "diff" and os.path.isdir(real):
             return False
     return True
+
+
+def read_forms(command: str) -> list[str]:
+    """Each part of a command `read_only_bash` accepts, as a deny rule may name it: quotes removed, and git also
+    with any choice and order of its GIT_GLOBAL options."""
+    split = _split(command)
+    out = []
+    for words in split[0] if split else []:
+        out.append(shlex.join(words))
+        if words[0] == "git":
+            rest = words[1:]
+            found = set()
+            while rest and rest[0] in GIT_GLOBAL:
+                found.add(rest[0])
+                rest = rest[1:]
+            out.extend(shlex.join([*words[:1], *pick, *rest])
+                       for n in range(len(found) + 1) for pick in itertools.permutations(sorted(found), n))
+    return out
 
 
 def read_only_bash(command: str, workdir: str | None = None) -> bool:

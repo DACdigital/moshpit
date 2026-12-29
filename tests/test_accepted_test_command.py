@@ -38,7 +38,7 @@ def store(conn):
 
 
 @pytest.mark.parametrize("asked", [
-    "python3 -m unittest -v", "python3  -m unittest", "python3 -m 'unittest'", 'python3 -m "unittest"',
+    "python3 -m unittest -x", "python3  -m unittest", "python3 -m 'unittest'", 'python3 -m "unittest"',
     "python3 -m unittest\nrm x", "python3 -m unittest; rm x", "python3 -m unittest && rm x",
     "python3 -m unittest | tee x", "python3 -m unittest $(rm x)", "python3 -m unittest # all", "X=1 python3 -m unittest",
     *[f"python3 -m unittest{c}" for c in "\r\x0b\x0c\x1c\x85\u00a0\u2028\u3000"], "\u00a0python3 -m unittest",
@@ -110,10 +110,10 @@ def test_a_removed_command_is_asked(store):
 
 # ---- a run -------------------------------------------------------------------------------------
 
-def calls(f, tool_input, before=None, early=None, first=(), tool="Bash", unasked=True):
+def calls(f, tool_input, before=None, early=None, first=(), tool="Bash", unasked=True, release=None):
     """A builder makes one Bash call, after `before` changed something under its live run. Returns (the box the answer
     lands in, the run's cards)."""
-    answer, go, release = [], threading.Event(), threading.Event()
+    answer, go, release = [], threading.Event(), release or threading.Event()
 
     async def builder(client, text):
         yield init_msg()
@@ -180,7 +180,7 @@ def dispatch_paused(f):
 
 
 @pytest.mark.parametrize("tool_input, before", [
-    ({"command": LINE + " -v"}, None), ({"command": LINE, "run_in_background": True}, None),
+    ({"command": LINE + " -x"}, None), ({"command": LINE, "run_in_background": True}, None),
     ({"command": LINE, "dangerouslyDisableSandbox": True}, None),
     ({"command": LINE}, project_stopped), ({"command": LINE}, dispatch_paused)])
 def test_another_call_or_a_held_run_raises_a_card(build_flow, tool_input, before):  # noqa: F811
