@@ -568,6 +568,7 @@ jobs:
           # own node id and reason of each skipped test; tools/check_skips.py matches both exactly against
           # these entries, so line numbers play no part and an edit above a skip cannot break the job. A new skip, or a changed reason, fails the job until it is listed.
           ALLOWED_SKIPS: |
+            tests/test_acceptance_earlier.py::test_a_scratch_tree_that_cannot_be_cleaned_is_a_failed_check_not_a_pass: root ignores directory permissions
             tests/test_autonomy_flip.py::test_a_write_failure_leaves_the_file_old_and_the_next_sync_says_so: root ignores directory permissions
             tests/test_cover.py::test_an_unreadable_decisions_file_means_not_covered: root reads any file
             tests/test_flow.py::test_step2_decide_leaves_nothing_behind_when_the_design_dir_is_read_only: root can write to a read-only directory

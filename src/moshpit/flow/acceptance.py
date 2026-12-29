@@ -71,7 +71,7 @@ NO_COMMAND = ('moshpit cannot tell how to run the acceptance tests: your test co
 UNITTEST_RUNNER = "<moshpit unittest runner>"  # stands for the copy of the runner a run makes; no typed line can hold `<`
 PROTECTED = (".moshpit/scenarios/", "tests/acceptance/")
 STEERS_RE = re.compile(r"(tests/)?(conftest\.py|\.?pytest\.(ini|toml)|tox\.ini|setup\.cfg|pyproject\.toml)"
-                       r"|pytest\.py|pytest/__(init|main)__\.py")
+                       r"|(pytest|unittest)(\.py|/__(init|main)__\.py)?|tests/__init__\.py")
 WRITERS = ("po-agent", "test-agent")
 PO_WAITS = "po-agent waits for a person"  # audit actions
 PO_GAVE_UP = "po-agent gave up"
@@ -171,6 +171,7 @@ def no_command(test: list[str]) -> str:
 
 # the codes of a merge request that waits for a command, as long as command_wait says something is missing
 COMMAND_WAITS = ("NO_ACCEPTANCE_COMMAND", "COMMAND_NOT_ACCEPTED")
+WAITS_ACTION = "auto merge request waits"  # the audit row of a merge request that waits; nothing failed
 
 
 def waiting_tasks(conn, pid: str) -> list[str]:
@@ -178,8 +179,8 @@ def waiting_tasks(conn, pid: str) -> list[str]:
     out = []
     for r in conn.execute("SELECT id FROM task WHERE project_id = ? AND status = 'review' ORDER BY rowid", (pid,)).fetchall():
         last = conn.execute("SELECT detail FROM audit_event WHERE project_id = ? AND object_type = 'task' AND object_id = ?"
-                            " AND action IN ('changed task status', 'auto merge request failed') ORDER BY id DESC LIMIT 1",
-                            (pid, r["id"])).fetchone()
+                            " AND action IN ('changed task status', ?, 'auto merge request failed')"  # the last: old rows
+                            " ORDER BY id DESC LIMIT 1", (pid, r["id"], WAITS_ACTION)).fetchone()
         if last and json.loads(last["detail"] or "{}").get("code") in COMMAND_WAITS:
             out.append(r["id"])
     return out
@@ -194,13 +195,22 @@ def items_to_check(conn, pid: str) -> list[str]:
                   key=lambda i: all(t["status"] != "review" for t in open_by_item[i]))
 
 
+# approved items with scenarios, a test task and merged code: theirs are the tests that every later merge check runs
+_MERGED_ITEMS = ("SELECT s.item_id FROM scenario_set s WHERE s.project_id = ? AND s.status = 'approved' AND"
+                 " s.scenarios != '[]' AND s.test_task_id IS NOT NULL AND EXISTS"
+                 " (SELECT 1 FROM task t WHERE t.project_id = s.project_id AND t.item_id = s.item_id AND t.status = 'done'"
+                 " AND COALESCE(t.role_id, 'backend-dev') NOT IN ('po-agent', 'test-agent')) ORDER BY s.item_id")
+
+
 def command_wait(conn, project: dict) -> str | None:
     """What is missing before the acceptance tests that wait for a run can run, else None (also when the test command
     itself is missing: that has a card of its own)."""
     pid = project["id"]
     if not settings(project)["on"]:
         return None
-    if not items_to_check(conn, pid):
+    earlier_due = (conn.execute("SELECT 1 FROM task WHERE project_id = ? AND status = 'review'", (pid,)).fetchone()
+                   and conn.execute(_MERGED_ITEMS, (pid,)).fetchone())
+    if not items_to_check(conn, pid) and not earlier_due:
         return None
     test = commands.get(conn, pid, "test")
     if test is None or commands.get(conn, pid, "acceptance") is not None:
@@ -708,12 +718,14 @@ def tests_changed(conn, project: dict, task: dict, tests: dict | None) -> str | 
     return None if same else f"the acceptance tests of task {tid} changed since this merge was checked"
 
 
-def steers_tests(repo: str, base: str, branch: str) -> list[str]:
+def steers_tests(repo: str, base: str, branch: str, merged: tuple[str, ...] = ()) -> list[str]:
     """Files the branch changes outside tests/acceptance that can change how those tests run: a conftest.py or a
-    pytest settings file in the root or in tests/, and a root module that stands in for pytest."""
+    pytest settings file in the root or in tests/, tests/__init__.py, and a root module that stands in for pytest or
+    unittest. `merged`: the paths the merge changes in base. With two merge bases the branch's own diff compares with
+    one of them and can leave out a file that the merge changes, so both are read."""
     out = gitsafe.run(repo, "diff", "--name-only", "--no-renames", "-z", f"{base}...{branch}", text=False,
                       check=True).stdout.decode("utf-8", "replace").split("\0")
-    return [hygiene.shown(f) for f in out if STEERS_RE.fullmatch(f)]
+    return [hygiene.shown(f) for f in dict.fromkeys([*out, *merged]) if STEERS_RE.fullmatch(f)]
 
 
 def outside_tests(repo: str, base: str, commit: str) -> list[str]:
@@ -762,6 +774,44 @@ def should_run(conn, project: dict, task: dict) -> dict | None:
     return spec | {"extra": extra, "tests": tests}
 
 
+def own_tests(project: dict, task: dict) -> str | None:
+    """The one folder of acceptance tests a test-agent task may change ("" when it has no item), else None."""
+    if not settings(project)["on"] or task.get("role_id") != "test-agent":
+        return None
+    return f"tests/acceptance/{task['item_id']}/" if task.get("item_id") else ""
+
+
+def earlier_items(conn, project: dict, task: dict, main_sha: str, own: dict | None = None) -> list[dict]:
+    """The specs (as `should_run` gives them) of the items whose acceptance tests are on main: the merge check of every
+    code and test task runs them too, so later work cannot break them unseen. An item counts when its scenarios are
+    approved, code of it was merged and `main_sha` holds its tests. `own`: what `should_run` gave for the task; its
+    item is not run a second time.
+    Refused when the tests of such an item are gone from main after its test task put them there: nothing would check
+    it."""
+    st = settings(project)
+    if not st["on"] or not (is_builder(task) or is_test_task(conn, project, task)):
+        return []
+    pid = project["id"]
+    out = []
+    for r in conn.execute(_MERGED_ITEMS, (pid,)).fetchall():
+        item = r["item_id"]
+        if own and item == own["item"]:
+            continue
+        s = get_set(conn, pid, item)
+        held = gitsafe.run(project["repo_path"], "ls-tree", main_sha, "--", f"tests/acceptance/{item}", check=True)
+        assert s  # the query above reads the same table
+        if not held.stdout:  # a git that fails raises above: it never reads as "no tests"
+            if conn.execute("SELECT 1 FROM task WHERE project_id = ? AND id = ? AND status = 'done'",
+                            (pid, s["test_task_id"])).fetchone():
+                raise GateError(409, "ACCEPTANCE_MISSING", f"the acceptance tests of {item} are not on "
+                                f"{project['main_branch']} any more (tests/acceptance/{item}/), so it cannot be "
+                                f"checked. Bring them back, or waive the acceptance of {item}.")
+        else:
+            out.append({"item": item, "offers_command": st["offers_command"], "scenarios": s["scenarios"], "pid": pid,
+                        "viewports": st["viewports"], "earlier": True})
+    return out
+
+
 # running ----------------------------------------------------------------------------------------
 
 def _stamp() -> str:
@@ -792,7 +842,9 @@ def _read_junit(path: Path) -> list[dict]:
 def run(project: dict, spec: dict, worktree: Path | str, data_dir: Path | str, *, task_id: str, commit: str | None,
         timeout: int) -> dict:
     """Run the acceptance command in `worktree`, store per-scenario results and evidence, prune old runs.
-    Returns {ok, scenarios: [{id, outcome, message}], log_tail}. Blocking."""
+    Returns {ok, scenarios: [{id, outcome, message}], log_tail}. Blocking.
+    The runs of an earlier item (`spec["earlier"]`) are kept apart: they check a branch that is not merged, so they are
+    not the item's own result."""
     item, pid = spec["item"], spec["pid"]
     stamp = _stamp()
     # Outside the data dir: the sandbox hides that, and the command needs to write its results and evidence here.
@@ -861,12 +913,15 @@ def run(project: dict, spec: dict, worktree: Path | str, data_dir: Path | str, *
     ok = code == 0 and not problem and all(f["outcome"] == "pass" for f in found)
     try:
         Path(data_dir).mkdir(parents=True, exist_ok=True)  # the operator's folder, the root of the evidence writes
-        _ingest(data_dir, pid, item, tmp, found, stamp, task_id, commit)
+        kept = "earlier" if spec.get("earlier") else "evidence"
+        _ingest(data_dir, pid, item, tmp, found, stamp, task_id, commit, kept)
     finally:  # a copy that fails leaves no evidence behind in the temp folder
         shutil.rmtree(tmp, ignore_errors=True)
     for f in found:
-        prune(data_dir, ("evidence", pid, item, f["id"]))  # as evidence_root
-    return {"ok": ok, "scenarios": found, "log_tail": text[-LOG_TAIL:], "exit_code": code}
+        prune(data_dir, (kept, pid, item, f["id"]))  # "evidence": as evidence_root
+    # failing tests of no scenario; None when there is no result to tell them from
+    stray = [c["name"] for c in cases if c["outcome"] == "fail" and not scenario_of(ids, c["name"])] if cases else None
+    return {"ok": ok, "scenarios": found, "log_tail": text[-LOG_TAIL:], "exit_code": code, "stray": stray}
 
 
 def _run_group(cmd: list[str], cwd, env: dict, timeout: int, **bind) -> tuple[int | None, str]:
@@ -916,11 +971,11 @@ def _copy_regular(src: Path, data_dir: Path | str, parts: tuple[str, ...], name:
 
 
 def _ingest(data_dir: Path | str, pid: str, item: str, tmp: Path, found: list[dict], stamp: str, task_id: str,
-            commit: str | None) -> None:
+            commit: str | None, kept: str) -> None:
     files = _evidence_files(tmp / "out")
     ids = [f["id"] for f in found]
     for f in found:
-        parts = ("evidence", pid, item, f["id"], stamp)  # as evidence_root
+        parts = (kept, pid, item, f["id"], stamp)  # "evidence": as evidence_root
         dest = Path(data_dir).joinpath(*parts)
         for p in files:
             if scenario_of(ids, str(p.relative_to(tmp / "out")), path=True) != f["id"]:
