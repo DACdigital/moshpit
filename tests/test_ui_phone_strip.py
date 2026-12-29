@@ -1,0 +1,219 @@
+"""On a phone there is no top bar: a strip above the bottom menu says what runs and what waits, shows the mode and stops
+everything, and a panel slides up from it with the rest. Wide screens keep the top bar.
+
+Skipped when playwright, a browser or ui/dist is missing (CI builds the UI and installs chromium)."""
+
+import pytest
+
+from tests.test_ui_merge_result import served  # noqa: F401  (fixture)
+from tests.test_ui_sign_checks import browser  # noqa: F401  (fixture)
+from tests.ui_demo import DEMO_ID
+from tests.ui_routes import close_page
+
+PHONE = {"width": 390, "height": 844}
+AUTONOMY = f"**/v1/projects/{DEMO_ID}/autonomy"
+
+
+@pytest.fixture
+def open_at(browser, served):  # noqa: F811
+    pages = []
+
+    def open_page(where=f"/p/{DEMO_ID}", size=PHONE, before=None):
+        page = browser.new_page(viewport=size)
+        pages.append(page)
+        if before:
+            before(page)
+        page.goto(f"{served[0]}/#{where}")
+        page.locator("main.content .page > *").first.wait_for()
+        return page
+
+    yield open_page
+    for page in pages:
+        close_page(page)
+
+
+def strip(page):
+    return page.get_by_role("button", name="Show controls")
+
+
+def panel(page):
+    return page.get_by_role("dialog", name="Controls")
+
+
+def opened(page):
+    strip(page).click()
+    panel(page).wait_for()
+    # the slide is done
+    page.wait_for_function("getComputedStyle(document.querySelector('.phone-panel')).transform === 'none'")
+    return panel(page)
+
+
+def mode(page, name):
+    return panel(page).get_by_role("group", name="Mode").get_by_role("button", name=name)
+
+
+def box(locator):
+    b = locator.bounding_box()
+    assert b, f"{locator} is not on the screen"
+    return b
+
+
+def bottom(b):
+    return b["y"] + b["height"]
+
+
+def test_a_phone_has_no_top_bar_but_a_strip_above_the_bottom_menu(open_at):
+    page = open_at()
+    strip(page).get_by_text("waits for you").wait_for()
+    assert page.locator("header.top").count() == 0
+    text = strip(page).inner_text()
+    assert "running" in text and "Crowd control" in text
+    tabs = box(page.get_by_role("navigation", name="Quick links"))
+    stop = box(page.locator(".phone-strip .strip-stop"))
+    whole = box(page.locator(".phone-strip"))
+    assert bottom(whole) <= tabs["y"] + 1 and tabs["y"] - bottom(whole) <= 2
+    assert stop["width"] >= 44 and stop["height"] >= 44 and box(strip(page))["height"] >= 44
+    assert bottom(box(page.get_by_role("button", name="Add note"))) <= whole["y"]
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+
+
+def test_the_project_name_is_the_title_of_each_of_its_pages(open_at):
+    for where in ("", "/audit"):
+        page = open_at(f"/p/{DEMO_ID}{where}")
+        title = page.locator("main.content").get_by_text("demo-shop", exact=True)
+        title.first.wait_for()
+        assert title.count() == 1 and box(title)["y"] < 80, where
+
+
+def test_the_strip_opens_a_panel_with_everything_else(open_at):
+    page = open_at()
+    shown = opened(page)
+    for name in ("Crowd control", "Let it rip"):
+        option = mode(page, name)
+        assert box(option)["height"] >= 44
+    assert mode(page, "Crowd control").get_attribute("aria-pressed") == "true"
+    assert "You approve plans and merges" in shown.inner_text()
+    assert "The lead agent decides, you can step in" in shown.inner_text()
+    for words in ("Plan usage", "Project seats"):
+        assert shown.get_by_text(words).first.is_visible()
+    for name in ("Stage theme", "Jacket theme", "Kill the amps"):
+        assert box(shown.get_by_role("button", name=name))["height"] >= 44
+    tabs = box(page.get_by_role("navigation", name="Quick links"))
+    assert bottom(box(shown)) <= tabs["y"] + 1
+    assert not page.get_by_role("button", name="Add note").is_visible()
+
+
+@pytest.mark.parametrize("close", ["escape", "outside", "bottom menu"])
+def test_the_panel_closes(open_at, close):
+    page = open_at()
+    opened(page)
+    if close == "escape":
+        page.keyboard.press("Escape")
+    elif close == "outside":
+        page.mouse.click(195, 40)
+    else:
+        page.get_by_role("navigation", name="Quick links").get_by_role("link", name="Passes").click()
+    panel(page).wait_for(state="detached")
+    page.get_by_role("button", name="Add note").wait_for()
+    assert strip(page).get_attribute("aria-expanded") == "false"
+    if close == "escape":
+        assert strip(page).evaluate("e => e === document.activeElement")
+
+
+def test_the_mode_is_changed_in_the_panel(open_at):
+    page = open_at()
+    opened(page)
+    mode(page, "Let it rip").click()
+    strip(page).get_by_text("Let it rip").wait_for()
+    panel(page).locator('[aria-pressed="true"]', has_text="Let it rip").wait_for()
+
+
+def test_a_failed_mode_change_says_so(open_at):
+    page = open_at(before=lambda p: p.route(AUTONOMY, lambda route: route.fulfill(
+        status=500, json={"error": {"code": "BROKEN", "message": "the database is locked"}})))
+    opened(page)
+    mode(page, "Let it rip").click()
+    said = page.get_by_role("status").get_by_text("Could not confirm the mode change: the database is locked")
+    said.wait_for()
+    assert mode(page, "Crowd control").get_attribute("aria-pressed") == "true"
+
+
+@pytest.mark.parametrize("from_where", ["strip", "panel"])
+def test_kill_the_amps_asks_first(open_at, from_where):
+    sent = []
+    page = open_at(before=lambda p: p.on("request", lambda r: r.method == "POST" and sent.append(r.url)))
+    if from_where == "strip":
+        page.locator(".phone-strip .strip-stop").click()
+    else:
+        opened(page).get_by_role("button", name="Kill the amps").click()
+    ask = page.get_by_role("dialog", name="Kill the amps?")
+    ask.wait_for()
+    assert not sent
+    ask.get_by_role("button", name="Cancel").click()
+    ask.wait_for(state="detached")
+    assert not sent
+    page.locator(".phone-strip .strip-stop").click()
+    page.get_by_role("button", name="Stop all runs").click()
+    page.get_by_role("status").get_by_text("Amps off.").wait_for()
+
+
+def test_the_theme_is_changed_in_the_panel(open_at):
+    page = open_at()
+    opened(page).get_by_role("button", name="Jacket theme").click()
+    assert page.locator("html").get_attribute("data-theme") == "jacket"
+
+
+def test_the_panel_shows_why_a_usage_reading_is_stale(open_at):
+    reading = {"seat": "default", "five_hour": 0.42, "seven_day": 0.18, "age_s": 4000, "stale": True,
+               "poll_error": "no answer"}
+    page = open_at(before=lambda p: p.route("**/v1/usage/meter", lambda route: route.fulfill(
+        json={"seats": [reading]})))
+    shown = opened(page)
+    shown.get_by_text("Reading is stale (no answer). Nothing new starts until it is fresh.").first.wait_for()
+    assert "resets" in shown.inner_text().lower() and "42%" in shown.inner_text()
+
+
+def test_a_sandbox_warning_stays_on_the_page(open_at):
+    def warned(route):
+        warning = {"ok": False, "missing": ["socat"], "message": "The sandbox cannot start: socat is missing."}
+        route.fulfill(json=route.fetch().json() | {"sandbox": warning})
+
+    page = open_at(before=lambda p: p.route("**/v1/overview", warned))
+    warning = page.get_by_role("alert").filter(has_text="socat is missing")
+    warning.wait_for()
+    assert bottom(box(warning)) <= box(page.locator(".phone-strip"))["y"]
+
+
+def test_the_box_for_writing_stands_above_the_strip(open_at):
+    page = open_at(f"/p/{DEMO_ID}/chat")
+    send = page.locator("main.content .compose")
+    send.wait_for()
+    assert bottom(box(send)) <= box(page.locator(".phone-strip"))["y"] + 1
+
+
+def test_a_page_of_no_project_has_the_counts_and_the_stop_without_a_mode(open_at):
+    page = open_at("/")
+    strip(page).get_by_text("running").wait_for()
+    assert "Crowd control" not in strip(page).inner_text()
+    shown = opened(page)
+    assert shown.get_by_role("group", name="Mode").count() == 0
+    assert shown.get_by_role("button", name="Kill the amps").is_visible()
+
+
+def test_a_wide_screen_keeps_the_top_bar(open_at):
+    page = open_at(size={"width": 1280, "height": 800})
+    page.locator("header.top .mode-chip").wait_for()
+    assert page.locator("header.top .btn-kill").is_visible()
+    assert page.locator(".phone-strip").count() == 0
+
+
+def test_narrowing_the_window_swaps_the_bar_for_the_strip_and_back(open_at):
+    page = open_at(size={"width": 1280, "height": 800})
+    page.locator("header.top .mode-chip").wait_for()
+    page.set_viewport_size(PHONE)
+    strip(page).wait_for()
+    page.locator("header.top").wait_for(state="detached")
+    page.set_viewport_size({"width": 1280, "height": 800})
+    page.locator("header.top .mode-chip").wait_for()
+    page.wait_for_function("""() => getComputedStyle(document.documentElement).getPropertyValue('--top-h')
+        === document.querySelector('header.top').offsetHeight + 'px'""")
