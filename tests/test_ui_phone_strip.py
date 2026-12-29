@@ -139,8 +139,36 @@ def test_a_reopened_panel_still_takes_no_second_choice(open_at):
     panel(page).wait_for(state="detached")
     opened(page)
     assert mode(page, "Let it rip").is_disabled() and mode(page, "Crowd control").is_disabled()
+    # the mode that is on cannot take the focus now: the panel takes it, it does not stay behind the dialog
+    assert panel(page).evaluate("e => e === document.activeElement")
     held[0].continue_()
     strip(page).get_by_text("Let it rip").wait_for()
+
+
+def test_a_change_being_saved_locks_only_its_own_project(open_at):
+    held = []
+
+    def twin(route):  # a second project: the demo's own answer under another id
+        body = route.fetch(url=route.request.url.replace("/projects/twin", f"/projects/{DEMO_ID}")).json()
+        route.fulfill(json=body | {"id": "twin"})
+
+    def before(page):
+        page.route("**/v1/projects/twin", twin)
+        page.route(AUTONOMY, held.append)
+
+    page = open_at(before=before)
+    opened(page)
+    mode(page, "Let it rip").click()
+    until(lambda: held, "the change was sent", pump=pump(page))
+    page.evaluate("location.hash = '#/p/twin'")
+    panel(page).wait_for(state="detached")
+    opened(page)
+    assert mode(page, "Let it rip").is_enabled() and mode(page, "Crowd control").is_enabled()
+    page.evaluate(f"location.hash = '#/p/{DEMO_ID}'")
+    panel(page).wait_for(state="detached")
+    opened(page)
+    assert mode(page, "Let it rip").is_disabled()
+    held[0].continue_()
 
 
 def test_the_strip_says_what_runs_waits_and_the_mode_to_a_screen_reader(open_at):

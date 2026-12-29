@@ -225,9 +225,28 @@ def test_the_open_menu_follows_its_chip_sideways(page):
     }""")
 
 
+# every waiting frame runs in the first turn after the chip leaves the page: what a busy machine does now and then
+FRAME_AT_ONCE = """(() => {
+    const waiting = new Map()
+    let last = 0
+    const run = (id) => { const f = waiting.get(id); waiting.delete(id); if (f) f(performance.now()) }
+    const real = window.requestAnimationFrame.bind(window)
+    window.requestAnimationFrame = (f) => { const id = ++last; waiting.set(id, f); real(() => run(id)); return id }
+    window.cancelAnimationFrame = (id) => { waiting.delete(id) }
+    let shown = false
+    new MutationObserver(() => {
+        const there = !!document.querySelector('.mode-chip')
+        if (shown && !there) [...waiting.keys()].forEach(run)
+        shown = there
+    }).observe(document, { childList: true, subtree: true })
+})()"""
+
+
 def test_leaving_the_project_with_the_menu_open_raises_nothing(page, app_url):  # noqa: F811
     errors = []
     page.on("pageerror", errors.append)
+    page.add_init_script(FRAME_AT_ONCE)
+    page.reload()
     page.locator(CHIP).click()
     page.get_by_role("group", name="Mode").wait_for()
     page.goto(f"{app_url[0]}/#/")
