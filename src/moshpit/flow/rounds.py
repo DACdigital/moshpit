@@ -46,7 +46,7 @@ def forget(conn: sqlite3.Connection, pid: str, number: int) -> None:
 
 
 def note_run(conn: sqlite3.Connection, pid: str, number: int, role: str, run_id: str) -> None:
-    """The run that writes for `role` (analyst or architect); an empty id when it never started. No commit."""
+    """The run of `role` (analyst, architect or planner); an empty id when it never started. No commit."""
     conn.execute(f"UPDATE milestone_round SET {role}_run = ?, updated_at = ? WHERE project_id = ? AND number = ?",
                  (run_id, db.now(), pid, number))
 
@@ -191,6 +191,66 @@ def drop(conn: sqlite3.Connection, pid: str, number: int) -> None:
     """A person withdrew the signature: the round is over, the milestone stays kept. No commit."""
     conn.execute("UPDATE milestone_round SET status = 'dropped', updated_at = ? WHERE project_id = ? AND number = ?"
                  " AND status = 'sign'", (db.now(), pid, number))
+
+
+def claim_planner(conn: sqlite3.Connection, pid: str, number: int) -> None:
+    """One start at a time: an empty id stands for "starting". No commit."""
+    note_run(conn, pid, number, "planner", "")
+
+
+def free_planner(conn: sqlite3.Connection, pid: str, number: int | None = None) -> None:
+    """A start that never happened may be tried again; without a number, what a stopped server left. No commit."""
+    conn.execute("UPDATE milestone_round SET planner_run = NULL WHERE project_id = ? AND planner_run = ''"
+                 " AND (? IS NULL OR number = ?)", (pid, number, number))
+
+
+def reset_run(conn: sqlite3.Connection, pid: str, number: int, role: str) -> None:
+    """Forget a run that stopped, so that another may be started. No commit."""
+    conn.execute(f"UPDATE milestone_round SET {role}_run = NULL, updated_at = ? WHERE project_id = ? AND number = ?",
+                 (db.now(), pid, number))
+
+
+def planner_scope(conn: sqlite3.Connection, pid: str, run_id: str | None) -> sqlite3.Row | None:
+    """The round this planner run plans, with the milestone's name; None for every other run."""
+    row = open_round(conn, pid)
+    if not row or row["status"] != "plan" or not is_run(conn, pid, row, "planner", run_id):
+        return None
+    return conn.execute("SELECT r.number, r.milestone_id AS id, m.name FROM milestone_round r JOIN milestone m ON"
+                        " m.project_id = r.project_id AND m.id = r.milestone_id WHERE r.project_id = ? AND r.number = ?",
+                        (pid, row["number"])).fetchone()
+
+
+def planned(conn: sqlite3.Connection, pid: str, number: int) -> None:
+    """The plan of the milestone is written once it has an item: the round is over. No commit."""
+    conn.execute("UPDATE milestone_round SET status = 'closed', updated_at = ? WHERE project_id = ? AND number = ?"
+                 " AND EXISTS (SELECT 1 FROM roadmap_item i WHERE i.project_id = milestone_round.project_id AND"
+                 " i.milestone_id = milestone_round.milestone_id)", (db.now(), pid, number))
+
+
+def abandon(conn: sqlite3.Connection, pid: str, actor_id: str) -> None:
+    """A person drops the round. Only before the signature: afterwards the brief already says the new work."""
+    row = open_round(conn, pid)
+    if not row or row["status"] != "questions":
+        raise GateError(409, "NO_ROUND", "there is no round to drop: a round that waits for a signature is withdrawn "
+                        "there, and a signed one goes on")
+    conn.execute("UPDATE milestone_round SET status = 'dropped', updated_at = ? WHERE project_id = ? AND number = ?",
+                 (db.now(), pid, row["number"]))
+    audit.record(conn, pid, "dropped milestone round", "milestone", row["milestone_id"], {"round": row["number"]},
+                 actor_id=actor_id)
+
+
+def planner_prompt(conn: sqlite3.Connection, project: dict, row: sqlite3.Row) -> str:
+    pid, mid = project["id"], row["milestone_id"]
+    m = conn.execute("SELECT name, goal, features FROM milestone WHERE project_id = ? AND id = ?",
+                     (pid, mid)).fetchone()
+    return "\n".join([
+        f"Build planning for one milestone of project '{project['name']}'. You are the planner. The person started it "
+        f"and its change to the brief is signed. Write its items, specs and tasks with moshpit_plan_write: one "
+        f"milestone, id {mid} and name {json.dumps(m['name'])}, and no other. moshpit keeps the rest of the plan. "
+        "Read .moshpit/roadmap.yaml first, so that no item id is used twice.",
+        "", "The milestone, as data:", json.dumps({"goal": m["goal"], "features": json.loads(m["features"] or "[]"),
+                                                  "delivers": row["delivers"]}),
+        "", "The signed brief and architecture:", discovery.documents_text(conn, project)])
 
 
 def analyst_prompt(conn: sqlite3.Connection, project: dict, mid: str) -> str:

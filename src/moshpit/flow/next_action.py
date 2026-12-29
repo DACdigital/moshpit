@@ -10,7 +10,7 @@ from datetime import datetime
 
 from moshpit import commands, seat
 from moshpit.flow import (acceptance, autopilot, buildstart, design, discovery, discovery_next, done, forge_flow, github_main,
-                          plan, replan, retry, stall)
+                          plan, replan, retry, rounds, stall)
 from moshpit.gates import approvals, routing
 from moshpit.gates.errors import GateError
 from moshpit.integrations import review_post
@@ -503,6 +503,14 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
             return act("lead_waits", f"{_plural(waiting, 'approval waits', 'approvals wait')} for the lead",
                        "The lead is not working on it now. Take a pass over in Approvals to decide it yourself.", "approvals",
                        "Open", waiting)
+        if round_ := rounds.open_round(conn, pid):  # no button yet: the milestone's card brings one
+            run = round_["planner_run" if round_["status"] == "plan" else
+                         "analyst_run" if round_["delivers"] is None else "architect_run"]
+            if round_["status"] in ("questions", "plan") and run and mgr and mgr.pending(pid, run):
+                return act("wait", f"The crew is preparing {round_['milestone_id']}",
+                           "It is being planned." if round_["status"] == "plan" else
+                           "The crew works out what it changes; you sign that before it is planned.", "home", "Open",
+                           waiting_on="agents")
         if by_itself and not busy:  # about to start, or waiting for something that ends without a person
             return act("wait", f"moshpit sends {_plural(len(by_itself), 'ready task', 'ready tasks')} to the crew",
                        by_itself[0]["reason"] or "You will see a card here when the crew needs you.", "home", "Open",
