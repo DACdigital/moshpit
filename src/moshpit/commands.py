@@ -355,7 +355,7 @@ def accepted(conn: sqlite3.Connection, project_id: str) -> list[dict]:
                         " LEFT JOIN repo_command r ON r.project_id = c.project_id AND r.name = c.name"
                         " WHERE c.project_id = ? ORDER BY c.value IS NOT NULL, c.name", (project_id,)).fetchall()
     line = _unasked_line(conn, project_id)
-    unasked = bool(line) and _allowed_unasked(conn, project_id)
+    unasked = bool(line and _allowed_unasked(conn, project_id))
     test = {"unasked": unasked, "offer": None if unasked or _declined(conn, project_id) else line}
     return [{**(test if r["name"] == "test" else {}), "name": r["name"], "argv": r["argv"] and json.loads(r["argv"]),
              "value": None if r["value"] is None else json.loads(r["value"]), "set_by": r["set_by"], "set_at": r["set_at"],
@@ -379,16 +379,18 @@ def _unasked_line(conn: sqlite3.Connection, project_id: str) -> str | None:
     return line if line and repo and not repo["code"] and repo["text"].strip() == line else None
 
 
-def _allowed_unasked(conn: sqlite3.Connection, project_id: str) -> bool:
+def _allowed_unasked(conn: sqlite3.Connection, project_id: str) -> dict | None:
     """A person accepted this command knowing that builders run it without asking. The newest answer of a person
-    decides, and one that does not say yes (every accept before the sentence) means no."""
+    decides, and one that does not say yes (every accept before the sentence) means no. Returns that yes: only one
+    with `flags` was given to the sentence that names the verbosity flags."""
     accept = conn.execute("SELECT actor_type, detail FROM audit_event WHERE project_id = ? AND object_id = 'test'"
                           " AND action IN ('command.adopted', 'command.set', 'command.unasked',"
                           " 'command.asking', 'command.ask_each_time') ORDER BY id DESC LIMIT 1", (project_id,)).fetchone()
     if not accept or accept["actor_type"] != "human":
-        return False
+        return None
     detail = json.loads(accept["detail"])
-    return detail.get("unasked") is True and detail.get("argv") == get(conn, project_id, "test")
+    yes = detail.get("unasked") is True and detail.get("argv") == get(conn, project_id, "test")
+    return detail if yes else None
 
 
 # They only change how much a test run prints.
@@ -397,14 +399,15 @@ _VERBOSITY = frozenset({"-q", "-qq", "--quiet", "-v", "-vv", "--verbose"})
 
 def runs_unasked(conn: sqlite3.Connection, project_id: str, command: str) -> str | None:
     """The accepted line when an agent may run this shell command without a card: that line, alone or with verbosity
-    flags after it. Only blanks, tabs and newlines are trimmed, which a shell ignores too: any other character is part
+    flags after it when the yes covers them. Only blanks, tabs and newlines are trimmed, which a shell ignores too: any other character is part
     of a word."""
     line = _unasked_line(conn, project_id)
     text = command.strip(" \t\n")
     if not line or text != line and not (
             text.startswith(line + " ") and all(w in _VERBOSITY for w in text[len(line) + 1:].split(" "))):
         return None
-    return line if _allowed_unasked(conn, project_id) else None
+    yes = _allowed_unasked(conn, project_id)
+    return line if yes and (text == line or yes.get("flags") is True) else None
 
 
 def _declined(conn: sqlite3.Connection, project_id: str) -> bool:
@@ -447,7 +450,8 @@ def allow_unasked(conn: sqlite3.Connection, project_id: str, line: str, by: str)
         raise CommandError("PROPOSAL_CHANGED", "the test command changed since it was shown",
                            "reload the project commands and review it")
     audit.record(conn, project_id, "command.unasked", "command", "test",
-                 {"name": "test", "argv": get(conn, project_id, "test"), "unasked": True}, actor_type="human",
+                 {"name": "test", "argv": get(conn, project_id, "test"), "unasked": True, "flags": True},
+                 actor_type="human",
                  actor_id=by)
 
 
@@ -564,7 +568,7 @@ def adopt(conn: sqlite3.Connection, project_id: str, name: str, sha256: str, by:
     previous = _store(conn, project_id, name, argv, by)
     audit.record(conn, project_id, f"{kind(name)}.adopted", kind(name), name,
                  {"name": name, "sha256": sha256, **_detail(name, argv), "previous": previous,
-                  **({"unasked": True} if unasked and name == "test" else {})}, actor_type="human", actor_id=by)
+                  **({"unasked": True, "flags": True} if unasked and name == "test" else {})}, actor_type="human", actor_id=by)
     return argv
 
 
