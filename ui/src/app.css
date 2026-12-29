@@ -641,6 +641,19 @@ pre.diff .del { color: var(--danger); }
 .ran .verdict { margin: 0 6px 4px 0; }
 details.scn summary { cursor: pointer; min-height: 44px; display: flex; align-items: center; gap: 6px; }
 
+/* moshpit's pictures of a task: one block per page; desktop beside phone on a wide screen, phone first on a phone */
+.pics .pair-h { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 14px 0 6px; }
+.pics .pair-h .detail { margin: 0; }
+.pics .pair { display: grid; grid-template-columns: minmax(0, 3.55fr) minmax(0, 1fr); gap: 10px; align-items: start; }
+.pics figure { margin: 0; min-width: 0; }
+.pics figure img { display: block; width: 100%; border: 2px solid var(--card-2); border-radius: 8px; }
+.pics figcaption { font-size: 12px; opacity: .85; margin-top: 2px; }
+.pics .mono { font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace; }
+@media (max-width: 600px) {
+  .pics .pair { grid-template-columns: minmax(0, 1fr); }
+  .pics .pair figure.phone { order: -1; max-width: 190px; }
+}
+
 /* time statistics: three tables, one under the other */
 .timeview { display: grid; gap: 18px; }
 .timeview td.num { white-space: nowrap; }
