@@ -82,6 +82,31 @@ def test_what_was_built_and_the_newest_three_decisions(browser, served, viewport
     close_page(page)
 
 
+@VIEWS
+def test_give_feedback_is_in_the_card_next_to_plan_more_work(browser, served, viewport):  # noqa: F811
+    base, e, _app = served  # noqa: F811
+    finish(e)
+    page = open_home(browser, base, viewport)
+    plan = move(page).get_by_role("button", name="Plan more work")
+    give = move(page).get_by_role("button", name="Give feedback")
+    give.wait_for()
+    first, second = plan.bounding_box(), give.bounding_box()
+    if viewport == DESKTOP:
+        assert second["y"] == first["y"] and second["x"] > first["x"] + first["width"]
+    else:  # no room for both in one row
+        assert second["x"] == first["x"] and second["y"] >= first["y"] + first["height"]
+    assert second["height"] == first["height"] >= 44
+    assert page.get_by_role("button", name="Give feedback").count() == 1
+    plan.click()
+    text = move(page).get_by_role("textbox", name="What do you want planned?")
+    text.wait_for()
+    assert give.bounding_box()["y"] > text.bounding_box()["y"]  # still there once the box is open
+    give.click()
+    page.get_by_role("dialog").get_by_text("Demo, written on the Home page").wait_for()
+    assert fits(page)
+    close_page(page)
+
+
 def test_with_three_decisions_or_fewer_there_is_nothing_to_show_more_of(browser, served):  # noqa: F811
     base, e, _app = served  # noqa: F811
     finish(e, decisions=1)
