@@ -3,10 +3,27 @@ import { useLocation } from 'react-router-dom'
 import { api, errText, type Autonomy } from './api'
 import { Icon } from './lib/avatar'
 
-const MODES: { id: Autonomy; name: string; icon: string; means: string }[] = [
-  { id: 'supervised', name: 'Crowd control', icon: 'lock', means: 'You decide every gate. Agents wait for your pass.' },
-  { id: 'autonomous', name: 'Let it rip', icon: 'flame', means: 'The lead agent decides most gates and pushes task branches once push is set up.' },
+export const MODES: { id: Autonomy; name: string; icon: string; means: string; short: string }[] = [
+  { id: 'supervised', name: 'Crowd control', icon: 'lock', means: 'You decide every gate. Agents wait for your pass.', short: 'You approve plans and merges' },
+  { id: 'autonomous', name: 'Let it rip', icon: 'flame', means: 'The lead agent decides most gates and pushes task branches once push is set up.', short: 'The lead agent decides, you can step in' },
 ]
+
+/** One try to change the mode. The project is read again after it, whatever the answer was. */
+export function useModeChange(pid: string, onChanged: () => void, onError: (text: string) => void) {
+  const [busy, setBusy] = useState(false)
+  const choose = async (mode: Autonomy) => {
+    // Sent even for the mode shown: it can be the one before the last change, not yet read again.
+    setBusy(true)
+    try {
+      await api.setAutonomy(pid, mode)
+    } catch (e) {
+      onError(`Could not confirm the mode change: ${errText(e)}`)  // the server can have applied it
+    }
+    onChanged()
+    setBusy(false)
+  }
+  return { busy, choose }
+}
 
 const place = (chip: HTMLElement) => ({ x: chip.offsetLeft, y: chip.offsetTop + chip.offsetHeight })
 
@@ -14,8 +31,8 @@ const place = (chip: HTMLElement) => ({ x: chip.offsetLeft, y: chip.offsetTop + 
  *  the project, so it is read again after every try. */
 export function ModeChip({ pid, autonomy, onChanged, onError }: { pid: string; autonomy: Autonomy; onChanged: () => void; onError: (text: string) => void }) {
   const [at, setAt] = useState<{ x: number; y: number } | null>(null)  // where the menu hangs; null: closed
-  const [busy, setBusy] = useState(false)
-  const chip = useRef<HTMLButtonElement>(null)
+  const { busy, choose } = useModeChange(pid, onChanged, onError)
+  const chip =useRef<HTMLButtonElement>(null)
   const menu = useRef<HTMLDivElement>(null)
   const open = at !== null
   const now = MODES.find((m) => m.id === autonomy)!
@@ -44,19 +61,7 @@ export function ModeChip({ pid, autonomy, onChanged, onError }: { pid: string; a
     follow()
     return () => cancelAnimationFrame(frame)
   }, [open])
-  const done = () => { setAt(null); chip.current?.focus() }
-  const choose = async (mode: Autonomy) => {
-    // Sent even for the mode shown: it can be the one before the last change, not yet read again.
-    setBusy(true)
-    try {
-      await api.setAutonomy(pid, mode)
-    } catch (e) {
-      onError(`Could not confirm the mode change: ${errText(e)}`)  // the server can have applied it
-    }
-    onChanged()
-    setBusy(false)
-    done()
-  }
+  const pick = async (mode: Autonomy) => { await choose(mode); setAt(null); chip.current?.focus() }
   // the menu hangs from the bar, not from the chip: the chip cuts what overflows it
   const toggle = () => setAt(open ? null : place(chip.current!))
   return (
@@ -68,7 +73,7 @@ export function ModeChip({ pid, autonomy, onChanged, onError }: { pid: string; a
       {at && (
         <div ref={menu} className="mode-menu" role="group" aria-label="Mode" style={{ '--x': `${at.x}px`, '--y': `${at.y}px` } as CSSProperties}>
           {MODES.map((m) => (
-            <button key={m.id} type="button" className="opt" aria-pressed={m.id === autonomy} disabled={busy} onClick={() => choose(m.id)}>
+            <button key={m.id} type="button" className="opt" aria-pressed={m.id === autonomy} disabled={busy} onClick={() => pick(m.id)}>
               <b><Icon name={m.icon} /> {m.name} {m.id === autonomy && <Icon name="check" />}</b>
               <span>{m.means}</span>
             </button>

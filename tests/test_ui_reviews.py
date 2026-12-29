@@ -367,7 +367,7 @@ def test_the_menu_leads_to_the_reviews(page, server):
     url, _ = server
     page.goto(url)
     if page.viewport_size["width"] < 800:
-        button(page, "Menu").click()
+        button(page, "More").click()
     page.locator("#side nav a", has_text="Reviews").click()
     page.get_by_role("heading", name="Reviews", exact=True).wait_for()
     assert page.url.endswith("/reviews")

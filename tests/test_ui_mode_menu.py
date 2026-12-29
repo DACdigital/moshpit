@@ -1,5 +1,5 @@
-"""The mode in a project's top bar opens a menu with both modes; choosing one changes it there, on a phone and on a
-desktop, and the Gates page shows the same.
+"""The mode in a project's top bar opens a menu with both modes; choosing one changes it there, on a narrow and a wide
+desktop window, and the Gates page shows the same. A phone has no top bar: test_ui_phone_strip.py.
 
 Skipped when playwright, a browser or ui/dist is missing (CI builds the UI and installs chromium)."""
 
@@ -10,7 +10,7 @@ from tests.ui_demo import DEMO_ID
 from tests.ui_routes import close_page, pump
 from tests.waiting import until
 
-SIZES = {"phone": {"width": 390, "height": 844}, "desktop": {"width": 1280, "height": 800}}
+SIZES = {"narrow": {"width": 1041, "height": 800}, "desktop": {"width": 1280, "height": 800}}
 AUTONOMY = f"**/v1/projects/{DEMO_ID}/autonomy"
 CHIP = "header.top .mode-chip"
 
@@ -51,8 +51,6 @@ def test_the_menu_shows_both_modes_and_marks_the_current_one(page):
     menu, width = page.get_by_role("group", name="Mode").bounding_box(), page.viewport_size["width"]
     assert menu["x"] >= 0 and menu["x"] + menu["width"] <= width
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
-    for target in (chip, option(page, "Crowd control"), option(page, "Let it rip")):
-        assert width > 900 or target.bounding_box()["height"] >= 44
 
 
 def test_the_top_bar_changes_the_mode_both_ways_and_gates_shows_it(page, app_url):  # noqa: F811

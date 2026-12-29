@@ -9,6 +9,7 @@ import { Confirm, Loading, Time, Toast } from './ui'
 import { agentWords } from './lib/counts'
 import { NoteDialog } from './screens/Notes'
 import { ModeChip } from './ModeChip'
+import { PhoneStrip, usePhone } from './PhoneStrip'
 
 interface ProjectCtx { pid?: string; detail: ProjectDetail | null; detailError: unknown; reload: () => void; tick: number; addNote: () => void; notesSaved: number; notesChanged: () => void }
 const PC = createContext<ProjectCtx>({ detail: null, detailError: null, reload: () => {}, tick: 0, addNote: () => {}, notesSaved: 0, notesChanged: () => {} })
@@ -34,7 +35,7 @@ const holderText = (h: SeatHolder): string => {
   return h.source === 'default' ? `${who} (default)` : who
 }
 
-function Meter({ seats }: { seats: MeterSeat[] | null }) {
+function Meter({ seats, detailed }: { seats: MeterSeat[] | null; detailed?: boolean }) {  // detailed: says in place what a pointer would show
   const pick = (k: 'five_hour' | 'seven_day') => {
     const all = (seats || []).filter((s) => !(s.restored && s.stale !== true)).map((s) => win(s[k])).filter((w) => w.u !== null)
     return all.length ? all.reduce((a, b) => ((b.u as number) > (a.u as number) ? b : a)) : { u: null as number | null, reset: null }
@@ -70,11 +71,12 @@ function Meter({ seats }: { seats: MeterSeat[] | null }) {
         <text x="28" y="33" textAnchor="middle" fontFamily="Barlow Condensed" fontWeight="700" fontSize="14" fill="#F1E7CF">{f ?? '?'}</text>
       </svg>
       <div className="bars">
-        <div><small><span>5 h</span><span>{f === null ? 'n/a' : `${f}%`}</span></small><div className="bar"><i className={(f ?? 0) > 85 ? 'hot' : ''} style={{ width: `${f ?? 0}%` }} /></div></div>
-        <div><small><span>Week</span><span>{w === null ? 'n/a' : `${w}%`}</span></small><div className="bar"><i className={(w ?? 0) > 85 ? 'hot' : ''} style={{ width: `${w ?? 0}%` }} /></div></div>
+        <div><small><span>5 h{detailed && five.reset ? ` · resets ${resetText(five.reset)}` : ''}</span><span>{f === null ? 'n/a' : `${f}%`}</span></small><div className="bar"><i className={(f ?? 0) > 85 ? 'hot' : ''} style={{ width: `${f ?? 0}%` }} /></div></div>
+        <div><small><span>Week{detailed && week.reset ? ` · resets ${resetText(week.reset)}` : ''}</span><span>{w === null ? 'n/a' : `${w}%`}</span></small><div className="bar"><i className={(w ?? 0) > 85 ? 'hot' : ''} style={{ width: `${w ?? 0}%` }} /></div></div>
       </div>
       {staleText ? <span className="age stale" title={staleNote ?? undefined}>{staleText}{staleKnown && <> <Time ts={readAt} /></>}</span>
         : readAt !== null ? <span className="age"><Time ts={readAt} /></span> : null}
+      {detailed && staleNote ? <div className="stale-note">{staleNote}</div> : null}
       <span className="hc" role="tooltip"><b>Amp volume</b> (plan usage)
         {staleNote ? <div className="stale-note">{staleNote}</div> : null}
         <dl><dt>5-hour</dt><dd>{f === null ? 'no data yet' : `${f}%`}</dd><dt>Resets</dt><dd>{resetText(five.reset)}</dd><dt>This week</dt><dd>{w === null ? 'no data yet' : `${w}%`}</dd><dt>Resets</dt><dd>{resetText(week.reset)}</dd></dl>
@@ -118,6 +120,7 @@ export default function Shell() {
     return () => clearTimeout(t)
   }, [pid])
 
+  const phone = usePhone()
   const bar = useRef<HTMLElement>(null)
   useEffect(() => { // the bar can take more than one row: what stands or jumps below it reads its height
     const el = bar.current
@@ -125,12 +128,13 @@ export default function Shell() {
     const seen = new ResizeObserver(() => document.documentElement.style.setProperty('--top-h', `${el.offsetHeight}px`))
     seen.observe(el)
     return () => seen.disconnect()
-  }, [])
+  }, [phone])
 
   const [killAsk, setKillAsk] = useState(false)
+  const [controls, setControls] = useState(false) // phone: the panel over the strip
   const [menu, setMenu] = useState(false) // phone: the sidebar is a drawer
   const menuBtn = useRef<HTMLButtonElement>(null)
-  useEffect(() => { setMenu(false) }, [loc.pathname])
+  useEffect(() => { setMenu(false) }, [loc.pathname, phone])
   useEffect(() => { // focus into the drawer, Escape closes it and gives focus back, no page scroll behind it
     if (!menu) return
     document.getElementById('side')?.querySelector<HTMLElement>('a, button')?.focus()
@@ -196,6 +200,19 @@ export default function Shell() {
   const approvalsCount = ov?.pending_approvals ?? 0
   const base = navPid ? `/p/${navPid}` : '/'
   const phaseName = d ? d.phases.find((p) => p.id === d.current_phase)?.name ?? d.current_phase : ov?.phase
+  const name = d?.name ?? ov?.name
+  const waiting = (pid ? (ov ? [ov] : []) : overview?.projects ?? [])
+    .reduce((n, p) => n + (p.waiting_approvals ?? p.pending_approvals) + (p.waiting_questions ?? 0) + (p.waiting_proposals ?? 0), 0)
+  const sayError = (text: string) => setToast({ kind: 'err', text })
+  const changed = () => { detail.reload(); refresh() }
+  const themes = (words?: boolean) => (
+    <div className="seg2" role="group" aria-label="Theme">
+      <button aria-pressed={theme === 'neon'} onClick={() => theme !== 'neon' && toggleTheme()} title="Stage theme (dark)" aria-label="Stage theme"><Icon name="zap" />{words && 'Stage'}</button>
+      <button aria-pressed={theme === 'jacket'} onClick={() => theme !== 'jacket' && toggleTheme()} title="Jacket theme (denim, light)" aria-label="Jacket theme"><Icon name="needle" />{words && 'Jacket'}</button>
+    </div>
+  )
+  const sandbox = overview?.sandbox && !overview.sandbox.ok && overview.sandbox.message
+    ? <div className="sandbox-warn" role="alert"><Icon name="lock" />{overview.sandbox.message}</div> : null
 
   const links: [string, string, string, string, string?][] = [
     ['', 'home', 'Home', 'Project home'],
@@ -259,9 +276,8 @@ export default function Shell() {
 
         {menu && <div className="side-scrim" onClick={() => setMenu(false)} aria-hidden="true" />}
         <div className="main" style={{ minWidth: 0 }}>
-          <header ref={bar} className={`top${overview?.sandbox && !overview.sandbox.ok && overview.sandbox.message ? ' warn' : ''}`}>
-            <button ref={menuBtn} className="menu-btn" onClick={() => setMenu((v) => !v)} aria-label="Menu" aria-expanded={menu} aria-controls="side"><Icon name="menu" /></button>
-            <span className="ttl">{d?.name ?? ov?.name ?? (loc.pathname === '/new' ? 'New project' : 'All projects')}</span>
+          {!phone && <header ref={bar} className={`top${sandbox ? ' warn' : ''}`}>
+            <span className="ttl">{name ?? (loc.pathname === '/new' ? 'New project' : 'All projects')}</span>
             <span className={`chip ${running ? 'live' : ''}`} title="Agents now. Idle: never ran, or its run waits for a message."><Icon name="zap" />{agentWords(counted)}</span>
             <span className="grow" />
             {canNote && <button className="btn btn-line btn-sm nbtn" onClick={addNote}><Icon name="pen" />Add note</button>}
@@ -270,10 +286,7 @@ export default function Shell() {
               <button className="btn btn-kill btn-sm" onClick={() => setKillAsk(true)} title="Pause all: stop every live run in every project" disabled={!overview}>
                 <Icon name="power" />Kill the amps
               </button>
-              <div className="seg2" role="group" aria-label="Theme">
-                <button aria-pressed={theme === 'neon'} onClick={() => theme !== 'neon' && toggleTheme()} title="Stage theme (dark)" aria-label="Stage theme"><Icon name="zap" /></button>
-                <button aria-pressed={theme === 'jacket'} onClick={() => theme !== 'jacket' && toggleTheme()} title="Jacket theme (denim, light)" aria-label="Jacket theme"><Icon name="needle" /></button>
-              </div>
+              {themes()}
             </div>
             {/* the project's chips keep their own row at a fixed height — before the detail arrives, after it and
                 after a failed load — so a late answer grows nothing under a pointer already aimed at a row below:
@@ -289,13 +302,14 @@ export default function Shell() {
                   <span className="hc seats" role="tooltip"><b>Project seats</b>
                     {SEAT_ORDER.map((s) => <span key={s} className="seat-row" data-seat={s}><span>{SEAT_LABEL[s]}</span> {holderText(d.seats![s])}</span>)}</span></span>}
                 {d?.seats && !d.config_error && !d.seats.label.kind && <span className="chip" title={`Nobody is set as the project owner yet. Nothing is blocked. To set one, add this to integrations.yaml in the moshpit data folder, under ${pid}: seats: {label: {kind: human, name: Your name}}`}><Icon name="user" />Project owner not set</span>}
-                {d && <ModeChip pid={pid!} autonomy={d.autonomy} onChanged={() => { detail.reload(); refresh() }} onError={(text) => setToast({ kind: 'err', text })} />}
+                {d && <ModeChip pid={pid!} autonomy={d.autonomy} onChanged={changed} onError={sayError} />}
               </span>
             )}
-            {overview?.sandbox && !overview.sandbox.ok && overview.sandbox.message && (
-              <div className="sandbox-warn" role="alert"><Icon name="lock" />{overview.sandbox.message}</div>
-            )}
-          </header>
+            {sandbox}
+          </header>}
+          {/* a phone has no bar: the project's name heads its pages (its home page says it itself) */}
+          {phone && pid && !home && name && <div className="ptitle">{name}</div>}
+          {phone && sandbox}
           {d?.stopped && (
             <div className="note" role="status" style={{ margin: '12px 16px 0', display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 12 }}>
               <span style={{ flex: '1 1 220px' }}><Icon name="power" /> {d.stopped}</span>
@@ -314,7 +328,20 @@ export default function Shell() {
           </main>
         </div>
       </div>
-      {canNote && <button className="fab" aria-label="Add note" onClick={addNote}><Icon name="pen" /></button>}
+      {canNote && !(phone && controls) && <button className="fab" aria-label="Add note" onClick={addNote}><Icon name="pen" /></button>}
+      {phone && (
+        <PhoneStrip open={controls} setOpen={setControls} canKill={!!overview} onKill={() => setKillAsk(true)}
+          counts={`${running} running${waiting ? `, ${waiting} ${waiting === 1 ? 'waits' : 'wait'} for you` : ''}`}
+          mode={pid && d ? { pid, autonomy: d.autonomy, onChanged: changed, onError: sayError } : undefined}>
+          {d && <div className="panel-row"><b>Phase</b><span>{phaseName}</span></div>}
+          <div className="panel-row stack"><b>Plan usage</b><Meter seats={meter} detailed /></div>
+          {(d?.seat_owner || d?.seat_waiting) && <div className="panel-row"><b>Claude seat</b><span>{d.seat_waiting ? 'not accepted yet' : d.seat_owner!.name}</span></div>}
+          {d?.seats && !d.config_error && <details className="panel-seats"><summary className="panel-row"><b>Project seats</b><span>{SEAT_ORDER.filter((s) => d.seats![s].kind).length} of {SEAT_ORDER.length} set</span></summary>
+            {SEAT_ORDER.map((s) => <div key={s} className="panel-row" data-seat={s}><span>{SEAT_LABEL[s]}</span><span>{holderText(d.seats![s])}</span></div>)}
+            {!d.seats.label.kind && <p>Project owner not set. Nothing is blocked. To set one, add this to integrations.yaml in the moshpit data folder, under {pid}: <code>{'seats: {label: {kind: human, name: Your name}}'}</code></p>}</details>}
+          <div className="panel-row"><b>Theme</b>{themes(true)}</div>
+        </PhoneStrip>
+      )}
       {noting && <NoteDialog pid={noting.pid} page={noting.page} count={noteCount} onClose={closeNote} onSaved={noteSaved} />}
       <nav className="tabbar" aria-label="Quick links">
         {([['', 'home', 'Home'], ['chat', 'msg', 'Chat'], ['approvals', 'ticket', 'Passes'], ['inbox', 'mic', 'Inbox']] as const).map(([to, icon, label]) => (
@@ -326,7 +353,7 @@ export default function Shell() {
             {to === 'inbox' && inboxCount > 0 && <span className="badge" aria-label={`${inboxCount} open`}>{inboxCount}</span>}
           </NavLink>
         ))}
-        <button onClick={() => setMenu((v) => !v)} aria-expanded={menu} aria-controls="side"><Icon name="menu" />More</button>
+        <button ref={menuBtn} onClick={() => { setControls(false); setMenu((v) => !v) }} aria-expanded={menu} aria-controls="side"><Icon name="menu" />More</button>
       </nav>
       {killAsk && (
         <Confirm danger title="Kill the amps?" ok="Stop all runs" onOk={kill} onCancel={() => setKillAsk(false)}

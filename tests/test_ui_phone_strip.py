@@ -64,10 +64,13 @@ def bottom(b):
 
 def test_a_phone_has_no_top_bar_but_a_strip_above_the_bottom_menu(open_at):
     page = open_at()
-    strip(page).get_by_text("waits for you").wait_for()
+    strip(page).get_by_text("for you").wait_for()
     assert page.locator("header.top").count() == 0
+    base = page.url.split("/#")[0]
+    project = next(p for p in page.request.get(f"{base}/v1/overview").json()["projects"] if p["id"] == DEMO_ID)
+    waiting = sum(project.get(f"waiting_{kind}") or 0 for kind in ("approvals", "questions", "proposals"))
     text = strip(page).inner_text()
-    assert "running" in text and "Crowd control" in text
+    assert f"{project['agents_running']} running, {waiting} wait" in text and "Crowd control" in text
     tabs = box(page.get_by_role("navigation", name="Quick links"))
     stop = box(page.locator(".phone-strip .strip-stop"))
     whole = box(page.locator(".phone-strip"))
@@ -80,9 +83,9 @@ def test_a_phone_has_no_top_bar_but_a_strip_above_the_bottom_menu(open_at):
 def test_the_project_name_is_the_title_of_each_of_its_pages(open_at):
     for where in ("", "/audit"):
         page = open_at(f"/p/{DEMO_ID}{where}")
-        title = page.locator("main.content").get_by_text("demo-shop", exact=True)
-        title.first.wait_for()
-        assert title.count() == 1 and box(title)["y"] < 80, where
+        title = page.locator(".main").get_by_text("demo-shop", exact=True).first
+        title.wait_for()
+        assert box(title)["y"] < 80 and page.locator(".main .ptitle").count() == (1 if where else 0), where
 
 
 def test_the_strip_opens_a_panel_with_everything_else(open_at):
@@ -94,13 +97,22 @@ def test_the_strip_opens_a_panel_with_everything_else(open_at):
     assert mode(page, "Crowd control").get_attribute("aria-pressed") == "true"
     assert "You approve plans and merges" in shown.inner_text()
     assert "The lead agent decides, you can step in" in shown.inner_text()
-    for words in ("Plan usage", "Project seats"):
+    for words in ("Phase", "Plan usage", "Project seats"):
         assert shown.get_by_text(words).first.is_visible()
     for name in ("Stage theme", "Jacket theme", "Kill the amps"):
         assert box(shown.get_by_role("button", name=name))["height"] >= 44
     tabs = box(page.get_by_role("navigation", name="Quick links"))
     assert bottom(box(shown)) <= tabs["y"] + 1
     assert not page.get_by_role("button", name="Add note").is_visible()
+
+
+def test_the_seats_open_to_say_who_holds_each(open_at):
+    page = open_at()
+    seats = opened(page).locator("details")
+    seats.get_by_text("of 4 set").click()
+    for name in ("Label", "PO", "Tech lead", "Delivery"):
+        seats.get_by_text(name, exact=True).wait_for()
+    seats.get_by_text("seats: {label: {kind: human, name: Your name}}").wait_for()  # how to set the owner
 
 
 @pytest.mark.parametrize("close", ["escape", "outside", "bottom menu"])
@@ -164,7 +176,8 @@ def test_the_theme_is_changed_in_the_panel(open_at):
 
 
 def test_the_panel_shows_why_a_usage_reading_is_stale(open_at):
-    reading = {"seat": "default", "five_hour": 0.42, "seven_day": 0.18, "age_s": 4000, "stale": True,
+    reading = {"seat": "default", "five_hour": {"utilization": 0.42, "resets_at": "2030-01-07T16:00:00Z"},
+               "seven_day": 0.18, "age_s": 4000, "stale": True,
                "poll_error": "no answer"}
     page = open_at(before=lambda p: p.route("**/v1/usage/meter", lambda route: route.fulfill(
         json={"seats": [reading]})))
