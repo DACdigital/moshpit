@@ -10,6 +10,7 @@ from moshpit.flow import discovery, rounds as round_store
 from moshpit.gates.errors import GateError
 from moshpit.workers.base import AuthStatus
 from tests.test_flow import build_flow  # noqa: F401
+from tests.test_plan_kept_now import set_slots
 from tests.test_rounds import (ARCH_CHANGE, CHANGE, refused, round_, rounds, start, started, to_architect,  # noqa: F401
                                write)
 from tests.waiting import WAIT_S, until
@@ -136,6 +137,80 @@ def test_a_section_taken_out_of_the_file_is_refused_once(round_):
     assert "scope" not in discovery.read_sections(f.repo, "brief")
     refused(lambda: write(f, "analyst", **CHANGE), "TEXT_CHANGED")
     write(f, "analyst", **CHANGE)
+
+
+def stop_run(f, run_id):
+    mgr = f.service.get_mgr()
+    f.c.portal.call(mgr.stop, "demo", run_id)
+    until(lambda: ("demo", run_id) not in mgr.live, "stopped")
+
+
+def test_the_analyst_may_write_while_the_architect_has_a_question(round_):
+    f = round_
+    to_architect(f)
+    f.c.portal.call(f.crew.tools["architect"].ask_batch, [QUESTION])
+    write(f, "analyst", **{**CHANGE, "delivers": "A PDF instead."})
+    assert rounds(f)[0]["delivers"] == "A PDF instead."
+    [q] = f.approvals("stuck")
+    f.ok(f.decide(q["id"], "answer", answer="Only the names."))
+    until(lambda: any("Only the names." in t for t in f.crew.told["architect"]), "architect told")
+    refused(lambda: write(f, "architect", **ARCH_CHANGE), "PROPOSAL_CHANGED")
+
+
+def test_a_failed_architect_start_leaves_the_earlier_run_and_what_it_was_shown(round_, monkeypatch):
+    f = round_
+    to_architect(f)
+    mgr = f.service.get_mgr()
+    old = rounds(f)[0]["architect_run"]
+    stop_run(f, old)
+    login_expires(f, monkeypatch)
+    assert "could not start" in write(f, "analyst", **{**CHANGE, "delivers": "A PDF instead."})
+    assert rounds(f)[0]["architect_run"] == old
+    mgr.auth_check = False
+    f.crew.tools.pop("architect")
+    f.c.portal.call(lambda: mgr.resume_run("demo", old, manual=True))
+    until(lambda: "architect" in f.crew.tools, "resumed")
+    refused(lambda: write(f, "architect", **ARCH_CHANGE), "PROPOSAL_CHANGED")
+
+
+def test_a_queued_architect_is_not_started_again_and_is_shown_the_new_proposal_by_its_write(round_):
+    f = round_
+    start(f)
+    started(f)
+    set_slots(f, 1)  # the analyst holds the only one
+    write(f, "analyst", **CHANGE)
+    assert write(f, "analyst", **{**CHANGE, "delivers": "A PDF instead."}) == "ok. The architect has your new proposal."
+    set_slots(f, 5)
+    started(f, "architect")
+    refused(lambda: write(f, "architect", **ARCH_CHANGE), "PROPOSAL_CHANGED")
+
+
+def test_an_architect_that_is_stopping_is_not_sent_the_new_proposal(round_):
+    f = round_
+    release = threading.Event()
+    clients = []
+
+    async def architect(client, text, tools):
+        f.crew.told["architect"].append(text)
+        f.crew.tools["architect"] = tools
+
+        async def disconnect():  # a session that takes its time to end
+            while not release.is_set():
+                await asyncio.sleep(0.01)
+        client.disconnect = disconnect
+        clients.append(client)
+
+    f.script.on["architect"] = architect
+    to_architect(f)
+    mgr = f.service.get_mgr()
+    run = rounds(f)[0]["architect_run"]
+    stopping = f.c.portal.start_task_soon(mgr.stop, "demo", run)
+    try:
+        until(lambda: mgr.going("demo", run), "stopping")
+        assert "could not start" in write(f, "analyst", **{**CHANGE, "delivers": "A PDF instead."})
+    finally:
+        release.set()
+        stopping.result(WAIT_S)
 
 
 def database(f):
