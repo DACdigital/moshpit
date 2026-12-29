@@ -147,6 +147,26 @@ def test_a_kind_field_of_the_wrong_type_is_a_clean_error(repo, line, field):
     assert f"source kind 'chat': {field} must be" in e.value.message
 
 
+@pytest.mark.parametrize("entry", [
+    'chat:\n    server: "\\ud800"\n    read_tools: [a_read]',
+    'chat:\n    name: "\\ud800"\n    server: slack\n    read_tools: [a_read]',
+    'chat:\n    hint: "\\ud800"\n    server: slack\n    read_tools: [a_read]',
+    'chat:\n    hosts: ["\\ud800"]\n    server: slack\n    read_tools: [a_read]',
+    'chat:\n    host_words: ["\\ud800"]\n    server: slack\n    read_tools: [a_read]',
+    'chat:\n    server: slack\n    read_tools: ["\\ud800"]',
+    '"\\ud800":\n    server: slack\n    read_tools: [a_read]',
+    'chat:\n    server: slack\n    read_tools: ["send_\\ud800"]',
+], ids=["server", "name", "hint", "hosts", "host_words", "read_tools", "kind-id", "write-tool"])
+def test_a_lone_surrogate_in_sources_yaml_is_an_error_that_can_be_sent(repo, entry):
+    d = repo / ".moshpit" / "discovery"
+    d.mkdir(parents=True)
+    (d / "sources.yaml").write_text(f"kinds:\n  {entry}\n")
+    with pytest.raises(GateError) as e:
+        sources.kinds(repo)
+    assert e.value.status == 422 and e.value.code == "BAD_SOURCE_KINDS"
+    assert e.value.message.encode() == b"sources.yaml holds text that is not valid Unicode"
+
+
 def test_other_tools_are_not_connectors():
     assert not connectors.is_connector("mcp__moshpit__moshpit_done") and not connectors.is_connector("Read")
 
