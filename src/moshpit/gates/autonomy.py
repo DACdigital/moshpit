@@ -1,5 +1,6 @@
 """Autonomy switch: supervised or autonomous, audited, written to gates.yaml and committed."""
 
+import json
 import os
 import re
 import stat
@@ -139,11 +140,11 @@ def set_autonomy(conn, bus, project_id: str, autonomy: str, *, actor_id: str) ->
     returned: list[str] = []
     if autonomy == "supervised":
         # Open decisions that only went to the lead because of autonomy go back to the human inbox.
-        rows = conn.execute("SELECT id FROM approval WHERE project_id = ? AND status = 'open' AND mode = 'lead'"
-                            " AND (configured_mode != 'lead' OR (gate = 'merge' AND (json_extract(payload, '$.lead_may')"
-                            " OR json_extract(payload, '$.mobile_checked'))))",
-                            (project_id,)).fetchall()
-        returned = [r["id"] for r in rows]
+        rows = conn.execute("SELECT id, gate, configured_mode, payload FROM approval WHERE project_id = ? AND status ="
+                            " 'open' AND mode = 'lead'", (project_id,)).fetchall()
+        keys = ("lead_may", *approvals.LEAD_WHEN_AUTONOMOUS)  # a merge with one of these is the lead's by autonomy only
+        returned = [r["id"] for r in rows if r["configured_mode"] != "lead" or r["gate"] == "merge"
+                    and any(json.loads(r["payload"] or "{}").get(k) for k in keys)]
         for aid in returned:
             conn.execute("UPDATE approval SET mode = 'human' WHERE project_id = ? AND id = ?", (project_id, aid))
             audit.record(conn, project_id, "returned approval to human", "approval", aid,

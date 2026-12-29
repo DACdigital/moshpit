@@ -190,7 +190,10 @@ The lead posts a short comment on GitHub, built from your review. The repo is pu
 - One line per finding: severity, what is wrong, file:line, the fix in a few words.
 - Nits: one line each, or `N nits, see ledger`.
 - Fix here too: one line each (H1, H2).
-- No origin stories, class names, repro scripts, mutation lists or non-instances. No process
+- From round 2, every finding carries its short origin in brackets: `(missed before, round N)`,
+  `(not possible earlier: the fix of round N)`, `(not possible earlier: main changed)` or
+  `(still open, round N)`. Longer origin stories stay out.
+- No class names, repro scripts, mutation lists or non-instances. No process
   words (PO, design stop, class ledger, redesign).
 - Under 600 characters. 1200 is the hard max.
 - Full detail goes in the review ledger, `docs/review-ledgers/pr-<n>.md`, not in the comment.
@@ -199,8 +202,8 @@ Example:
 
 ```
 Round 7 (Opus): changes requested
-1) Blocking: sandbox off still enables forge mode, forge_config.py:242. Check the sandbox there.
-2) Should-fix: the error text leaks the token path, routes.py:88. Drop the path.
+1) Blocking: sandbox off still enables forge mode, forge_config.py:242. Check the sandbox there. (still open, round 6)
+2) Should-fix: the error text leaks the token path, routes.py:88. Drop the path. (missed before, round 1)
 3 nits, see ledger
 ```
 
