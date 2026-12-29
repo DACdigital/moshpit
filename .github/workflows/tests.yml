@@ -518,7 +518,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        git: ["2.43", "latest"]
+        # a scheduled or manual run has the 2.43 leg alone: a red `latest` leg would be reported as a red 2.43 suite
+        git: >-
+          ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+          && '["2.43"]' || '["2.43", "latest"]') }}
     steps:
       - name: "Not run: only docs changed"
         if: needs.pick-tests.outputs.docs_only == 'true'
