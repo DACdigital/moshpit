@@ -22,7 +22,7 @@ import anyio
 from moshpit import audit, commands, db, notes as feedback, prompt_edit, role_edit, stops
 from moshpit.events import append_run_event
 from moshpit.flow.dispatcher import Dispatcher
-from moshpit.flow import acceptance, advisor, attach, autopilot, buildstart, chat_apply, chat_delivery, checks, codemap, deps, design, discovery, discovery_next, forge_flow, github_main, hygiene, lead_chat, merge, merge_guard, mobilecheck, order, plan, plan_scope, po, replan, retry, reviewed, sources, stall, start_queue, takeover, testline
+from moshpit.flow import acceptance, advisor, attach, autopilot, buildstart, chat_apply, chat_delivery, checks, codemap, deps, design, discovery, discovery_next, forge_flow, future, github_main, hygiene, lead_chat, merge, merge_guard, mobilecheck, order, plan, plan_scope, po, replan, retry, reviewed, sources, stall, start_queue, takeover, testline
 from moshpit.flow import evidence as task_evidence
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import FileKept, branch_sha, clean_error, git, restore_file, snapshot
@@ -1694,12 +1694,15 @@ class FlowService:
         finally:
             self._build_notices.discard(key)
 
-    async def start_planning(self, pid: str, note: str | None = None, *, to_open: bool = False) -> dict:
+    async def start_planning(self, pid: str, note: str | None = None, *, to_open: bool = False,
+                             kept: str | None = None) -> dict:
         """Start the planner with the full context: brief, architecture, estimate, design, roles, and every current
         task. A replan the PO asks for passes its note: every planner start goes through here."""
         with self.conn() as c:
             p = self.project(c, pid)
             self.require_phase(p, "build")
+            if kept:
+                future.only_kept(c, pid, kept)
             mgr = self.get_mgr()
             open_run = self.live_run(pid, "planner") if to_open else None
             lv = mgr.live[pid, open_run] if open_run else None
@@ -1758,11 +1761,26 @@ class FlowService:
                 prompt += ["", "The PO asks for this replan. Change only what it asks; keep every other item, task, "
                            "owns list and spec as it is. Name every roadmap item you change by its exact id."
                            if current else "Also for this plan:", note.strip()]
+            wanted = future.asked(c, pid)
+            if kept is not None:  # this start says what is asked for now
+                wanted = c.execute("SELECT id, name FROM milestone WHERE project_id = ? AND id = ?", (pid, kept)).fetchone()
+            if wanted:
+                prompt += ["", f"The person asked for the milestone kept for later {wanted['id']} to be planned. Put its "
+                           f"items in the milestone with id {wanted['id']} and name {json.dumps(wanted['name'])}, and make "
+                           f"no other new milestone: moshpit refuses one until {wanted['id']} has its items."]
+
+        def told(_run: str | None = None) -> None:  # before the planner can write
+            with self.conn() as c:
+                if kept or kept == "" and future.asked(c, pid):
+                    future.ask(c, pid, kept, "human", self.actor)
+                    c.commit()
+
         if handed:  # a person's start: its run is still open
+            told()
             await mgr.send_message(pid, handed, "\n".join(prompt), person=stops.asked())  # a refusal reaches them as it is
             run = {"id": handed}
         else:
-            run = await self._start(pid, "planner", "\n".join(prompt))
+            run = await self._start(pid, "planner", "\n".join(prompt), on_run_id=told)
         if stops.asked():
             self._uncounted.pop(pid, None)  # the tries count anew
             with self.conn() as c:
@@ -1829,8 +1847,12 @@ class FlowService:
             card = chat_apply.card_of_run(c, pid, run_id)
             if card:
                 chat_apply.refuse_beyond(c, pid, card[1], plan_doc)
+            kept = future.asked(c, pid)  # a card's scope is narrower and goes first
             res = plan.write_plan(c, self.bus, self.project(c, pid), plan_doc, agent_id=agent_id,
-                                  scope=chat_apply.scope(card[1]) if card else None)
+                                  scope=chat_apply.scope(card[1]) if card else None, fill=kept and kept["id"])
+            if kept and not future.asked(c, pid):  # it has its items: the ask is over, also if they are cut again
+                future.ask(c, pid, "", "moshpit", "moshpit")
+                c.commit()
         return (f"ok. Created {len(res['tasks'])} task(s): " + ", ".join(t["task_id"] for t in res["tasks"]) +
                 ". Each has a spec gate; the human approves the specs."
                 + (f" Cancelled the replaced task(s): {', '.join(res['cancelled'])}." if res["cancelled"] else ""))

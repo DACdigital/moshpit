@@ -18,6 +18,9 @@ from moshpit.flow.gitio import commit_paths, restoring
 from moshpit.gates.errors import GateError
 
 
+ASKED = "asked kept plan"  # object: the milestone a person asked to have planned, "" once that ask is over
+
+
 class Future(BaseModel):
     """What a person writes. Shown as text, and given to agents as data."""
     model_config = ConfigDict(str_strip_whitespace=True)
@@ -30,7 +33,20 @@ def _entry(mid: str, body: Future) -> dict:
     return {"id": mid, "name": body.name, "goal": body.goal, "features": body.features, "items": []}
 
 
-def _only_future(conn: sqlite3.Connection, pid: str, mid: str) -> None:
+def ask(conn: sqlite3.Connection, pid: str, mid: str, actor_type: str, actor_id: str) -> None:
+    """Record what a person asked to have planned (`mid`), or that nothing is asked for any more (""). No commit."""
+    audit.record(conn, pid, ASKED, "milestone", mid, {}, actor_type=actor_type, actor_id=actor_id)
+
+
+def asked(conn: sqlite3.Connection, pid: str) -> sqlite3.Row | None:
+    """(id, name) of the kept milestone a person asked to have planned, while it is still kept."""
+    return conn.execute(
+        "SELECT id, name FROM milestone m WHERE project_id = ? AND goal IS NOT NULL AND id = (SELECT object_id FROM"
+        " audit_event WHERE project_id = m.project_id AND action = ? ORDER BY id DESC LIMIT 1) AND NOT EXISTS (SELECT 1"
+        " FROM roadmap_item i WHERE i.project_id = m.project_id AND i.milestone_id = m.id)", (pid, ASKED)).fetchone()
+
+
+def only_kept(conn: sqlite3.Connection, pid: str, mid: str) -> None:
     row = conn.execute("SELECT goal FROM milestone WHERE project_id = ? AND id = ?", (pid, mid)).fetchone()
     if not row:
         raise GateError(404, "NOT_FOUND", f"no milestone {mid}")
@@ -83,7 +99,7 @@ def add(conn: sqlite3.Connection, bus: EventBus, project: dict, body: Future, *,
 
 def edit(conn: sqlite3.Connection, bus: EventBus, project: dict, mid: str, body: Future, *, actor_id: str) -> dict:
     db.begin_write(conn)
-    _only_future(conn, project["id"], mid)
+    only_kept(conn, project["id"], mid)
     conn.execute("UPDATE milestone SET name = ?, goal = ?, features = ? WHERE project_id = ? AND id = ?",
                  (body.name, body.goal, db.dumps(body.features), project["id"], mid))
 
@@ -95,7 +111,7 @@ def edit(conn: sqlite3.Connection, bus: EventBus, project: dict, mid: str, body:
 
 def remove(conn: sqlite3.Connection, bus: EventBus, project: dict, mid: str, *, actor_id: str) -> dict:
     db.begin_write(conn)
-    _only_future(conn, project["id"], mid)
+    only_kept(conn, project["id"], mid)
     conn.execute("DELETE FROM milestone WHERE project_id = ? AND id = ?", (project["id"], mid))
 
     def drop(ms: list[dict]) -> None:
