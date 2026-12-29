@@ -98,7 +98,7 @@ CREATE TABLE IF NOT EXISTS rule_set (
 CREATE TABLE IF NOT EXISTS gate_rule (
   project_id TEXT NOT NULL REFERENCES project(id),
   uid TEXT NOT NULL UNIQUE,
-  gate TEXT NOT NULL CHECK (gate IN ('phase','spec','risky','merge','budget','stuck','role','question','proposal','dependency')),
+  gate TEXT NOT NULL CHECK (gate IN ('phase','spec','risky','merge','budget','stuck','role','question','proposal','dependency','scenario_change')),
   role_id TEXT,
   action_pattern TEXT,
   mode TEXT NOT NULL CHECK (mode IN ('human','lead','reviewer','auto','deny')),
@@ -214,7 +214,7 @@ CREATE TABLE IF NOT EXISTS approval (
   project_id TEXT NOT NULL REFERENCES project(id),
   id TEXT NOT NULL,
   uid TEXT NOT NULL UNIQUE,
-  gate TEXT NOT NULL CHECK (gate IN ('phase','spec','risky','merge','budget','stuck','role','question','proposal','dependency')),
+  gate TEXT NOT NULL CHECK (gate IN ('phase','spec','risky','merge','budget','stuck','role','question','proposal','dependency','scenario_change')),
   title TEXT NOT NULL,
   task_id TEXT,
   agent_id TEXT,
@@ -325,7 +325,7 @@ CREATE TABLE IF NOT EXISTS discovery (
   updated_at TEXT NOT NULL
 );
 
--- The round of a milestone kept for later (schema 49, flow/rounds.py). One open round per project.
+-- The round of a milestone kept for later (schema 51, flow/rounds.py). One open round per project.
 CREATE TABLE IF NOT EXISTS milestone_round (
   project_id TEXT NOT NULL REFERENCES project(id),
   number INTEGER NOT NULL,
@@ -542,6 +542,28 @@ CREATE TABLE IF NOT EXISTS scenario_set (
   exempt TEXT NOT NULL DEFAULT '[]',
   updated_at TEXT NOT NULL,
   PRIMARY KEY (project_id, item_id)
+);
+
+-- A wanted change of scenarios of an earlier item (schema 49, flow/scenario_change.py).
+CREATE TABLE IF NOT EXISTS scenario_change (
+  project_id TEXT NOT NULL REFERENCES project(id),
+  id TEXT NOT NULL,
+  code_task TEXT NOT NULL,
+  item_id TEXT NOT NULL,
+  scenarios TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  source TEXT,
+  quote TEXT,
+  question TEXT,  -- the question, or the section of the brief, the quote answers
+  said TEXT,  -- the person's whole words there
+  decider TEXT,
+  test_task TEXT,  -- the task that writes its new tests
+  handed INTEGER,  -- the last audit row when the test task got it: only a later review counts
+  failed_before INTEGER NOT NULL DEFAULT 0,  -- failed test runs of the code task when it was ordered
+  status TEXT NOT NULL CHECK (status IN ('proposed','approved','rejected','withdrawn','merged')),
+  approval_id TEXT,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (project_id, id)
 );
 
 -- Operator command store (schema 29). Only the operator writes it (commands.py); agent text from the repo becomes a

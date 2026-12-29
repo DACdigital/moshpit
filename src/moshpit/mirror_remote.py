@@ -4,10 +4,10 @@ All git runs through `gitsafe.run_remote` (fixed env, the one pinned ssh, the de
 - `trust_host`: writes `<data dir>/known_hosts/<project id>`, moshpit's own file. It reads and writes nothing else:
   no user ssh folder, no ssh config. A human confirms a host key by its fingerprint; the confirmation is bound to the
   key line, so a different key cannot ride on an earlier "yes".
-- `ls_remote` and `push_ref`: allow lists for the remote URL and the ref. `push_ref` pushes exactly one branch,
-  `refs/heads/task/<id>`, as the commit sha the caller names and the mirror holds, never forced, never a delete. Which
-  project may push, to which remote, and the flag that switches it on are the caller's rules
-  (`integrations/task_push.py`).
+- `ls_remote`, `push_ref` and `push_plan_ref`: allow lists for the remote URL and the ref. A push sends exactly one
+  branch, `refs/heads/task/<id>` or `refs/heads/plan/<n>` (never the project's main), as the commit sha the caller names
+  and the mirror holds, never forced, never a delete. Which project may push, to which remote, and the flag that
+  switches it on are the caller's rules (`integrations/task_push.py`, `integrations/plan_push.py`).
 - `server_main`: the server's main, and the newest commit of it that the mirror has.
 - `check_access` and `fetch_main`: the server's side of `mirror setup`.
 - `check_ready`, `contains` and `count_ahead`: what a push asks the mirror first. No network.
@@ -29,7 +29,7 @@ from contextlib import suppress
 from pathlib import Path
 from typing import NamedTuple
 
-from moshpit import gitsafe, mirror, mirror_import
+from moshpit import branchname, gitsafe, mirror, mirror_import
 from moshpit.mirror import _data, _project_id, _read_small, _real_dir
 from moshpit.mirror_import import HOLDING
 
@@ -45,6 +45,7 @@ _FILE_URL = re.compile(r"file:///[A-Za-z0-9_./+-]+\Z")  # the test seam only
 _SSH_HOST = re.compile(r"ssh://(?:[^@/]+@)?(?P<host>[^:/@]+)(?::(?P<port>[0-9]+))?/")
 _SCP_HOST = re.compile(r"[^@/:]+@(?P<host>[^:/]+):(?P<port>)")
 _TASK_REF = re.compile(r"refs/heads/task/[A-Za-z0-9][A-Za-z0-9_-]{0,63}\Z")
+_PLAN_REF = re.compile(rf"refs/heads/{branchname.PLAN}\Z")
 _SHA = re.compile(r"[0-9a-f]{40}\Z")
 # What moshpit saw on a server, as refs of the mirror. Each name has a hash of the server's address: what one server has
 # says nothing about another. The same server under another address counts as a new one.
@@ -213,6 +214,17 @@ def _ref_ok(ref: str) -> str:
 
 
 @mirror.refusals(RemoteUnavailable)
+def plan_ref(number: int, main_branch: str) -> str:
+    """`refs/heads/plan/<number>`, the branch of a plan pull request. Refused when it would be the project's main."""
+    name = branchname.plan_branch(number)
+    if name is None:
+        raise RemoteUnavailable("bad_ref")
+    if name == main_branch:
+        raise RemoteUnavailable("plan_is_main")
+    return f"refs/heads/{name}"
+
+
+@mirror.refusals(RemoteUnavailable)
 def known_hosts_file(data_dir: Path | str, pid: str) -> Path:
     """`known_hosts_path`, after a check of its folder: a real 0700 folder of this user."""
     path = known_hosts_path(data_dir, pid)
@@ -328,12 +340,33 @@ def push_ref(data_dir: Path | str, pid: str, main_branch: str, *, remote: str, k
     runs: what it raises stops the push and reaches the caller as it is. No `+`, no force, no delete: git refuses a non-fast-forward.
     The caller holds the project's push lock, and records a push that worked with `set_pushed`."""
     with mirror.refusals(RemoteUnavailable):
+        _ref_ok(ref)
+    _send(data_dir, pid, main_branch, ref, ref, remote=remote, key=key, sha=sha, timeout=timeout,
+          last_check=last_check)
+
+
+def push_plan_ref(data_dir: Path | str, pid: str, main_branch: str, *, remote: str, key: Path | str, number: int,
+                  sha: str, timeout: float = TIMEOUT_S, last_check: Callable[[], None] | None = None) -> None:
+    """`push_ref` for the plan branch: the commit `sha`, which `mirror_import.import_plan` brought, goes to `remote` as
+    `refs/heads/plan/<number>`, never to the project's main."""
+    ref = plan_ref(number, main_branch)
+    _send(data_dir, pid, main_branch, _held_plan(ref), ref, remote=remote, key=key, sha=sha, timeout=timeout,
+          last_check=last_check)
+
+
+def _held_plan(ref: str) -> str:
+    """Where the mirror keeps the commit of the plan branch `ref`."""
+    return mirror_import.PLAN_HELD + ref.removeprefix("refs/heads/")
+
+
+def _send(data_dir: Path | str, pid: str, main_branch: str, held_ref: str, ref: str, *, remote: str, key: Path | str,
+          sha: str, timeout: float, last_check: Callable[[], None] | None) -> None:
+    with mirror.refusals(RemoteUnavailable):
         _timeout_ok(timeout)
         _remote_ok(remote)
-        _ref_ok(ref)
         kh = known_hosts_file(data_dir, pid)
         with mirror.opened(data_dir, pid, main_branch) as m:
-            held = _value(m, ref)
+            held = _value(m, held_ref)
         if held is None:
             raise RemoteUnavailable("missing_ref")
         if held != sha:
@@ -348,18 +381,41 @@ def push_ref(data_dir: Path | str, pid: str, main_branch: str, *, remote: str, k
 def check_ready(data_dir: Path | str, pid: str, main_branch: str, *, ref: str, sha: str) -> Path:
     """The checked mirror, when a push of `sha` as `ref` may start: its main is set and none waits for a person
     (`no_main`, `main_pending`), and the task branch is at `sha` (`missing_ref`, `moved`). No network."""
-    _ref_ok(ref)
+    return _ready(data_dir, pid, main_branch, _ref_ok(ref), sha)
+
+
+@mirror.refusals(RemoteUnavailable)
+def check_plan_ready(data_dir: Path | str, pid: str, main_branch: str, *, number: int, sha: str) -> Path:
+    """`check_ready` for the plan branch."""
+    return _ready(data_dir, pid, main_branch, _held_plan(plan_ref(number, main_branch)), sha)
+
+
+def _ready(data_dir: Path | str, pid: str, main_branch: str, held_ref: str, sha: str) -> Path:
     with mirror.opened(data_dir, pid, main_branch) as m:
         if _value(m, f"refs/heads/{main_branch}") is None:
             raise RemoteUnavailable("no_main")
         if _value(m, HOLDING) is not None:
             raise RemoteUnavailable("main_pending")
-        held = _value(m, ref)
+        held = _value(m, held_ref)
         if held is None:
             raise RemoteUnavailable("missing_ref")
         if held != sha:
             raise RemoteUnavailable("moved")
         return m
+
+
+@mirror.refusals(RemoteUnavailable)
+def plan_on_server(data_dir: Path | str, pid: str, main_branch: str, *, remote: str, key: Path | str, number: int,
+                   timeout: float = TIMEOUT_S) -> str | None:
+    """The commit the server has as the plan branch, or None."""
+    _timeout_ok(timeout)
+    _remote_ok(remote)
+    ref = plan_ref(number, main_branch)
+    kh = known_hosts_file(data_dir, pid)
+    m = _verified_mirror(data_dir, pid, main_branch)
+    out = _run(m, ("ls-remote", "--refs"), [remote, ref], key, kh, timeout)
+    return next((s for s, _, name in (line.partition("\t") for line in out.split("\n"))
+                 if name == ref and _SHA.match(s)), None)
 
 
 @mirror.refusals(RemoteUnavailable)
@@ -427,7 +483,9 @@ def _seen_ref(remote: str) -> str:
 
 
 def _pushed_ref(remote: str, ref: str) -> str:
-    return f"{PUSHED}{_server_id(remote)}/{_ref_ok(ref).removeprefix('refs/heads/')}"
+    if not _PLAN_REF.match(ref):
+        _ref_ok(ref)
+    return f"{PUSHED}{_server_id(remote)}/{ref.removeprefix('refs/heads/')}"
 
 
 @mirror.refusals(RemoteUnavailable)

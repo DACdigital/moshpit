@@ -69,6 +69,7 @@ MESSAGES = {
     "host_key": "the forge host key is not trusted or the host key line is not allowed",
     "bad_remote": "the remote URL is not allowed",
     "bad_ref": "only a task branch may be pushed",
+    "plan_is_main": "the plan branch would be the project's main branch, which moshpit never pushes",
     "missing_ref": "the mirror has no such task branch",
     "moved": "the task branch in the mirror is not at the commit to push",
     "no_server_main": "the main branch could not be found on the server",
