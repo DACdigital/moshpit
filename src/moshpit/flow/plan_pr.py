@@ -12,6 +12,7 @@ from moshpit import audit, stops
 from moshpit.flow import forge_flow
 from moshpit.flow.gitio import branch_sha, git
 from moshpit.flow.github_merge import Step
+from moshpit.gates.errors import GateError
 from moshpit.integrations import forge, forge_merge, plan_push
 
 ACTION = "plan pr"  # one audit row for each pull request that was opened; the last one is the state
@@ -26,10 +27,31 @@ def _last(conn: sqlite3.Connection, pid: str, action: str, where: str = "1") -> 
     return json.loads(row["detail"]) if row else {}
 
 
+class _Off(forge.Stopped):
+    """The project's mode or forge section is no longer what the step started with."""
+
+
+def _record(conn: sqlite3.Connection, pid: str, number: int, pr: int, commit: str) -> dict:
+    row = {"outcome": "opened", "number": number, "pr": pr, "commit": commit}
+    audit.record(conn, pid, ACTION, "project", pid, row, actor_type="moshpit", actor_id="moshpit")
+    conn.commit()
+    return row
+
+
+def _not_as_asked(pull: forge_merge.Pull, main: str, sha: str) -> Step | None:
+    """An open pull request of the plan branch that is not the one moshpit asks for: somebody else made or changed it."""
+    if pull.state == "open" and pull.base != main:
+        return Step("stop", "base")
+    if pull.state == "open" and pull.head != sha:
+        return Step("stop", "head_moved")
+    return None
+
+
 def open_plan_pr(conn: sqlite3.Connection, project: dict, *, merge_on_github: bool = False,
                  runner: forge.Runner = forge.default_runner, stopping: threading.Event | None = None) -> Step:
     """"done" (opened), "wait" (call again later), "stop" (a person has to act) or "held" (a stop). `names` of a refused
-    push is its text for the person. Call it with no transaction open: it waits for the network."""
+    push is its text for the person; "wait" with "main" also when git cannot read the project's main. Call it with no
+    transaction open: it waits for the network."""
     pid, main = project["id"], project["main_branch"]
     mode = forge_flow._wanted(conn, project)
     if not merge_on_github or mode is None or not mode.on or mode.config is None:
@@ -38,12 +60,21 @@ def open_plan_pr(conn: sqlite3.Connection, project: dict, *, merge_on_github: bo
     def ask() -> None:
         if (stopping is not None and stopping.is_set()) or stops.holds_posts(conn, pid):
             raise forge.Stopped
+        if forge_flow._wanted(conn, project) != mode:  # read again: the push and the calls take long
+            raise _Off
 
     try:
         ask()
         host = forge_merge.GitHubMerge(mode.config.owner_repo, mode.config.token(), forge.asked_first(runner, ask),
                                        mode.config.data_dir)
         opened = _last(conn, pid, ACTION)
+        pushed = _last(conn, pid, plan_push.ACTION, "json_extract(detail, '$.code') IN ('OK', 'NO_NEW_COMMITS')")
+        if pushed and pushed["number"] > opened.get("number", 0):  # the answer of its create call may have been lost
+            number = pushed["number"]
+            if found := host.pull_of(f"plan/{number}", main):
+                if wrong := _not_as_asked(host.pull(found), main, pushed["commit"]):
+                    return wrong
+                opened = _record(conn, pid, number, found, pushed["commit"])
         pull = host.pull(opened["pr"]) if opened else None
         if pull and pull.state == "open":
             return Step("wait", "open")
@@ -55,7 +86,6 @@ def open_plan_pr(conn: sqlite3.Connection, project: dict, *, merge_on_github: bo
         if adds != 1:
             return Step("wait", "nothing" if adds == 0 else "main")
 
-        pushed = _last(conn, pid, plan_push.ACTION, "json_extract(detail, '$.code') IN ('OK', 'NO_NEW_COMMITS')")
         first = pushed["number"] + (pushed["commit"] != head) if pushed else 1  # a plan branch is never updated
         for number in range(first, first + TRIES):
             out = plan_push.push_plan(conn, project, number, head, stopping)
@@ -66,12 +96,15 @@ def open_plan_pr(conn: sqlite3.Connection, project: dict, *, merge_on_github: bo
         if out["code"] not in ("OK", "NO_NEW_COMMITS"):
             return Step("stop" if out["outcome"] == "refused" else "wait", out["code"].lower(), (out["text"],))
         made = host.create_pr(f"plan/{number}", main, f"moshpit: plan files (plan/{number})", BODY, draft=False)
+        if wrong := _not_as_asked(host.pull(made["number"]), main, head):  # an open one of the branch is reused
+            return wrong
+    except _Off:
+        return Step("wait", "off")
     except forge.Stopped:
         return Step("held", "stopped")
+    except GateError:  # git could not read the project repo
+        return Step("wait", "main")
     except (forge.ForgeError, KeyError, TypeError, ValueError):  # ValueError: also a token file that cannot be used
         return Step("wait", "github")
-    audit.record(conn, pid, ACTION, "project", pid,
-                 {"outcome": "opened", "number": number, "pr": made["number"], "commit": head},
-                 actor_type="moshpit", actor_id="moshpit")
-    conn.commit()
+    _record(conn, pid, number, made["number"], head)
     return Step("done", "opened")
