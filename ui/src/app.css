@@ -130,6 +130,7 @@ h2.sec small { font: 700 12px/1 var(--cond); letter-spacing: .14em; text-transfo
 .move.quiet .bulb { background: var(--panel-hi); color: var(--text-2); box-shadow: none; }
 .move .bulb .i { width: 26px; height: 26px; }
 .move > .btn ~ .btn { grid-column: 3; }
+.move-acts { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-start; }
 
 /* all tasks done: one column, what was built and what the lead decided under the card */
 .finished { max-width: 760px; margin: 0 auto; }

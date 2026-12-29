@@ -342,7 +342,7 @@ def post_chat_message(pid: str, body: LeadMessage, request: Request, c: sqlite3.
     message = lead_chat.send(c, pid, body.text, _flow(request).actor)
     c.commit()
     _flow(request).kick_chat(pid)
-    return message
+    return {**message, "cards": []}  # the shape of a read; a new message has no card
 
 
 # Discovery checks -------------------------------------------------------------------------------
