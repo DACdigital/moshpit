@@ -2,11 +2,13 @@
 and a source with an injected instruction. All names and content are invented."""
 
 import asyncio
+import json
 import threading
 from pathlib import Path
 
 import pytest
 from claude_agent_sdk import PermissionResultAllow, PermissionResultDeny
+from fastapi.encoders import jsonable_encoder
 
 from moshpit import db, push_scan
 from moshpit.digest import build_digest
@@ -271,6 +273,55 @@ def test_front_matter_of_the_wrong_shape_is_skipped_and_read_says_so(repo, caplo
         sources.read(repo, "S-001")
     assert e.value.status == 422 and e.value.code == "SOURCE_UNREADABLE"
     assert "S-001.md" in e.value.message
+
+
+def _two_sources(repo, header):
+    folder = repo / ".moshpit" / "discovery" / "sources"
+    folder.mkdir(parents=True)
+    (folder / "S-001.md").write_text(f"---\n{header}\n---\nbody\n")
+    (folder / "S-002.md").write_text("---\nid: S-002\nkind: discord\nstatus: failed\n---\nother body\n")
+    return folder
+
+
+@pytest.mark.parametrize("line", ["", 'id: ""\n', "id: S-002\n"], ids=["missing", "empty", "foreign"])
+def test_a_source_whose_id_is_not_its_file_name_is_skipped_and_never_written(repo, caplog, line):
+    folder = _two_sources(repo, f"{line}kind: discord\nstatus: failed")
+    other = (folder / "S-002.md").read_bytes()
+    with caplog.at_level("WARNING"):
+        assert [s["id"] for s in sources.list_sources(repo)] == ["S-002"]
+    assert "source skipped: S-001.md" in caplog.text
+    for call in (lambda: sources.read(repo, "S-001"), lambda: sources.retry({"repo_path": str(repo)}, "S-001")):
+        with pytest.raises(GateError) as e:
+            call()
+        assert e.value.status == 422 and e.value.code == "SOURCE_UNREADABLE"
+    assert (folder / "S-002.md").read_bytes() == other
+
+
+@pytest.mark.parametrize("line", [
+    "sha256: .nan",
+    "sha256: !!binary /w==",
+    "added_by: !!binary /w==",
+    "fetched_by: [a]",
+    "added_at: .nan",
+    "fetched_at: !!binary /w==",
+    'title: "\\ud800"',
+    'added_by: "\\ud800"',
+])
+def test_a_header_value_that_cannot_be_sent_is_skipped(repo, line):
+    _two_sources(repo, f"id: S-001\nkind: text\n{line}")
+    assert [s["id"] for s in sources.list_sources(repo)] == ["S-002"]
+    with pytest.raises(GateError) as e:
+        sources.read(repo, "S-001")
+    assert e.value.status == 422 and e.value.code == "SOURCE_UNREADABLE"
+
+
+def test_dates_are_kept_and_unknown_header_keys_are_dropped(repo):
+    _two_sources(repo, "id: S-001\nkind: text\nadded_at: 2026-01-02\nfetched_at: 2026-01-02 10:00:00\n"
+                       "extra: .nan\n7: b")
+    got = sources.list_sources(repo)
+    assert [s["id"] for s in got] == ["S-001", "S-002"] and "extra" not in got[0]
+    assert "extra" not in sources.read(repo, "S-001")[0]
+    json.dumps(jsonable_encoder(got), allow_nan=False, ensure_ascii=False).encode()  # as the list route sends it
 
 
 def _break_commits(repo):
