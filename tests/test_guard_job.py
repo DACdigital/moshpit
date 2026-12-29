@@ -1,6 +1,7 @@
-"""The guard check as a CI job: it reads only, and answers a branch without guards before it installs anything."""
+"""The nightly guard check as a CI job: it reads only, and runs on main alone."""
 
 import os
+import re
 import select
 import signal
 import stat
@@ -10,109 +11,109 @@ from pathlib import Path
 import pytest
 import yaml
 
-from tests.conftest import run_git
-from tools import guard_mutation
 
 ROOT = Path(__file__).resolve().parents[1]
 WF = yaml.safe_load((ROOT / ".github" / "workflows" / "guard-mutation.yml").read_text(encoding="utf-8"))
 JOBS = WF["jobs"]
-PICK, PART, RESULT = JOBS["pick"], JOBS["part"], JOBS["guard-mutation"]
+PLAN, PART, RESULT = JOBS["plan"], JOBS["part"], JOBS["guard-mutation"]
 
 
-def test_the_jobs_read_only_and_run_for_pull_requests_alone():
-    assert WF[True] == {"pull_request": None}  # YAML reads a bare `on` as the boolean True
-    for job in (PICK, RESULT):  # into main only. The parts follow the pick job
-        assert "github.base_ref == 'main'" in job["if"]
-    assert PART["needs"] == "pick" and "always()" not in PART["if"]
-    assert WF["permissions"] == {"contents": "read", "pull-requests": "read"}
-    assert list(JOBS) == ["pick", "part", "guard-mutation"] and "secrets" not in str(WF)
-    assert all("permissions" not in job for job in JOBS.values())
-    assert all("${{" not in step.get("run", "") for job in JOBS.values() for step in job["steps"])
+def test_it_runs_at_night_and_by_hand_on_main_alone():
+    assert set(WF[True]) == {"schedule", "workflow_dispatch"}  # YAML reads a bare `on` as the boolean True
+    assert WF[True]["schedule"] == [{"cron": "23 1 * * *"}]
+    assert PLAN["if"] == "github.ref == 'refs/heads/main'"
+    assert PART["needs"] == "plan" and "always()" not in PART["if"]
+    assert RESULT["if"] == "!cancelled() && needs.plan.result == 'success'"  # a cancelled night is checked again
+    assert WF["concurrency"] == {"group": "guard-mutation-nightly", "cancel-in-progress": False}
 
 
-def test_nothing_is_installed_without_a_guard_and_every_part_the_pick_names_runs():
-    assert [step.get("id") for step in PICK["steps"]] == [None, "guards"]
-    assert "actions/checkout@" in PICK["steps"][0]["uses"] and "--pick" in PICK["steps"][1]["run"]
-    assert PART["needs"] == "pick" and PART["if"] == "needs.pick.outputs.count != '0'"
-    assert PART["strategy"] == {"fail-fast": False, "max-parallel": 3,
-                                "matrix": {"part": "${{ fromJSON(needs.pick.outputs.parts) }}"}}
+def test_each_job_reads_only_what_it_needs():
+    assert WF["permissions"] == {"contents": "read"} and "secrets" not in str(WF)
+    assert list(JOBS) == ["plan", "part", "guard-mutation"]
+    assert PLAN["permissions"] == {"contents": "read", "actions": "read"}
+    assert PART["permissions"] == {"contents": "read", "pull-requests": "read"}
+    assert "permissions" not in RESULT
+    steps = [step for job in JOBS.values() for step in job["steps"]]
+    assert all("${{" not in step.get("run", "") for step in steps)
+    assert all(re.fullmatch(r"[\w./-]+@[0-9a-f]{40}", step["uses"]) for step in steps if "uses" in step)
+
+
+def test_every_job_the_plan_names_runs_at_the_commit_it_checks():
+    assert PART["if"] == "needs.plan.outputs.count != '0'"
+    assert PART["strategy"] == {"fail-fast": False, "max-parallel": 6,
+                                "matrix": {"include": "${{ fromJSON(needs.plan.outputs.matrix) }}"}}
+    assert PART["steps"][0]["with"] == {"ref": "${{ matrix.commit }}", "fetch-depth": 0, "persist-credentials": False}
     check, = [step for step in PART["steps"] if step.get("name") == "Guard mutation"]
-    assert check["env"]["PART"] == "${{ matrix.part }}" and check["env"]["PARTS"] == "${{ needs.pick.outputs.of }}"
-    assert '--part "$PART/$PARTS"' in check["run"]
+    assert {k: check["env"][k] for k in ("COMMIT", "PR_NUMBER", "PART", "PARTS")} == {
+        "COMMIT": "${{ matrix.commit }}", "PR_NUMBER": "${{ matrix.pr }}", "PART": "${{ matrix.part }}",
+        "PARTS": "${{ matrix.of }}"}
     assert "continue-on-error" not in str(WF)
-    assert RESULT["needs"] == ["pick", "part"] and RESULT["if"].startswith("always() && ")
+    assert RESULT["needs"] == ["plan", "part"]
 
 
 def test_a_part_keeps_its_caps_its_browser_and_its_report():
-    assert PART["timeout-minutes"] == 40
+    assert PART["timeout-minutes"] == 60
     runs = "\n".join(step.get("run", "") for step in PART["steps"])
-    assert "--max-mutants 50 --max-seconds 1500" in runs
+    assert "--max-mutants 20 --max-seconds 3000" in runs
     assert "playwright install chromium" in runs and "--with-deps" not in runs
     assert 'echo "PLAYWRIGHT_BROWSERS_PATH=$PLAYWRIGHT_BROWSERS_PATH" >> "$GITHUB_ENV"' in runs
     assert "p.chromium.launch()" in runs
     upload = PART["steps"][-1]
     assert upload["if"] == "always()" and "actions/upload-artifact@" in upload["uses"]
-    assert upload["with"]["name"] == "guard-mutation-part-${{ matrix.part }}" and upload["with"]["overwrite"] is True
-    assert upload["with"]["path"] == "${{ runner.temp }}/guard.txt"
-    download = RESULT["steps"][0]
-    assert "actions/download-artifact@" in download["uses"]
+    assert upload["with"]["name"] == "guard-mutation-part-${{ matrix.commit }}-${{ matrix.part }}"
+    assert upload["with"]["path"] == "${{ runner.temp }}/guard.txt" and upload["with"]["overwrite"] is True
+
+
+def test_the_list_is_built_from_every_report_and_kept_even_when_it_is_not_empty():
+    download, = [s for s in RESULT["steps"] if "download-artifact@" in s.get("uses", "")]
     assert download["with"] == {"pattern": "guard-mutation-part-*", "path": "reports"}
-    assert download["if"] == "needs.pick.outputs.of != '' && needs.pick.outputs.of != '0'"  # nothing to fetch without one
-    assert RESULT["steps"][-1]["if"] == "always()"  # the parts are named even when the download failed
+    assert download["if"] == "needs.plan.outputs.count != '0'"
+    upload = RESULT["steps"][-1]
+    assert "actions/upload-artifact@" in upload["uses"] and upload["if"] == "always()"
+    # a run from a chosen commit may leave commits out, so the next night does not go on from it
+    assert upload["with"]["name"] == "${{ inputs.base && 'guard-mutation-list-manual' || 'guard-mutation-list' }}"
+    assert upload["with"]["if-no-files-found"] == "error"
 
 
-PASSED = "guard-mutation: PASS 1 caught\n"
+@pytest.mark.parametrize("code", [0, 1])
+def test_the_list_step_shows_the_list_and_ends_with_the_tools_code(tmp_path, code):
+    done, _, summary = run_step(tmp_path, "guard_nightly list", "python3",
+                                f'echo "- one item" > "$RUNNER_TEMP/guard-mutation-list.md"\nexit {code}')
+
+    assert done.returncode == code, done.stdout + done.stderr
+    assert "- one item" in summary
 
 
-@pytest.mark.parametrize(("pick", "count", "parts", "reports", "named"), [
-    ("success", "0", "skipped", [], []),
-    ("success", "5", "success", [PASSED, PASSED], []),
-    ("success", "5", "failure", [PASSED, "guard-mutation: FAIL 1 survived\n"], ["part 2: guard-mutation: FAIL"]),
-    ("success", "5", "cancelled", [None, PASSED], ["part 1: no report"]),
-    ("success", "5", "success", [PASSED, "other noise\n"], ["part 2: no PASS line"]),
-    ("success", "5", "success", [PASSED, None], ["part 2: no report"]),
-    ("success", "5", "failure", [PASSED, PASSED], []),
-    ("success", "5", "skipped", [None, None], ["part 1: no report", "part 2: no report"]),
-    ("failure", "", "skipped", [], []),
-    ("cancelled", "0", "skipped", [], []),
-], ids=["no guard", "all parts passed", "a part failed", "a part was cancelled", "a part ended without a PASS line",
-        "a part left no report", "a part is red though its report passed", "the parts did not run",
-        "the pick failed", "the pick was cancelled"])
-def test_the_result_is_green_only_with_a_pass_line_of_every_part(tmp_path, pick, count, parts, reports, named):
-    for k, text in enumerate(reports, 1):
-        if text is not None:
-            folder = tmp_path / "reports" / f"guard-mutation-part-{k}"
-            folder.mkdir(parents=True)
-            (folder / "guard.txt").write_text(text, encoding="utf-8")
-    env = {"PATH": "/usr/bin:/bin", "PICK": pick, "COUNT": count, "OF": str(len(reports)), "PARTS": parts,
-           "GITHUB_STEP_SUMMARY": str(tmp_path / "summary")}
+@pytest.mark.parametrize("base", ["", "abc123"])
+def test_the_plan_step_hands_on_what_the_tool_says(tmp_path, base):
+    done, written, _ = run_step(tmp_path, "guard_nightly plan", "python3", 'echo "said: $*"', BASE=base)
 
-    done = subprocess.run(["bash", "-e", "-c", RESULT["steps"][-1]["run"]], cwd=tmp_path, env=env, capture_output=True,
-                          text=True, timeout=60)
-
-    green = pick == "success" and (count == "0" or (parts == "success" and not named))
-    assert (done.returncode == 0) is green, done.stdout + done.stderr
-    summary = (tmp_path / "summary").read_text(encoding="utf-8") if (tmp_path / "summary").exists() else ""
-    assert [ln for ln in summary.splitlines() if ln.startswith("part ")] == [
-        ln for ln in summary.splitlines() if any(ln.startswith(n) for n in named)] and all(n in summary for n in named)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert written == f"said: -m tools.guard_nightly plan --base {base}\n"
 
 
-def step_command(tmp_path, pick, program, body):
+def test_a_plan_that_fails_makes_the_step_red(tmp_path):
+    done, written, _ = run_step(tmp_path, "guard_nightly plan", "python3", "echo broken >&2; exit 2", BASE="")
+
+    assert done.returncode == 2 and written == ""
+
+
+def step_command(tmp_path, pick, program, body, **more):
     """(the shell text of the step that holds `pick`, run as the runner runs it (`bash -e`), its environment), with
     `program` replaced by a stub of `body`."""
     stub = tmp_path / "bin" / program
     stub.parent.mkdir()
     stub.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
     stub.chmod(stub.stat().st_mode | stat.S_IXUSR)
-    env = {"PATH": f"{stub.parent}{os.pathsep}/usr/bin:/bin", "BASE_REF": "main", "PR_NUMBER": "1",
-           "PART": "2", "PARTS": "3", "RUNNER_TEMP": str(tmp_path), "GITHUB_OUTPUT": str(tmp_path / "output"),
-           "GITHUB_STEP_SUMMARY": str(tmp_path / "summary")}
+    env = {"PATH": f"{stub.parent}{os.pathsep}/usr/bin:/bin", "COMMIT": "c0ffee", "PR_NUMBER": "1", "PART": "2",
+           "PARTS": "3", "RUNNER_TEMP": str(tmp_path), "GITHUB_OUTPUT": str(tmp_path / "output"),
+           "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"), **more}
     run = next(s["run"] for job in JOBS.values() for s in job["steps"] if pick in s.get("run", ""))
     return ["bash", "-e", "-c", run], env
 
 
-def run_step(tmp_path, pick, program, body):
-    command, env = step_command(tmp_path, pick, program, body)
+def run_step(tmp_path, pick, program, body, **more):
+    command, env = step_command(tmp_path, pick, program, body, **more)
     done = subprocess.run(command, cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60)
     read = {name: (tmp_path / name).read_text(encoding="utf-8") if (tmp_path / name).exists() else ""
             for name in ("output", "summary")}
@@ -120,13 +121,20 @@ def run_step(tmp_path, pick, program, body):
 
 
 @pytest.mark.parametrize("code", [0, 1, 2, 3, 137])
-def test_the_check_step_ends_with_the_tools_own_code_and_reports_its_lines(tmp_path, code):
-    done, _, summary = run_step(tmp_path, "--max-seconds", "uv",
-                                f'echo "guard-mutation: PASS said {code}: $*"\necho "other noise"\nexit {code}')
+def test_the_check_step_ends_with_the_tools_own_code(tmp_path, code):
+    done, _, _ = run_step(tmp_path, "--max-seconds", "uv",
+                          f'echo "guard-mutation: PASS said {code}: $*"\nexit {code}')
 
     assert done.returncode == code, done.stdout + done.stderr
-    assert "part 2 of 3" in summary and "--part 2/3 " in summary
-    assert f"guard-mutation: PASS said {code}" in summary and "other noise" not in summary
+    report = (tmp_path / "guard.txt").read_text(encoding="utf-8")
+    assert "--base c0ffee^1 --pr 1 --part 2/3 " in report
+
+
+def test_a_commit_without_a_pull_request_is_checked_without_one(tmp_path):
+    done, _, _ = run_step(tmp_path, "--max-seconds", "uv", 'echo "guard-mutation: PASS said: $*"', PR_NUMBER="")
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "--base c0ffee^1 --part 2/3 " in (tmp_path / "guard.txt").read_text(encoding="utf-8")
 
 
 def test_the_log_shows_a_line_of_the_tool_while_the_tool_still_runs(tmp_path):
@@ -158,43 +166,3 @@ def test_a_tool_that_crashes_makes_the_step_red_and_the_log_shows_why(tmp_path):
     done, _, _ = run_step(tmp_path, "--max-seconds", "uv", 'echo "Traceback: boom" >&2\nexit 1')
 
     assert done.returncode == 1 and "Traceback: boom" in done.stdout, done.stdout + done.stderr
-
-
-@pytest.mark.parametrize("output", ["", "guard-mutation: said something", "a traceback"])
-def test_a_part_that_ends_with_0_without_a_pass_line_is_red(tmp_path, output):
-    done, _, _ = run_step(tmp_path, "--max-seconds", "uv", f'echo "{output}"\nexit 0')
-
-    assert done.returncode == 1, done.stdout + done.stderr
-
-
-@pytest.mark.parametrize(("body", "ok", "says_none"), [
-    ('printf "count=0\\nof=0\\nparts=[]\\n"', True, True),
-    ('printf "count=20\\nof=6\\nparts=[1, 2, 3, 4, 5, 6]\\n"', True, False),
-    ("echo broken >&2; exit 2", False, False),
-], ids=["no guard", "twenty guards", "the pick fails"])
-def test_the_pick_step_hands_on_what_the_tool_says_and_fails_with_it(tmp_path, body, ok, says_none):
-    done, written, summary = run_step(tmp_path, "--pick", "python3", body)
-
-    assert (done.returncode == 0) is ok, done.stdout + done.stderr
-    assert written == (done.stdout.split("## ")[0] if ok else "")
-    assert ("No guard added" in summary) is says_none
-
-
-@pytest.mark.parametrize(("head", "picked"), [
-    ("def f(a):\n    return a\n", ["count=0", "of=0", "parts=[]"]),
-    ("def f(a):\n    assert a\n    if a < 0:\n        raise ValueError\n    return a\n", ["count=2", "of=1", "parts=[1]"]),
-    ("def f(a):\n" + "    assert a\n" * 4, ["count=4", "of=2", "parts=[1, 2]"]),
-    ("def f(a):\n" + "    assert a\n" * 40, ["count=40", "of=6", "parts=[1, 2, 3, 4, 5, 6]"]),
-    ("def f(:\n", ["count=1", "of=1", "parts=[1]"]),  # a file that does not parse has to reach a part, which says so
-], ids=["none", "two", "four", "forty", "does not parse"])
-def test_pick_splits_by_how_many_places_the_parts_have_to_look_at(tmp_path, capsys, head, picked):
-    run_git(tmp_path, "init", "-q", "-b", "main")
-    (tmp_path / "src").mkdir()
-    (tmp_path / "src" / "calc.py").write_text("def f(a):\n    return a + 0\n")
-    run_git(tmp_path, "add", ".")
-    run_git(tmp_path, "commit", "-q", "-m", "base")
-    (tmp_path / "src" / "calc.py").write_text(head)
-
-    assert guard_mutation.main(["--repo", str(tmp_path), "--base", "main", "--pick"]) == 0
-
-    assert capsys.readouterr().out.splitlines() == picked
