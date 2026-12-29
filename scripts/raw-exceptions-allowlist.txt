@@ -71,3 +71,4 @@ src/moshpit/worktree.py :: raise WorktreeError(f"could not make the worktree fol
 src/moshpit/worktree.py :: raise WorktreeError(f"could not add the worktree folder to .git/info/exclude: {e}") from None :: response; a ReadError names the file only, never a path
 src/moshpit/worktree.py :: raise WorktreeError(f"{e}\nand the task folder and its branch {branch} could not be removed") from e :: response, moshpit's own setup error with one line added; agent text cuts the setup output
 src/moshpit/flow/github_merge.py :: _release(run, claim, "refused", forge.safe_reason(str(e), run.host.token)) :: stored field; GitHub's refusal for the audit row, scrubbed by safe_reason
+src/moshpit/flow/plan_merge.py :: "words": forge.safe_reason(str(e), host.token)}) :: stored field; GitHub's refusal for the audit row, scrubbed by safe_reason

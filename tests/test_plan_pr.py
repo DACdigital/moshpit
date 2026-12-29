@@ -124,7 +124,7 @@ def test_the_head_of_main_is_pushed_as_plan_1_and_a_pull_request_is_opened(p):
     sent = p.gh.pulls[1]["sent"]
     assert (sent["head"], sent["base"], sent["draft"]) == ("plan/1", "main", False)
     assert sent["title"] == "moshpit: plan files (plan/1)" and ".moshpit/" in sent["body"]
-    assert p.records() == [{"outcome": "opened", "number": 1, "pr": 1, "commit": head}]
+    assert p.records() == [{"outcome": "opened", "repo": "acme/repo", "number": 1, "pr": 1, "commit": head}]
 
 
 def test_while_the_pull_request_is_open_no_other_is_made(p):
@@ -319,7 +319,7 @@ def test_a_lost_answer_and_a_newer_main_make_no_second_pull_request(p):
     head = p.gh.pulls[1]["pull"]["head"]["sha"]
     p.commit(".moshpit/more.md", "more\n")
     assert p.open() == Step("wait", "open") and len(p.gh.pulls) == 1
-    assert p.records() == [{"outcome": "opened", "number": 1, "pr": 1, "commit": head}]
+    assert p.records() == [{"outcome": "opened", "repo": "acme/repo", "number": 1, "pr": 1, "commit": head}]
 
 
 def test_a_found_pull_request_that_somebody_changed_is_not_recorded(p):
