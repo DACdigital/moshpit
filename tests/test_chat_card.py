@@ -118,6 +118,10 @@ def test_the_texts_are_compared_before_the_database_is_locked(api, conn, put):
         other.close()
 
 
+def test_a_brief_that_is_not_a_table_of_texts_is_refused(put):
+    assert refused(put, brief="all of it", changes_override=[]) == "BAD_CHANGE"
+
+
 def test_a_move_is_not_on_a_card_yet(put):
     assert refused(put, moved()) == "BAD_CHANGE"
 

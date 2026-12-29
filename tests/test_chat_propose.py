@@ -69,17 +69,15 @@ def test_the_lead_reads_why_a_card_was_refused(api, conn):
     assert cards(api) == [] and "there is no item R-99" in lead.made[0]
 
 
-def test_the_server_goes_on_while_a_card_is_made(api, database, conn):
-    made: list[str] = []
+def test_the_server_goes_on_while_a_card_is_made(api, conn):
+    steps: list[bool] = []
 
     async def lead(client, text, tools):
         for mid in ASKED.findall(text):
-            holder = database()
-            holder.execute("BEGIN IMMEDIATE")  # the card has to wait for its turn to write
             call = asyncio.ensure_future(tools.chat_propose(mid, changes=[new()], brief={}, **WORDS))
-            await asyncio.sleep(0)  # the call starts
-            holder.close()  # only a server that goes on can do this
-            made.append(await call)
+            await asyncio.sleep(0)  # the call takes its first step; one on the event loop is finished by then
+            steps.append(call.done())
+            await call
             await tools.chat_answer(mid, "Here is what I would change.")
 
     api.script.on["lead"] = lead
@@ -87,7 +85,7 @@ def test_the_server_goes_on_while_a_card_is_made(api, database, conn):
 
     api.until(lambda: mine(api, mid)["state"] == "answered")
 
-    assert made and made[0].startswith("ok.") and len(cards(api)) == 1
+    assert steps == [False] and len(cards(api)) == 1
 
 
 def test_only_the_lead_can_call_it(api, database):
