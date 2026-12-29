@@ -9,7 +9,7 @@ from pathlib import Path
 
 from moshpit import audit, commands, db
 from moshpit.db import dumps, new_uid, now
-from moshpit.flow.gitio import REPO_LOCK, branch_sha, git
+from moshpit.flow.gitio import REPO_LOCK, branch_sha, git, git_bytes
 from moshpit.loader import (AgentDef, Definition, LoadError, ProjectDef, RoleDef, load_definition, project_from_text,
                             role_from_text)
 from moshpit.project_types import dump_stored
@@ -186,7 +186,7 @@ def _sync(conn: sqlite3.Connection, repo_path: Path | str, actor_id: str, defini
                  "ON CONFLICT(project_id) DO UPDATE SET project_type = excluded.project_type",
                  (p.id, dump_stored(p.discovery.type if p.discovery else ["generic"]), ts))
     _sync_roles(conn, d, ts)
-    _propose_commands(conn, d, commit, committed_files)
+    _propose_commands(conn, d, commit, committed_files, repo, main_branch)
     conn.execute("DELETE FROM rule_set WHERE project_id = ?", (p.id,))
     for rid, body in d.rule_sets.items():
         conn.execute("INSERT INTO rule_set (project_id, id, uid, body, created_at) VALUES (?,?,?,?,?)",
@@ -272,22 +272,44 @@ def _commands_of(project: ProjectDef, roles: list[RoleDef]) -> dict[str, tuple[s
     return {name: (text, source) for name, (text, source) in found.items() if text and text.strip()}
 
 
-def _propose_commands(conn: sqlite3.Connection, d: Definition, commit: str | None, committed_files: set[str]) -> None:
+def _suggest_setup(conn: sqlite3.Connection, pid: str, found: dict[str, tuple[str, str]], repo: Path | str,
+                   ref: str) -> None:
+    """Add the setup line of the lock files at the root of `ref` to what the repository offers, when its files name no
+    setup command and the person has not set another one."""
+    if "setup" in found:
+        return
+    # bytes: a file name need not be UTF-8
+    listed = git_bytes(repo, "ls-tree", "-z", "--name-only", ref).stdout.decode("utf-8", "replace").split("\0")
+    locks = [name for name in commands.LOCK_FILES if name in listed]
+    if not locks:
+        return
+    line = " && ".join(commands.LOCK_FILES[name] for name in locks)
+    accepted = commands.get(conn, pid, "setup")
+    # an accepted suggestion stays offered, not dropped, and changes with the lock files
+    if accepted is None or accepted in [commands.offer(s)[1] for s in commands.suggestions()]:
+        found["setup"] = (line, locks[0])
+
+
+def _propose_commands(conn: sqlite3.Connection, d: Definition, commit: str | None, committed_files: set[str],
+                      repo: Path, main_branch: str) -> None:
     """Offer the repository's commands and policy settings to the operator."""
     pid = d.project.id
     wanted = _commands_of(d.project, list(d.roles.values()))
+    _suggest_setup(conn, pid, wanted, repo, f"refs/heads/{main_branch}")
     for p in commands.pending(conn, pid):
         if p["name"] not in wanted and p["reason"] != commands.ARCHITECT:  # that one waits for a file to hold it
             commands.withdraw(conn, pid, p["name"])
     conn.execute("DELETE FROM repo_command WHERE project_id = ?", (pid,))
     for name, (text, source) in wanted.items():
-        _offer_command(conn, pid, name, text, source, commit if source in committed_files else None)
+        read = source in committed_files or source in commands.LOCK_FILES
+        _offer_command(conn, pid, name, text, source, commit if read else None)
 
 
 def _offer_command(conn: sqlite3.Connection, pid: str, name: str, text: str, source: str, at: str | None) -> None:
     """Text that cannot be a command is audited once per text."""
     try:
-        commands.propose(conn, pid, name, text, source_file=source, source_commit=at, reason="from the repository")
+        reason = commands.SUGGESTED if source in commands.LOCK_FILES else "from the repository"
+        commands.propose(conn, pid, name, text, source_file=source, source_commit=at, reason=reason)
         commands.note_repo(conn, pid, name, text, source, at)
     except commands.CommandError as e:
         commands.withdraw(conn, pid, name)
@@ -336,6 +358,9 @@ def reread_commands(conn: sqlite3.Connection, project: dict, before: str, after:
         except LoadError:
             old = {r["name"]: (r["text"], r["source_file"]) for r in conn.execute(
                 "SELECT name, text, source_file FROM repo_command WHERE project_id = ?", (pid,))}
+        else:
+            _suggest_setup(conn, pid, old, repo, before)
+        _suggest_setup(conn, pid, new, repo, after)
         changed = [name for name in {*old, *new} if old.get(name) != new.get(name)]
         if not changed:
             return
@@ -347,6 +372,7 @@ def reread_commands(conn: sqlite3.Connection, project: dict, before: str, after:
             _name_unread(conn, pid, head, e)
             conn.rollback()
             return
+        _suggest_setup(conn, pid, new, repo, head)
         for name in sorted(changed):
             conn.execute("DELETE FROM repo_command WHERE project_id = ? AND name = ?", (pid, name))
             if name in new:

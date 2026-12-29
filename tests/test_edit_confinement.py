@@ -228,7 +228,7 @@ def test_a_role_edits_what_its_list_names_and_asks_nobody_for_more(place, allowe
 # Keeps the folders of the worktree changing until `stop` exists.
 SWAP = """import ctypes, os, time
 libc = ctypes.CDLL(None, use_errno=True)
-end, n = time.monotonic() + 90, 0
+end, n = time.monotonic() + 150, 0  # past the time limit of a test: the loop runs as long as calls do
 while not os.path.exists("stop") and time.monotonic() < end:
     for _ in range(50):
         if libc.renameat2(-100, b"d", -100, b"link", 2):
@@ -263,12 +263,22 @@ def test_nothing_is_written_outside_while_the_files_change(disk_place):
     first = len(calls)
     calls += [write(work / "d" / f"w{i}.txt") for i in range(200)]
     calls += [change(work / "d" / name) for name in edited]
-    last = len(calls)
-    calls.append(("Bash", {"command": "cat swaps; touch stop", "description": "x"}))
+
+    def one_more(results: Results) -> dict[str, Any]:
+        """How many calls get through depends on the speed of the machine: write on until enough of both were seen."""
+        raced = [error for i, (_, error) in results.items() if i >= first]
+        if (raced.count(False) < 30 or True not in raced) and len(raced) < 1000:
+            calls.append(("Write", one_more))
+        else:
+            calls.append(("Bash", {"command": "cat swaps; touch stop", "description": "x"}))
+        return write(work / "d" / f"m{len(calls)}.txt")[1]
+
+    calls.append(("Write", one_more))
 
     api = run(place, calls, allowed_tools=["Read", "Edit", "Write", "Bash"], disallowed_tools=[])
 
     assert outside_files(place) == before
+    last = len(calls) - 1
     text, error = api.results[last]
     assert not error and int(text.split()[0]) > 100, (api.results[first - 1], text)  # the loop did change the folder
     errors = [api.results[i][1] for i in range(first, last)]

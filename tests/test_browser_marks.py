@@ -42,10 +42,10 @@ def test_the_mark_of_a_builders_log(events, mark):
 def review_prompt(f, *, switch, ui, result=None):
     """The reviewer's start message after a builder that used its browser once when `result` is given."""
     prompts = []
-    if switch:
+    if not switch:
         path = f.repo / ".moshpit" / "project.yaml"
-        path.write_text(path.read_text() + "agent_browser: true\n")
-        run_git(f.repo, "commit", "-q", "-am", "a browser for builders")
+        path.write_text(path.read_text() + "agent_browser: false\n")
+        run_git(f.repo, "commit", "-q", "-am", "no browser for builders")
 
     async def behavior(client, text):
         if role_of(client) != "backend-dev":

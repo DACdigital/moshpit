@@ -1,5 +1,6 @@
 """A project whose repository already has code: the first message of the analyst and the architect says so, gives them
-the inventory of the last commit, and asks what to change. An empty repository gets none of it."""
+the inventory of the last commit, and asks what to change. An empty repository gets none of it; one that has files but
+cannot be listed gets one plain line saying so."""
 
 import re
 
@@ -74,4 +75,6 @@ def test_a_repository_that_cannot_be_listed_still_starts_discovery(tmp_path, rep
 
     said = first_messages(tmp_path, repo, monkeypatch, then=("checkout", "-q", "--orphan", "other"))  # no commit
 
-    assert all("already has code" not in text for text in said.values())
+    for text in said.values():
+        assert "The existing code could not be listed." in text  # one plain line, not silence
+        assert "todo.py" not in text and "## Files" not in text  # no inventory of it

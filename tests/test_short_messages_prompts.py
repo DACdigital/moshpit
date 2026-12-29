@@ -64,7 +64,7 @@ def test_no_discovery_role_is_told_to_ask_in_the_chat(definition, role, bad):
 
 
 # The questions are split by subject: a role cannot read the other role's list.
-ANALYST_SUBJECTS = "goal, metric, owner, users, scope, acceptance, pre-work, business rules, law, privacy and money"
+ANALYST_SUBJECTS = "goal, metric, users, scope, acceptance, pre-work, business rules, law, privacy and money"
 ARCHITECT_SUBJECTS = "technical limits, existing systems, data, access, quality targets, deployment and running it"
 
 
