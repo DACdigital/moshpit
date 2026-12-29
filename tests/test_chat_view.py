@@ -2,7 +2,6 @@
 
 import threading
 
-
 from moshpit.flow import lead_chat
 from moshpit.integrations.config import data_dir_of
 from tests.test_chat_apply import EXPORT, Planner, added, outcome, task_of
