@@ -2,6 +2,8 @@
 
 
 class GateError(Exception):
+    merged = False  # GitHub had merged when a local rule refused
+
     def __init__(self, status: int, code: str, message: str, files: list[str] | None = None):
         super().__init__(message)
         self.status, self.code, self.message = status, code, message
