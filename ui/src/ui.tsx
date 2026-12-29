@@ -156,8 +156,10 @@ export function Time({ ts, className }: { ts?: string | null; className?: string
   return <time className={className} dateTime={new Date(ms).toISOString()} title={ago(ts)}>{formatStamp(ts)}</time>
 }
 
-export function Toast({ text, kind = 'ok', onDone }: { text: string; kind?: 'ok' | 'err'; onDone: () => void }) {
-  useEffect(() => { const t = setTimeout(onDone, kind === 'err' ? 8000 : 3500); return () => clearTimeout(t) }, [text, kind, onDone])
+export function Toast({ text, kind = 'ok', n, onDone }: { text: string; kind?: 'ok' | 'err'; n?: number; onDone: () => void }) {
+  const done = useRef(onDone)
+  done.current = onDone // Shell hands a new closure every render: the timer calls the newest one, but re-renders from live events do not restart it
+  useEffect(() => { const t = setTimeout(() => done.current(), kind === 'err' ? 8000 : 3500); return () => clearTimeout(t) }, [text, kind, n]) // n is Shell's number for the message: a new message, the same words included, gets a new timer; the text restarts the boxes that carry no number
   return <div className="toast" role="status">{kind === 'err' ? <div className="errbox"><Icon name="alert" /><div>{text}</div></div> : <div className="note" style={{ background: 'var(--card)', color: 'var(--card-text)' }}>{text}</div>}</div>
 }
 
