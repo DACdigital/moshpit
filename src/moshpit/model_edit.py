@@ -73,7 +73,7 @@ def _synced(repo: Path, old: str, new: str, rel: str, before: bytes) -> str:
     """`synced_commit` moves only when this change of this file is all that differs in the definition."""
     names = git(repo, "diff", "--name-only", "--no-renames", old, new, "--", ".moshpit", check=False)
     was = git(repo, "show", f"{old}:{rel}", check=False)
-    same = names.returncode == 0 and set(names.stdout.splitlines()) <= {rel} and was.stdout.encode() == before
+    same = set(names.stdout.splitlines()) <= {rel} and was.stdout.encode() == before
     return new if same else old
 
 

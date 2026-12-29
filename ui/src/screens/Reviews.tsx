@@ -88,7 +88,7 @@ function Proposal({ p, where, name, said }: { p: ReviewProposal; where: Where; n
         ? <p>{p.state === 'open' && old ? `Model: ${modelName(old)} -> ${modelName(text ?? p.text ?? '')}` : `Proposed model: ${modelName(p.text ?? '')}`}</p>
         : p.text && <pre>{p.text}</pre>}
       {p.reason !== said && <p>{p.reason}</p>}
-      {p.kind !== 'none' && p.state !== 'open' && ( // while it is open, the buttons say so
+      {p.state !== 'open' && ( // while it is open, the buttons say so
         <p className="sub">
           {p.state === 'accepted' && p.kind === 'task_mix' ? 'accepted, recorded for the planner'
             : p.state === 'accepted' && p.kind === 'model' ? 'accepted, the model is changed' : p.state}

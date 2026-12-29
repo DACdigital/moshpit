@@ -428,6 +428,16 @@ def test_a_change_of_model_shows_the_old_and_the_new_one_before_the_yes(page, se
     line.wait_for()
 
 
+def test_the_model_line_names_no_old_model_before_the_agents_are_known(page, server):
+    url, path = server
+    aid = propose(path, "model", "opus")
+    held = []
+    page.route(f"**/v1/projects/{DEMO_ID}", held.append)  # the project's detail, with its agents
+    page.goto(f"{url}/reviews/{aid}")
+    page.get_by_text("Proposed model: opus", exact=True).wait_for()
+    assert page.get_by_text("Model: ", exact=False).filter(has_text="->").count() == 0
+
+
 def test_an_accepted_change_of_model_is_shown_as_done(page, server):
     url, path = server
     aid = propose(path, "model", "opus")
