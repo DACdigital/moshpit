@@ -30,7 +30,7 @@ from moshpit.marks import from_person, unmark
 from moshpit.events import EventBus, append_run_event
 from moshpit.flow import evidence as task_evidence
 from moshpit.flow import browser as browser_driver
-from moshpit.flow import hygiene, lead_chat, mobilecheck, retry, stall, start_queue, team_findings
+from moshpit.flow import chat_card, hygiene, lead_chat, mobilecheck, retry, stall, start_queue, team_findings
 from moshpit.flow.builder_prompt import builder_prompt, kept_note
 from moshpit.gates import tasks as gate_tasks
 from moshpit.gates import approvals
@@ -4099,6 +4099,19 @@ class _Tools:
         if self.m.bus:
             self.m.bus.publish({"project_id": self.lv.project_id, "run_id": None, "kind": "chat"})
         return "ok. The person sees your answer in the chat."
+
+    async def chat_propose(self, message_id: str, title: str, why: str, cost: str, risk: str, changes: list,
+                           brief: dict) -> str:
+        self._lead_only()
+        with self.m._db() as c:
+            project = dict(c.execute("SELECT id, repo_path FROM project WHERE id = ?", (self.lv.project_id,)).fetchone())
+            card = chat_card.propose(c, self.m.bus, project, agent_id=self.lv.agent_id, run_id=self.lv.run_id,
+                                     message_id=message_id, title=title, why=why, cost=cost, risk=risk,
+                                     changes=changes, brief=brief)
+            c.commit()
+        return (f"ok. {card['id']} is on the person's chat page and waits for the person. Answer the message and say "
+                "what the card changes. Do not change the plan or the brief for it yourself: moshpit does that after "
+                "the person accepts.")
 
     async def approval_read(self, approval_id: str, offset: int = 0) -> str:
         self._lead_only()
