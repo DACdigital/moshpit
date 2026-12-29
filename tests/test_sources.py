@@ -109,6 +109,22 @@ def test_a_sources_yaml_that_cannot_be_read_is_a_clean_error(repo):
     assert "discord" in sources.kinds(repo)                               # a directory is not the project's file: the template serves
 
 
+@pytest.mark.parametrize("text", [
+    "- a\n",                           # the file itself is a list
+    "kinds: [a]\n",                    # kinds is a list
+    "kinds:\n  chat: Team chat\n",     # a kind's value is a scalar
+])
+def test_a_hand_edited_sources_yaml_that_is_not_a_mapping_is_a_clean_error(repo, text):
+    d = repo / ".moshpit" / "discovery"
+    d.mkdir(parents=True)
+    (d / "sources.yaml").write_text(text)
+    with pytest.raises(GateError) as e:
+        sources.kinds(repo)
+    assert e.value.status == 422 and e.value.code == "BAD_SOURCE_KINDS"
+    assert "mapping" in e.value.message                          # the message names what must be a mapping
+    assert str(repo) not in e.value.message and "Team chat" not in e.value.message
+
+
 def test_other_tools_are_not_connectors():
     assert not connectors.is_connector("mcp__moshpit__moshpit_done") and not connectors.is_connector("Read")
 
@@ -192,6 +208,22 @@ def test_store_refusals(repo):
     with pytest.raises(GateError) as e:
         sources.read(repo, "../../etc/passwd")
     assert e.value.code == "BAD_SOURCE_ID"
+
+
+def test_a_source_whose_front_matter_does_not_parse_is_skipped_and_read_says_so(repo, caplog):
+    folder = repo / ".moshpit" / "discovery" / "sources"
+    folder.mkdir(parents=True)
+    (folder / "S-001.md").write_text("---\nid: S-001\nkind: text\nnote: a: b\n---\nbody\n")
+    (folder / "S-002.md").write_text("---\nid: S-002\nkind: text\n---\ngood body\n")
+    with caplog.at_level("WARNING"):
+        got = sources.list_sources(repo)
+    assert [s["id"] for s in got] == ["S-002"]                   # the bad one is skipped, the good one still lists
+    assert "source skipped" in caplog.text and "S-001.md" in caplog.text
+    assert "a: b" not in caplog.text                             # the front matter text itself is never in the log
+    with pytest.raises(GateError) as e:
+        sources.read(repo, "S-001")
+    assert e.value.status == 422 and e.value.code == "SOURCE_UNREADABLE"
+    assert "S-001.md" in e.value.message and "a: b" not in e.value.message
 
 
 def _break_commits(repo):
