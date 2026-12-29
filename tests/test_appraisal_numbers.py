@@ -274,7 +274,9 @@ def test_the_line_suggests_a_review_only_at_ten_done_tasks(client):  # noqa: F81
 def test_the_line_counts_since_the_last_review_and_not_all_time(client):  # noqa: F811
     for n in range(4):
         done(client, f"S-{n}", "A-05", 100 + n)  # before the review: not counted
+    appraisal_store.add(client.db, "demo", "A-05", "7d", T - 100, T + 100, "done", "kit", {})  # an older review
     appraisal_store.add(client.db, "demo", "A-05", "7d", T, T + 500, "done", "kit", {})  # ends before the next nine
+    appraisal_store.add(client.db, "demo", "A-05", "7d", T + 400, T + 5000, "running", "kit", {})  # not finished
     for n in range(9):
         done(client, f"S-{n + 4}", "A-05", 600 + n)
     assert suggestions(client) == []
