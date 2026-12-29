@@ -14,9 +14,10 @@ on a fresh whole-diff pass. Never Haiku or Qwen.
 
 ## 1. Start
 - Review a ready PR right after the push. A draft: send `[blocked] PR is a draft` and stop.
-- Do not wait for CI and do not rerun what it runs: read its logs. Run something yourself only
-  to prove a finding or a doubt CI cannot answer (a removed guard, one hostile input, a race):
-  one test or a few, with `scripts/test.sh <test files> -q` (never `--basetemp`).
+- Do not wait for CI and do not rerun what it runs: read its logs. Apart from the reruns that
+  [checklist.md](checklist.md) asks for, run something yourself only to prove a finding or a
+  doubt CI cannot answer (a removed guard, one hostile input, a race): one test or a few, with
+  `scripts/test.sh <test files> -q` (never `--basetemp`).
 - Read the spec or design note of the round. You judge the PR against it. A rule the spec lacks
   goes under **Requirement, not a finding**.
 - Read the PR body: Evidence, Self-check (in a fix round, the one under that round), class ledger.
@@ -130,8 +131,8 @@ The lead builds a short public comment from your review. Write it so that this w
 - No class names, repro scripts, mutation lists or process words (PO, design stop, redesign).
 - In the comment and in the review: no client data, no home paths (repo-relative only), no AI
   attribution, no session links.
-- Under 600 characters; 1200 is the hard limit. Full detail goes in
-  `docs/review-ledgers/pr-<n>.md`.
+- Under 600 characters; 1200 is the hard limit. Full detail goes in the review ledger
+  `docs/review-ledgers/pr-<n>.md`, which the lead keeps outside this repository.
 
 ```
 Round 3 (Opus): changes requested

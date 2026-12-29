@@ -23,7 +23,9 @@ something else (the check command, who opens the PR, where the Self-check goes),
     workers `gh pr create --draft` and `gh pr ready N`; fix workers
     `gh pr edit N --body-file <file>` on their own PR (it replaces the whole body: write the
     full body, earlier text kept, to a file in the job's tmp dir); review workers, read only,
-    `gh pr diff N` and `gh api repos/<owner>/<repo>/pulls/N/reviews` (`/comments` for inline).
+    `gh pr diff N`, `gh pr checks N`, job logs with `gh run view --job <id> --log`, and
+    `gh api repos/<owner>/<repo>/pulls/N/reviews` (`/comments` for inline).
+  - Review workers: `git show`, with or without `--remerge-diff`.
 - Git: your own branch only. Never push `main`, never `--force`, never `--no-verify`, no
   rebase, squash, reset or interactive command. Never `git stash` (all worktrees share it): set
   work aside with a normal commit. Take main in only when GitHub shows a conflict, the base of
