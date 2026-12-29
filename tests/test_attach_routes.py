@@ -9,7 +9,7 @@ import threading
 import pytest
 from fastapi.testclient import TestClient
 
-from moshpit import attach_routes, db, gitsafe
+from moshpit import db, gitsafe
 from moshpit.api import create_app
 from tests.conftest import init_repo, run_git
 
@@ -199,6 +199,8 @@ def test_a_project_that_is_there_is_not_attached(client, tmp_path):
 def test_two_requests_at_once_make_one_attachment(database, repo, monkeypatch):
     # Both requests meet between the check and the insert. With the write lock the second never gets there while the
     # first is in, so the first goes on alone after a short wait.
+    from moshpit import attach_routes  # here, so that the other tests of this file run without the module
+
     between = threading.Barrier(2)
     real = attach_routes.now
 
