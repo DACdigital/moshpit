@@ -48,7 +48,8 @@ export function PhoneStrip({ open, setOpen, counts, mode, canKill, onKill, child
   useEffect(() => {
     if (!open) return
     const box = panel.current!  // the choice that is on: the mode comes first, a list of both selectors would not
-    ;(box.querySelector<HTMLElement>('[aria-pressed="true"]') ?? box.querySelector('button'))?.focus()
+    const on = box.querySelector<HTMLElement>('[aria-pressed="true"]')
+    ;(on?.matches(':disabled') ? box : on ?? box.querySelector('button'))?.focus()  // while a change is saved: the panel
     const key = (e: KeyboardEvent) => { if (e.key === 'Escape') close() }
     document.addEventListener('keydown', key)
     const prev = document.body.style.overflow
@@ -72,7 +73,7 @@ export function PhoneStrip({ open, setOpen, counts, mode, canKill, onKill, child
       {open && (
         <>
           <div className="panel-scrim" onClick={close} aria-hidden="true" />
-          <div ref={panel} className="phone-panel" role="dialog" aria-label="Controls">
+          <div ref={panel} className="phone-panel" role="dialog" aria-label="Controls" tabIndex={-1}>
             {mode && <ModeChoice autonomy={mode.autonomy} busy={busy} choose={choose} />}
             {children}
             <button type="button" className="btn btn-kill" disabled={!canKill} onClick={kill}><Icon name="power" />Kill the amps</button>

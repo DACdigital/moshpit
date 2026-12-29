@@ -253,3 +253,20 @@ def test_leaving_the_project_with_the_menu_open_raises_nothing(page, app_url):  
     page.locator(CHIP).wait_for(state="detached")
     page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
     assert errors == []
+
+
+def test_a_closed_menu_asks_for_no_more_frames(page):
+    page.evaluate("""() => {
+        window.realFrame = window.requestAnimationFrame.bind(window)
+        window.frames_asked = 0
+        window.requestAnimationFrame = (f) => { window.frames_asked++; return window.realFrame(f) }
+    }""")
+    page.locator(CHIP).click()
+    page.wait_for_function("window.frames_asked > 2")
+    page.keyboard.press("Escape")
+    page.get_by_role("group", name="Mode").wait_for(state="detached")
+    two_frames = "() => new Promise(r => window.realFrame(() => window.realFrame(r)))"
+    page.evaluate(two_frames)
+    before = page.evaluate("window.frames_asked")
+    page.evaluate(two_frames)
+    assert page.evaluate("window.frames_asked") == before
