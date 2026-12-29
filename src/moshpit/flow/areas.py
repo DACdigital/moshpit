@@ -26,8 +26,9 @@ _VENDORED = frozenset("node_modules vendor third_party dist generated __pycache_
 _GENERATED = re.compile(r"\.min\.(js|css)$|\.map$|_pb2(_grpc)?\.pyi?$")
 _TEST_DIRS = frozenset("tests test __tests__ spec".split())
 _TEST_NAME = re.compile(r"^test_(?P<a>.+)$|^(?P<b>.+?)[._-](?P<kind>test|spec)$")
-_DOCS = frozenset("md rst adoc".split())  # never a test
+_DOCS = frozenset("md mdx markdown rst adoc".split())  # never a test
 _DATA = frozenset("json yaml yml txt".split())  # in these `spec` means a specification, not a test
+_TEST_DATA = frozenset(("fixtures", "cassettes"))  # unless they lie in such a folder
 
 
 @dataclass
@@ -67,7 +68,8 @@ def _is_test(path: str) -> bool:
         return False
     dirs, named = _TEST_DIRS, _TEST_NAME.match(_stem(path))
     if ext in _DATA:
-        dirs = dirs - {"spec"}
+        if not _TEST_DATA.intersection(folders):
+            dirs = dirs - {"spec"}
         named = None if named and named["kind"] == "spec" else named
     return bool(dirs.intersection(folders) or named)
 
