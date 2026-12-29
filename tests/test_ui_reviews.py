@@ -4,10 +4,12 @@ on its proposals.
 Skipped when playwright, a browser or ui/dist is missing."""
 
 import json
+from types import SimpleNamespace
 
 import pytest
 
 from moshpit import appraisal_decide, appraisal_store, db
+from tests.test_time_api import add as add_row, at  # this file has its own add(): the row helper keeps its name
 from tests.test_ui_compare import DIST, browser  # noqa: F401 - the browser fixture
 from tests.ui_demo import DEMO_ID, seed_demo
 from tests.ui_routes import close_page
@@ -635,3 +637,54 @@ def test_an_older_review_without_these_numbers_still_shows(page, server):
     table = page.locator("table[aria-label='Numbers']")
     table.wait_for()
     assert "n/a" in table.inner_text() and page.get_by_text("Questions to a person").count() == 0
+
+
+def work(path, agent, n, when=100):
+    """`n` tasks of `agent` of the demo project, marked done at `when` seconds and the seconds after."""
+    c = db.connect(path)
+    have = c.execute("SELECT COUNT(*) FROM task WHERE project_id = ?", (DEMO_ID,)).fetchone()[0]
+    for k in range(n):
+        tid = f"U-{have + k + 1}"
+        add_row(SimpleNamespace(db=c), "task", project_id=DEMO_ID, id=tid, uid=tid, phase_id="build", title=tid,
+                status="done", branch=tid, created_by="t", created_at=at(when + k))
+        c.execute("UPDATE task SET agent_id = ?, owns = ? WHERE id = ?", (agent, '["a.py"]', tid))
+        add_row(SimpleNamespace(db=c), "audit_event", project_id=DEMO_ID, uid=f"done-{tid}", ts=at(when + k),
+                actor_type="moshpit", actor_id="moshpit", action="changed task status", object_type="task",
+                object_id=tid, detail='{"to": "done"}', created_at=at(when + k))
+    c.commit()
+    c.close()
+
+
+def test_the_review_view_suggests_a_review_at_ten_done_tasks(page, server):
+    url, path = server
+    work(path, "A-05", 10)
+    page.goto(f"{url}/reviews")
+    page.get_by_text("No review yet").wait_for()  # the view has loaded: the line is either there or not
+    lines = page.locator("p.sub", has_text="Time for a review")
+    assert lines.count() == 1
+    assert lines.first.inner_text().endswith("10 finished tasks, not reviewed yet. Time for a review.")
+    assert fits(page)
+
+
+def test_the_suggestion_counts_since_the_last_review_and_not_all(page, server):
+    url, path = server
+    work(path, "A-05", 4)  # done before the review: not counted
+    c = db.connect(path)
+    appraisal_store.add(c, DEMO_ID, "A-05", "7d", 0, 500, "done", "kit", {})
+    c.commit()
+    c.close()
+    work(path, "A-05", 10, when=600)
+    page.goto(f"{url}/reviews")
+    lines = page.locator("p.sub", has_text="Time for a review")
+    lines.first.wait_for()
+    assert lines.count() == 1
+    assert lines.first.inner_text().endswith("10 finished tasks since the last review. Time for a review.")
+    assert fits(page)
+
+
+def test_under_ten_done_tasks_the_review_view_suggests_nothing(page, server):
+    url, path = server
+    work(path, "A-05", 9)
+    page.goto(f"{url}/reviews")
+    page.get_by_text("No review yet").wait_for()
+    assert page.locator("p.sub", has_text="Time for a review").count() == 0
