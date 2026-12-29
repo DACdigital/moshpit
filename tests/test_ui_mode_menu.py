@@ -46,7 +46,8 @@ def test_the_menu_shows_both_modes_and_marks_the_current_one(page):
     assert chip.get_attribute("aria-expanded") == "true"
     assert pressed(option(page, "Crowd control")) == "true" and pressed(option(page, "Let it rip")) == "false"
     assert "You decide every gate" in option(page, "Crowd control").inner_text()
-    assert "lead agent decides most gates" in option(page, "Let it rip").inner_text()
+    assert ("The lead agent decides most gates for you. Task branches are pushed once push is set up."
+            in option(page, "Let it rip").inner_text())
     assert option(page, "Crowd control").evaluate("e => e === document.activeElement")
     menu, width = page.get_by_role("group", name="Mode").bounding_box(), page.viewport_size["width"]
     assert menu["x"] >= 0 and menu["x"] + menu["width"] <= width
@@ -187,3 +188,49 @@ def test_the_menu_closes_without_a_change(page, app_url, close):  # noqa: F811
     assert chip.inner_text().strip().lower() == "crowd control"
     if close == "escape":
         assert chip.evaluate("e => e === document.activeElement")
+
+
+def test_only_escape_closes_the_menu_from_the_keyboard(page):
+    page.locator(CHIP).click()
+    page.get_by_role("group", name="Mode").wait_for()
+    page.keyboard.press("Tab")
+    assert option(page, "Let it rip").evaluate("e => e === document.activeElement")
+
+
+@pytest.mark.parametrize("before", ["never opened", "closed again"])
+def test_escape_with_the_menu_closed_leaves_the_focus_alone(page, before):
+    if before == "closed again":
+        page.locator(CHIP).click()
+        page.get_by_role("group", name="Mode").wait_for()
+        page.locator("header.top .ttl").click()
+        page.get_by_role("group", name="Mode").wait_for(state="detached")
+    theme = page.get_by_role("button", name="Stage theme")
+    theme.focus()
+    page.keyboard.press("Escape")
+    assert theme.evaluate("e => e === document.activeElement")
+
+
+def test_the_open_menu_follows_its_chip_sideways(page):
+    chip = page.locator(CHIP)
+    chip.click()
+    page.get_by_role("group", name="Mode").wait_for()
+    before = chip.bounding_box()["x"]
+    chip.evaluate("e => e.style.marginLeft = '40px'")
+    assert chip.bounding_box()["x"] != before
+    page.wait_for_function("""() => {
+        const chip = document.querySelector('header.top .mode-chip').getBoundingClientRect()
+        const bar = document.querySelector('header.top').getBoundingClientRect()
+        const menu = document.querySelector('.mode-menu').getBoundingClientRect()
+        return Math.abs(menu.left - Math.min(chip.left, bar.right - menu.width - 14)) <= 1
+    }""")
+
+
+def test_leaving_the_project_with_the_menu_open_raises_nothing(page, app_url):  # noqa: F811
+    errors = []
+    page.on("pageerror", errors.append)
+    page.locator(CHIP).click()
+    page.get_by_role("group", name="Mode").wait_for()
+    page.goto(f"{app_url[0]}/#/")
+    page.locator(CHIP).wait_for(state="detached")
+    page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+    assert errors == []
