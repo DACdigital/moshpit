@@ -309,12 +309,14 @@ def test_a_start_with_no_text_of_its_own_keeps_it(kept):
     assert answers[1].startswith("ok."), answers
 
 
-def test_a_write_that_may_change_only_some_items_is_not_sent_to_the_kept_milestone(kept):
-    """An accepted chat card limits its write: a new milestone is outside it, whatever was asked for meanwhile."""
+@pytest.mark.parametrize("sent", ["a new milestone", "the kept one under another name"])
+def test_a_write_that_may_change_only_some_items_is_not_sent_to_the_kept_milestone(kept, sent):
+    """An accepted chat card limits its write: this is outside it, whatever was asked for meanwhile."""
     f, mid = kept, kept.mid
+    new = {"id": "M9", "name": "x", "items": []} if sent == "a new milestone" else {"id": mid, "name": "x", "items": []}
     with f.c.app.state.flow.conn() as c, pytest.raises(GateError) as refused:
-        plan_scope.merge(c, "demo", {"milestones": [{"id": "M9", "name": "x", "items": []}]}, plan_scope.Scope(),
-                         item_done=plan.item_done, norm=plan._norm, fill={mid: "Search"})
+        plan_scope.merge(c, "demo", {"milestones": [new]}, plan_scope.Scope(), item_done=plan.item_done,
+                         norm=plan._norm, fill={mid: "Search"})
     assert "outside what was accepted" in refused.value.message
 
 
