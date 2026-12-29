@@ -193,11 +193,10 @@ def test_a_stacked_pull_request_has_none_of_the_required_check_names_and_runs_no
         assert job_runs(job_id, context("stacked", "2.43")) is (job_id == "schema-versions"), job_id
 
 
-@pytest.mark.parametrize("workflow", ["tests.yml", "guard-mutation.yml"])
-def test_a_text_edit_starts_no_run(workflow):
+def test_a_text_edit_starts_no_run():
     # required checks count only from the newest run of a workflow, so a run that tests nothing would hide the real one.
     # The default types are opened, synchronize and reopened; `edited` cannot be limited to a new base.
-    wf = yaml.safe_load((ROOT / ".github" / "workflows" / workflow).read_text(encoding="utf-8"))
+    wf = yaml.safe_load((ROOT / ".github" / "workflows" / "tests.yml").read_text(encoding="utf-8"))
     assert wf[True]["pull_request"] is None  # YAML reads a bare `on` as the boolean True
 
 

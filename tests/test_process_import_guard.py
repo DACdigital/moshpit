@@ -42,7 +42,6 @@ EXCEPTIONS = {
     "workers/runspace.py": ({"ctypes"}, "pidfd_open and pidfd_send_signal, which uv's Python lacks; it starts nothing"),
     "upload_pack_wrapper.py": ({"subprocess"}, "git starts it for the import: it runs the sandbox command moshpit built"),
     "flow/gitio.py": ({"subprocess"}, "git on the main repo"),
-    "flow/hygiene.py": ({"subprocess"}, "git reads"),
     "flow/codemap.py": ({"subprocess"}, "git reads"),
     "template.py": ({"subprocess"}, "git init and git on the new repo"),
     "gates/autonomy.py": ({"subprocess"}, "git reads"),

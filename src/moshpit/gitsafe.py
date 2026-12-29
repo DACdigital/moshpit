@@ -34,8 +34,9 @@ import stat
 import subprocess
 import sys
 import tempfile
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
+from typing import Any
 
 from moshpit import branchname, neutral
 from moshpit import sandbox
@@ -78,15 +79,29 @@ def _with_user_config(env: Mapping[str, str]) -> dict[str, str]:
     return {k: v for k, v in env.items() if k != "GIT_CONFIG_GLOBAL"}
 
 
-def _keep_global(repo: Path | str, env: dict[str, str]) -> dict[str, str]:
+Entry = tuple[str, str, str, str | None]  # scope, origin, key, value; a key without a value has None
+
+
+def _entries(repo: Path | str, env: Mapping[str, str]) -> list[Entry]:
+    """Every entry of the config that git reads for `repo` with `env`, in git's order; none when git cannot read it."""
+    # Every key is listed and filtered by the callers: a pattern of git can miss a name, by the locale.
+    # `env` may read the user's config, which the call itself does not: a setting there must not decide what is listed.
+    listed = _listed(Path(repo), env, "-c", "safe.bareRepository=all", "config", "--includes", "-z", "--list",
+                     "--show-scope", "--show-origin")
+    found: list[Entry] = []
+    for scope, origin, entry in zip(listed[0::3], listed[1::3], listed[2::3], strict=False):  # the output ends in a NUL
+        key, separator, value = entry.partition("\n")
+        found.append((scope, origin, key, value if separator else None))
+    return found
+
+
+def _keep_global(repo: Path | str, env: dict[str, str], listed: list[Entry] | None = None) -> dict[str, str]:
     """Add to `env`, in git's order, the entries of the global config that `GLOBAL_KEPT` and the standard git-lfs filter
     name. They are read as git reads them for `repo`, so that an `includeIf` of the user still counts. They end up in
-    command scope, which beats the repository's config: a key that the repository sets itself is left out."""
-    listed = _listed(Path(repo), _with_user_config(env), "config", "--includes", "--show-scope", "-z", "--list")
-    entries = []  # (scope, key, value); a key without a value means true
-    for scope, entry in zip(listed[0::2], listed[1::2], strict=False):  # the output ends in a NUL
-        key, separator, value = entry.partition("\n")
-        entries.append((scope, key, value if separator else "true"))
+    command scope, which beats the repository's config: a key that the repository sets itself is left out. `listed`:
+    the entries, when the caller has read them."""
+    listed = _entries(repo, _with_user_config(env)) if listed is None else listed
+    entries = [(scope, key, "true" if value is None else value) for scope, _, key, value in listed]
     # git reads `safe.directory` from no repository config, so none there can stand against the user's.
     own = {key for scope, key, _ in entries if scope in ("local", "worktree")} - {"safe.directory"}
     count = int(env.get("GIT_CONFIG_COUNT", "0"))  # `git_env` may have entries of its own
@@ -103,11 +118,20 @@ def _keep_global(repo: Path | str, env: dict[str, str]) -> dict[str, str]:
 def host_env(repo: Path | str) -> dict[str, str]:
     """The env of a git call on a project repo or one of its worktrees: `git_env`, and the repo's own common git dir, so
     that no file inside the git dir picks it."""
+    return _host_env(repo)[0]
+
+
+def _host_env(repo: Path | str) -> tuple[dict[str, str], list[Entry]]:
+    """`host_env`, and the config entries that git reads with it: both from one listing."""
     env = git_env()
     common = _common_dir(repo)
     if common:
         env["GIT_COMMON_DIR"] = str(common)
-    return _keep_global(repo, env)
+    listed = _entries(repo, _with_user_config(env))
+    env = _keep_global(repo, env, listed)
+    # Git does not read the global config with this env. A global config that git cannot read makes the whole listing
+    # fail: the repo's own entries are then read without it, as they must still be checked.
+    return env, [e for e in listed if e[0] != "global"] if listed else _entries(repo, env)
 
 
 def no_programs(repo: Path | str, env: Mapping[str, str] | None = None) -> list[str]:
@@ -116,13 +140,27 @@ def no_programs(repo: Path | str, env: Mapping[str, str] | None = None) -> list[
     2.54 and later runs a config hook without a hook file. It goes off by its name: the switch of a whole event does not
     hold when the config also uses the event's name as a hook's name. `env` is that of the call (`host_env(repo)` by
     default). Raises GateError 409 for an entry of the repo's own config that moshpit does not accept."""
-    env = host_env(repo) if env is None else env
+    if env is None:
+        return _options(repo, *_host_env(repo))
+    return _options(repo, env, _entries(repo, env))
+
+
+def run_host(repo: Path | str, *args: str, before: Sequence[str] = (), **how: Any) -> subprocess.CompletedProcess:
+    """`git <args>` on a project repo or one of its worktrees, output captured, with `no_programs` and `host_env` from
+    one reading of the config. `before`: git options that go in front of the subcommand. `how` goes to `subprocess.run`."""
+    env, entries = _host_env(repo)
+    return subprocess.run(["git", "-C", str(repo), *_options(repo, env, entries), *before, *args], capture_output=True,
+                          env=env, **how)
+
+
+def _options(repo: Path | str, env: Mapping[str, str], entries: Sequence[Entry]) -> list[str]:
+    """`no_programs`, from the config `entries` that git reads with `env`."""
     common = _common_dir(repo)
     here = Path(repo).resolve()
     root = common.parent if common and common.name == ".git" else here
     at = here.relative_to(root).as_posix() if here.is_relative_to(root) and here != root else ""
-    hooks = _hook_names(Path(repo), env, root, at)
-    ignored = _ignore_names(Path(repo), env)
+    hooks = _hook_names(Path(repo), entries, root, at)
+    ignored = _ignore_names(Path(repo), env, entries)
     if len(ignored) > MAX_SUBMODULE_NAMES or sum(map(len, ignored)) > 100_000:  # one command line holds them all
         from moshpit.gates.errors import GateError
         raise GateError(409, "GIT_CONFIG_REFUSED", (
@@ -145,13 +183,26 @@ def _listed(repo: Path, env: Mapping[str, str], *args: str) -> list[str]:
     return os.fsdecode(r.stdout).split("\0") if r.returncode == 0 else []  # no key, no such file, or no repo yet
 
 
-def _ignore_names(repo: Path, env: Mapping[str, str]) -> set[str]:
+def _no_gitmodules_in_git(repo: Path, env: Mapping[str, str]) -> bool:
+    """True when git says that neither the index nor HEAD has a `.gitmodules`; False also when it cannot tell (no commit
+    yet, no repository). `:(top)` is the top of the tree wherever `repo` is in it, as `:.gitmodules` is."""
+    r = _read(repo, {**env, "GIT_LITERAL_PATHSPECS": "0"}, "ls-files", "-z", "--with-tree=HEAD", "--",
+              ":(top).gitmodules")
+    return r.returncode == 0 and not r.stdout
+
+
+def _ignore_names(repo: Path, env: Mapping[str, str], entries: Sequence[Entry]) -> set[str]:
     """Every submodule name with an `ignore` setting, wherever git may read one: the config (the user's too), and
     `.gitmodules` as a file, in the index and in HEAD. Refuses one in the index or HEAD that git cannot list: git
     still takes the names above the broken line."""
-    names = set()
-    sources: tuple[tuple[str, ...], ...] = ((), ("-f", ".gitmodules"), ("--blob", ":.gitmodules"),
-                                            ("--blob", "HEAD:.gitmodules"))
+    def ignored(keys: Iterable[str]) -> set[str]:
+        return {key[len("submodule."):-len(".ignore")] for key in keys
+                if key.startswith("submodule.") and key.endswith(".ignore")}
+
+    names = ignored(key for _, _, key, _ in entries)
+    sources: list[tuple[str, ...]] = [("-f", ".gitmodules")] if os.path.lexists(repo / ".gitmodules") else []
+    if not _no_gitmodules_in_git(repo, env):
+        sources += [("--blob", ":.gitmodules"), ("--blob", "HEAD:.gitmodules")]
     for source in sources:
         r = _read(repo, env, "config", "-z", *source, "--list")
         if r.returncode != 0:
@@ -161,10 +212,7 @@ def _ignore_names(repo: Path, env: Mapping[str, str]) -> set[str]:
                     "moshpit does not run git here: git cannot read the `.gitmodules` in the "
                     f"{'index' if source[1].startswith(':') else 'last commit'}. Fix that file and commit it."))
             continue
-        for entry in os.fsdecode(r.stdout).split("\0"):
-            key = entry.partition("\n")[0]
-            if key.startswith("submodule.") and key.endswith(".ignore"):
-                names.add(key[len("submodule."):-len(".ignore")])
+        names |= ignored(entry.partition("\n")[0] for entry in os.fsdecode(r.stdout).split("\0"))
     return names
 
 
@@ -240,16 +288,13 @@ def _check_entry(repo: Path, root: Path, at: str, scope: str, origin: str, key: 
         refuse("a git-lfs setting that names a program")
 
 
-def _hook_names(repo: Path, env: Mapping[str, str], root: Path, at: str) -> set[str]:
-    """The names of the hooks in the config of `repo`. On the way each entry of its own config is checked
+def _hook_names(repo: Path, entries: Sequence[Entry], root: Path, at: str) -> set[str]:
+    """The names of the hooks in the config `entries` of `repo`. On the way each entry of its own config is checked
     (`_check_entry`); the user's own config is left alone."""
-    # Every key is listed and filtered here: a pattern of git can miss a name, by the locale.
-    listed = _listed(repo, env, "config", "-z", "--list", "--show-scope", "--show-origin")
     names = set()
-    for scope, origin, entry in zip(listed[0::3], listed[1::3], listed[2::3], strict=False):  # the output ends in a NUL
-        key, _, value = entry.partition("\n")
+    for scope, origin, key, value in entries:
         if scope in ("local", "worktree"):
-            _check_entry(repo, root, at, scope, origin, key, value)
+            _check_entry(repo, root, at, scope, origin, key, value or "")
         if key.startswith("hook.") and key.endswith(".event"):
             names.add(key[len("hook."):-len(".event")])
     return names
@@ -650,9 +695,12 @@ def branch_sha(repo: Path | str, branch: str) -> str:
 
 
 def run(repo: Path | str, *args: str, cwd: Path | str | None = None, text: bool = True,
-        check: bool = False, input: str | None = None) -> subprocess.CompletedProcess:
-    """`git <args>` in `cwd` (default: the repo), pinned as above. Output is captured."""
+        check: bool = False, input: str | None = None,
+        env_extra: dict | None = None) -> subprocess.CompletedProcess:
+    """`git <args>` in `cwd` (default: the repo), pinned as above. Output is captured. `env_extra` is moshpit's own, set
+    over the pinned one (a scratch index)."""
     pre, env = pinned(repo, cwd)
+    env = env | (env_extra or {})
     return subprocess.run(["git", "-C", str(cwd or repo), *pre, *args], capture_output=True, text=text, env=env,
                           check=check, input=input)
 
@@ -665,7 +713,7 @@ _LOCATION_ENV = frozenset({"GIT_CONFIG", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TRE
 
 
 def run_new(git_dir: Path, *args: str, work_tree: Path | None = None,
-            input: str | None = None) -> subprocess.CompletedProcess:
+            input: str | None = None, errors: str | None = None) -> subprocess.CompletedProcess:
     """`git <args>` on a git dir that moshpit is making and no agent can write yet: never call it on one later. The git
     dir is named, so git cannot go up to the project's when it is not there yet."""
     env = {k: v for k, v in git_env().items() if k not in _LOCATION_ENV}
@@ -674,7 +722,7 @@ def run_new(git_dir: Path, *args: str, work_tree: Path | None = None,
         env["GIT_WORK_TREE"] = str(work_tree)
     cwd = work_tree or git_dir.parent
     return subprocess.run(["git", "-C", str(cwd), *no_programs(cwd, env), *args], capture_output=True, text=True,
-                          env=env, input=input)
+                          errors=errors, env=env, input=input)
 
 
 # ---------------------------------------------------------------- git-lfs
@@ -897,6 +945,7 @@ _SCP_URL = re.compile(rf"{_USER}@{_HOST}:{_SEG}(?:/{_SEG})*")
 _FILE_URL = re.compile(rf"file://(?:/{_PSEG})+")
 _TASK_PATTERN = re.compile(rf"refs/heads/task/(?:\*|{_TASK_ID})")
 _PUSH_SPEC = re.compile(rf"(?:{_SHA}|refs/heads/task/{_TASK_ID}):refs/heads/task/{_TASK_ID}")
+_PLAN_SPEC = re.compile(rf"{_SHA}:refs/heads/{branchname.PLAN}")  # from a commit id only
 _BRANCH = re.compile(rf"task/{_TASK_ID}")
 _ABS_PATH = re.compile(rf"(?:/{_PSEG})+")
 _PATH = re.compile(rf"\.?[A-Za-z0-9_+][A-Za-z0-9_+-]*(?:\.[A-Za-z0-9_+-]+)*(?:/{_PSEG})*")  # first char never `-`
@@ -935,8 +984,9 @@ def _refs_ls_remote(refs: Sequence[str], protocols: Sequence[str]) -> None:
 
 
 def _refs_push(refs: Sequence[str], protocols: Sequence[str]) -> None:
-    if len(refs) < 2 or not _url_ok(refs[0], protocols) or not all(_PUSH_SPEC.fullmatch(s) for s in refs[1:]):
-        raise ArgRefused("push takes an allowed remote URL and `<sha>:refs/heads/task/<id>` refspecs")
+    if len(refs) < 2 or not _url_ok(refs[0], protocols) or not all(
+            _PUSH_SPEC.fullmatch(s) or _PLAN_SPEC.fullmatch(s) for s in refs[1:]):
+        raise ArgRefused("push takes an allowed remote URL and `<sha>:refs/heads/task/<id>` or `plan/<n>` refspecs")
 
 
 def _refs_fetch(refs: Sequence[str], protocols: Sequence[str]) -> None:
