@@ -652,9 +652,12 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
     control_mcp.install(app)  # /mcp, before the UI catch-all below
 
     dist = Path(ui_dist) if ui_dist else default_ui_dist()
-    if (dist / "index.html").is_file():  # the built UI, mounted last so it never shadows /v1
+    def mount_ui() -> None:  # the built UI, mounted last so it never shadows /v1
         app.mount("/", SpaFiles(directory=dist, html=True), name="ui")
+
+    if (dist / "index.html").is_file():
+        mount_ui()
     else:
-        no_ui.install(app, dist, SpaFiles, own_folder=not ui_dist and bool(os.environ.get("MOSHPIT_UI_DIST")))
+        no_ui.install(app, dist, mount_ui, own_folder=not ui_dist and bool(os.environ.get("MOSHPIT_UI_DIST")))
 
     return app
