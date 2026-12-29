@@ -1,7 +1,8 @@
-"""The tests workflow runs each suite in parts, and one job per required check stands for all the parts of its suite.
-A pull request into main runs the selected tests alone, in one job when they are few and in the parts otherwise: the git
-matrix runs in the merge queue and on a push to main. A pull request into another branch runs no test until its base is
-main.
+"""The tests workflow runs a suite in parts, and one job per required check stands for all the parts of its suite.
+The merge queue runs the whole suite once, on the runner's git, in six parts. git 2.43 runs on main alone, on a schedule
+(or by hand) when main has moved; its required check passes everywhere else with a note, and so does the check for the
+latest git, which has no run of its own. A pull request into main runs the selected tests, in one job when they are few
+and in three parts otherwise. A pull request into another branch runs no test until its base is main.
 
 The workflow file is read as data; the gate's own shell step is run as CI runs it."""
 
@@ -38,28 +39,34 @@ def expr(text, context):
     return eval(body, {"fromJSON": json.loads, "format": lambda f, *a: f.format(*a)})  # noqa: S307  (our own file)
 
 
-def context(event, leg, results=None, one_job=None, docs_only=""):
+SCHEDULED = ("schedule", "workflow_dispatch")
+
+
+def context(event, leg, results=None, one_job=None, docs_only="", moved="true"):
     """What the jobs' expressions read. The event "stacked" is a pull request whose base is not main, and "small" one
-    into main whose choice of tests fits one job. Off "small" the pick job gave no such answer."""
-    base = {"push": "", "merge_group": "", "stacked": "develop/a-parent"}.get(event, "main")
+    into main whose choice of tests fits one job. Off "small" the pick job gave no such answer. `moved` is what the
+    main-moved job says on a scheduled or manual run, the only runs that have it."""
+    base = {**dict.fromkeys(("push", "merge_group", *SCHEDULED), ""), "stacked": "develop/a-parent"}.get(event, "main")
     one_job = ("true" if event == "small" else "") if one_job is None else one_job
-    event = event if event in ("push", "merge_group") else "pull_request"
-    results = {"pytest-part": "success", "git-matrix-part": "success", **(results or {})}
-    return {"github.event_name": event, "github.base_ref": base, "matrix.git": leg,
+    event = event if event in ("push", "merge_group", *SCHEDULED) else "pull_request"
+    results = {"pytest-part": "success", "git-matrix-part": "success", "git-matrix": "success",
+               **(results or {})}
+    ctx = {"needs.main-moved.outputs.run": moved if event in SCHEDULED else "", "github.event_name": event,
+           "github.ref": "refs/heads/main" if event in ("push", *SCHEDULED) else "refs/heads/other", "github.base_ref": base, "matrix.git": leg,
             "needs.pick-tests.outputs.one_job": one_job, "needs.pick-tests.outputs.files": "",
             "needs.pick-tests.outputs.picked": "", "needs.pick-tests.outputs.docs_only": docs_only,
             "needs.queue-run.outputs.green": "",
             "github.event.merge_group.base_sha": "queue-base", "github.event.pull_request.base.ref": base,
             **{f"needs.{job}.result": result for job, result in results.items()}}
+    ctx["env.SUITE_HERE"] = str(expr(JOBS["git-matrix"]["env"]["SUITE_HERE"], ctx)).lower()
+    return ctx
 
 
-def suite_jobs(event):
-    """(git, part) of every git matrix suite job that runs."""
-    job, ctx = JOBS["git-matrix-part"], context(event, None)
-    if not job_runs("git-matrix-part", ctx):
+def suite_jobs(event, **kw):
+    """The parts of the git 2.43 suite that run."""
+    if not job_runs("git-matrix-part", context(event, None, **kw)):
         return []
-    matrix = job["strategy"]["matrix"]
-    return [(git, part) for git in matrix["git"] for part in matrix["part"]]
+    return JOBS["git-matrix-part"]["strategy"]["matrix"]["part"]
 
 
 def gate_env(gate, event, leg):
@@ -69,31 +76,69 @@ def gate_env(gate, event, leg):
     return {k: str(v) for k, v in env.items()}
 
 
-@pytest.mark.parametrize(("event", "git_matrix"), [("push", True), ("merge_group", True), ("pull_request", False),
-                                                   ("stacked", False)])
-def test_the_git_matrix_runs_in_the_queue_and_on_main_only(event, git_matrix):
-    whole = [(git, k) for git in ("2.43", "latest") for k in (1, 2, 3)]
-    assert suite_jobs(event) == (whole if git_matrix else [])
-    assert expr(JOBS["git-matrix-part"]["env"]["PARTS"], context(event, None)) == "3"
+@pytest.mark.parametrize(("event", "moved", "parts"), [
+    ("schedule", "true", [1, 2, 3]), ("workflow_dispatch", "true", [1, 2, 3]), ("schedule", "false", []),
+    ("schedule", "", []), ("push", "true", []), ("merge_group", "true", []), ("pull_request", "true", []),
+    ("stacked", "true", [])])
+def test_git_2_43_runs_on_a_scheduled_or_manual_run_of_a_moved_main_only(event, moved, parts):
+    assert suite_jobs(event, moved=moved) == parts
+    assert gate_env("git-matrix", event, "2.43")["PARTS"] == "3"
+
+
+def test_a_schedule_that_runs_no_part_skips_the_check_so_that_it_does_not_count_as_a_tested_run():
+    assert job_runs("git-matrix", context("schedule", "2.43"))
+    assert not job_runs("git-matrix", context("schedule", "2.43", moved="false"))
+
+
+def test_a_schedule_runs_the_git_jobs_alone_and_never_a_tag_or_a_pytest_check():
+    ran = [job_id for job_id in JOBS if job_id not in ("release-tag", "git-oldest-report")
+           and job_runs(job_id, context("schedule", "2.43"))]
+    assert ran == ["main-moved", "git-matrix-part", "git-matrix"]
+    for event in ("push", "merge_group", "pull_request", "stacked"):
+        assert not job_runs("main-moved", context(event, None))
+
+
+@pytest.mark.parametrize(("event", "ref", "moved", "result", "reports"), [
+    ("schedule", "refs/heads/main", "true", "failure", True),
+    ("workflow_dispatch", "refs/heads/main", "true", "failure", True),
+    ("workflow_dispatch", "refs/heads/other", "true", "failure", False),
+    ("schedule", "refs/heads/main", "true", "success", False),
+    ("schedule", "refs/heads/main", "false", "skipped", False),
+    ("merge_group", "refs/heads/main", "true", "failure", False),
+    ("push", "refs/heads/main", "true", "failure", False)])
+def test_only_a_red_git_run_of_main_is_reported(event, ref, moved, result, reports):
+    ctx = {**context(event, None, {"git-matrix": result}, moved=moved), "github.ref": ref}
+    assert job_runs("git-oldest-report", ctx) is reports
+    assert JOBS["git-oldest-report"]["permissions"] == {"contents": "read", "issues": "write"}
+    assert JOBS["main-moved"]["permissions"] == {"contents": "read", "actions": "read"}
 
 
 def test_the_gate_waits_for_every_job_it_reads():
-    assert JOBS["git-matrix"]["needs"] == ["pick-tests", "git-matrix-part", "queue-run"]
+    assert JOBS["git-matrix"]["needs"] == ["main-moved", "pick-tests", "git-matrix-part", "queue-run"]
 
 
-@pytest.mark.parametrize("leg", ["2.43", "latest"])
-def test_on_a_pull_request_the_git_matrix_check_says_it_did_not_run(tmp_path, leg):
-    ctx = context("pull_request", leg, {"git-matrix-part": "skipped"})
-    runs = [s for s in JOBS["git-matrix"]["steps"] if expr(f"${{{{ {s['if']} }}}}", ctx)]
-    assert [s["name"] for s in runs] == ["Not run on a pull request"]
+def steps_of(job_id, ctx):
+    return [s for s in JOBS[job_id]["steps"] if "if" not in s or expr(f"${{{{ {s['if']} }}}}", ctx)]
+
+
+@pytest.mark.parametrize("event", ["push", "merge_group", "pull_request", "small"])
+def test_off_a_schedule_the_git_2_43_check_says_that_the_suite_did_not_run(tmp_path, event):
+    runs = steps_of("git-matrix", context(event, "2.43", {"git-matrix-part": "skipped"}))
+    assert [s["name"] for s in runs] == ["git 2.43 did not run here"]
 
     subprocess.run(["bash", "-e", "-c", runs[0]["run"]], check=True, capture_output=True, timeout=30,
-                   env={"PATH": "/usr/bin:/bin", "LEG": leg, "GITHUB_STEP_SUMMARY": str(tmp_path / "s")})
+                   env={"PATH": "/usr/bin:/bin", "GITHUB_STEP_SUMMARY": str(tmp_path / "s")})
 
-    assert (tmp_path / "s").read_text().startswith(f"git {leg} not run on a pull request.")
-    for event in ("push", "merge_group"):  # there every step but the note runs: a skipped part cannot pass
-        assert [bool(expr(f"${{{{ {s['if']} }}}}", context(event, leg))) for s in JOBS["git-matrix"]["steps"]] \
-            == [False, False] + [True] * (len(JOBS["git-matrix"]["steps"]) - 2)
+    said = (tmp_path / "s").read_text()
+    assert said.startswith("git 2.43: the suite was not run here. It runs on main every 3 hours when main has moved")
+
+
+@pytest.mark.parametrize("event", ["push", "merge_group", "pull_request", "schedule"])
+def test_the_latest_git_check_runs_no_test_and_says_which_git_the_runner_has(event):
+    runs = steps_of("git-matrix", context(event, "latest", {"git-matrix-part": "skipped"}))
+    assert [s.get("name") for s in runs] == [None, "The latest git has no run of its own"]
+    assert runs[0]["uses"].startswith("actions/checkout@")
+    assert runs[1]["run"] == "python3 -m tools.git_runs latest" and runs[1]["env"] == {"GH_TOKEN": "${{ github.token }}"}
 
 
 def test_the_merge_queue_starts_the_tests_workflow_alone_and_is_never_cancelled():
@@ -101,7 +146,12 @@ def test_the_merge_queue_starts_the_tests_workflow_alone_and_is_never_cancelled(
                  for path in (ROOT / ".github" / "workflows").glob("*.yml")}
     # YAML reads a bare `on` as the boolean True. The other workflows are review input and do not run for the queue.
     assert [name for name, wf in workflows.items() if "merge_group" in wf.get("on", wf.get(True))] == ["tests.yml"]
-    assert WF["concurrency"]["group"] == "tests-${{ github.ref }}"  # each queue entry has its own ref
+    for event, group in (("merge_group", ""), ("push", ""), ("pull_request", ""), ("schedule", "-git-2.43"),
+                         ("workflow_dispatch", "-git-2.43")):
+        # each queue entry has its own ref; a git 2.43 run must not take the waiting place of a push to main
+        ctx = {**context(event, None), "github.ref": "r"}
+        parts = re.findall(r"\$\{\{.*?\}\}", " ".join(WF["concurrency"]["group"].split()))
+        assert "tests-" + "".join(expr(part, ctx) for part in parts) == f"tests-r{group}"
     for event, cancels in (("merge_group", False), ("push", False), ("pull_request", True)):
         assert expr(WF["concurrency"]["cancel-in-progress"], context(event, None)) is cancels
 
@@ -145,7 +195,7 @@ def test_a_text_edit_starts_no_run(workflow):
 
 
 @pytest.mark.parametrize(("event", "one_job", "parts"), [
-    ("push", None, [1, 2, 3]), ("merge_group", None, [1, 2, 3]), ("small", None, [1]),
+    ("push", None, [1, 2, 3, 4, 5, 6]), ("merge_group", None, [1, 2, 3, 4, 5, 6]), ("small", None, [1]),
     ("pull_request", "false", [1, 2, 3]), ("pull_request", "", [1, 2, 3])],
     ids=["main", "the queue", "a few tests", "many tests", "the pick job gave nothing"])
 def test_the_number_of_parts_follows_the_choice_and_the_check_expects_the_same(event, one_job, parts):
@@ -211,8 +261,7 @@ def test_the_gate_always_runs_after_its_parts(gate, part):
 # request stand for no job: see the "did not run" test above.
 CHECKS = [("pytest", "push", None, "pytest-part"), ("pytest", "merge_group", None, "pytest-part"),
           ("pytest", "pull_request", None, "pytest-part"), ("pytest", "small", None, "pytest-part"),
-          *[("git-matrix", event, leg, "git-matrix-part") for event in ("push", "merge_group")
-            for leg in ("2.43", "latest")]]
+          *[("git-matrix", event, "2.43", "git-matrix-part") for event in SCHEDULED]]
 CASE_IDS = [f"{gate} {leg or ''} on {event}" for gate, event, leg, _ in CHECKS]
 
 
@@ -249,7 +298,7 @@ def step_of(job_id, name):
 def artifact(part_job, leg, part):
     """The name the part job uploads under."""
     name = JOBS[part_job]["steps"][-1]["with"]["name"]
-    return name.replace("${{ matrix.git }}", str(leg)).replace("${{ matrix.part }}", str(part))
+    return name.replace("${{ matrix.part }}", str(part))
 
 
 def listed_skip(entry):
@@ -291,14 +340,14 @@ def run_gate_step(root, gate, event, leg, name):
 BROKEN = {"The parts ran every collected test": ["a test no part ran", "a part report is missing"],
           "No skipped test outside the allow list": ["a skip outside the allow list in the last part",
                                                      "a skip report is missing"]}
+ROOT_SKIP = "a skip only the root job may have"  # pytest runs as the runner's user
 
 
 def gate_steps():
     for case, (gate, event, leg, job) in zip(CASE_IDS, CHECKS, strict=True):
         for name, breaks in BROKEN.items():
-            if gate == "pytest" and name != "The parts ran every collected test":
-                continue
-            for broken in [None, *breaks]:
+            root = [ROOT_SKIP] if gate == "pytest" and name.startswith("No skipped") else []
+            for broken in [None, *breaks, *root]:
                 yield pytest.param(gate, event, leg, job, name, broken,
                                    id=f"{case} {name}: {broken or 'good reports'}")
 
@@ -318,15 +367,15 @@ def test_the_gate_downloads_what_the_parts_upload_and_skips_no_step_it_needs(gat
     steps = JOBS[gate]["steps"]
     env = gate_env(gate, event, leg)
     download = next(s for s in steps if s.get("uses", "").startswith("actions/download-artifact@"))
-    pattern = download["with"]["pattern"].replace("${{ env.PREFIX }}", env.get("PREFIX", ""))
     assert download["with"]["path"] == "reports"
-    ran = [k for git, k in suite_jobs(event) if git == leg] or expr(
+    ran = suite_jobs(event) if gate == "git-matrix" else expr(
         JOBS["pytest-part"]["strategy"]["matrix"]["part"], context(event, None))
     assert int(env["PARTS"]) == len(ran)
-    assert all(fnmatch.fnmatchcase(artifact(job, leg, k), pattern) for k in ran)
-    skipped = [s["name"] for s in steps if "if" in s and not expr(f"${{{{ {s['if']} }}}}", context(event, leg))]
-    off_a_pull_request = gate == "git-matrix" and event != "pull_request"
-    assert skipped == [DOCS_NOTE] + (["Not run on a pull request"] if off_a_pull_request else [])
+    assert all(fnmatch.fnmatchcase(artifact(job, leg, k), download["with"]["pattern"]) for k in ran)
+    ran_steps = steps_of(gate, context(event, leg))
+    skipped = [s["name"] for s in steps if s not in ran_steps]
+    notes = ["git 2.43 did not run here", "The latest git has no run of its own"] if gate == "git-matrix" else []
+    assert skipped == [DOCS_NOTE, *notes]
 
 
 def test_the_pytest_parts_hand_over_their_skips():
@@ -515,9 +564,9 @@ def test_a_queue_entry_leaves_the_tests_out_only_when_nothing_but_docs_is_ahead_
     assert (tmp_path / "out").read_text() == f"docs_only={str(docs_alone).lower()}\n"
 
 
-def test_a_push_to_main_never_asks_and_runs_everything():
+def test_a_push_to_main_never_asks_and_runs_every_test():
     assert not job_runs("pick-tests", context("push", None))
-    assert job_runs("pytest-part", context("push", None)) and job_runs("git-matrix-part", context("push", None))
+    assert job_runs("pytest-part", context("push", None))
 
 
 @pytest.mark.parametrize("event", ["pull_request", "small", "merge_group"])
@@ -526,8 +575,8 @@ def test_docs_alone_skip_the_test_jobs_and_every_check_still_reports(tmp_path, e
     assert not job_runs("pytest-part", ctx) and not job_runs("git-matrix-part", ctx)
     for gate in ["pytest", "git-matrix"]:  # the job runs, so its name reports, and the one step left ends well
         assert job_runs(gate, ctx)
-        left = [s for s in JOBS[gate]["steps"] if "if" in s and expr(f"${{{{ {s['if']} }}}}", ctx)]
-        assert [s.get("name") for s in left] == [DOCS_NOTE] and all("if" in s for s in JOBS[gate]["steps"])
+        left = steps_of(gate, ctx)  # a step without an `if` would be among them
+        assert [s.get("name") for s in left] == [DOCS_NOTE]
         subprocess.run(["bash", "-e", "-c", left[0]["run"]], check=True, capture_output=True, timeout=30,
                        env={"PATH": "/usr/bin:/bin", "GITHUB_STEP_SUMMARY": str(tmp_path / gate)})
         assert "only files under docs/" in (tmp_path / gate).read_text()

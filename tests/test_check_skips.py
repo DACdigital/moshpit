@@ -297,29 +297,29 @@ def test_the_cli_runs_as_a_script(tmp_path):
     assert bad.returncode == 2
 
 
-# The workflow's own allow list: every entry parses, none repeats, and each names a test that exists.
-def workflow_allowed_lines():
+# The workflow's own allow lists: every entry parses, none repeats, and each names a test that exists.
+def workflow_allowed_blocks():
     wf = yaml.safe_load(WORKFLOW.read_text())
-    lines = []
+    blocks = []
     for job in wf["jobs"].values():
         for step in job.get("steps", []):
             block = step.get("env", {}).get("ALLOWED_SKIPS")
             if block:
-                lines.extend(block.splitlines())
-    return lines
+                blocks.append(block.splitlines())
+    return blocks
 
 
 def test_every_workflow_entry_parses_and_names_a_real_test(tmp_path):
-    lines = workflow_allowed_lines()
-    assert len([ln for ln in lines if ln.strip()]) == 11
-    allowed = tmp_path / "allowed.txt"
-    allowed.write_text("\n".join(lines) + "\n")
-    parsed = check_skips.parse_allowed(allowed)
-    assert len(parsed) == 11
-    for node in parsed:
-        path, _, rest = node.partition("::")
-        name = rest.split("[", 1)[0]
-        assert f"def {name}(" in (ROOT / path).read_text(), node
+    blocks = workflow_allowed_blocks()
+    # the pytest job (the runner's user), then git 2.43 (root)
+    assert [len([ln for ln in lines if ln.strip()]) for lines in blocks] == [1, 11]
+    for lines in blocks:
+        allowed = tmp_path / "allowed.txt"
+        allowed.write_text("\n".join(lines) + "\n")
+        for node in check_skips.parse_allowed(allowed):
+            path, _, rest = node.partition("::")
+            name = rest.split("[", 1)[0]
+            assert f"def {name}(" in (ROOT / path).read_text(), node
 
 
 # Real pytest runs: the plugin records pytest's own node ids, and the gate takes them as they are.

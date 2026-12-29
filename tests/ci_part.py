@@ -4,7 +4,8 @@ Load it with `-p tests.ci_part --ci-part=K/N [--ci-part-report=PATH]`. Part K ta
 node ids, so the N parts are disjoint, cover the suite and are the same size to within one test, and the tests of
 one file (the slow ones often sit together) are spread over the parts. Under xdist each worker cuts the same part,
 and only the controller writes the report:
-{"part": K, "of": N, "collected": [every node id of the suite], "ran": [node ids that started]}.
+{"part": K, "of": N, "collected": [every node id of the suite], "ran": [node ids that started],
+ "failed": [node ids that failed, in any phase]}.
 tools/check_parts.py reads the reports of all parts.
 """
 
@@ -37,6 +38,7 @@ class CiPart:
         self.of = of
         self.collected: list[str] = []
         self.ran: set[str] = set()
+        self.failed: set[str] = set()
 
     @pytest.hookimpl(trylast=True)  # after -k and -m took theirs out
     def pytest_collection_modifyitems(self, config, items):
@@ -54,6 +56,12 @@ class CiPart:
 
     def pytest_runtest_logreport(self, report):
         self.ran.add(report.nodeid)
+        if report.failed:
+            self.failed.add(report.nodeid)
+
+    def pytest_collectreport(self, report):
+        if report.failed:  # a file that does not import has no test to name
+            self.failed.add(report.nodeid)
 
     def pytest_sessionfinish(self, session):
         path = self.config.getoption("--ci-part-report")
@@ -63,5 +71,5 @@ class CiPart:
         target.parent.mkdir(parents=True, exist_ok=True)
         tmp = target.with_name(target.name + ".tmp")
         tmp.write_text(json.dumps({"part": self.part, "of": self.of, "collected": self.collected,
-                                   "ran": sorted(self.ran)}))
+                                   "ran": sorted(self.ran), "failed": sorted(self.failed)}))
         os.replace(tmp, target)
