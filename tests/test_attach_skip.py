@@ -4,8 +4,9 @@ import threading
 
 import pytest
 
-from moshpit import audit, template
+from moshpit import audit, sync, template
 from moshpit.flow import advisor
+from moshpit.loader import LoadError
 from tests.conftest import init_repo, run_git
 from tests.flow_env import make_api
 from tests.test_attach_routes import attach, checksum
@@ -132,11 +133,53 @@ def test_a_skipped_folder_is_a_project_like_any_other(env, code):
     refused(add(env, code), "PROJECT_EXISTS")
 
 
+def states(f, aid="invoice-desk", pid="invoice-desk"):
+    phases = {x["id"]: x["status"] for x in f.c.get(f"/v1/projects/{pid}").json()["phases"]}
+    return f.c.get(f"/v1/attach/{aid}").json()["state"], phases
+
+
+CLOSED = ("skipped", {"discovery": "done", "design": "done", "build": "active"})
+
+
 def test_an_attached_folder_that_has_moshpit_since_is_added_as_a_project(env, code):
     attached(env, code)
     template.write_template(code, "Invoice desk", main_branch="master")  # as a pull of a colleague's commit would
     refused(skip(env), "ALREADY_HAS_MOSHPIT")
     env.ok(add(env, code), 201)
+    # a definition that starts in Discovery stays as it is
+    assert states(env) == ("looking", {"discovery": "active", "design": "pending", "build": "pending"})
+
+
+def test_a_definition_that_starts_in_build_closes_the_attachment_of_its_folder(env, code):
+    attached(env, code)
+    template.write_template(code, "Another name", main_branch="master", phase="build")
+    env.ok(add(env, code, "Another name"), 201)
+    assert states(env, pid="another-name") == CLOSED
+    assert "This project has no brief" in planner_prompt(env, "another-name")
+
+
+def test_a_dead_moshpit_link_is_said_before_the_attachment(env, code):
+    attached(env, code)
+    (code / ".moshpit").symlink_to(code / "nowhere")
+    assert "leads nowhere" in refused(add(env, code), "PROJECT_CONFLICT")
+
+
+@pytest.mark.parametrize("name", ["Invoice desk \U0001F600", 'Invoice\x7f "desk"\x85 \u2028 ' + "long " * 30])
+def test_any_name_is_written_and_read_back(env, code, name):
+    env.ok(attach(env.c, code, name), 201)
+    aid = template.slugify(name)
+    env.ok(skip(env, aid), 201)
+    assert env.c.get(f"/v1/projects/{aid}").json()["name"] == name.strip()
+
+
+def test_a_definition_that_cannot_be_loaded_after_the_commit_is_said_plainly(env, code, monkeypatch):
+    attached(env, code)
+
+    def unreadable(*a, **k):
+        raise LoadError(["project.yaml: worktree_dir: is a link"])
+    monkeypatch.setattr(sync, "load_definition", unreadable)
+    message = refused(skip(env), "INVALID_DEFINITION", 422)
+    assert "add the folder as a project" in message and str(code) not in message
 
 
 def _twice(f, code):
@@ -149,6 +192,14 @@ def _has_moshpit(f, code):
 
 def _dead_link(f, code):
     (code / ".moshpit").symlink_to(code / "nowhere")
+
+
+def _worktrees_file(f, code):
+    (code / ".worktrees").write_text("mine\n")
+
+
+def _worktrees_link(f, code):
+    (code / ".worktrees").symlink_to(code.parent)
 
 
 def _other_branch(f, code):
@@ -198,6 +249,8 @@ def test_a_skipped_folder_whose_moshpit_was_removed_can_be_added_anew(env, code)
     (_twice, 409, "ATTACH_STATE"),
     (_has_moshpit, 409, "ALREADY_HAS_MOSHPIT"),
     (_dead_link, 409, "ALREADY_HAS_MOSHPIT"),
+    (_worktrees_file, 409, "ATTACH_REFUSED"),
+    (_worktrees_link, 409, "ATTACH_REFUSED"),
     (_other_branch, 409, "ATTACH_REFUSED"),
     (_detached, 409, "ATTACH_REFUSED"),
     (_removed_moshpit, 409, "ATTACH_REFUSED"),
@@ -254,6 +307,8 @@ def test_a_save_that_fails_leaves_no_half_project(env, code, monkeypatch):
             skip(env)
     assert projects(env) == [] and env.c.get(f"/v1/attach/{aid}").json()["state"] == "looking"
     env.ok(add(env, code), 201)  # the files are committed: the folder is added as a project
+    assert states(env) == CLOSED
+    assert "This project has no brief" in planner_prompt(env, aid)
 
 
 def test_two_skips_at_once_write_one_project(env, code):
