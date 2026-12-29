@@ -107,6 +107,7 @@ export interface Next {
   done?: Done | null
   stalled?: StalledTask[]
   not_pushed?: { id: string; title: string; text: string }[]  // the last push of the task branch did not happen
+  merge_waits?: { id: string; title: string; text: string }[]  // approved tasks that are not merged on GitHub yet
   pr_note?: string | null  // supervised, and autonomous mode would open pull requests
   unchecked?: Unchecked[]  // merges without an acceptance check
   github_main?: { ahead: number | null; looked?: boolean } | null  // null: the project is not on GitHub
