@@ -193,6 +193,7 @@ def test_the_checkout_enters_no_submodule_and_runs_no_filter_or_hook_of_the_proj
 def test_it_starts_the_command_it_was_given_and_none_the_commit_names(project):
     repo, base, builder = project
     other = "mobile_start: [sh, -c, other]\nmobile_check: {url: 'http://127.0.0.1:{port}/other'}\n"
+    (builder / ".moshpit").mkdir(exist_ok=True)
     head = commit(builder, {".moshpit/project.yaml": other, "package.json": '{"scripts": {"start": "other"}}'})
     seen = []
 
