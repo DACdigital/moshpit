@@ -74,8 +74,11 @@ def run(project: dict, specs: list[dict], tree: Path, data_dir: Path | str, git:
                 install()
             except SetupFailed as e:  # its output stays out: agents read this
                 return unrun(spec, f"not run: {e.said}")
-            # it ran the commit's own scripts: the files and the acceptance tests are the commit's again
-            reset(("reset", "-q", "--hard", commit), ("clean", "-qffdx", "--", "tests/acceptance"))
+            # it ran the commit's own scripts: the files and the acceptance tests are the commit's again. Folders it
+            # installed beside the item's stay; a file there, such as a conftest.py, would be read by the run
+            reset(("reset", "-q", "--hard", commit),
+                  ("clean", "-qffdx", "-e", "/tests/acceptance/*/", "--", "tests/acceptance"),
+                  ("clean", "-qffdx", "--", f"tests/acceptance/{spec['item']}"))
         overlay(lambda *a: git(*a, cwd=tree), list(new))
         return acceptance.run(project, spec, tree, data_dir, task_id=task_id, commit=commit,
                               timeout=max(0, int(min(timeout, deadline - time.monotonic()))))
