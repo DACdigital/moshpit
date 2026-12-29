@@ -366,3 +366,19 @@ def test_a_main_branch_that_git_cannot_read_waits_for_it(m):
     m.server.merge(1)
     m.w.project["main_branch"] = "gone"
     assert m.step() == Step("wait", "main")
+
+
+@pytest.mark.parametrize("path", [".moshpit/discovery/sources.yaml", ".moshpit/discovery/question-bank.yaml",
+                                  ".moshpit/design/v1/.vscode/tasks.json", ".moshpit/specs/.envrc",
+                                  ".moshpit/specs/.claude/settings.json", ".moshpit/design/mise.toml"])
+def test_a_setting_among_the_records_waits_for_a_person(m, path):
+    m.gh.close(1)
+    m.commit_at(path)
+    m.open()
+    assert m.step().why == "person" and not m.server.merges
+
+
+def test_a_person_who_merged_into_another_branch_is_told(m):
+    m.gh.pulls[1]["pull"] |= {"state": "closed", "merged": True, "merge_commit_sha": "a" * 40,
+                              "base": {"ref": "develop"}}
+    assert m.step() == Step("stop", "base") and m.log() == ["opened"]
