@@ -157,6 +157,18 @@ def test_a_setup_command_that_waits_for_a_person_is_the_reason(build_api):
         assert len(camera.asked) == 1 and "is not accepted yet" in kept(f, tid)["reason"]
 
 
+def test_a_start_command_that_waits_for_a_person_is_not_run(build_api):
+    client, f = build_api()
+    with client:
+        camera = Camera()
+        set_up(f, camera, start=False)
+        with f.c.app.state.flow.conn() as c:
+            command_store.offer_setting(c, "mobile_start", ["serve", "{port}"])
+            c.commit()
+        tid, _ = build(f)
+        assert camera.asked == [] and "is not accepted yet" in kept(f, tid)["reason"]
+
+
 def test_a_refusal_does_not_keep_the_same_commit_from_being_pictured_later(build_api):
     client, f = build_api()
     with client:
