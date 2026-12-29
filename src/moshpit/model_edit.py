@@ -43,7 +43,7 @@ def _checked(data_dir: Path | str | None, pid: str, role_id: str, model: str) ->
             eps = models.endpoints(data_dir, pid) if models.parse(model) else {}
             problem = models.check(model, role_id, eps)
         except ConfigError as e:
-            problem = str(e)
+            problem = e.message
     if problem:
         raise GateError(422, "MODEL_REFUSED", problem)
 

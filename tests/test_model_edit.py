@@ -127,6 +127,16 @@ def test_a_model_that_is_not_allowed_changes_nothing(build, model):  # noqa: F81
     assert agent_file(f) == before and head(f) == at
 
 
+def test_a_broken_config_refuses_a_local_model(build):  # noqa: F811
+    f = build
+    data = f.c.app.state.runs.data_dir
+    data.mkdir(parents=True, exist_ok=True)
+    (data / "integrations.yaml").write_text("demo: [\n")
+    before = agent_file(f)
+    refused(put(f, "local:box/qwen"), 422, "MODEL_REFUSED")
+    assert agent_file(f) == before
+
+
 def test_the_model_it_already_has_is_not_committed_again(build):  # noqa: F811
     f = build
     f.ok(put(f, "opus"))
