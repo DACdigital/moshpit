@@ -13,7 +13,9 @@ What never had a result goes first, survivors last; past MATRIX_LIMIT jobs they 
 list was made at, and on the first run the last commit older than a day. With --base nothing is carried over. It prints
 `base=`, `count=` and `matrix=`, and writes the jobs with their guards to PLAN.json.
 
-list reads the reports of the plan's jobs and writes state.json (for the next night) and list.md (for a person).
+list reads the reports of the plan's jobs and writes state.json (for the next night) and list.md (for a person, which
+also names the guards dropped as `gone`: a moved file takes its guards out this way). A good line counts only in a
+report that ends with a result.
 Exit 0: nothing on the list. Exit 1: the list has entries. Exit 2: the tool failed.
 """
 
@@ -150,7 +152,10 @@ def read_report(reports: Path, job: dict) -> list[str]:
 
 
 def still_open(path: str, text: str, lines: list[str]) -> str | None:
-    """Why the guard stays on the list after a job that reported `lines`; None when nothing is left to do."""
+    """Why the guard stays on the list after a job that reported `lines`; None when nothing is left to do.
+
+    A good line counts only in a report that ends with a result: the lines name a guard by its statement, so in a job
+    that died half-way the line of one guard would also answer for a twin it never reached."""
     if text:
         mine = [ln for ln in lines if f"`{text}`" in ln and (f" {path}:" in ln or f" {path} " in ln)]
     else:  # a file that could not be searched: every guard of it, and the run's own PASS
@@ -158,38 +163,42 @@ def still_open(path: str, text: str, lines: list[str]) -> str | None:
     bad = [ln for ln in mine if ln.startswith(OPEN)]
     if bad:
         return bad[-1]
-    if any(ln.startswith(GOOD) for ln in mine) if text else any(ln.startswith("PASS") for ln in lines):
+    ended = bool(lines) and lines[-1].startswith(ENDS)
+    if ended and (any(ln.startswith(GOOD) for ln in mine) if text else lines[-1].startswith("PASS")):
         return None
-    ended = any(ln.startswith(ENDS) for ln in lines)
     return NO_RESULT + (f" ({lines[-1]})" if lines and not ended else "")
 
 
-def make_state(plan: dict, reports: Path) -> list[dict]:
-    """The entries the next night starts from: every guard of the plan that has no good result, once."""
+def make_state(plan: dict, reports: Path) -> tuple[list[dict], list[dict]]:
+    """(the entries the next night starts from: every guard of the plan that has no good result, once; the guards that
+    leave as `gone`, which nothing checks any more)."""
     found: dict[tuple[str, str], dict] = {}
+    gone: dict[tuple[str, str], dict] = {}
     for job in plan["jobs"]:
         lines = read_report(reports, job)
         for path, text in job["guards"]:
             status = still_open(path, text, lines)
-            if status is None:
-                continue
             was = job.get("entry")
+            origin = was or job
+            entry = {"commit": origin["commit"], "pr": origin["pr"], "path": path, "text": text}
+            if status is None:
+                if f"gone {path}" + (f" `{text}`" if text else "") in lines:
+                    gone.setdefault((path, text), entry)
+                continue
             # a survivor stays one until a job says something else about it
             if was and status.startswith(NO_RESULT) and was["status"].startswith(SURVIVED):
                 status = was["status"]
-            origin = was or job
-            found.setdefault((path, text), {"commit": origin["commit"], "pr": origin["pr"], "path": path, "text": text,
-                                            "status": status})
+            found.setdefault((path, text), {**entry, "status": status})
     for entry in plan["waiting"]:
         found.setdefault((entry["path"], entry["text"]), entry)
-    return list(found.values())
+    return list(found.values()), [entry for key, entry in gone.items() if key not in found]
 
 
 def as_line(entry: dict) -> str:
-    path, text, status = entry["path"], entry["text"], entry["status"]
+    path, text, status = entry["path"], entry["text"], entry.get("status", "")
+    guard = path + (f" `{text}`" if text else "")
     # a report line names the guard itself; a status of our own does not, though it may quote another guard's line
-    ours = status.startswith(OWN)
-    what = f"{path}" + (f" `{text}`" if text else "") + f": {status}" if ours else status
+    what = f"{guard}: {status}" if status.startswith(OWN) else status or guard
     pr = f" (#{entry['pr']})" if entry["pr"] else ""
     return f"- {entry['commit'][:9]}{pr}: {what}"
 
@@ -220,10 +229,13 @@ def main(argv: list[str] | None = None) -> int:
             made = json.loads(Path(args.plan).read_text(encoding="utf-8"))
         except (OSError, ValueError):
             raise ToolError("the plan cannot be read") from None
-        entries = make_state(made, Path(args.reports))
+        entries, gone = make_state(made, Path(args.reports))
         out = Path(args.out)
         out.mkdir(parents=True, exist_ok=True)
         body = "\n".join(map(as_line, entries)) or "Nothing to do: every guard is caught by a test or exempt."
+        if gone:
+            body += ("\n\n## Dropped as gone\n\nThe statement is not in that file any more, so nothing checks it. If it "
+                     "only moved to another file, check it there by hand.\n\n" + "\n".join(map(as_line, gone)))
         (out / "list.md").write_text(f"# Guard mutation: {len(entries)} to work off\n\n{body}\n", encoding="utf-8")
         (out / "state.json").write_text(json.dumps(entries, indent=1), encoding="utf-8")
         return 1 if entries else 0
