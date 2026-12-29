@@ -185,7 +185,6 @@ def test_a_damaged_file_is_not_rewritten(build, text):  # noqa: F811
     assert agent_file(f) == text and head(f) == at
 
 
-@pytest.mark.parametrize("content", [None, b"---\nid: A-05\n\xff\n---\n"], ids=["missing", "not UTF-8"])
 def test_the_model_in_the_file_is_taken_again_over_what_a_handoff_wrote(build):  # noqa: F811
     f = build
     f.ok(put(f, "opus"))
@@ -194,6 +193,7 @@ def test_the_model_in_the_file_is_taken_again_over_what_a_handoff_wrote(build): 
     assert f.ok(put(f, "opus"))["model"] == "opus" and head(f) == at
 
 
+@pytest.mark.parametrize("content", [None, b"---\nid: A-05\n\xff\n---\n"], ids=["missing", "not UTF-8"])
 def test_a_file_that_cannot_be_read_is_not_written(build, content):  # noqa: F811
     f = build
     file = f.repo / ".moshpit" / "agents" / "A-05.md"
