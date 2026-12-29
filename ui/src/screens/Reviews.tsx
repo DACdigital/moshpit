@@ -224,6 +224,7 @@ export default function Reviews() {
   const name: Name = (s) => (s === 'crew' ? 'the whole crew' : detail ? detail.agents.find((a) => a.id === s)?.stage_name ?? s : null)
   if (rv) return <One pid={pid} rid={rv} name={name} />
   const running = q.data?.items.find((v) => v.state === 'running')
+  const suggestions = q.data?.suggestions ?? []
   const whose = running ? name(running.subject) : null
   // a refused start reads the list again: somebody else's review may be the reason
   const start = () => act.run(async () => { try { await api.startReview(pid, who, period) } finally { q.reload() } })
@@ -255,14 +256,16 @@ export default function Reviews() {
           )}
           {detailError ? <ErrorBox error={detailError} what="Could not load the project." /> : null}
           {act.error ? <ErrorBox error={act.error} what="The review did not start." /> : null}
-          {(q.data?.suggestions ?? []).map((s) => {
+          {suggestions.slice(0, 3).map((s) => {
             const named = name(s.agent)  // no line until the project's detail is there: never an id
             return named ? (
               <p className="sub" key={s.agent}>
-                {named}: {s.count} finished tasks{s.since_last ? ' since the last review' : ', not reviewed yet'}. Time for a review.
+                <button type="button" onClick={() => setSubject(s.agent)}>{named}</button>
+                : {s.count} finished tasks{s.since_last ? ' since the last review' : ', not reviewed yet'}. Time for a review.
               </p>
             ) : null
           })}
+          {suggestions.length > 3 && <p className="sub">and {suggestions.length - 3} more</p>}
         </div>
         <Guard loading={q.loading} error={q.error} what="the reviews">
           {q.data?.items.length === 0 && <Empty icon="activity" title="No review yet">A review you start shows here.</Empty>}
