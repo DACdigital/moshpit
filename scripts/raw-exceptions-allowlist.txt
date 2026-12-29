@@ -16,6 +16,7 @@ src/moshpit/loader.py :: problems.append(f"rules/{e}") :: response
 src/moshpit/flow/design.py :: raise GateError(422, "ACCEPTED_UNREADABLE", str(e)) from None :: response
 src/moshpit/flow/discovery.py :: raise GateError(422, "ESTIMATE_UNREADABLE", str(e)) from None :: response
 src/moshpit/flow/discovery.py :: raise GateError(422, "BANK_UNREADABLE", str(e)) from None :: response
+src/moshpit/flow/discovery.py :: why = f"{name} cannot be read: it is not UTF-8 text" if isinstance(e.__context__, UnicodeDecodeError) else str(e) :: response; a ReadError names the failing file only, never a path
 src/moshpit/flow/forge_flow.py :: raise ValueError(f"forge_error {error!r} is not one of {FORGE_ERRORS}") :: response; a function argument, not an exception
 src/moshpit/flow/merge.py :: branches = {"local": "failed", "error": short_reason(f"{type(e).__name__}: {e}")} :: response; scrubbed by short_reason
 src/moshpit/flow/merge.py :: branches["error"] = short_reason(f"{type(e).__name__}: {e}") :: response; scrubbed by short_reason

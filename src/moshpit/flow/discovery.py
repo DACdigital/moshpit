@@ -183,6 +183,14 @@ def set_state(conn: sqlite3.Connection, project: dict, bus=None, **fields) -> No
 
 # documents (brief.md, architecture.md) ---------------------------------------------------------------
 
+def _refused(e: ReadError, name: str) -> GateError:
+    """The answer to a document the page cannot read: the file, and the reason. A file that is not UTF-8 is named as
+    such, because the reason of the decode says only where the bytes stopped; a ReadError of another kind already
+    names the file, so its own text is the reason. No path, and no text of the file."""
+    why = f"{name} cannot be read: it is not UTF-8 text" if isinstance(e.__context__, UnicodeDecodeError) else str(e)
+    return GateError(422, "DISCOVERY_FILE_UNREADABLE", why)
+
+
 def read_sections(repo: Path | str, doc: str, *, max_bytes: int | None = None) -> dict[str, str]:
     """Section texts of a document. Only headings with a known title split sections, so text may use other headings.
     `max_bytes` refuses a bigger file (default: the safe-read default)."""
@@ -352,7 +360,10 @@ def apply_brief_changes(conn: sqlite3.Connection, bus, project: dict, changes: d
 
 
 def get_doc(conn: sqlite3.Connection, project: dict, doc: str) -> dict:
-    texts = read_sections(project["repo_path"], doc)
+    try:
+        texts = read_sections(project["repo_path"], doc)
+    except ReadError as e:  # a document saved in another encoding, a link or a folder: the page names the file
+        raise _refused(e, f"{doc}.md") from None
     flags = {r["section"]: r for r in conn.execute("SELECT * FROM brief_section WHERE project_id = ?", (project["id"],))}
     items = [{"section": k, "title": t, "text": texts.get(k, ""),
               "complete": bool(flags[k]["complete"]) if k in flags else False, "required": req,
@@ -580,7 +591,11 @@ def read_challenge(repo: Path | str) -> dict[str, dict | None]:
         return out
     cur: str | None = None
     buf: dict[str, list[str]] = {}
-    for line in read_text_safe(f).splitlines():
+    try:
+        lines = read_text_safe(f).splitlines()
+    except ReadError as e:
+        raise _refused(e, "challenge.md") from None
+    for line in lines:
         m = re.match(r"^## (\S+)\s*$", line)
         if m and m.group(1) in CHALLENGES:
             cur = m.group(1)

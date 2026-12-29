@@ -331,7 +331,7 @@ def test_a_document_saved_in_another_encoding_is_refused_by_name(flow, repo, nam
     assert r.status_code == 422, r.text
     err = r.json()["error"]
     assert err["code"] == "DISCOVERY_FILE_UNREADABLE"
-    assert f"{name}.md cannot be read" in err["message"] and "not UTF-8" in err["message"]
+    assert err["message"] == f"{name}.md cannot be read: it is not UTF-8 text"
     assert str(repo) not in err["message"] and "café" not in err["message"]
 
 
@@ -347,7 +347,8 @@ def test_a_document_that_is_a_folder_is_refused_by_name(flow, repo):
     assert r.status_code == 422, r.text
     err = r.json()["error"]
     assert err["code"] == "DISCOVERY_FILE_UNREADABLE"
-    assert "brief.md cannot be read" in err["message"] and "IsADirectoryError" in err["message"]
+    assert "brief.md cannot be read: IsADirectoryError" in err["message"]
+    assert err["message"].count("cannot be read") == 1  # the reason names the file once, not twice
     assert "not UTF-8" not in err["message"] and str(repo) not in err["message"]
 
 
