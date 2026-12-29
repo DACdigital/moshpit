@@ -273,6 +273,76 @@ def test_a_small_repository_lists_every_name_and_says_nothing_about_what_is_miss
     assert "not listed" not in said and "Only the first part" not in said
 
 
+def test_an_orphan_branch_with_files_says_one_plain_line(tmp_path):
+    """An orphan branch holds files but has no commit to list: Discovery is told so in one plain line, with no path
+    and no git output, instead of starting in silence."""
+    repo = _repo(tmp_path / "r", {"todo.py": "def add(a, b):\n    return a + b\n"})
+    _git(repo, "checkout", "-q", "--orphan", "other")
+
+    said = existing_code(repo)
+
+    assert said == "The existing code could not be listed."
+
+
+def test_a_repository_whose_git_call_fails_says_one_plain_line(tmp_path):
+    """`git grep` stops on a bad setting: the repository has files but cannot be listed, and the line says so without
+    any git output."""
+    repo = _repo(tmp_path / "r", {"a.py": "x = 1\n"})
+    _git(repo, "config", "grep.threads", "nonsense")
+
+    said = existing_code(repo)
+
+    assert said == "The existing code could not be listed."
+
+
+def test_an_unreadable_repository_with_no_files_says_nothing(tmp_path):
+    """A fresh repository holds only its `.git`: there is no code to say anything of, and no files to point at."""
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    _git(empty, "init", "-q")
+
+    assert existing_code(empty) is None
+
+
+def test_a_folder_that_is_not_a_repository_says_nothing_even_with_files(tmp_path):
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    (plain / "todo.py").write_text("x\n")
+
+    assert existing_code(plain) is None
+
+
+@pytest.mark.parametrize("papers", [{"README.md": "# r\n"}, {".gitignore": "x\n"}, {".moshpit/state.json": "{}\n"}])
+def test_a_fresh_repository_with_only_papers_says_nothing(tmp_path, papers):
+    """A fresh repository whose uncommitted files are all papers holds no code, readable or not: silence, not the
+    line."""
+    fresh = tmp_path / "fresh"
+    fresh.mkdir()
+    _git(fresh, "init", "-q")
+    _write(fresh, papers)  # never committed and never added
+
+    assert existing_code(fresh) is None
+
+
+def test_an_orphan_branch_with_only_papers_says_nothing(tmp_path):
+    """An orphan branch whose working tree holds only papers has no code to say anything of: silence, not the
+    line."""
+    repo = _repo(tmp_path / "r", {"README.md": "# r\n"})
+    _git(repo, "checkout", "-q", "--orphan", "other")
+
+    assert existing_code(repo) is None
+
+
+def test_a_worktree_of_only_papers_says_nothing(tmp_path):
+    """A worktree's `.git` is a file, not a folder, and git's own files are not working-tree files: a worktree whose
+    files are all papers has no code to say anything of."""
+    repo = _repo(tmp_path / "r", {"README.md": "# r\n"})
+    wt = tmp_path / "wt"
+    _git(repo, "worktree", "add", "-q", "--detach", str(wt))
+
+    assert existing_code(wt) is None
+
+
 def test_inventory_does_not_parse_links_or_huge_files_and_cuts_long_lines(tmp_path):
     (tmp_path / "outside.json").write_text(json.dumps({"scripts": {"x": "OUTSIDE"}}))
     repo = _repo(tmp_path / "r", {
