@@ -105,8 +105,8 @@ export function Confirm({ title, text, ok, danger, onOk, onCancel }: { title: st
 }
 
 /** Dialog with a note field (reject with a reason, request changes). */
-export function NoteDialog({ title, text, ok, required, onOk, onCancel }: { title: string; text?: ReactNode; ok: string; required?: boolean; onOk: (note: string) => void; onCancel: () => void }) {
-  const [note, setNote] = useState('')
+export function NoteDialog({ title, text, ok, required, initial = '', onOk, onCancel }: { title: string; text?: ReactNode; ok: string; required?: boolean; initial?: string; onOk: (note: string) => void; onCancel: () => void }) {
+  const [note, setNote] = useState(initial)
   return (
     <Modal title={title} onClose={onCancel}>
       {text && <p>{text}</p>}

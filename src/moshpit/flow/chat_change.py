@@ -15,6 +15,7 @@ from moshpit.privacy import scrub_paths
 from moshpit.safe_read import ReadError
 
 MAX_CHANGES = 30
+LANES = ("now", "next", "later")
 MAX_TITLE = 200
 MAX_WHAT = 500
 FIELDS = {"new": {"milestone", "title", "what", "after"}, "changed": {"item", "what"},
@@ -197,8 +198,9 @@ def _roadmap(conn: sqlite3.Connection, pid: str, changes: list[dict]) -> dict:
             _bad(f"after these moves: {'; '.join(new[:3])}")
 
     rank = {"new": 0, "changed": 1, "moved": 2, "cut": 3}
-    shown = [{"id": mid, "name": names[mid], "lines": sorted(ls, key=lambda ln: rank[ln["kind"]])}
-             for mid, ls in lines.items() if ls]
+    unfinished = [m["id"] for m in road if m["id"] not in closed | later]  # as the roadmap page: now, next, later
+    shown = [{"id": mid, "name": names[mid], "lane": LANES[min(unfinished.index(mid), len(LANES) - 1)],
+              "lines": sorted(ls, key=lambda ln: rank[ln["kind"]])} for mid, ls in lines.items() if ls]
     touched = {m["id"] for m in shown} | {items[i][0] for i in named}
     running = [t["id"] for _, item in items.values() for t in item["tasks"] if t["status"] in RUNNING]
     return {"milestones": shown, "running": running,
