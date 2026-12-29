@@ -1,4 +1,5 @@
-"""Your move points to the Open questions screen whenever an agent question waits, whoever asked and in any phase."""
+"""Your move points to the Open questions screen whenever an agent question waits and nothing else holds the work,
+whoever asked and in any phase. A blocking PO question comes before them: it is answered in the inbox."""
 
 import pytest
 
@@ -107,13 +108,21 @@ def test_a_po_question_that_blocks_nothing_leaves_the_crew_going_on(conn, pid):
     assert next_action.compute(conn, pid)["action"]["detail"] == GOES_ON[2]
 
 
-@pytest.mark.parametrize("holding", ["unnumbered", "list", "blocking_po"])
+@pytest.mark.parametrize("holding", ["unnumbered", "list"])
 def test_a_question_an_agent_waits_for_keeps_the_waiting_line(conn, pid, holding):
     ask(conn, "analyst", 2)
-    if holding == "blocking_po":
-        ask_po(conn, True)
-    elif holding == "list":
+    if holding == "list":
         ask_list(conn, "backend-dev")
     else:
         ask(conn, "backend-dev", 1, numbered=False)
     assert next_action.compute(conn, pid)["action"]["detail"] == WAITS
+
+
+def test_a_blocking_po_question_takes_the_card_to_the_inbox(conn, pid):
+    """A blocking PO question stops the run that asked it and is answered in the inbox, not on the Open questions
+    list, so the card names it and opens the inbox: no crew card is left to keep the waiting line on. The shapes of
+    an agent question are covered in tests/test_next_action_inbox.py."""
+    ask(conn, "analyst", 2)
+    ask_po(conn, True)
+    act = next_action.compute(conn, pid)["action"]
+    assert (act["screen"], act["detail"]) == ("inbox", "Which name?")
