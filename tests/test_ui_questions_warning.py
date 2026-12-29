@@ -62,7 +62,7 @@ def test_a_decision_that_was_not_saved_is_said_on_open_questions(serve, browser,
         loaded(page)
         status = act(page)
         alert = page.get_by_role("alert")
-        alert.wait_for()
+        alert.filter(has_text="The list is refreshed.").wait_for()  # said once the reload is in
         assert alert.inner_text() == f"{status}, but {LOST}"
         page.locator("article.pass").wait_for(state="detached")
     finally:

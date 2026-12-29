@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from tests.ui_demo import DEMO_ID, seed_demo
+from tests.ui_routes import close_page
 from tests.ui_server import serve
 
 DIST = Path(__file__).resolve().parents[1] / "ui" / "dist"
@@ -168,7 +169,7 @@ def test_the_choice_waits_while_the_change_is_on_its_way(base, browser):
         held[0].continue_()
         expect(dialog.get_by_label("New model")).to_have_count(0)
     finally:
-        page.close()
+        close_page(page)
 
 
 def test_a_retired_agent_has_no_model_to_change(base, browser):
@@ -182,4 +183,4 @@ def test_a_retired_agent_has_no_model_to_change(base, browser):
         expect(dialog).to_contain_text("sonnet")
         expect(dialog.get_by_role("button", name="Change", exact=True)).to_have_count(0)
     finally:
-        page.close()
+        close_page(page)

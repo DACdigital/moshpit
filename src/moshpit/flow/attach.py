@@ -95,7 +95,7 @@ def read_state(repo: Path | str) -> dict[str, Any]:
             "untracked": sorted(shown(e[3:]) for e in entries if e.startswith("??"))}
 
 
-def _is_env_file(path: str) -> bool:
+def is_env_file(path: str) -> bool:
     return any(p.startswith(".env") or p.endswith(".env") for p in path.split("/"))
 
 
@@ -183,7 +183,7 @@ def _env_names(repo: Path, commit: str, env: dict[str, set[str]]) -> None:
     for chunk in chunks[1:]:
         match, _, following = chunk.partition("\n")
         path = name.partition(":")[2]
-        if not _is_env_file(path):
+        if not is_env_file(path):
             env.setdefault(_ENV_NAME.findall(match)[-1], set()).add(path)
         name = following
 
@@ -214,7 +214,7 @@ def _sections(repo: Path, commit: str) -> tuple[list[str], list[str]]:
     manifests: list[str] = []
     ci: list[str] = []
     for path, (mode, sha, size) in tree.items():
-        if not mode.startswith("100") or _is_env_file(path):
+        if not mode.startswith("100") or is_env_file(path):
             continue
         name = path.rsplit("/", 1)[-1]
         if name in _PARSED:

@@ -53,7 +53,7 @@ def _hook_denies(hook, cmd):
 
 
 COMPOUND = ["git diff && sort -o a.py b", "git diff && cat b > a.py", "git log | cat ~/.aws/credentials",
-            "git show HEAD:x; jq -n env", "git diff && tree -o x", "git diff > a.py", "git diff; cat a",
+            "git show HEAD:x; jq -n env", "git diff && tree -o x", "git diff > a.py",
             "git diff || cat a", "git diff & cat a", "git log\ncat b", "git diff $(cat a)", "git diff 2>&1", "git diff <x", "uv run pytest | tee x",
             "uv run pytest && cat a > b", "uv run pytest; rm x"]
 
@@ -62,6 +62,11 @@ COMPOUND = ["git diff && sort -o a.py b", "git diff && cat b > a.py", "git log |
 def test_a_role_rule_never_auto_allows_a_compound_command_or_a_redirection(tmp_path, cmd):
     hook, c, root = _setup(tmp_path)
     assert _callback(c, cmd) != "allow", cmd
+
+
+def test_reads_joined_by_a_semicolon_are_allowed(tmp_path):
+    hook, c, root = _setup(tmp_path)
+    assert _callback(c, "git diff; cat a") == "allow"
 
 
 @pytest.mark.parametrize("cmd", ["git diff && sort -o a.py b", "git show HEAD:x; jq -n env", "git diff && tree -o x"])

@@ -174,8 +174,9 @@ def test_a_folder_off_its_main_branch_is_left_alone(build):  # noqa: F811
 
 @pytest.mark.parametrize("text", ["no front matter\n", "---\nid: A-05\nstage_name: G\nrole: backend-dev\nnew: 1\n---\n",
                                   "---\n[\n---\n", "---\nid: A-06\nstage_name: G\nrole: backend-dev\n---\n",
-                                  "note ---\nid: A-05\nstage_name: G\nrole: backend-dev\n---\n"],
-                         ids=["no front matter", "an unknown key", "broken YAML", "another id", "text before it"])
+                                  "note ---\nid: A-05\nstage_name: G\nrole: backend-dev\n---\n",
+                                  "---\nid: A-05\nstage_name: G\nrole: backend-dev\n"],
+                         ids=["no front matter", "an unknown key", "broken YAML", "another id", "text before it", "not closed"])
 def test_a_damaged_file_is_not_rewritten(build, text):  # noqa: F811
     f = build
     (f.repo / ".moshpit" / "agents" / "A-05.md").write_text(text)
@@ -185,7 +186,20 @@ def test_a_damaged_file_is_not_rewritten(build, text):  # noqa: F811
     assert agent_file(f) == text and head(f) == at
 
 
-def test_the_model_in_the_file_is_taken_again_over_what_a_handoff_wrote(build):  # noqa: F811
+@pytest.mark.parametrize("value", ["a\\x2d--b", "x: \\x2d--"], ids=["another value", "not YAML"])
+def test_a_value_that_would_not_read_back_is_not_written(build, value):  # noqa: F811
+    f = build
+    file = f.repo / ".moshpit" / "agents" / "A-05.md"
+    lines = [x for x in file.read_text().split("\n") if not x.startswith("stage_name:")]
+    lines.insert(1, f'stage_name: "{value}"')  # YAML reads `---`; written back it would end the front matter
+    file.write_text("\n".join(lines))
+    git(f, "commit", "-qam", "escaped")
+    before, at = agent_file(f), head(f)
+    refused(put(f, "opus"), 409, "MODEL_NOT_SAVED")
+    assert agent_file(f) == before and head(f) == at
+
+
+def test_the_model_in_the_file_is_taken_again_over_what_a_handoff_wrote(build):  # noqa: F811  # noqa: F811
     f = build
     f.ok(put(f, "opus"))
     at = head(f)
