@@ -27,7 +27,7 @@ types:
     - Who runs those checks, and on which data or situations?
   - group: pre-work
     questions: &id011
-    - What must the human side deliver first (data, access, people, decisions)?
+    - What must the human side deliver first (people, decisions, material)?
     - 'For each item: who owns it and by which date?'
   - group: budget
     questions: &id007
@@ -78,7 +78,6 @@ types:
     - Who labelled the test set and how was its quality checked?
   - group: pre-work
     questions:
-    - Who delivers the data, how much, in which format, and by which date?
     - Who labels the data, how many items per week, and with which written rules?
   - group: budget
     questions: *id007
@@ -89,6 +88,7 @@ types:
     questions: *id005
   - group: data
     questions:
+    - Who delivers the data, how much, in which format, and by which date?
     - 'Is the data ready: complete, current, free of leaks and representative of real use?'
     - How many labelled examples exist per class, and is the labelling consistent between people?
     - Which data cannot be used for training, and why?
@@ -244,8 +244,7 @@ types:
   - group: pre-work
     questions: *id011
   - group: budget
-    questions:
-    - Who confirms the estimate?
+    questions: *id007
   - group: privacy
     questions: *id008
   architect:
