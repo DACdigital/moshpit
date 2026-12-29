@@ -7,7 +7,7 @@ import threading
 
 import pytest
 
-from moshpit.flow import plan_merge, plan_pr
+from moshpit.flow import plan_merge
 from moshpit.flow.github_merge import Memory, Step
 from tests.conftest import run_git
 from tests.test_plan_pr import World
@@ -276,6 +276,14 @@ def test_a_stop_merges_nothing(m, when):
         m.step()
         m.server.before["main"] = lambda: m.w.sql(pause)
     assert m.step(later=120, stopping=stopping) == Step("held", "stopped")
+    assert not m.server.merges and m.log() == ["opened"]
+
+
+def test_a_pause_during_the_last_read_makes_no_claim(m):
+    m.step()
+    pause = "INSERT INTO dispatch_state (project_id, paused_at) VALUES ('p', 't')"
+    m.server.before["main"] = lambda: m.server.before.update({"1": lambda: m.w.sql(pause)})  # the second read of #1
+    assert m.step(later=120) == Step("held", "stopped")
     assert not m.server.merges and m.log() == ["opened"]
 
 
