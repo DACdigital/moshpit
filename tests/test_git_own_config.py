@@ -398,3 +398,49 @@ def test_no_host_call_swaps_the_files_of_the_work_tree():
 
     found = [path.name for path in src.rglob("*.py") if "workers" not in path.parts and swap.search(left(path))]
     assert found == []
+
+
+def test_a_user_config_that_git_cannot_read_does_not_hide_the_projects_own(made, tmp_path, monkeypatch):  # noqa: F811
+    """One listing serves the user's entries and the project's. When the user's file breaks it, the project's entries are
+    read without that file and still checked."""
+    repo, _, prog = made
+    run_git(repo, "config", "filter.x.clean", str(prog))
+    home = tmp_path / "broken-home"
+    home.mkdir()
+    (home / ".gitconfig").write_text("[broken\n")
+    monkeypatch.setenv("HOME", str(home))
+    refused(repo, "filter.x.clean")
+
+
+@pytest.mark.parametrize("link", [False, True], ids=["plain folder", "a .git link that leads nowhere"])
+def test_committed_gitmodules_count_when_git_runs_below_the_top_of_its_tree(tmp_path, link):
+    """The committed `.gitmodules` is at the top of the tree, wherever in the tree git runs."""
+    repo = init_repo(tmp_path / "proj")
+    (repo / ".gitmodules").write_text('[submodule "kept"]\n\tignore = none\n')
+    (repo / "sub").mkdir()
+    (repo / "sub" / "file").write_text("x\n")
+    run_git(repo, "add", "-A")
+    run_git(repo, "commit", "-q", "-m", "modules")
+    (repo / ".gitmodules").unlink()
+    if link:
+        (repo / "sub" / ".git").symlink_to(tmp_path / "nothing")
+    assert "--config-env=submodule.kept.ignore=MOSHPIT_DIRTY" in gitsafe.no_programs(repo / "sub")
+
+
+def test_committed_gitmodules_count_before_the_first_commit(tmp_path):
+    """Git cannot tell about HEAD here: what is only in the index is still read."""
+    repo = tmp_path / "new"
+    repo.mkdir()
+    run_git(repo, "init", "-q")
+    (repo / ".gitmodules").write_text('[submodule "kept"]\n\tignore = none\n')
+    run_git(repo, "add", ".gitmodules")
+    (repo / ".gitmodules").unlink()
+    assert "--config-env=submodule.kept.ignore=MOSHPIT_DIRTY" in gitsafe.no_programs(repo)
+
+
+def test_a_hook_of_the_users_own_config_adds_nothing_to_a_call(made, tmp_path, monkeypatch):  # noqa: F811
+    """Git does not read the user's config on a call, so nothing of it needs a switch-off."""
+    repo = made[0]
+    (tmp_path / ".gitconfig").write_text('[hook "mine"]\n\tevent = pre-commit\n\tcommand = true\n')
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert not [option for option in gitsafe.no_programs(repo) if "hook.mine" in option]
