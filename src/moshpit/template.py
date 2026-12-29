@@ -304,10 +304,10 @@ def write_template(repo: Path | str, name: str, project_id: str | None = None, c
     check_not_removed(repo)
     pid = project_id or slugify(name)
     src = resources.files("moshpit").joinpath("template", "default")
-    _copy(src, target, {"__PROJECT_ID__": pid, "__PROJECT_NAME__": json.dumps(name), "__MAIN_BRANCH__": main_branch})
+    fill = {"__PROJECT_ID__": pid, "__PROJECT_NAME__": json.dumps(name), "__MAIN_BRANCH__": main_branch}
     if phase:
-        f = target / "project.yaml"
-        f.write_text(re.sub(r"^current_phase:.*$", f"current_phase: {phase}", read_text_safe(f), count=1, flags=re.M))
+        fill["current_phase: discovery"] = f"current_phase: {phase}"
+    _copy(src, target, fill)
     if types or share is not None or max_agents is not None:
         _set_options(target / "project.yaml", types, share, max_agents)
     if brief is not None:
