@@ -138,6 +138,45 @@ def test_a_review_of_the_whole_crew_is_named_before_the_detail_of_the_project(pa
     assert held  # and the detail had not arrived
 
 
+def test_the_history_shows_no_agent_id_until_the_project_has_loaded(page, server):
+    url, path = server
+    add(path, "done", "A-05", REPORT)
+    held = []
+    page.route(f"**/v1/projects/{DEMO_ID}", held.append)  # who A-05 is stands in the detail of the project
+    page.goto(f"{url}/reviews")
+    rows = page.locator("ul[aria-label='Reviews'] li")
+    rows.first.wait_for()  # the page is shown after a while, the detail or not
+    assert held  # the detail had not arrived
+    shown = rows.first.inner_text()
+    assert "A-05" not in shown and "Garage Gus" not in shown  # no id in the name's place, and no name yet
+    assert "Last 7 days" in shown  # the period still names the row
+    for route in held:
+        route.continue_()
+    page.unroute(f"**/v1/projects/{DEMO_ID}")
+    rows.first.get_by_role("link").filter(has_text="Garage Gus").wait_for()  # by the name a person knows
+    assert "A-05" not in page.locator("ul[aria-label='Reviews']").inner_text()
+    assert fits(page)
+
+
+def test_the_review_page_shows_no_agent_id_until_the_project_has_loaded(page, server):
+    url, path = server
+    aid = add(path, "done", "A-05", REPORT)
+    held = []
+    page.route(f"**/v1/projects/{DEMO_ID}", held.append)
+    page.goto(f"{url}/reviews/{aid}")
+    page.get_by_role("heading", name="Failing checks").wait_for()  # the review is shown, the detail still held
+    assert held
+    shown = page.locator("main.content").inner_text()
+    assert "A-05" not in shown and "Garage Gus" not in shown  # head, items, proposal, MVP and numbers wait for it
+    for route in held:
+        route.continue_()
+    page.unroute(f"**/v1/projects/{DEMO_ID}")
+    page.get_by_text("Proposal for Garage Gus").wait_for()
+    assert "(reviewed)" in page.locator("table[aria-label='Numbers']").inner_text()
+    assert "A-05" not in page.locator("main.content").inner_text()
+    assert fits(page)
+
+
 def test_a_project_that_does_not_load_says_so(page, server):
     url, _ = server
     page.route(f"**/v1/projects/{DEMO_ID}", lambda route: route.fulfill(status=500, json={"detail": "FAKE-down"}))
