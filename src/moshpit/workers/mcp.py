@@ -98,6 +98,8 @@ class RunTools(Protocol):
                                   test_command: str | None = None, start_command: str | None = None) -> str: ...
     async def estimate_write(self, estimate: dict) -> str: ...
     async def roadmap_draft_write(self, draft: Any) -> str: ...
+    async def change_write(self, sections: dict | None = None, delivers: str | None = None,
+                           screens_change: bool | None = None, data_access: bool | None = None) -> str: ...
     async def discovery_ready(self, note: str) -> str: ...
     async def challenge_write(self, text: str, verdict: str) -> str: ...
     async def verdict_write(self, best: bool, summary: str, tradeoffs: list[str]) -> str: ...
@@ -126,9 +128,9 @@ def _text(text: str, is_error: bool = False) -> dict[str, Any]:
 BUILDERS = ("backend-dev", "frontend-dev", "agentic-engineer", "qa", "devops", "docs-writer", "test-agent")
 
 # Flow tools, only for the role that needs them (the project flow: Discovery, Design, Build).
-ROLE_TOOLS = {"analyst": ["brief_update", "discovery_ready", "challenge_write"],
+ROLE_TOOLS = {"analyst": ["brief_update", "discovery_ready", "challenge_write", "change_write"],
               "architect": ["architecture_update", "estimate_write", "discovery_ready", "challenge_write",
-                            "feasibility_write", "roadmap_draft_write"],
+                            "feasibility_write", "roadmap_draft_write", "change_write"],
               "designer": ["design_write"], "planner": ["plan_write", "task_cancel"], "reviewer": ["review_report"], "po-agent": ["scenarios_write"],
               **{r: ["add_dependency"] for r in BUILDERS},
               "fetcher": ["source_save", "source_failed"], "advisor": ["propose", "advisor_report"]}
@@ -139,7 +141,7 @@ NO_PROMPT = ("fetcher",)  # reads pages anybody can write: a page must not sugge
 ALL_NAMES = ["status", "ask", "ask_po", "handoff", "done", "html_text", "add_dependency", *LEAD_TOOLS, "brief_update", "architecture_update", "estimate_write",
              "roadmap_draft_write", "discovery_ready", "challenge_write", "feasibility_write", "design_write", "plan_write", "scenarios_write", "review_report",
              "source_save", "source_failed", "propose", "advisor_report", "task_cancel", "propose_prompt", "ask_batch", "review_write",
-             "browser"]
+             "browser", "change_write"]
 
 
 def build_server(tools: RunTools, lead: bool = False, role_id: str | None = None, done_only: bool = False):
@@ -464,6 +466,24 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None,
             return await guarded(tools.roadmap_draft_write, args.get("draft"))
 
         all_tools.append(roadmap_draft_write)
+
+    if "change_write" in wanted:
+        sections = {"type": "object", "additionalProperties": {"type": "string"},
+                    "description": "Section key to the full new text of the section, Markdown; {} for none."}
+        more = ({"delivers": {"type": "string"}, "screens_change": {"type": "boolean"},
+                 "data_access": {"type": "boolean",
+                                 "description": "Does it change who may see or change data? Leave out if not known."}}
+                if role_id == "analyst" else {})
+        @tool("moshpit_change_write",
+              "Only in a new milestone, when your prompt says so: what the milestone changes in your signed document. "
+              "Nothing is written to it before a signature.",
+              {"type": "object", "properties": {"sections": sections, **more},
+               "required": ["sections", *(("delivers", "screens_change") if more else ())]})
+        async def change_write(args):
+            return await guarded(lambda: tools.change_write(
+                args.get("sections"), args.get("delivers"), args.get("screens_change"), args.get("data_access")))
+
+        all_tools.append(change_write)
 
     if "discovery_ready" in wanted:
         @tool("moshpit_discovery_ready",

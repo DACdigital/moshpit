@@ -156,10 +156,13 @@ def test_discovery_tools_are_routed_by_role():
             "moshpit_propose_prompt", "moshpit_ask_batch"}
     assert "moshpit_ask_po" not in tool_names(False, "fetcher")              # the fetcher never asks the PO
     assert "moshpit_answer" in tool_names(True, "lead") and "moshpit_answer" not in analyst
-    assert set(analyst) == base | {"moshpit_brief_update", "moshpit_discovery_ready", "moshpit_challenge_write"}
+    assert set(analyst) == base | {"moshpit_brief_update", "moshpit_discovery_ready", "moshpit_challenge_write",
+                                   "moshpit_change_write"}
     assert set(architect) == base | {"moshpit_architecture_update", "moshpit_estimate_write", "moshpit_discovery_ready",
                                      "moshpit_challenge_write", "moshpit_feasibility_write",
-                                     "moshpit_roadmap_draft_write"}
+                                     "moshpit_roadmap_draft_write", "moshpit_change_write"}
+    for role in ("designer", "planner", "reviewer", "po-agent", "fetcher", "advisor", "backend-dev", None):
+        assert "moshpit_change_write" not in tool_names(False, role)
     assert "moshpit_verdict_write" in tool_names(True, "lead") and "moshpit_verdict_write" not in analyst + architect
     for role in ("designer", "planner", "reviewer", "backend-dev", None):
         names = tool_names(False, role)

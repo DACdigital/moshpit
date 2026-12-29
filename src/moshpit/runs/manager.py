@@ -4380,6 +4380,14 @@ class _Tools:
         return await self._flow().doc_update(self.lv.project_id, self.lv.agent_id, "architecture", section, text, complete,
                                              test_command, start_command)
 
+    async def change_write(self, sections: dict | None = None, delivers: str | None = None,
+                           screens_change: bool | None = None, data_access: bool | None = None) -> str:
+        if self.lv.role_id not in ("analyst", "architect"):
+            raise PermissionError("only the analyst and the architect write a milestone change")
+        return await self._flow().change_write(
+            self.lv.project_id, self.lv.agent_id, self.lv.run_id, self.lv.role_id,
+            {"sections": sections, "delivers": delivers, "screens_change": screens_change, "data_access": data_access})
+
     def _architect_only(self) -> None:
         if self.lv.role_id != "architect":
             raise PermissionError("only the architect can do this")
