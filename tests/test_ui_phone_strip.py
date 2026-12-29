@@ -3,6 +3,8 @@ everything, and a panel slides up from it with the rest. Wide screens keep the t
 
 Skipped when playwright, a browser or ui/dist is missing (CI builds the UI and installs chromium)."""
 
+import re
+
 import pytest
 
 from tests.test_ui_merge_result import served  # noqa: F401  (fixture)
@@ -125,6 +127,80 @@ def test_the_panel_takes_no_second_choice_while_the_first_is_saved(open_at):
     assert mode(page, "Let it rip").is_disabled() and mode(page, "Crowd control").is_disabled()
     held[0].continue_()
     strip(page).get_by_text("Let it rip").wait_for()
+
+
+def test_a_reopened_panel_still_takes_no_second_choice(open_at):
+    held = []
+    page = open_at(before=lambda p: p.route(AUTONOMY, held.append))
+    opened(page)
+    mode(page, "Let it rip").click()
+    until(lambda: held, "the change was sent", pump=pump(page))
+    page.keyboard.press("Escape")
+    panel(page).wait_for(state="detached")
+    opened(page)
+    assert mode(page, "Let it rip").is_disabled() and mode(page, "Crowd control").is_disabled()
+    # the mode that is on cannot take the focus now: the panel takes it, it does not stay behind the dialog
+    assert panel(page).evaluate("e => e === document.activeElement")
+    held[0].continue_()
+    strip(page).get_by_text("Let it rip").wait_for()
+
+
+def test_a_change_being_saved_locks_only_its_own_project(open_at):
+    held = []
+
+    def twin(route):  # a second project: the demo's own answer under another id
+        body = route.fetch(url=route.request.url.replace("/projects/twin", f"/projects/{DEMO_ID}")).json()
+        route.fulfill(json=body | {"id": "twin"})
+
+    def before(page):
+        page.route("**/v1/projects/twin", twin)
+        page.route(AUTONOMY, held.append)
+
+    page = open_at(before=before)
+    opened(page)
+    mode(page, "Let it rip").click()
+    until(lambda: held, "the change was sent", pump=pump(page))
+    page.evaluate("location.hash = '#/p/twin'")
+    panel(page).wait_for(state="detached")
+    opened(page)
+    assert mode(page, "Let it rip").is_enabled() and mode(page, "Crowd control").is_enabled()
+    page.evaluate(f"location.hash = '#/p/{DEMO_ID}'")
+    panel(page).wait_for(state="detached")
+    opened(page)
+    assert mode(page, "Let it rip").is_disabled()
+    held[0].continue_()
+
+
+def test_the_strip_says_what_runs_waits_and_the_mode_to_a_screen_reader(open_at):
+    from playwright.sync_api import expect
+
+    page = open_at()
+    strip(page).get_by_text("for you").wait_for()
+    for words in ("running", "for you", "Crowd control"):
+        expect(strip(page)).to_have_accessible_description(re.compile(words))
+
+
+@pytest.mark.parametrize("waiting, said", [(0, "running"), (1, "running, 1 waits for you"), (2, "running, 2 wait for you")])
+def test_the_strip_counts_what_waits(open_at, waiting, said):
+    def counted(route):
+        body = route.fetch().json()
+        for p in body["projects"]:
+            p |= {"agents_running": 0, "waiting_approvals": waiting, "waiting_questions": 0, "waiting_proposals": 0}
+        route.fulfill(json=body)
+
+    page = open_at(before=lambda p: p.route("**/v1/overview", counted))
+    strip(page).locator("b", has_text=re.compile(rf"^0 {said}$")).wait_for()
+
+
+def test_widening_the_window_closes_the_drawer_and_lets_the_page_scroll(open_at):
+    page = open_at()
+    page.get_by_role("navigation", name="Quick links").get_by_role("button", name="More").click()
+    page.locator("aside.side.open").wait_for()
+    assert page.evaluate("document.body.style.overflow") == "hidden"
+    page.set_viewport_size({"width": 1280, "height": 800})
+    page.locator("header.top").wait_for()
+    page.locator("aside.side.open").wait_for(state="detached")
+    assert page.evaluate("document.body.style.overflow") == ""
 
 
 def test_the_stop_waits_until_the_projects_are_known(browser, served):  # noqa: F811

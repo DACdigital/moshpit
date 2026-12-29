@@ -68,6 +68,14 @@ def refused(card, *changes, brief=None):
     return e.value
 
 
+@pytest.mark.parametrize("milestone,lane", [("M1", "now"), ("M2", "next"), ("M3", "later"), ("M4", "later")])
+def test_a_milestone_of_a_card_says_its_lane(conn, project, card, milestone, lane):
+    fourth = {"id": "M4", "name": "Someday", "items": [_item("R-40", "Sync")]}
+    plan.write_plan(conn, None, project, {"milestones": [*PLAN["milestones"], fourth]}, agent_id=None)
+
+    assert [m["lane"] for m in card(new(milestone=milestone))["milestones"]] == [lane]
+
+
 def test_a_card_shows_each_change_under_its_milestone(card):
     out = card(cut(), moved(), changed(), new(after=["R-6"]))
     assert out["milestones"] == [

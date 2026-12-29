@@ -204,7 +204,7 @@ export default function Inbox() {
   const applied = (id: string) => adv.data?.proposals.find((x) => x.id === id)?.applied
   const decisions = data?.decisions ?? []
   const proposal = (a: Approval) => a.card
-    ? <ChatCard key={a.id} card={a.card} pid={pid} onDone={q.reload} />
+    ? <ChatCard key={a.id} card={a.card} pid={pid} warning={<Warning a={a} />} onDone={q.reload} />
     : <ProposalCard key={a.id} a={a} d={detail} pid={pid} onDone={q.reload} applied={applied(a.id)} />
   const stack = (items: Approval[], isQ: boolean) => (
     <div className="stack">{items.map((a) => isQ

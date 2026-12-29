@@ -18,7 +18,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-from moshpit import gitsafe, mirror, sandbox
+from moshpit import branchname, gitsafe, mirror, sandbox
 from moshpit.safe_read import unlink_under
 
 HOLDING = "refs/moshpit/holding/main"
@@ -70,7 +70,7 @@ def _clone_refusals(data_dir: Path | str) -> Iterator[None]:
 _LEFTOVERS = ("objects/pack/tmp_*", "objects/??/tmp_obj_*", "objects/pack/*.keep", f"{INCOMING}/*.lock",
               "refs/heads/task/*.lock", f"{HOLDING}.lock", "refs/moshpit/forge/main.lock", f"{COMPARED}.lock",
               "refs/moshpit/seen/*/main.lock", "refs/moshpit/pushed/*/task/*.lock",
-              "HEAD.lock")
+              "refs/moshpit/plan/*.lock", "refs/moshpit/pushed/*/plan/*.lock", "HEAD.lock")
 
 
 def drop_leftovers(m: Path, main_branch: str | None = None) -> None:
@@ -171,3 +171,30 @@ def import_task(data_dir: Path | str, pid: str, task_id: str, main_branch: str, 
                 if gitsafe.run_mirror(m, "update-ref", ref, sha, old or _NONE).returncode != 0:
                     raise ImportRefused("import_failed")
     return sha
+
+
+PLAN_HELD = "refs/moshpit/"  # + `plan/<number>`: keeps the commit of a plan branch in the mirror
+
+
+@mirror.refusals(ImportRefused)
+def import_plan(data_dir: Path | str, pid: str, number: int, main_branch: str, *, repo_path: Path | str, sha: str,
+                timeout: float = TIMEOUT_S) -> None:
+    """Bring the commit `sha` of the clone into the mirror as `refs/moshpit/plan/<number>`. It must share history with
+    the mirror's main. A later call with another `sha` moves the ref: what may reach the server is the push's rule."""
+    name = branchname.plan_branch(number)
+    if name is None:
+        raise ImportRefused("bad_ref")
+    if not mirror._time_limit_ok(timeout):
+        raise ImportRefused("bad_timeout")
+    if not _SHA.match(sha):
+        raise ImportRefused("import_failed")
+    ref = f"{PLAN_HELD}{name}"
+    with mirror.opened(data_dir, pid, main_branch) as m:
+        main = _value(m, f"refs/heads/{main_branch}")
+        if not main:
+            raise ImportRefused("no_main")
+        old = _value(m, ref)
+        with _clone_refusals(data_dir), _fetched(m, repo_path, sha, f"plan-{number}", data_dir, timeout):
+            _check_descends(m, "", main, sha)
+            if gitsafe.run_mirror(m, "update-ref", ref, sha, old or _NONE).returncode != 0:
+                raise ImportRefused("import_failed")

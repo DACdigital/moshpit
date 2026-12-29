@@ -4,6 +4,9 @@ plan write."""
 
 import pytest
 
+from moshpit import notes
+from moshpit.flow import plan, plan_scope
+from moshpit.gates.errors import GateError
 from tests.test_task_order_move import PLAN, planned  # noqa: F401  (fixture)
 
 GOAL = "Find a ticket."
@@ -293,3 +296,38 @@ def test_once_filled_the_same_planner_may_make_new_milestones(kept):
     _, answers = planner_writes(f, [milestone(mid)], [milestone(mid), milestone("M9", item="R-10")])
     start(f, answers, 2, note=NOTE, milestone=mid)
     assert all(a.startswith("ok.") for a in answers), answers
+
+
+def test_a_start_with_no_text_of_its_own_keeps_it(kept):
+    f, mid = kept, kept.mid
+    ask_and_leave_open(f, mid)
+    _, answers = planner_writes(f, [milestone("M9")], [milestone(mid)])
+    r = f.post("/planning/start", headers=PAGE)  # "Start planning" sends no body
+    assert r.status_code == 201, r.text
+    f.until(lambda: len(answers) == 2, "the planner wrote")
+    assert "asked for the kept milestone" in answers[0], answers
+    assert answers[1].startswith("ok."), answers
+
+
+@pytest.mark.parametrize("sent", ["a new milestone", "the kept one under another name"])
+def test_a_write_that_may_change_only_some_items_is_not_sent_to_the_kept_milestone(kept, sent):
+    """An accepted chat card limits its write: this is outside it, whatever was asked for meanwhile."""
+    f, mid = kept, kept.mid
+    new = {"id": "M9", "name": "x", "items": []} if sent == "a new milestone" else {"id": mid, "name": "x", "items": []}
+    with f.c.app.state.flow.conn() as c, pytest.raises(GateError) as refused:
+        plan_scope.merge(c, "demo", {"milestones": [new]}, plan_scope.Scope(), item_done=plan.item_done,
+                         norm=plan._norm, fill={mid: "Search"})
+    assert "outside what was accepted" in refused.value.message
+
+
+def test_ticked_notes_alone_take_it_back(kept):
+    f, mid = kept, kept.mid
+    ask_and_leave_open(f, mid)
+    with f.c.app.state.flow.conn() as c:
+        notes.add(c, "demo", "Something else", "/p/demo", "po", "n1")
+        c.commit()
+    _, answers = planner_writes(f, [milestone("M9")])
+    r = f.post("/planning/start", json={"note_ids": ["n1"]}, headers=PAGE)
+    assert r.status_code == 201, r.text
+    f.until(lambda: answers, "the planner wrote")
+    assert answers[0].startswith("ok."), answers

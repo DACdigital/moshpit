@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { api, type Approval, type ProjectDetail } from '../api'
+import { api, type Approval, type ProjectDetail, WAIVE_REASON, type WaiveReason } from '../api'
 import { Avatar, Icon, RoleTag, specFor, stateOf } from '../lib/avatar'
 import { UncheckedNotes } from '../lib/unchecked'
 import { Diff, ErrorBox, NoteDialog, Time, useAction } from '../ui'
@@ -14,6 +14,7 @@ export const GATE_INFO: Record<string, { fun: string; plain: string; cls: string
   role: { fun: 'Audition', plain: 'New role', cls: 'g-aud', icon: 'userplus' },
   phase: { fun: 'Backstage pass', plain: 'Phase approval', cls: 'g-pass', icon: 'ticket' },
   spec: { fun: 'Backstage pass', plain: 'Spec approval', cls: 'g-pass', icon: 'scroll' },
+  scenario_change: { fun: 'Set change', plain: 'Scenario change', cls: 'g-pass', icon: 'scroll' },
 }
 
 /** Where the whole change of a merge card can be read. */
@@ -59,6 +60,7 @@ function summary(a: Approval): string {
       Array.isArray(p.outside_owns) && p.outside_owns.length ? `Changes files outside its owns: ${p.outside_owns.join(', ')}` : '',
       p.tests_with ? `Checked with the acceptance tests of ${p.tests_with.task}, which were not on main yet.` : '',
       Array.isArray(p.tests_outside) && p.tests_outside.length ? `The tests also change files outside tests/acceptance, which this merge does not bring: ${plainNames(p.tests_outside).join(', ')}` : '',
+      Array.isArray(p.waived) && p.waived.length ? `A person let these scenarios of earlier items fail: ${p.waived.map((w: { item: string; scenarios: string[]; note: string; reason: WaiveReason }) => `${w.item} ${w.scenarios.join(', ')}, ${WAIVE_REASON[w.reason]} (${w.note})`).join('; ')}` : '',
       Array.isArray(p.test_setup) && p.test_setup.length ? `Changes files that steer the test run: ${plainNames(p.test_setup).join(', ')}` : '',
     ].filter(Boolean)
     if (parts.length) return parts.join(' ')
@@ -126,6 +128,13 @@ export function PassCard({ a, d, pid, onDone, readOnly }: { a: Approval; d: Proj
         {a.gate === 'merge' && a.payload?.config_diff && <ShownChange p={a.payload} diff={a.payload.config_diff} cut={a.payload.config_cut} hidden={a.payload.config_hidden} />}
         {a.gate === 'merge' && a.payload?.since_review?.diff && <ShownChange p={a.payload} title="Changes since the review" {...a.payload.since_review} />}
         {a.gate === 'spec' && a.payload?.kind === 'scenarios' && <ScenarioList a={a} pid={pid} />}
+        {a.gate === 'scenario_change' && <ScenarioChange item={a.payload?.earlier_item} {...a.payload} />}
+        {a.gate === 'merge' && Array.isArray(a.payload?.scenario_changes) && (
+          <>
+            <p className="detail">Changes scenarios of earlier items. Their new tests passed on the merged code and go to main with it.</p>
+            {a.payload.scenario_changes.map((c: any) => <ScenarioChange key={c.id} {...c} />)}
+          </>
+        )}
         {!open && (
           <div className="row wrap">
             <span className={`verdict ${a.status}`}><Icon name={a.status === 'rejected' || a.status === 'expired' ? 'x' : a.status === 'withdrawn' ? 'undo' : 'check'} />{a.status}</span>
@@ -178,6 +187,7 @@ export function PassCard({ a, d, pid, onDone, readOnly }: { a: Approval; d: Proj
             <button className="btn btn-no btn-sm" disabled={busy} onClick={() => go(() => api.takeOver(pid, a.id))} title="Take the decision away from the lead agent"><Icon name="user" />Take over</button>
           </div>
         )}
+        {sentFor === a && <p className="detail" role="status">Sent.</p>}
         {act.error && <ErrorBox error={act.error} />}
       </div>
       {dlg === 'reject' && <NoteDialog title="Reject with a note" text={a.payload?.github_main ? "GitHub's main stays out of the project, and moshpit does not ask again for the same commit. To take it after all, push another commit there or merge it yourself." : 'The agent gets your note and can try again.'} ok="Reject" required onCancel={() => setDlg(null)} onOk={(n) => { setDlg(null); go(() => api.decide(pid, a.id, 'reject', n)) }} />}
@@ -213,6 +223,33 @@ function PromptChange({ a, d }: { a: Approval; d: ProjectDetail | null }) {
       <p className="detail">Proposed by {by ? name(by) : a.agent_id}. Why: {p.reason}</p>
       <p className="detail">{to.length ? `Goes to ${to.map(name).join(', ')}.` : `No agent has the role ${p.id} now.`} An approval counts from the next run. A run that is live now keeps the old text.</p>
       <Diff text={p.diff} />
+    </div>
+  )
+}
+
+const gwt = (s: any) => <>Given {s.given}; when {s.when}; then {s.then}</>
+
+/** A wanted change of scenarios of an earlier item: old and new text, why, and the person's words it rests on. */
+function ScenarioChange({ item, changes, reason, quote, question, said, source_problem, files, others }: any) {
+  return (
+    <div className="stack" style={{ gap: 6, marginBottom: 8, overflowWrap: 'anywhere' }}>
+      {(Array.isArray(changes) ? changes : []).map((c: any) => (
+        <div key={c.id}>
+          <p className="detail"><b>{item} {c.id}</b> {c.old?.title}</p>
+          <dl className="gwt">
+            <dt>Now</dt><dd>{gwt(c.old || {})}</dd>
+            <dt>New</dt><dd>{c.new ? gwt(c.new) : 'Removed'}</dd>
+          </dl>
+        </div>
+      ))}
+      <p className="detail">Why: {String(reason || '')}</p>
+      {quote && <p className="detail">Quoted words: "{String(quote)}"</p>}
+      {said && <p className="detail">{question ? `Asked: ${question}. ` : ''}Answered: {String(said)}</p>}
+      {source_problem && <div className="note warn-note">Not checked against a person's words: {String(source_problem)}.</div>}
+      {Array.isArray(others) && others.length > 0 && (
+        <div className="note warn-note">Also changes tests that no changed scenario names: {others.join('; ')}.</div>
+      )}
+      {Array.isArray(files) && <p className="detail">Test files: {files.join('; ')}</p>}
     </div>
   )
 }

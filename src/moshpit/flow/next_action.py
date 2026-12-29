@@ -9,8 +9,8 @@ import time
 from datetime import datetime
 
 from moshpit import commands, seat
-from moshpit.flow import (acceptance, autopilot, buildstart, design, discovery, discovery_next, done, forge_flow, github_main,
-                          plan, replan, retry, stall)
+from moshpit.flow import (acceptance, autopilot, buildstart, design, discovery, discovery_next, done, forge_flow, github_main, github_wait,
+                          plan, replan, retry, stall, waiver)
 from moshpit.gates import approvals, routing
 from moshpit.gates.errors import GateError
 from moshpit.integrations import review_post
@@ -485,6 +485,8 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
                        f"{s['hint']}{more}", "runs", "Look", len(stuck_or_stalled))
             if retry.review_step_stuck(conn, pid, s["id"]):  # only the review step's cause has a retry
                 a["retry_task"] = s["id"]
+                if offer := waiver.offered(conn, p, s["id"]):
+                    a["waivable"] = offer
             return a, w
         if held_up:
             return scenarios_card(held_up)
@@ -548,5 +550,6 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
             "done": finished or None,
             "stalled": stuck_or_stalled, "not_pushed": [*forge_flow.waiting(conn, dict(p)), *review_post.not_posted(conn, pid),
                                                          *github_main.on_page(conn, dict(p))],
+            "merge_waits": github_wait.on_page(conn, dict(p)),
             "pr_note": forge_flow.supervised_note(conn, p),
             "unchecked": acceptance.unchecked(conn, p)}

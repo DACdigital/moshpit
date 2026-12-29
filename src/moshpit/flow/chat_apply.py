@@ -23,6 +23,7 @@ if TYPE_CHECKING:
     from moshpit.flow.service import FlowService
 
 APPLIED, NOT_APPLIED = "applied proposal", "card not applied"
+WROTE = "card tasks"  # the tasks one plan write of the card's planner made
 BY = {"actor_type": "moshpit", "actor_id": "moshpit"}
 log = logging.getLogger(__name__)
 
@@ -178,12 +179,16 @@ def _missing(conn: sqlite3.Connection, pid: str, aid: str, card: dict) -> str | 
     return f"the planner {', '.join(out)}" if out else None
 
 
+def note_tasks(conn: sqlite3.Connection, pid: str, aid: str, made: list[str]) -> None:
+    audit.record(conn, pid, WROTE, "approval", aid, {"tasks": made}, **BY)
+    conn.commit()
+
+
 def _new_tasks(conn: sqlite3.Connection, pid: str, aid: str) -> list[str]:
-    """The tasks of the plan that were not there when the planner of the card started."""
-    had = json.loads(conn.execute("SELECT detail FROM audit_event WHERE project_id = ? AND object_id = ? AND action = ?"
-                                  " ORDER BY id DESC LIMIT 1", (pid, aid, replan.STARTED)).fetchone()[0])["tasks_before"]
-    return [r[0] for r in conn.execute("SELECT id FROM task WHERE project_id = ? ORDER BY rowid", (pid,))
-            if r[0] not in had]
+    """The tasks that the planner of the card made, not those that others added while it wrote."""
+    rows = conn.execute("SELECT detail FROM audit_event WHERE project_id = ? AND object_id = ? AND action = ?"
+                        " ORDER BY id", (pid, aid, WROTE))
+    return [tid for r in rows.fetchall() for tid in json.loads(r["detail"])["tasks"]]
 
 
 def _changed(flow: "FlowService", pid: str) -> None:
@@ -248,9 +253,7 @@ async def _start_planner(flow: "FlowService", pid: str, a: dict) -> bool:
         with flow.conn() as c:
             prompt = _prompt(flow.project(c, pid), a)
             planner = flow.pick_agent(c, pid, "planner")
-            had = [r[0] for r in c.execute("SELECT id FROM task WHERE project_id = ?", (pid,))]
-            audit.record(c, pid, replan.STARTED, "approval", aid,
-                         {"planner": planner, "was": _prints(c, pid), "tasks_before": had}, **BY)
+            audit.record(c, pid, replan.STARTED, "approval", aid, {"planner": planner, "was": _prints(c, pid)}, **BY)
             c.commit()
         await flow._start(pid, "planner", prompt, on_run_id=begun)
     except BaseException as e:
