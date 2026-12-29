@@ -1,13 +1,15 @@
 """Attaching an existing project: the folder is looked at and nothing of it changes before the person says yes."""
 
+import contextlib
 import hashlib
 import os
 import subprocess
+import threading
 
 import pytest
 from fastapi.testclient import TestClient
 
-from moshpit import db, gitsafe
+from moshpit import attach_routes, db, gitsafe
 from moshpit.api import create_app
 from tests.conftest import init_repo, run_git
 
@@ -192,6 +194,116 @@ def test_a_project_that_is_there_is_not_attached(client, tmp_path):
     run_git(taken, "rm", "-rq", ".moshpit")
     run_git(taken, "commit", "-qm", "without moshpit")
     assert attach(client, taken, name="New name").json()["error"]["code"] == "PROJECT_EXISTS"
+
+
+def test_two_requests_at_once_make_one_attachment(database, repo, monkeypatch):
+    # Both requests meet between the check and the insert. With the write lock the second never gets there while the
+    # first is in, so the first goes on alone after a short wait.
+    between = threading.Barrier(2)
+    real = attach_routes.now
+
+    def at_the_insert():
+        with contextlib.suppress(threading.BrokenBarrierError):
+            between.wait(timeout=2)
+        return real()
+
+    monkeypatch.setattr(attach_routes, "now", at_the_insert)
+    got = []
+    with TestClient(create_app(database), raise_server_exceptions=False) as client:
+        both = [threading.Thread(target=lambda: got.append(attach(client, repo).status_code)) for _ in range(2)]
+        for one in both:
+            one.start()
+        for one in both:
+            one.join()
+    assert sorted(got) == [201, 409]
+
+
+@pytest.mark.parametrize("config", [".git/config", ".git/config.worktree"])
+def test_only_the_files_of_the_folder_itself_are_named(client, repo, tmp_path, config):
+    elsewhere = tmp_path.parent / f"{tmp_path.name}-elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "name-from-elsewhere.txt").write_text("x\n")
+    run_git(repo, "config", "extensions.worktreeConfig", "true")
+    run_git(repo, "config", "-f", str(repo / config), "core.worktree", str(elsewhere))
+    for body in (attach(client, repo).json(), client.get("/v1/attach/invoice-desk").json()):
+        assert body["checkout"]["untracked"] == ["notes.txt"]
+
+
+def test_a_linked_objects_folder_is_not_fetched_into(client, tmp_path, monkeypatch):
+    monkeypatch.setattr(gitsafe, "EXTRA_PROTOCOLS", ("file",))
+    origin = init_repo(tmp_path.parent / f"{tmp_path.name}-origin")
+    clone = tmp_path.parent / f"{tmp_path.name}-clone"
+    subprocess.run(["git", "clone", "-q", f"file://{origin}", str(clone)], check=True)
+    run_git(origin, "commit", "-q", "--allow-empty", "-m", "second")
+    elsewhere = tmp_path.parent / f"{tmp_path.name}-objects"
+    (clone / ".git" / "objects").rename(elsewhere)
+    (clone / ".git" / "objects").symlink_to(elsewhere)
+    before = checksum(elsewhere)
+    checkout = attach(client, clone).json()["checkout"]
+    assert checkout["fetch_problem"] == "the repository's objects folder is a link, so nothing was fetched"
+    assert checksum(elsewhere) == before
+
+
+# What git-lfs does when git asks it what a changed file holds: it keeps a copy in its storage folder
+_FAKE_LFS = """#!/bin/sh
+store=$(git config lfs.storage || git rev-parse --git-path lfs)
+mkdir -p "$store/objects"
+cat > "$store/objects/copy"
+printf 'version https://git-lfs.github.com/spec/v1\\noid sha256:%064d\\nsize 1\\n' 0
+"""
+
+
+def test_looking_at_a_git_lfs_project_writes_nothing_into_it(client, repo, tmp_path, monkeypatch):
+    programs = tmp_path / "programs"
+    programs.mkdir()
+    (programs / "git-lfs").write_text(_FAKE_LFS)
+    (programs / "git-lfs").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{programs}{os.pathsep}{os.environ['PATH']}")
+    (repo / "big.bin").write_text("one\n")
+    (repo / ".gitattributes").write_text("*.bin filter=lfs\n")
+    run_git(repo, "add", "big.bin", ".gitattributes")
+    run_git(repo, "commit", "-qm", "a large file")
+    run_git(repo, "config", "filter.lfs.clean", "git-lfs clean -- %f")
+    (repo / "big.bin").write_text("two\n")
+    before = checksum(repo)
+    assert "big.bin" in attach(client, repo).json()["checkout"]["changed"]
+    assert client.get("/v1/attach/invoice-desk").status_code == 200
+    assert checksum(repo) == before
+
+
+def test_a_look_that_fails_can_be_tried_again(client, repo):
+    index = (repo / ".git" / "index").read_bytes()
+    (repo / ".git" / "index").write_bytes(b"not an index")
+    assert attach(client, repo).json()["error"]["code"] == "GIT_FAILED"
+    (repo / ".git" / "index").write_bytes(index)
+    assert attach(client, repo).status_code == 201
+
+
+def test_a_refused_folder_is_not_fetched(client, tmp_path, monkeypatch):
+    monkeypatch.setattr(gitsafe, "EXTRA_PROTOCOLS", ("file",))
+    origin = init_repo(tmp_path.parent / f"{tmp_path.name}-origin")
+    clone = tmp_path.parent / f"{tmp_path.name}-clone"
+    subprocess.run(["git", "clone", "-q", f"file://{origin}", str(clone)], check=True)
+    assert client.post("/v1/projects", json={"name": "Todo", "repo_path": str(clone)}).status_code == 201
+    run_git(clone, "rm", "-rq", ".moshpit")
+    run_git(clone, "commit", "-qm", "without moshpit")
+    run_git(origin, "commit", "-q", "--allow-empty", "-m", "second")
+    seen = run_git(clone, "rev-parse", "origin/main")
+    assert attach(client, clone, name="New name").json()["error"]["code"] == "PROJECT_EXISTS"
+    assert run_git(clone, "rev-parse", "origin/main") == seen
+
+
+@pytest.mark.parametrize(("route", "code"), [("/v1/attach", "ATTACH_REFUSED"), ("/v1/projects", "PROJECT_CONFLICT")])
+def test_a_branch_name_that_is_not_utf8_is_refused(client, repo, route, code):
+    run_git(repo, "stash", "-q", "-u")
+    head = os.fsencode(repo / ".git" / "HEAD")
+    commit = run_git(repo, "rev-parse", "HEAD")
+    with open(os.path.join(os.fsencode(repo), b".git", b"packed-refs"), "wb") as packed:
+        packed.write(commit.encode() + b" refs/heads/caf\xe9\n")
+    with open(head, "wb") as f:
+        f.write(b"ref: refs/heads/caf\xe9\n")
+    refused = client.post(route, json={"name": "Todo", "repo_path": str(repo)})
+    assert (refused.status_code, refused.json()["error"]["code"]) == (409, code), refused.text
 
 
 @pytest.mark.parametrize("body", [
