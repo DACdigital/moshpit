@@ -168,6 +168,25 @@ def test_a_lost_answer_and_a_changed_base_make_no_second_pull_request(p):
     assert p.open() == Step("stop", "base") and len(p.gh.pulls) == 1
 
 
+def test_a_merge_into_another_branch_is_told(p):
+    p.open()
+    p.gh.pulls[1]["pull"] |= {"state": "closed", "merged": True, "merge_commit_sha": "a" * 40,
+                              "base": {"ref": "develop"}}
+    assert p.open() == Step("stop", "base") and len(p.gh.pulls) == 1
+    p.commit(".moshpit/more.md", "more\n")
+    assert p.open() == Step("done", "opened") and p.gh.pulls[2]["branch"] == "plan/2"
+
+
+def test_a_lost_answer_finds_the_newest_pull_request_of_the_branch(p):
+    lose_the_answer(p)
+    first = p.gh.pulls[1]
+    p.gh.pulls[2] = {**first, "pull": dict(first["pull"])}  # a person closed the first and opened it anew
+    p.gh.close(1)
+    p.commit(".moshpit/more.md", "more\n")
+    assert p.open() == Step("wait", "open") and len(p.gh.pulls) == 2
+    assert [r["pr"] for r in p.records()] == [2]
+
+
 def test_a_main_that_github_has_sends_nothing(p):
     run_git(p.w.work, "reset", "-q", "--hard", p.w.first)
     assert p.open() == Step("wait", "nothing") and not p.records()
