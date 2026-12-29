@@ -79,7 +79,7 @@ def _view(row: sqlite3.Row, checkout: dict) -> dict:
     checkout = {**checkout, "fetch_problem": row["fetch_problem"],
                 "last_fetch": row["fetched_at"] or checkout["last_fetch"]}
     return {**{k: row[k] for k in ("id", "name", "repo_path", "state", "branch")}, "commit": row["commit_sha"],
-            "checkout": checkout}
+            "folder": checkout}
 
 
 def _refuse_taken(conn: sqlite3.Connection, aid: str, repo: Path) -> None:

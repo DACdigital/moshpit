@@ -62,7 +62,7 @@ def test_attaching_says_what_is_there_and_changes_nothing(client, repo):
     commit = run_git(repo, "rev-parse", "HEAD")
     assert (body["id"], body["name"], body["state"], body["branch"], body["commit"]) == (
         "invoice-desk", "Invoice desk", "looking", "master", commit)
-    checkout = body["checkout"]
+    checkout = body["folder"]
     assert (checkout["changed"], checkout["untracked"]) == (["README.md"], ["notes.txt"])
     assert checkout["fetch_problem"] == "there is no remote to fetch from"
     assert client.get("/v1/attach/invoice-desk").json() == body
@@ -83,13 +83,13 @@ def test_attaching_fetches_and_moves_only_the_remote_branches(client, tmp_path, 
     head = run_git(clone, "rev-parse", "HEAD")
     run_git(origin, "commit", "-q", "--allow-empty", "-m", "second")
     body = attach(client, clone).json()
-    checkout = body["checkout"]
+    checkout = body["folder"]
     assert (checkout["fetch_problem"], checkout["upstream"], checkout["behind"]) == (None, "origin/main", 1)
     assert checkout["last_fetch"]
     assert run_git(clone, "rev-parse", "HEAD") == head
     # looking again does not fetch: what the first look found stands
     run_git(origin, "commit", "-q", "--allow-empty", "-m", "third")
-    again = client.get(f"/v1/attach/{body['id']}").json()["checkout"]
+    again = client.get(f"/v1/attach/{body['id']}").json()["folder"]
     assert (again["behind"], again["last_fetch"]) == (1, checkout["last_fetch"])
 
 
@@ -228,7 +228,7 @@ def test_only_the_files_of_the_folder_itself_are_named(client, repo, tmp_path, c
     run_git(repo, "config", "extensions.worktreeConfig", "true")
     run_git(repo, "config", "-f", str(repo / config), "core.worktree", str(elsewhere))
     for body in (attach(client, repo).json(), client.get("/v1/attach/invoice-desk").json()):
-        assert body["checkout"]["untracked"] == ["notes.txt"]
+        assert body["folder"]["untracked"] == ["notes.txt"]
 
 
 def test_a_linked_objects_folder_is_not_fetched_into(client, tmp_path, monkeypatch):
@@ -241,7 +241,7 @@ def test_a_linked_objects_folder_is_not_fetched_into(client, tmp_path, monkeypat
     (clone / ".git" / "objects").rename(elsewhere)
     (clone / ".git" / "objects").symlink_to(elsewhere)
     before = checksum(elsewhere)
-    checkout = attach(client, clone).json()["checkout"]
+    checkout = attach(client, clone).json()["folder"]
     assert checkout["fetch_problem"] == "the repository's objects folder is a link, so nothing was fetched"
     assert checksum(elsewhere) == before
 
@@ -268,7 +268,7 @@ def test_looking_at_a_git_lfs_project_writes_nothing_into_it(client, repo, tmp_p
     run_git(repo, "config", "filter.lfs.clean", "git-lfs clean -- %f")
     (repo / "big.bin").write_text("two\n")
     before = checksum(repo)
-    assert "big.bin" in attach(client, repo).json()["checkout"]["changed"]
+    assert "big.bin" in attach(client, repo).json()["folder"]["changed"]
     assert client.get("/v1/attach/invoice-desk").status_code == 200
     assert checksum(repo) == before
 
