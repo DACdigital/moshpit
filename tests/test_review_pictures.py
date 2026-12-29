@@ -141,6 +141,20 @@ def test_no_picture_of_other_work(build_api, given, built):
         assert camera.asked == [] and kept(f, tid) is None and "moshpit took" not in prompt
 
 
+def test_evidence_switched_off_after_the_report_takes_no_more_pictures(build_api):
+    client, f = build_api()
+    with client:
+        camera = Camera()
+        set_up(f, camera)
+        tid, _ = build(f)
+        path = f.repo / ".moshpit" / "project.yaml"
+        path.write_text(path.read_text().replace("task_evidence: true\n", "task_evidence: false\n"))
+        run_git(f.repo, "commit", "-q", "-am", "evidence off")
+        picture_store.save(f.c.app.state.runs.data_dir, "demo", tid, Taken("0" * 40), "2026-01-01")  # of another commit
+        again(f, tid)
+        assert len(camera.asked) == 1
+
+
 def test_a_setup_command_that_waits_for_a_person_is_the_reason(build_api):
     client, f = build_api()
     with client:
@@ -436,7 +450,8 @@ def test_a_kill_during_the_pictures_of_a_persons_review_start_starts_no_reviewer
         flow.take_pictures = killed_meanwhile
         answer = f.post(f"/tasks/{tid}/review/start")
         assert answer.status_code == 409 and answer.json()["error"]["code"] == stops.STOPPED, answer.text
-        assert not f.sql("SELECT 1 FROM run WHERE task_id = ? AND agent_id LIKE 'reviewer%'", tid)
+        assert not f.sql("SELECT 1 FROM run r JOIN agent a ON a.project_id = r.project_id AND a.id = r.agent_id"
+                         " WHERE r.task_id = ? AND a.role_id = 'reviewer'", tid)
 
 
 def test_the_later_rounds_of_a_queued_review_are_pictured_too(build_api):
@@ -523,6 +538,7 @@ def test_who_asks_while_a_run_that_is_of_no_use_ends_gets_a_run_of_their_own(bui
                 run_git(f.repo, "update-ref", f"refs/heads/{branch}", more)
             second = asyncio.create_task(flow.picture_task("demo", tid))
             await asyncio.wait({second}, timeout=3)
+            assert held.stops[0].is_set()  # the run of no use is told to end
             assert not camera.asked  # none starts before the one before it has ended
             held.go.set()
             await asyncio.gather(first, second)
