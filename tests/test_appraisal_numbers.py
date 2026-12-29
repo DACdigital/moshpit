@@ -292,7 +292,7 @@ def test_a_done_task_with_no_builder_is_not_anyone_suggestion(client):  # noqa: 
 def test_the_line_names_no_one_who_left_the_crew_or_writes_the_reviews(client):  # noqa: F811
     client.db.execute("DELETE FROM agent WHERE id = 'A-06'")  # removed from the project
     client.db.execute("UPDATE agent SET role_id = 'appraiser' WHERE id = 'A-07'")
-    for n in range(12):
+    for n in range(20):  # both would reach ten tasks: the writer's count must still not become a line
         done(client, f"S-{n}", "A-06" if n < 10 else "A-07", 100 + n)
     assert suggestions(client) == []
 
