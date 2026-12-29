@@ -710,7 +710,7 @@ _LOCATION_ENV = frozenset({"GIT_CONFIG", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TRE
 
 
 def run_new(git_dir: Path, *args: str, work_tree: Path | None = None,
-            input: str | None = None) -> subprocess.CompletedProcess:
+            input: str | None = None, errors: str | None = None) -> subprocess.CompletedProcess:
     """`git <args>` on a git dir that moshpit is making and no agent can write yet: never call it on one later. The git
     dir is named, so git cannot go up to the project's when it is not there yet."""
     env = {k: v for k, v in git_env().items() if k not in _LOCATION_ENV}
@@ -719,7 +719,7 @@ def run_new(git_dir: Path, *args: str, work_tree: Path | None = None,
         env["GIT_WORK_TREE"] = str(work_tree)
     cwd = work_tree or git_dir.parent
     return subprocess.run(["git", "-C", str(cwd), *no_programs(cwd, env), *args], capture_output=True, text=True,
-                          env=env, input=input)
+                          errors=errors, env=env, input=input)
 
 
 # ---------------------------------------------------------------- git-lfs
