@@ -44,44 +44,49 @@ def test_every_job_the_plan_names_runs_at_the_commit_it_checks():
                                 "matrix": {"include": "${{ fromJSON(needs.plan.outputs.matrix) }}"}}
     assert PART["steps"][0]["with"] == {"ref": "${{ matrix.commit }}", "fetch-depth": 0, "persist-credentials": False}
     check, = [step for step in PART["steps"] if step.get("name") == "Guard mutation"]
-    assert {k: check["env"][k] for k in ("COMMIT", "PR_NUMBER", "PART", "PARTS")} == {
-        "COMMIT": "${{ matrix.commit }}", "PR_NUMBER": "${{ matrix.pr }}", "PART": "${{ matrix.part }}",
-        "PARTS": "${{ matrix.of }}"}
+    assert {k: check["env"][k] for k in ("BASE", "PR_NUMBER", "PART", "PARTS", "GUARD_PATH", "GUARD_TEXT", "TESTS_OF",
+                                       "LIMIT")} == {
+        "BASE": "${{ matrix.base }}", "PR_NUMBER": "${{ matrix.pr }}", "PART": "${{ matrix.part }}",
+        "PARTS": "${{ matrix.of }}", "GUARD_PATH": "${{ matrix.path }}", "GUARD_TEXT": "${{ matrix.text }}",
+        "TESTS_OF": "${{ matrix.tests_of }}", "LIMIT": "${{ matrix.seconds }}"}
     assert "continue-on-error" not in str(WF)
     assert RESULT["needs"] == ["plan", "part"]
 
 
 def test_a_part_keeps_its_caps_its_browser_and_its_report():
-    assert PART["timeout-minutes"] == 70  # above the tool's own 50 minutes, with room for the setup
+    assert PART["timeout-minutes"] == "${{ matrix.minutes }}"  # the plan gives a retried guard more
     runs = "\n".join(step.get("run", "") for step in PART["steps"])
-    assert "--max-mutants 20 --max-seconds 3000" in runs
+    assert '--max-mutants 20 --max-seconds "$LIMIT"' in runs
     check, = [step for step in PART["steps"] if step.get("name") == "Guard mutation"]
     # every related test file, and test.sh's own 30 minutes must not end a long one first
-    assert check["env"]["GUARD_MUTATION_ALL_FILES"] == "1" and check["env"]["TEST_SH_TIMEOUT"] == "3300"
+    assert check["env"]["GUARD_MUTATION_ALL_FILES"] == "1" and check["env"]["TEST_SH_TIMEOUT"] == "9300"
     assert "playwright install chromium" in runs and "--with-deps" not in runs
     assert 'echo "PLAYWRIGHT_BROWSERS_PATH=$PLAYWRIGHT_BROWSERS_PATH" >> "$GITHUB_ENV"' in runs
     assert "p.chromium.launch()" in runs
     upload = PART["steps"][-1]
     assert upload["if"] == "always()" and "actions/upload-artifact@" in upload["uses"]
-    assert upload["with"]["name"] == "guard-mutation-part-${{ matrix.commit }}-${{ matrix.part }}"
+    assert upload["with"]["name"] == "guard-mutation-part-${{ matrix.id }}"
     assert upload["with"]["path"] == "${{ runner.temp }}/guard.txt" and upload["with"]["overwrite"] is True
 
 
 def test_the_list_is_built_from_every_report_and_kept_even_when_it_is_not_empty():
-    download, = [s for s in RESULT["steps"] if "download-artifact@" in s.get("uses", "")]
+    handed, = [s for s in PLAN["steps"] if "upload-artifact@" in s.get("uses", "")]
+    assert handed["with"]["name"] == "guard-mutation-plan" and handed["with"]["overwrite"] is True
+    taken, download = [s for s in RESULT["steps"] if "download-artifact@" in s.get("uses", "")]
+    assert taken["with"] == {"name": "guard-mutation-plan", "path": "plan"}
     assert download["with"] == {"pattern": "guard-mutation-part-*", "path": "reports"}
     assert download["if"] == "needs.plan.outputs.count != '0'"
     upload = RESULT["steps"][-1]
     assert "actions/upload-artifact@" in upload["uses"] and upload["if"] == "always()"
     # a run from a chosen commit may leave commits out, so the next night does not go on from it
     assert upload["with"]["name"] == "${{ inputs.base && 'guard-mutation-list-manual' || 'guard-mutation-list' }}"
-    assert upload["with"]["if-no-files-found"] == "error"
+    assert upload["with"]["if-no-files-found"] == "error" and upload["with"]["path"] == "${{ runner.temp }}/list"
 
 
 @pytest.mark.parametrize("code", [0, 1])
 def test_the_list_step_shows_the_list_and_ends_with_the_tools_code(tmp_path, code):
     done, _, summary = run_step(tmp_path, "guard_nightly list", "python3",
-                                f'echo "- one item" > "$RUNNER_TEMP/guard-mutation-list.md"\nexit {code}')
+                                f'mkdir "$RUNNER_TEMP/list"\necho "- one item" > "$RUNNER_TEMP/list/list.md"\nexit {code}')
 
     assert done.returncode == code, done.stdout + done.stderr
     assert "- one item" in summary
@@ -92,7 +97,7 @@ def test_the_plan_step_hands_on_what_the_tool_says(tmp_path, base):
     done, written, _ = run_step(tmp_path, "guard_nightly plan", "python3", 'echo "said: $*"', BASE=base)
 
     assert done.returncode == 0, done.stdout + done.stderr
-    assert written == f"said: -m tools.guard_nightly plan --base {base}\n"
+    assert written == f"said: -m tools.guard_nightly plan --base {base} --out {tmp_path}/plan.json\n"
 
 
 def test_a_plan_that_fails_makes_the_step_red(tmp_path):
@@ -108,8 +113,9 @@ def step_command(tmp_path, pick, program, body, **more):
     stub.parent.mkdir()
     stub.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
     stub.chmod(stub.stat().st_mode | stat.S_IXUSR)
-    env = {"PATH": f"{stub.parent}{os.pathsep}/usr/bin:/bin", "COMMIT": "c0ffee", "PR_NUMBER": "1", "PART": "2",
-           "PARTS": "3", "RUNNER_TEMP": str(tmp_path), "GITHUB_OUTPUT": str(tmp_path / "output"),
+    env = {"PATH": f"{stub.parent}{os.pathsep}/usr/bin:/bin", "BASE": "c0ffee^1", "PR_NUMBER": "1", "PART": "2",
+           "PARTS": "3", "GUARD_PATH": "", "GUARD_TEXT": "", "TESTS_OF": "", "LIMIT": "3000", "RUNNER_TEMP": str(tmp_path),
+           "GITHUB_OUTPUT": str(tmp_path / "output"),
            "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"), **more}
     run = next(s["run"] for job in JOBS.values() for s in job["steps"] if pick in s.get("run", ""))
     return ["bash", "-e", "-c", run], env
@@ -138,6 +144,15 @@ def test_a_commit_without_a_pull_request_is_checked_without_one(tmp_path):
 
     assert done.returncode == 0, done.stdout + done.stderr
     assert "--base c0ffee^1 --part 2/3 " in (tmp_path / "guard.txt").read_text(encoding="utf-8")
+
+
+def test_a_retried_guard_is_named_to_the_tool_as_one_word_each(tmp_path):
+    done, _, _ = run_step(tmp_path, "--max-seconds", "uv", 'printf "<%s>" "$@"; echo', BASE="c0ffee",
+                          GUARD_PATH="src/a.py", GUARD_TEXT="assert x, 'a b' $(exit 9)", TESTS_OF="abc", LIMIT="9000")
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "<--max-seconds><9000><--guard-path><src/a.py><--guard-text><assert x, 'a b' $(exit 9)><--tests-of><abc>" in (
+        tmp_path / "guard.txt").read_text(encoding="utf-8")
 
 
 def test_the_log_shows_a_line_of_the_tool_while_the_tool_still_runs(tmp_path):

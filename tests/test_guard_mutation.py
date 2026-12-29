@@ -845,6 +845,49 @@ def test_the_tests_in_the_copy_do_not_get_the_night_runs_switch(repo, tmp_path, 
     assert "GUARD_MUTATION_ALL_FILES" not in guard_mutation.Scratch(repo, tmp_path / "copy").env
 
 
+@pytest.mark.parametrize(("path", "text", "expected", "code"), [
+    ("src/calc.py", 'assert a >= 0, "negative"', ['SURVIVED src/calc.py:8 `assert a >= 0, "negative"`'], 1),
+    ("src/calc.py", 'if b == 0: raise ValueError("b is zero")', ["caught src/calc.py:2 "], 0),
+    ("src/calc.py", "assert a > 100", ["gone src/calc.py `assert a > 100`"], 0),
+    ("src/nothing.py", "assert a", ["gone src/nothing.py `assert a`"], 0),
+    ("src/calc.py", "", ["caught src/calc.py:2 ", "SURVIVED src/calc.py:8 "], 1),
+], ids=["a survivor", "a caught one", "no such guard", "no such file", "every guard of the file"])
+def test_one_named_guard_is_checked_whatever_the_branch_added(repo, capsys, path, text, expected, code):
+    commit(repo, {"src/calc.py": TWO_GUARDS, "tests/test_calc.py": TEST_DIV})
+    run_git(repo, "branch", "-f", "main", "HEAD")  # nothing is new against the base
+
+    got, out = check(repo, capsys, "--guard-path", path, "--guard-text", text)
+
+    verdicts = [ln.removeprefix("guard-mutation: ") for ln in out.splitlines()
+                if ln.startswith(("guard-mutation: caught ", "guard-mutation: SURVIVED ", "guard-mutation: gone "))]
+    assert got == code and len(verdicts) == len(expected), out
+    assert all(v.startswith(e) for v, e in zip(verdicts, expected, strict=True)), out
+
+
+def test_a_named_guard_in_a_file_that_does_not_parse_is_not_called_gone(repo, capsys):
+    commit(repo, {"src/broken.py": "def f(:\n"})
+
+    code, out = check(repo, capsys, "--guard-path", "src/broken.py", "--guard-text", "assert a")
+
+    assert code == 3 and "cannot mutate src/broken.py: does not parse" in out and " gone " not in out, out
+
+
+def test_a_named_guard_runs_the_tests_of_its_own_commit_first(repo, capsys):
+    # it names the module in two pieces, so no rule relates this file to the guard: only its commit does
+    hidden = ('import importlib\n\nimport pytest\n\n\ndef test_zero():\n'
+              '    with pytest.raises(ValueError):\n        importlib.import_module("ca" + "lc").div(1, 0)\n')
+    commit(repo, {"src/calc.py": ONE_GUARD, "tests/test_hidden.py": hidden})
+    added = run_git(repo, "rev-parse", "HEAD")
+    commit(repo, {"docs/a.md": "later\n"})
+    run_git(repo, "branch", "-f", "main", "HEAD")  # nothing is changed against the base any more
+    named = ("--guard-path", "src/calc.py", "--guard-text", 'if b == 0: raise ValueError("b is zero")')
+
+    assert check(repo, capsys, *named)[0] == 1
+    code, out = check(repo, capsys, *named, "--tests-of", added)
+
+    assert code == 0 and "guard-mutation: caught src/calc.py:2 " in out, out
+
+
 def test_an_edited_test_and_a_second_file_of_the_module_run_before_the_rest(repo, tmp_path, capsys):
     log = tmp_path / "order.log"
     head = "import pytest\nfrom calc import div\n\n\n"
