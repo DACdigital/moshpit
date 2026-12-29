@@ -284,7 +284,9 @@ def test_each_part_runs_its_own_share_and_hands_its_reports_to_the_gate(part):
     assert '--ci-part="$PART/$PARTS"' in tests["run"] and tests["env"]["PART"] == "${{ matrix.part }}"
     upload = steps[-1]
     assert upload["uses"].startswith("actions/upload-artifact@")
-    assert upload["with"]["if-no-files-found"] == "error" and "if" not in upload
+    assert upload["with"]["if-no-files-found"] == "error"
+    # the report of a red git 2.43 part names the failing tests for the issue; a red pytest part has no reader
+    assert upload.get("if") == {"pytest-part": None, "git-matrix-part": "${{ !cancelled() }}"}[part]
 
 
 ALL_TESTS = [f"tests/test_a.py::test_{n}" for n in range(PARTS * 2)]
