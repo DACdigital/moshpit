@@ -68,7 +68,7 @@ def test_attaching_says_what_is_there_and_changes_nothing(client, repo):
 
 
 def test_an_attached_folder_is_not_a_project(client, repo):
-    attach(client, repo)
+    assert attach(client, repo).status_code == 201
     assert client.get("/v1/projects").json() == {"items": []}
     assert client.get("/v1/projects/invoice-desk").status_code == 404
 

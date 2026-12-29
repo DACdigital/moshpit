@@ -83,7 +83,7 @@ def _view(row: sqlite3.Row, checkout: dict) -> dict:
 
 
 @router.post("/attach", status_code=201)
-def create(body: NewAttach, request: Request, conn: sqlite3.Connection = Conn):
+def create(body: NewAttach, request: Request, conn: sqlite3.Connection = Conn) -> dict:
     repo = _folder(request, body.repo_path)
     moshpit = repo / ".moshpit"
     if moshpit.exists() or moshpit.is_symlink():
@@ -111,7 +111,7 @@ def create(body: NewAttach, request: Request, conn: sqlite3.Connection = Conn):
 
 
 @router.get("/attach/{aid}")
-def get(aid: str, request: Request, conn: sqlite3.Connection = Conn):
+def get(aid: str, request: Request, conn: sqlite3.Connection = Conn) -> dict:
     """The state of the folder as it is now. Nothing is fetched and nothing is written."""
     row = _row(conn, aid)
     return _view(row, read_state(_folder(request, row["repo_path"])))
