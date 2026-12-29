@@ -17,9 +17,12 @@ from tests.ui_server import serve
 
 DESKTOP = {"width": 1280, "height": 900}
 # a real 1x1 png: the page must lay the pictures out, a broken image would give it no box
-PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
+B64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+PNG = base64.b64decode(B64)
 AT = "2026-03-14T14:22:00"
 SECTION = "moshpit's pictures"
+# a page with no break point in its path: without wrapping it overflows a phone
+LONG = "/bookings/" + "a" * 60
 
 
 @pytest.fixture(scope="module")
@@ -35,16 +38,28 @@ def site(tmp_path_factory):
     try:
         create_task(conn, DEMO_ID, "A task with no pictures of its own", actor_id="A-01")  # T-5
         create_task(conn, DEMO_ID, "A task with a page that has one shot", actor_id="A-01")  # T-6
+        create_task(conn, DEMO_ID, "A task whose pictures and a reason stand together", actor_id="A-01")  # T-7
+        create_task(conn, DEMO_ID, "A task with a long page address", actor_id="A-01")  # T-8
+        # UI tasks: their report carries the no-pictures line, which the pictures section then answers
+        conn.execute("UPDATE task SET role_id = 'frontend-dev' WHERE project_id = ? AND id IN ('T-1', 'T-5')", (DEMO_ID,))
         conn.execute("UPDATE run SET task_id = 'T-1' WHERE project_id = ? AND id = 'R-91'", (DEMO_ID,))
         append_run_event(conn, None, DEMO_ID, "R-91", "system",  # the builder's report, so the order on T-1 can be read
+                         {"event": "done", "summary": "Added a second code to the cart",
+                          "evidence": {"scenarios": [{"title": "two codes", "command": "pytest -q", "result": "pass", "note": ""}]}})
+        conn.execute("UPDATE run SET task_id = 'T-5' WHERE project_id = ? AND id = 'R-90'", (DEMO_ID,))
+        append_run_event(conn, None, DEMO_ID, "R-90", "system",  # a report with no pictures record behind it
                          {"event": "done", "summary": "Added a second code to the cart",
                           "evidence": {"scenarios": [{"title": "two codes", "command": "pytest -q", "result": "pass", "note": ""}]}})
         conn.commit()
     finally:
         conn.close()
     app = create_app(tmp / "o.db", ui_dist=DIST)
-    shots = [Shot("/book", "/book", "desktop", PNG), Shot("/book", "/book", "phone", PNG),
-             Shot("/my-bookings", "/sign-in", "desktop", PNG), Shot("/my-bookings", "/sign-in", "phone", PNG)]
+    # records as the browser leaves them (flow/browser.py `_shown`): `page` as asked, `reached` the full address the page
+    # ended on, with the query values masked and the query names kept
+    shots = [Shot("/book", "http://localhost:4173/book?day=...", "desktop", PNG),
+             Shot("/book", "http://localhost:4173/book?day=...", "phone", PNG),
+             Shot("/my-bookings", "http://localhost:4173/sign-in?next=...", "desktop", PNG),
+             Shot("/my-bookings", "http://localhost:4173/sign-in?next=...", "phone", PNG)]
     picture_store.save(app.state.runs.data_dir, DEMO_ID, "T-1", Taken("4be1c079d2e5f0a1b2c3d4e5f60718293a4b5c6d", shots), AT)
     picture_store.save(app.state.runs.data_dir, DEMO_ID, "T-2",
                        Taken("4be1c079d2e5f0a1b2c3d4e5f60718293a4b5c6d", reason="the setup command failed"), AT)
@@ -56,6 +71,12 @@ def site(tmp_path_factory):
                               Shot("<b>bold</b>", "<script>bad()</script>", "phone", PNG)]), AT)
     picture_store.save(app.state.runs.data_dir, DEMO_ID, "T-6",
                        Taken("4be1c079d2e5f0a1b2c3d4e5f60718293a4b5c6d", shots[:1]), AT)  # a page with only a desktop shot
+    picture_store.save(app.state.runs.data_dir, DEMO_ID, "T-7",  # pictures and a reason together, as _draw leaves them
+                       Taken("4be1c079d2e5f0a1b2c3d4e5f60718293a4b5c6d", shots[:2],
+                             reason="/my-bookings: the page is not the app's: open a path of the app"), AT)
+    picture_store.save(app.state.runs.data_dir, DEMO_ID, "T-8",
+                       Taken("4be1c079d2e5f0a1b2c3d4e5f60718293a4b5c6d",
+                             [Shot(LONG, f"http://localhost:4173{LONG}?filter=...", "desktop", PNG)]), AT)
     with serve(app) as base:
         yield base
 
@@ -81,6 +102,23 @@ def test_the_pictures_sit_beside_desktop_and_phone_on_a_wide_screen(site, browse
         assert sec.get_by_text("ended on /sign-in").count() == 1
         assert sec.locator("time").first.inner_text().endswith("14:22")
         assert page.evaluate("document.documentElement.scrollWidth - innerWidth") <= 0
+    finally:
+        close_page(page)
+
+
+def test_the_ended_line_shows_the_path_and_marks_only_a_page_that_ended_elsewhere(site, browser):  # noqa: F811
+    page = open_task(site, browser, "T-1", DESKTOP)
+    try:
+        sec = page.get_by_role("region", name=SECTION)
+        sec.get_by_text("Taken by moshpit from commit 4be1c07").wait_for()
+        plain = sec.get_by_text("ended on /book", exact=True)
+        assert plain.count() == 1
+        assert plain.get_attribute("class") == "detail", "the page ended where it was asked: no mark"
+        marked = sec.get_by_text("ended on /sign-in", exact=True)
+        assert marked.count() == 1
+        assert marked.get_attribute("class") == "verdict open", "a page that ended elsewhere is marked"
+        assert sec.get_by_text("4173").count() == 0, "the address itself is not shown, only its path"
+        assert sec.get_by_text("Not every page").count() == 0, "no reason, no line"
     finally:
         close_page(page)
 
@@ -117,6 +155,23 @@ def test_old_packages_is_marked_above_the_pictures(site, browser):  # noqa: F811
         mark.wait_for()
         assert mark.bounding_box()["y"] < sec.locator("figure").first.bounding_box()["y"]
         assert sec.locator("figure").count() == 2
+        said = sec.get_by_text("The pictures below use the packages from before the change.")  # the drawing's sentence
+        said.wait_for()
+        m, s = mark.bounding_box(), said.bounding_box()
+        assert m["y"] + m["height"] <= s["y"] + 1, "the sentence stands under the mark"
+        assert s["y"] + s["height"] <= sec.locator("figure").first.bounding_box()["y"] + 1, "and above the pictures"
+    finally:
+        close_page(page)
+
+
+def test_a_reason_with_some_pictures_says_not_every_page(site, browser):  # noqa: F811
+    page = open_task(site, browser, "T-7", DESKTOP)
+    try:
+        sec = page.get_by_role("region", name=SECTION)
+        line = sec.get_by_text("Not every page: ")
+        line.wait_for()
+        assert line.bounding_box()["y"] < sec.locator("figure").first.bounding_box()["y"], "above the pictures"
+        assert sec.locator("figure").count() == 2, "the pictures that were taken still show"
     finally:
         close_page(page)
 
@@ -128,6 +183,28 @@ def test_a_task_without_a_record_has_no_section(site, browser):  # noqa: F811
         page.get_by_text("No scenarios yet.").wait_for()  # the outcome page has loaded, with no pictures of its own
         assert page.get_by_role("region", name=SECTION).count() == 0
         assert page.get_by_text("No pictures:").count() == 0
+    finally:
+        close_page(page)
+
+
+def test_the_report_drops_the_no_pictures_line_when_the_section_shows_them(site, browser):  # noqa: F811
+    page = open_task(site, browser, "T-1", DESKTOP)
+    try:
+        sec = page.get_by_role("region", name=SECTION)
+        sec.get_by_text("Taken by moshpit").wait_for()
+        page.get_by_role("region", name="What the builder ran").wait_for()
+        assert page.get_by_text("No pictures yet.").count() == 0
+    finally:
+        close_page(page)
+
+
+def test_no_pictures_yet_stands_when_there_is_no_record(site, browser):  # noqa: F811
+    page = browser.new_page(viewport=DESKTOP)
+    try:
+        page.goto(f"{site}/#/p/{DEMO_ID}/outcomes?task=T-5")
+        page.get_by_role("region", name="What the builder ran").wait_for()
+        assert page.get_by_text("No pictures yet.").count() == 1, "with no section to show pictures, the line stays"
+        assert page.get_by_role("region", name=SECTION).count() == 0
     finally:
         close_page(page)
 
@@ -164,5 +241,41 @@ def test_a_page_with_only_one_shot_shows_only_that_shot(site, browser):
         sec = page.get_by_role("region", name=SECTION)
         assert sec.locator("figure").count() == 1, "the missing size draws no empty figure"
         assert sec.locator("figure.desktop").count() == 1 and sec.locator("figure.phone").count() == 0
+    finally:
+        close_page(page)
+
+
+def test_a_long_address_wraps_on_a_phone(site, browser):  # noqa: F811
+    page = open_task(site, browser, "T-8", PHONE)
+    try:
+        sec = page.get_by_role("region", name=SECTION)
+        sec.get_by_text(LONG, exact=True).wait_for()  # the page, as asked
+        assert page.evaluate("document.documentElement.scrollWidth - innerWidth") <= 0, "the long path wraps, it does not overflow"
+    finally:
+        close_page(page)
+
+
+def test_the_tests_block_starts_folded_and_opens_on_click(site, browser):  # noqa: F811
+    shot = f"data:image/png;base64,{B64}"  # a real png: an open fold must give the picture a box
+    scenario = {"id": "S1", "title": "Add", "given": "a", "when": "b", "then": "c", "covers": [], "status": "pass",
+                "run": "r", "ran_at": None, "message": None, "task_id": None,
+                "evidence": {"screenshot": [shot], "video": [], "trace": []}, "by_viewport": {}}
+    view = {"warning": None, "item_id": "I-7", "status": "approved", "path": None, "uncovered": [], "no_criteria": False,
+            "note": None, "approval_id": None, "test_task_id": "T-1", "test_task_status": "done",
+            "scenarios": [scenario], "totals": {"pass": 1, "fail": 0, "not_run": 0}}
+    page = browser.new_page(viewport=DESKTOP)
+    try:
+        page.route("**/acceptance/items/I-7", lambda route: route.fulfill(json=view))
+        page.goto(f"{site}/#/p/{DEMO_ID}/outcomes/I-7")
+        details = page.locator("article.scenario details.scn")
+        details.wait_for()
+        assert not details.evaluate("(el) => el.open"), "the tests block starts folded"
+        img = details.locator("img.shot")
+        assert not img.is_visible(), "the picture is hidden while the block is folded"
+        assert details.locator("summary").evaluate("(el) => getComputedStyle(el, '::after').content") == '"+"'
+        details.locator("summary").click()
+        img.wait_for(state="visible")
+        assert details.evaluate("(el) => el.open")
+        assert details.locator("summary").evaluate("(el) => getComputedStyle(el, '::after').content") == '"−"'
     finally:
         close_page(page)
