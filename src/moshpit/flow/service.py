@@ -1849,7 +1849,7 @@ class FlowService:
                 chat_apply.refuse_beyond(c, pid, card[1], plan_doc)
             kept = future.asked(c, pid)  # a card's scope is narrower and goes first
             res = plan.write_plan(c, self.bus, self.project(c, pid), plan_doc, agent_id=agent_id,
-                                  scope=chat_apply.scope(card[1]) if card else None, fill=kept and kept["id"])
+                                  scope=chat_apply.scope(card[1]) if card else None, fill=kept["id"] if kept else None)
             if kept and not future.asked(c, pid):  # it has its items: the ask is over, also if they are cut again
                 future.ask(c, pid, "", "moshpit", "moshpit")
                 c.commit()
