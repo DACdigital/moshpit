@@ -103,7 +103,7 @@ jobs:
   main-moved:
     # A scheduled or manual run: has main moved since the last git 2.43 run, and which commit last passed one?
     name: has main moved?
-    if: github.event_name != 'push' && github.event_name != 'merge_group'
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:
@@ -142,13 +142,13 @@ jobs:
     timeout-minutes: 60
     env:
       PARTS: >-
-        ${{ needs.pick-tests.outputs.one_job == 'true' && '1' || github.event_name == 'pull_request' && '6' || '6' }}
+        ${{ needs.pick-tests.outputs.one_job == 'true' && '1' || github.event_name == 'pull_request' && '3' || '6' }}
     strategy:
       fail-fast: false
       matrix:
         part: >-
           ${{ fromJSON(needs.pick-tests.outputs.one_job == 'true' && '[1]'
-          || github.event_name == 'pull_request' && '[1, 2, 3, 4, 5, 6]' || '[1, 2, 3, 4, 5, 6]') }}
+          || github.event_name == 'pull_request' && '[1, 2, 3]' || '[1, 2, 3, 4, 5, 6]') }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -262,7 +262,7 @@ jobs:
     name: ${{ github.event_name == 'pull_request' && github.base_ref != 'main' && 'pytest (not into main)' || 'pytest' }}
     env:
       PARTS: >-
-        ${{ needs.pick-tests.outputs.one_job == 'true' && '1' || github.event_name == 'pull_request' && '6' || '6' }}
+        ${{ needs.pick-tests.outputs.one_job == 'true' && '1' || github.event_name == 'pull_request' && '3' || '6' }}
     # The required check: every part succeeded, and together they ran each collected test once.
     needs: [pick-tests, pytest-part, queue-run]
     if: >-
@@ -513,7 +513,7 @@ jobs:
     timeout-minutes: 5
     env:
       SUITE_HERE: >-
-        ${{ matrix.git == '2.43' && github.event_name != 'push' && github.event_name != 'merge_group' }}
+        ${{ matrix.git == '2.43' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
     strategy:
       fail-fast: false
       matrix:
