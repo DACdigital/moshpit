@@ -255,6 +255,14 @@ export default function Reviews() {
           )}
           {detailError ? <ErrorBox error={detailError} what="Could not load the project." /> : null}
           {act.error ? <ErrorBox error={act.error} what="The review did not start." /> : null}
+          {(q.data?.suggestions ?? []).map((s) => {
+            const named = name(s.agent)  // no line until the project's detail is there: never an id
+            return named ? (
+              <p className="sub" key={s.agent}>
+                {named}: {s.count} finished tasks{s.since_last ? ' since the last review' : ', not reviewed yet'}. Time for a review.
+              </p>
+            ) : null
+          })}
         </div>
         <Guard loading={q.loading} error={q.error} what="the reviews">
           {q.data?.items.length === 0 && <Empty icon="activity" title="No review yet">A review you start shows here.</Empty>}

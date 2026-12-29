@@ -159,6 +159,7 @@ export interface ReviewHead {
   run_id: string | null; created_at: string
 }
 export type ReviewListed = ReviewHead & { summary: string | null; mvp: Mvp | null; open: number; accepted: number; rejected: number }
+export interface ReviewSuggestion { agent: string; count: number; since_last: boolean }
 export interface ReviewProposal {
   agent: string; kind: 'role_text' | 'agent_text' | 'model' | 'task_mix' | 'none'; text: string | null; reason: string
   state: 'open' | 'accepted' | 'rejected'; approval_id: string | null; gate: 'waiting' | 'applied' | 'refused' | 'undone' | null
@@ -469,7 +470,7 @@ export const api = {
     get<{ items: AuditEvent[]; nextCursor: number | null }>(`${P(pid)}/audit${q({ cursor, limit })}`),
   compare: (pid: string, role?: string) => get<Compare>(`${P(pid)}/compare${q({ role })}`),
   time: (pid: string, filters: { period: TimePeriod; role?: string; model?: string }) => get<TimeStats>(`${P(pid)}/time${q(filters)}`),
-  reviews: (pid: string) => get<{ items: ReviewListed[] }>(`${P(pid)}/appraisals`),
+  reviews: (pid: string) => get<{ items: ReviewListed[]; suggestions: ReviewSuggestion[] }>(`${P(pid)}/appraisals`),
   review: (pid: string, rid: string) => get<Review>(`${P(pid)}/appraisals/${encodeURIComponent(rid)}`),
   decideProposal: (pid: string, rid: string, section: ReviewSection, item: number, b: { action: 'accept' | 'reject'; text?: string }) =>
     post<unknown>(`${P(pid)}/appraisals/${encodeURIComponent(rid)}/proposals/${section}/${item}`, b),
