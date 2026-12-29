@@ -24,12 +24,15 @@ RECORD_FILES = (b".moshpit/decisions.md", b".moshpit/roadmap.yaml")
 RECORD_FOLDERS = (b".moshpit/discovery/", b".moshpit/design/", b".moshpit/specs/")
 # Settings that live among the records: what the source fetcher may call, and what discovery asks.
 SETTINGS = (b".moshpit/discovery/sources.yaml", b".moshpit/discovery/question-bank.yaml")
+# What agent tools read as their instructions, in any folder.
+INSTRUCTIONS = (b"claude.md", b"agents.md", b"gemini.md", b".cursorrules")
 PLAIN = (b"100644", merge_guard.ABSENT)  # a link, a program or a submodule is no record
 
 
 def _setting(path: bytes) -> bool:
     """Also a tool's or editor's settings by name, inside the definition folder."""
-    return path in SETTINGS or merge_guard.is_config(path.partition(b"/")[2])
+    low = path.lower()  # on a disk that ignores case, another spelling is the same file
+    return low in SETTINGS or low.rpartition(b"/")[2] in INSTRUCTIONS or merge_guard.is_config(path.partition(b"/")[2])
 
 
 def for_a_person(changes: list[merge_guard.Change]) -> list[str]:
