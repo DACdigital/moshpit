@@ -318,7 +318,7 @@ NO_BRIEF = ("This project has no brief and no architecture: it was added with it
 def planner_documents(conn: sqlite3.Connection, project: dict) -> list[str]:
     """The prompt lines about the brief and the architecture. A project that skipped the reading has neither until
     somebody writes one; its brief holds the decision owner only."""
-    skipped = conn.execute("SELECT 1 FROM attach WHERE id = ? AND state = 'skipped'", (project["id"],)).fetchone()
+    skipped = conn.execute("SELECT 1 FROM attach WHERE repo_path = ? AND state = 'skipped'", (project["repo_path"],)).fetchone()
     if skipped and not (set(discovery.read_sections(project["repo_path"], "brief")) - {"owner"}
                         or discovery.read_sections(project["repo_path"], "architecture")):
         return [NO_BRIEF]

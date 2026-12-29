@@ -8,6 +8,8 @@ import subprocess
 from importlib import resources
 from pathlib import Path
 
+import yaml
+
 from moshpit import branchname
 from moshpit.gitsafe import check_add, host_env, no_programs, run_host
 from moshpit.privacy import NO_PROGRAMS, git_env, git_identity_args
@@ -172,6 +174,12 @@ def check_branch_name(repo: Path, name: str) -> None:
                        "a letter or digit, and may hold letters, digits, _ and -")
 
 
+def _quoted(text: str) -> str:
+    """`text` as one quoted YAML line, with every character escaped that a plain file or the database cannot take:
+    `json.dumps` would write a character above U+FFFF as two halves."""
+    return yaml.safe_dump(text, default_style='"', width=float("inf")).strip()
+
+
 def _copy(src, dest: Path, subst: dict[str, str]) -> None:
     if src.is_dir():
         dest.mkdir(parents=True, exist_ok=True)
@@ -304,7 +312,7 @@ def write_template(repo: Path | str, name: str, project_id: str | None = None, c
     check_not_removed(repo)
     pid = project_id or slugify(name)
     src = resources.files("moshpit").joinpath("template", "default")
-    fill = {"__PROJECT_ID__": pid, "__PROJECT_NAME__": json.dumps(name), "__MAIN_BRANCH__": main_branch}
+    fill = {"__PROJECT_ID__": pid, "__PROJECT_NAME__": _quoted(name), "__MAIN_BRANCH__": main_branch}
     if phase:
         fill["current_phase: discovery"] = f"current_phase: {phase}"
     _copy(src, target, fill)

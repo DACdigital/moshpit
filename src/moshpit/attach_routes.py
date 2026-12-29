@@ -19,11 +19,13 @@ from moshpit.flow import discovery
 from moshpit.flow.attach import read_state, top
 from moshpit.flow.attach_fetch import fetched_state
 from moshpit.gates.errors import GateError
+from moshpit.loader import LoadError
 from moshpit.pathguard import FsError, check_dir
 from moshpit.project_types import as_list
 from moshpit.sync import sync_project
 from moshpit.template import (CommitFailed, TemplateError, check_not_removed, give_identity, register_branch, slugify,
                               write_template)
+from moshpit.worktree import DEFAULT_WORKTREE_DIR, check_worktree_dir
 
 router = APIRouter(prefix="/v1")
 
@@ -138,6 +140,13 @@ def get(aid: str, request: Request, conn: sqlite3.Connection = Conn) -> dict:
     return _view(row, read_state(_folder(request, row["repo_path"])))
 
 
+def close(conn: sqlite3.Connection, pid: str, aid: str, actor: str) -> None:
+    """The yes, in the transaction that makes or saves project `pid`: it starts in Build, with no Discovery."""
+    conn.execute("UPDATE phase SET status = 'done' WHERE project_id = ? AND id IN ('discovery', 'design')", (pid,))
+    conn.execute("UPDATE attach SET state = 'skipped' WHERE id = ?", (aid,))
+    audit.record(conn, pid, "skipped reading", "project", pid, {}, actor_id=actor)
+
+
 def _write(request: Request, row: sqlite3.Row, repo: Path) -> None:
     """moshpit's own files, committed on the recorded branch, for a project that starts in Build with no brief."""
     app = request.app.state
@@ -173,13 +182,14 @@ async def skip(aid: str, request: Request, conn: sqlite3.Connection = Conn) -> d
         raise GateError(409, "ATTACH_REFUSED", f"check out {row['branch']}, the branch that was looked at, and try again")
     if conn.execute("SELECT 1 FROM project WHERE id = ? OR repo_path = ?", (aid, str(repo))).fetchone():
         raise GateError(409, "PROJECT_EXISTS", "a project with this name or folder is already there")
+    if why := check_worktree_dir(repo, DEFAULT_WORKTREE_DIR):  # the load would refuse it, after the commit
+        raise GateError(409, "ATTACH_REFUSED", why)
     _write(request, row, repo)
-
-    def close(c: sqlite3.Connection, pid: str) -> None:  # in the transaction that makes the project
-        c.execute("UPDATE phase SET status = 'done' WHERE project_id = ? AND id IN ('discovery', 'design')", (pid,))
-        c.execute("UPDATE attach SET state = 'skipped' WHERE id = ?", (pid,))
-        audit.record(c, pid, "skipped reading", "project", pid, {}, actor_id=request.app.state.actor)
-
-    sync_project(conn, repo, actor_id=request.app.state.actor, then=close)
+    actor = request.app.state.actor
+    try:
+        sync_project(conn, repo, actor_id=actor, then=lambda c, pid: close(c, pid, aid, actor))
+    except LoadError as e:
+        raise GateError(422, "INVALID_DEFINITION", "the files are committed but cannot be loaded; fix what is named, "
+                        "then add the folder as a project", e.problems) from None
     discovery.note_decision_owner(conn, aid, repo)
     return {**_view(_row(conn, aid), read_state(repo)), "project_id": aid}
