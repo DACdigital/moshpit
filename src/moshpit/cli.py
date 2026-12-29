@@ -299,13 +299,13 @@ def main(argv: list[str] | None = None) -> int:
 
     wrote = False
     try:
-        db.init_db(path)
-        conn = db.connect(path)
         if not (repo / ".moshpit").exists():
-            name = args.name or repo.name
-            # before the seat of this id is read, or anything is committed with it
-            check_id_free(conn, slugify(name), repo)
             branch = init_branch(repo)  # before anything is written or committed
+            name = args.name or repo.name
+            if path.exists():  # a refusal creates no database
+                db.init_db(path)
+                # before the seat of this id is read, or anything is committed with it
+                check_id_free(db.connect(path), slugify(name), repo)
             try:
                 import os
 
@@ -318,6 +318,8 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"error: {e}", file=sys.stderr)
                 return 1
             wrote = True
+        db.init_db(path)
+        conn = db.connect(path)
         # a definition written just now is on the main branch; one that was there has to be
         pid = sync_project(conn, repo) if wrote else sync_project(conn, repo, check=check_committed)
         discovery.note_decision_owner(conn, pid, repo)
