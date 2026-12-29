@@ -1,0 +1,211 @@
+"""The merge step runs by itself: after the merge gate and then on a timer. After two hours of waiting, and at a stop, the
+project page says why. The repository on the server is a real bare one; `gh` is fake. No network, no wall clock."""
+
+import threading
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from moshpit import stops
+from moshpit.flow import github_merge, github_wait
+from moshpit.gates import approvals
+from tests.test_flow import build_flow  # noqa: F401  (build_flow is a fixture)
+from tests.test_github_merge import Server, said
+from tests.test_merge_on_github import approved_at_the_gate
+from tests.test_pr_ready import app  # noqa: F401  (app is a fixture)
+from tests.test_push_caller import forge, needs_sandbox  # noqa: F401  (forge is a fixture)
+from tests.waiting import WAIT_S
+
+pytestmark = needs_sandbox
+
+HOUR = 3600
+
+
+@pytest.fixture
+def m(app):  # noqa: F811
+    """A task built to merge on GitHub at its open gate, moshpit's review posted. `decide` approves the gate."""
+    tid, gate_id = approved_at_the_gate(app, on=True)
+    server = Server(app, tid)
+    server.runs = [said("queued", None)]
+    seconds, later = [1000.0], [timedelta()]
+    flow = app.flow
+    flow.pr_runner = server
+    flow.github_memory = github_merge.Memory(clock=lambda: seconds[0])
+    flow.github_now = lambda: datetime.now(UTC) + later[0]
+    with flow.conn() as c:
+        c.execute("INSERT INTO review_post (project_id, review_uid, task_id, pr, github_review_id, created_at)"
+                  " SELECT r.project_id, r.uid, r.task_id, t.pr_number, 99, r.created_at FROM review r JOIN task t"
+                  " ON t.project_id = r.project_id AND t.id = r.task_id WHERE r.task_id = ?", (tid,))
+        c.commit()
+
+    def look(after=0):
+        seconds[0] += after
+        later[0] += timedelta(seconds=after)
+        app.f.c.portal.call(flow.github_pass)
+        app.idle()
+
+    def decide():
+        out = app.f.ok(app.f.decide(gate_id))
+        app.idle()
+        return out
+
+    server.look, server.decide, server.tid, server.gate_id = look, decide, tid, gate_id
+    server.page = lambda: [e["text"] for e in app.f.ok(app.f.c.get("/v1/projects/demo/next"))["merge_waits"]
+                           if e["id"] == tid]
+    server.status = lambda: app.f.sql("SELECT status FROM task WHERE id = ?", tid)[0]["status"]
+    return server
+
+
+def test_the_approval_starts_the_merge_and_the_timer_finishes_it(m):
+    out = m.decide()
+    assert out["effects"]["merge"] == {"outcome": "github"}
+    assert [end for end, _ in m.calls]  # the first look went without a timer
+    assert not m.app.f.sql("SELECT 1 FROM audit_event WHERE action = ?", approvals.STEP_FAILED)
+    m.runs = [said()]
+    m.look()
+    assert m.status() == "review"  # green has to last
+    m.look(after=120)
+    assert m.status() == "done" and m.merge_calls() == [{"sha": m.sha, "merge_method": "merge"}]
+    assert m.page() == []
+    kept = m.app.f.sql("SELECT json_extract(detail, '$.outcome') AS o FROM audit_event WHERE action = ?",
+                       github_wait.ACTION)
+    assert {r["o"] for r in kept} == {"wait"}  # what is done is not kept as a wait
+    calls = len(m.calls)
+    m.look(after=3 * HOUR)
+    assert len(m.calls) == calls and m.page() == []  # a task that is done waits for nothing
+
+
+def test_nothing_is_read_before_the_gate_is_approved(m):
+    m.look(after=3 * HOUR)
+    assert not m.calls and m.page() == []
+
+
+def test_the_first_look_after_a_long_gap_does_not_tell_that_checks_just_settle(m):
+    m.app.flow.merge_on_github = False
+    m.app.f.c.portal.call(m.app.flow.stop_github_timer)
+    m.runs = [said()]
+    m.app.flow.github_now = lambda: datetime.now(UTC) + timedelta(hours=3)
+    m.app.flow.merge_on_github = True
+    m.decide()
+    assert m.page() == [] and not m.merge_calls()
+
+
+def test_one_step_at_a_time_for_a_project(m):
+    hold, reading = threading.Event(), threading.Event()
+    m.before["pull"] = lambda: (reading.set(), hold.wait(WAIT_S))
+    m.app.f.ok(m.app.f.decide(m.gate_id))
+    assert reading.wait(WAIT_S)
+    m.app.f.c.portal.call(m.app.flow.github_pass)
+    hold.set()
+    m.app.idle()
+    assert [end for end, _ in m.calls].count("pull") == 1
+
+
+def test_the_person_is_told_after_two_hours_and_once(m):
+    m.decide()
+    m.look(after=2 * HOUR - 60)
+    assert m.page() == []
+    m.look(after=60)
+    [text] = m.page()
+    assert "2 hours" in text and "test" in text
+    m.look(after=60)
+    told = m.app.f.sql("SELECT json_extract(detail, '$.told') AS told FROM audit_event WHERE action = ?",
+                       github_wait.ACTION)
+    assert sum(r["told"] for r in told) == 1 and m.page() == [text]
+
+
+def test_a_failed_check_is_told_at_once_and_is_not_asked_again(m):
+    m.runs = [said(conclusion="failure")]
+    m.decide()
+    [text] = m.page()
+    assert "failed" in text and "test" in text
+    asked = len(m.calls)
+    m.look(after=HOUR)
+    assert len(m.calls) == asked and m.page() == [text]
+
+
+def test_a_refused_merge_is_read_again_before_the_person_is_told(m):
+    m.runs, m.merge_answer = [said()], "gh: Head branch was modified (HTTP 405)"
+    m.decide()
+    m.look(after=120)
+    assert len(m.merge_calls()) == 1 and m.page() == []
+    m.look(after=60)
+    assert len(m.merge_calls()) == 2
+    [text] = m.page()
+    assert "refused" in text
+    m.look(after=60)
+    assert len(m.merge_calls()) == 2
+
+
+def test_a_refusal_because_a_person_merged_it_takes_the_merge_over(m):
+    m.runs, m.merge_answer, m.merges_anyway = [said()], "gh: not mergeable (HTTP 405)", True
+    m.decide()
+    m.look(after=120)
+    m.look(after=60)
+    assert m.status() == "done" and m.page() == [] and len(m.merge_calls()) == 1
+
+
+def test_a_stopped_task_is_left_alone(m):
+    with m.app.flow.conn() as c:
+        stops.stop(c, "demo", stops.PROJECT)
+        c.commit()
+    calls = len(m.calls)
+    m.look(after=3 * HOUR)
+    assert len(m.calls) == calls and m.page() == []
+
+
+def test_switched_off_the_timer_does_nothing(m):
+    m.decide()
+    m.app.flow.merge_on_github = False
+    calls = len(m.calls)
+    m.look(after=3 * HOUR)
+    assert len(m.calls) == calls
+
+
+def test_a_local_rule_that_refuses_is_on_the_gate_card_and_stops_the_timer(m):
+    m.decide()
+    with m.app.flow.conn() as c:
+        c.execute("UPDATE review SET verdict = 'changes' WHERE task_id = ?", (m.tid,))
+        c.commit()
+    m.look(after=60)
+    [text] = m.page()
+    assert "review" in text
+    assert m.app.f.sql("SELECT 1 FROM audit_event WHERE action = ? AND object_id = ?", approvals.STEP_FAILED, m.gate_id)
+    calls = len(m.calls)
+    m.look(after=60)
+    assert len(m.calls) == calls
+
+
+def test_the_timer_of_the_server_looks_by_itself(m):
+    flow = m.app.flow
+    m.app.f.c.portal.call(flow.stop_github_timer)
+    m.decide()
+    m.calls.clear()
+    m.app.f.c.portal.call(flow.start_github_timer)
+    m.app.f.until(lambda: m.calls, "the timer read GitHub")
+    m.app.idle()
+    m.app.f.c.portal.call(flow.stop_github_timer)
+
+
+def test_a_step_that_breaks_is_tried_again_at_the_next_look(m, caplog):
+    memory, m.app.flow.github_memory, m.runs = m.app.flow.github_memory, None, [said()]
+    m.decide()
+    assert "on GitHub did not run" in caplog.text
+    m.app.flow.github_memory = memory
+    m.look()
+    m.look(after=120)
+    assert m.status() == "done"
+
+
+@pytest.mark.parametrize("merged", [True, False], ids=["merged", "waiting"])
+def test_builders_that_wait_for_tests_go_on_only_when_the_tests_are_merged(m, monkeypatch, merged):
+    told, publish = [], m.app.flow.bus.publish
+    monkeypatch.setattr(m.app.flow.bus, "publish", lambda e: (told.append(e["kind"]), publish(e)))
+    with m.app.flow.conn() as c:
+        c.execute("UPDATE task SET role_id = 'test-agent', item_id = 'R-1' WHERE id = ?", (m.tid,))
+        c.commit()
+    if merged:
+        m.runs = [said()]
+    m.decide()
+    m.look(after=120)
+    assert ("acceptance" in told) is merged
