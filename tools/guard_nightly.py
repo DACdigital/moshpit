@@ -23,7 +23,7 @@ from pathlib import Path
 from tools import guard_mutation, tmpfolder
 from tools.guard_mutation import ToolError, git
 
-GUARDS_PER_PART = 20  # one job's share of a large commit
+GUARDS_PER_PART = 2  # one job's share: few, so that its time limit is normally not reached
 MATRIX_LIMIT = 256  # GitHub runs no more jobs from one matrix
 ARTIFACT = "guard-mutation-list"
 MERGED = re.compile(r"Merge pull request #(\d+) from ")

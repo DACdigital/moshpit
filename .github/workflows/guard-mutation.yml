@@ -55,7 +55,7 @@ jobs:
     needs: plan
     if: needs.plan.outputs.count != '0'
     runs-on: ubuntu-26.04
-    timeout-minutes: 60
+    timeout-minutes: 70
     permissions:
       contents: read
       pull-requests: read  # the exemption lines in the pull request's body
@@ -126,6 +126,8 @@ jobs:
           PR_NUMBER: ${{ matrix.pr }}
           PART: ${{ matrix.part }}
           PARTS: ${{ matrix.of }}
+          GUARD_MUTATION_ALL_FILES: "1"  # every related test file, not the first 12: nothing is "left out" at night
+          TEST_SH_TIMEOUT: "3300"  # above test.sh's own 30 minutes, above the tool's --max-seconds
         run: |
           set -o pipefail  # the tool's exit code, not tee's
           pr=()

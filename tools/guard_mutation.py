@@ -22,7 +22,8 @@ Which tests run, nearest first, stopping at the first failure: the test function
 tests/test_<module>.py of the guard's file (and tests/test_<module>_*.py), then the other files tools/select_tests.py
 picks (tests that import the guard's file or name it). Of those other files FAR_CAP run: first the ones that mention
 the guard's function or class most (for a private function, also the functions of its module that call it), then others
-up to the cap. When none mentions any, all of them run. When files were left out and no test failed, the guard is "not
+up to the cap (with GUARD_MUTATION_ALL_FILES=1, the nightly run, all of them run in that order). When none mentions any,
+all of them run. When files were left out and no test failed, the guard is "not
 checked (files left out)", not surviving: a left-out file may be its test. No test at all: the guard is reported as NO TEST. Every mutant
 runs on its own through scripts/test.sh; the file is restored between mutants. A failed test counts only if it passes
 in the same run on the unchanged copy (same files, same order); if it does not, the guard is "cannot mutate". The
@@ -76,6 +77,7 @@ EXEMPT_PREFIX = "guard-mutation exempt: "
 TIMEOUT_MARK = "from pytest-timeout"  # in the message of a test that pytest-timeout cut off
 TIME_CAP = "not checked (time cap)"
 FAR_CAP = 12  # test files run for a guard besides the changed tests and the module's own files
+ALL_FILES_ENV = "GUARD_MUTATION_ALL_FILES"  # 1: no FAR_CAP (the nightly run; an older copy of this tool ignores it)
 
 
 class ToolError(Exception):
@@ -288,25 +290,25 @@ def names_near(source: str, line: int) -> set[str]:
     return {n for n in names if not n.startswith("__")}
 
 
-def narrow(files: list[str], names: set[str], read: Callable[[str], str]) -> list[str]:
+def narrow(files: list[str], names: set[str], read: Callable[[str], str], all_files: bool = False) -> list[str]:
     """FAR_CAP of `files`: those that mention the most of `names`, then mention them most often, then the others in
-    their order. All of them when they are few, or when none mentions any."""
-    if len(files) <= FAR_CAP or not names:
+    their order. All of them when they are few, or when none mentions any. With `all_files` none is cut."""
+    if not names or (len(files) <= FAR_CAP and not all_files):
         return files
     word = re.compile(rf"\b(?:{'|'.join(map(re.escape, sorted(names)))})\b")
     found = {f: word.findall(read(f)) for f in files}
     ranked = sorted((f for f in files if found[f]), key=lambda f: (-len(set(found[f])), -len(found[f]), f))
-    return (ranked + [f for f in files if not found[f]])[:FAR_CAP] if ranked else files
+    return (ranked + [f for f in files if not found[f]])[:None if all_files else FAR_CAP] if ranked else files
 
 
 def stages(path: str, changed: list[str], related: list[str], names: set[str],
-           read: Callable[[str], str]) -> tuple[list[list[str]], str]:
+           read: Callable[[str], str], all_files: bool = False) -> tuple[list[list[str]], str]:
     """(what to run for a guard of `path`, nearest first: the changed tests, the module's own files, the rest; which
     part of the rest runs when not all of it does)."""
     stem = Path(path).stem
     own = [f for f in related if Path(f).name == f"test_{stem}.py" or Path(f).name.startswith(f"test_{stem}_")]
     far = [f for f in related if f not in own]
-    near = narrow(far, names, read)
+    near = narrow(far, names, read, all_files)
     note = f"{len(near)} of the {len(far)} further test files" if len(near) < len(far) else ""
     return [group for group in (changed, own, near) if group], note
 
@@ -384,6 +386,7 @@ class Scratch:
             raise ToolError("scripts/test.sh not found")
         self.env = dict(os.environ)
         self.env.pop("PYTHONHOME", None)
+        self.env.pop(ALL_FILES_ENV, None)  # for this run, not for the repo's own tests of this tool
         self.env.update(PYTHONPATH=str(root / "src"), PYTHONDONTWRITEBYTECODE="1", UV_NO_SYNC="1", UV_OFFLINE="1",
                         UV_PROJECT_ENVIRONMENT=sys.prefix)
 
@@ -619,7 +622,8 @@ def check(repo: Path, base: str, body: str, max_mutants: int, max_seconds: float
                 selected[guard.path] = select_tests.select(repo, [guard.path])
             original = sources[guard.path].decode("utf-8")
             groups, left_out = stages(guard.path, changed, selected[guard.path], names_near(original, guard.line),
-                                      lambda f: (repo / f).read_text(encoding="utf-8", errors="replace"))
+                                      lambda f: (repo / f).read_text(encoding="utf-8", errors="replace"),
+                                      os.environ.get(ALL_FILES_ENV) == "1")
             if not groups:
                 survived(guard, "NO TEST", "no related test file")
                 continue
