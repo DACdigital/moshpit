@@ -306,10 +306,8 @@ def test_the_home_folder_is_not_kept_in_a_change(round_):
 def test_another_role_cannot_write_a_change(round_):
     f = round_
 
-    async def planner(client, text, tools):
-        f.crew.tools["planner"] = tools
-
-    f.script.on["planner"] = planner
+    f.crew.told["planner"] = []
+    f.script.on["planner"] = f.crew.agent("planner")
     start(f)
     f.c.portal.call(f.service._start, "demo", "planner", "Hello.")
     started(f, "planner")
