@@ -92,12 +92,14 @@ def test_an_open_card_shows_the_change_and_accept_sends_the_decision(open_page, 
                   "Print a list", "no work was started", "A list can be printed.", "About 2 more tasks",
                   "Not touched: 1 milestone and 6 items. T-14 is being worked on and goes on."):
         assert words in text, words
-    card_of(page).get_by_role("button", name="Accept").click()
+    listed = "/inbox" if path == "inbox" else "/chat/messages"
+    with page.expect_response(lambda r: r.url.endswith(listed)):  # the list is read again once the decision is made
+        card_of(page).get_by_role("button", name="Accept").click()
 
-    until(lambda: sent, "nothing was sent", pump=pump(page))
     assert sent == [("decide", {"outcome": "approve"})]
+    page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
     # the list may still say open for a moment: the card takes no second decision
-    until(lambda: card_of(page).get_by_role("button", name="Accept").is_disabled(), "still enabled", pump=pump(page))
+    assert card_of(page).get_by_role("button", name="Accept").is_disabled()
 
 
 def test_reject_needs_a_reason_and_sends_it(open_page):
