@@ -192,3 +192,17 @@ def test_a_queued_start_fills_it_once_the_planner_has_run(kept):
     f.until(lambda: answers, "the planner wrote")
     assert answers[0].startswith("ok."), answers
     assert not phases(f)[mid]["future"]
+
+
+def test_a_plan_that_only_names_it_does_not_move_it(kept):
+    f, mid = kept, kept.mid
+    _, answers = planner_writes(f, [])
+
+    async def names_it(client, text, tools):
+        empty = {"id": mid, "name": "Search", "items": []}
+        answers.append(await tools.plan_write({"milestones": [empty] + PLAN["milestones"]}))
+
+    f.script.on["planner"] = names_it
+    start(f, answers, 1, note=NOTE, milestone=mid)
+    assert list(phases(f)) == ["M0", "M1", "M2", mid] and answers[0].startswith("ok."), answers
+    assert [r["position"] for r in f.sql("SELECT position FROM milestone WHERE id = ?", mid)] == [3]
