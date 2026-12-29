@@ -334,6 +334,7 @@ CREATE TABLE IF NOT EXISTS milestone_round (
   seen TEXT NOT NULL,  -- JSON {section: fingerprint} of the signed texts the agents were shown
   analyst_run TEXT,
   architect_run TEXT,
+  planner_run TEXT,
   delivers TEXT,
   screens INTEGER,
   data_access INTEGER,  -- 1 yes, 0 no, NULL not known: treat as yes
