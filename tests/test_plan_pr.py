@@ -4,6 +4,7 @@ is fake and reads that server. Keys and tokens are FAKE. No network."""
 import json
 import subprocess
 import threading
+import urllib.parse
 
 import pytest
 import yaml
@@ -51,8 +52,11 @@ class GitHub:
         if kind == "pull":
             return answer(self.pulls[int(last)]["pull"])
         if call == "GET pulls":
-            head = query.split("head=acme%3A")[1].split("&")[0].replace("%2F", "/")
-            return answer([{"number": n} for n, p in self.pulls.items() if p["branch"] == head and p["pull"]["state"] == "open"])
+            asked = urllib.parse.parse_qs(query)
+            head = asked["head"][0].removeprefix("acme:")
+            return answer([{"number": n} for n, p in self.pulls.items() if p["branch"] == head
+                           and asked["state"][0] in ("all", p["pull"]["state"])
+                           and asked.get("base", [p["pull"]["base"]["ref"]])[0] == p["pull"]["base"]["ref"]])
         if self.junk:
             return answer({})
         sent = json.loads(stdin)
@@ -263,4 +267,68 @@ def test_a_stop_during_the_push_holds(p):
     p.gh.before["GET branch"] = stopping.set  # after this call was asked for: the push sees the stop
     assert p.open(stopping=stopping) == Step("held", "stopped")
     assert not p.gh.pulls
+    p.nothing_sent()
+
+
+def lose_the_answer(p):
+    """The create call works and its answer does not arrive."""
+    def lost(argv, stdin=None, cwd=None, env=None):
+        r = p.gh(argv, stdin=stdin, cwd=cwd, env=env)
+        return subprocess.CompletedProcess(argv, 1, "", "HTTP 502") if "POST" in argv else r
+    assert plan_pr.open_plan_pr(p.w.conn, p.w.project, merge_on_github=True, runner=lost) == Step("wait", "github")
+
+
+def test_a_lost_answer_and_a_newer_main_make_no_second_pull_request(p):
+    lose_the_answer(p)
+    head = p.gh.pulls[1]["pull"]["head"]["sha"]
+    p.commit(".moshpit/more.md", "more\n")
+    assert p.open() == Step("wait", "open") and len(p.gh.pulls) == 1
+    assert p.records() == [{"outcome": "opened", "number": 1, "pr": 1, "commit": head}]
+
+
+def test_a_found_pull_request_that_somebody_changed_is_not_recorded(p):
+    lose_the_answer(p)
+    p.gh.pulls[1]["pull"]["head"] = {"sha": "a" * 40}
+    assert p.open() == Step("stop", "head_moved") and not p.records()
+
+
+def test_a_lost_answer_and_a_closed_pull_request_is_not_opened_again(p):
+    lose_the_answer(p)
+    p.gh.close(1)
+    assert p.open() == Step("stop", "closed") and len(p.gh.pulls) == 1
+
+
+def test_a_lost_answer_of_a_later_branch_is_found_too(p):
+    p.open()
+    p.gh.close(1, merged=True)
+    p.commit(".moshpit/more.md", "more\n")
+    lose_the_answer(p)
+    p.commit(".moshpit/third.md", "third\n")
+    assert p.open() == Step("wait", "open") and len(p.gh.pulls) == 2
+    assert [r["pr"] for r in p.records()] == [2, 1]
+
+
+@pytest.mark.parametrize("off", ["supervised", "not approved"])
+def test_a_project_switched_off_during_the_push_opens_no_pull_request(p, off):
+    p.gh.before["GET pulls"] = (lambda: p.w.sql("UPDATE project SET autonomy = 'supervised'")) if off == "supervised" \
+        else (lambda: p.configure(approved=None))
+    assert p.open() == Step("wait", "off")
+    assert not p.gh.pulls and not p.records()
+
+
+@pytest.mark.parametrize("wrong", ["base", "head"])
+def test_an_open_pull_request_of_the_branch_that_is_not_as_asked_is_not_recorded(p, wrong):
+    def someone():
+        p.gh.pulls[1] = {"branch": "plan/1", "sent": {}, "pull": {
+            "state": "open", "draft": False, "merged": False, "merge_commit_sha": None,
+            "head": {"sha": "a" * 40 if wrong == "head" else p.sha},
+            "base": {"ref": "other" if wrong == "base" else "main"}}}
+    p.gh.before["GET pulls"] = someone
+    assert p.open() == Step("stop", "base" if wrong == "base" else "head_moved")
+    assert not p.records()
+
+
+def test_a_main_branch_that_git_cannot_read_waits(p):
+    p.w.project["main_branch"] = "gone"
+    assert p.open() == Step("wait", "main")
     p.nothing_sent()

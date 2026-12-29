@@ -199,6 +199,7 @@ export default function Shell() {
   const inboxQ = useAsync(() => (pid ? api.inbox(pid) : Promise.resolve(null)), [pid], tick)
   const inboxCount = pid ? inboxQ.data?.open ?? 0 : 0
   const inboxBlocking = pid ? inboxQ.data?.blocking ?? 0 : 0
+  const chatCount = pid ? inboxQ.data?.proposals.filter((a) => a.card && a.status === 'open').length ?? 0 : 0
   const approvalsCount = ov?.pending_approvals ?? 0
   const base = navPid ? `/p/${navPid}` : '/'
   const phaseName = d ? d.phases.find((p) => p.id === d.current_phase)?.name ?? d.current_phase : ov?.phase
@@ -264,6 +265,7 @@ export default function Shell() {
                 onClick={(e) => { if (!navPid) { e.preventDefault(); nav(to === 'notes' ? '/notes' : '/new') } }}>
                 <Icon name={icon} />{label}
                 {to === 'notes' && !!noteCount && <span className="badge quiet">{noteCount}</span>}
+                {to === 'chat' && chatCount > 0 && <span className="badge" aria-label={`${chatCount} open proposals`}>{chatCount}</span>}
                 {to === 'approvals' && approvalsCount > 0 && <span className="badge">{approvalsCount}</span>}
                 {to === 'inbox' && inboxCount > 0 && <span className="badge" aria-label={`${inboxCount} open${inboxBlocking ? `, ${inboxBlocking} blocking` : ''}`} title={inboxBlocking ? `${inboxBlocking} blocking an agent` : undefined}>{inboxCount}</span>}
               </NavLink>
@@ -352,6 +354,7 @@ export default function Shell() {
             className={({ isActive }) => (navPid && (to ? isActive : loc.pathname === base) ? 'on' : '')}
             onClick={(e) => { if (!navPid) { e.preventDefault(); nav('/new') } }}>
             <Icon name={icon} />{label}
+            {to === 'chat' && chatCount > 0 && <span className="badge" aria-label={`${chatCount} open proposals`}>{chatCount}</span>}
             {to === 'approvals' && approvalsCount > 0 && <span className="badge" aria-label={`${approvalsCount} approvals waiting`}>{approvalsCount}</span>}
             {to === 'inbox' && inboxCount > 0 && <span className="badge" aria-label={`${inboxCount} open`}>{inboxCount}</span>}
           </NavLink>

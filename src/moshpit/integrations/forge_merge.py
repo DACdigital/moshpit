@@ -5,6 +5,7 @@ list, or a guessed value, in its place."""
 
 import json
 import re
+import urllib.parse
 from dataclasses import dataclass
 from typing import Any
 
@@ -100,6 +101,15 @@ class GitHubMerge(forge.GitHubPulls):
         commit = got.get("merge_commit_sha") if merged else None  # before the merge it names a trial commit
         _need(not merged or _sha(commit), what)
         return Pull(state, draft, merged, base, head, commit)
+
+    def pull_of(self, branch: str, base: str) -> int | None:
+        """The newest pull request from `branch` of this repository into `base`, open or not."""
+        head = urllib.parse.quote(f"{self.repo.split('/')[0]}:{branch}", safe="")
+        rows = self._gh("api", f"repos/{self.repo}/pulls?head={head}&base={urllib.parse.quote(base, safe='')}"
+                               "&state=all&per_page=100")
+        _need(isinstance(rows, list) and all(isinstance(r, dict) and type(r.get("number")) is int for r in rows),
+              "the pull requests")
+        return max((r["number"] for r in rows), default=None)
 
     def reviews(self, number: int) -> list[Review]:
         out = []

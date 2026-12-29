@@ -208,7 +208,8 @@ def test_a_failed_setup_whose_log_cannot_be_saved_is_still_refused_as_one(env, c
     assert e.value.code == "SETUP_FAILED" and "its log could not be saved" in e.value.message
 
 
-@pytest.mark.parametrize("name, age", [("_merge-T-1-running", 310 + 100), ("_test-T-1-running", 2 * 310 + 100)])
+@pytest.mark.parametrize("name, age", [("_merge-T-1-running", 310 + 100), ("_test-T-1-running", 2 * 310 + 100),
+                                       ("_merge-T-1-late", 10 + 1800 + 300 + 2 * 900 - 100)])  # a setup of an earlier item ran late
 def test_a_checkout_still_in_its_setup_is_not_cleared_away_as_left_over(env, conn, name, age):
     repo, wt, project, task = env
     other = wt.parent / name  # of a check that runs now: older than its tests may take, younger than setup plus tests

@@ -7,6 +7,7 @@ import { Md } from '../lib/md'
 import { useProject } from '../Shell'
 import { Empty, ErrorBox, Loading, PageHead, Time, useAction } from '../ui'
 import { useStickToBottom } from '../useStickToBottom'
+import { ChatCard } from './ChatCard'
 
 const NEAR = 48 // px from the end of the page that still counts as "at the end"
 const onPhone = () => window.matchMedia('(max-width: 900px)').matches
@@ -59,7 +60,7 @@ export default function Chat() {
   const counted = useRef<{ id?: string; n: number }>({ n: 0 })
   if (newestOwn !== counted.current.id) counted.current = { id: newestOwn, n: counted.current.n + 1 }
   const own = counted.current.n
-  const grows = JSON.stringify([items[items.length - 1]?.id, items.map((i) => [i.state, i.no_answer]), chat.data?.lead,
+  const grows = JSON.stringify([items[items.length - 1]?.id, items.map((i) => [i.state, i.no_answer, i.cards?.map((c) => c.state)]), chat.data?.lead,
     detail?.roles, detail?.agents.map((a) => [a.id, a.role_id, a.stage_name])])
   const stick = useStickToBottom(log, [grows, own], own)
 
@@ -123,7 +124,7 @@ export default function Chat() {
           {items.map((msg) => {
             const me = msg.who === 'person'
             return (
-              <div key={msg.id} className={`msg ${me ? 'me' : ''}`}>
+              <div key={msg.id} className={`msg ${me ? 'me' : ''}${msg.cards?.length ? ' wide' : ''}`}>
                 {!me && <Avatar spec={specFor(role, agent)} size={40} state={agent ? stateOf(agent.status, agent.started_at, agent.step) : undefined} />}
                 <div>
                   <div className="who">{me ? 'You' : <>{agent?.stage_name ?? 'Lead'}{role && <RoleTag role={role} />}</>}<span className="when"><Time ts={msg.at} /></span></div>
@@ -131,6 +132,7 @@ export default function Chat() {
                   {!me && msg.numbers && <Looked n={msg.numbers} ts={msg.at} pid={pid} />}
                   {me && <Delivery msg={msg} pid={pid} lead={lead} stopped={!!detail?.stopped} busy={start.busy}
                     onStart={!lead && msg.id === lastSaved ? startLead : undefined} />}
+                  {msg.cards?.map((c) => <ChatCard key={c.id} card={c} pid={pid} onDone={chat.reload} />)}
                 </div>
               </div>
             )

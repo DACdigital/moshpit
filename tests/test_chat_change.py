@@ -68,21 +68,29 @@ def refused(card, *changes, brief=None):
     return e.value
 
 
+@pytest.mark.parametrize("milestone,lane", [("M1", "now"), ("M2", "next"), ("M3", "later"), ("M4", "later")])
+def test_a_milestone_of_a_card_says_its_lane(conn, project, card, milestone, lane):
+    fourth = {"id": "M4", "name": "Someday", "items": [_item("R-40", "Sync")]}
+    plan.write_plan(conn, None, project, {"milestones": [*PLAN["milestones"], fourth]}, agent_id=None)
+
+    assert [m["lane"] for m in card(new(milestone=milestone))["milestones"]] == [lane]
+
+
 def test_a_card_shows_each_change_under_its_milestone(card):
     out = card(cut(), moved(), changed(), new(after=["R-6"]))
     assert out["milestones"] == [
-        {"id": "M2", "name": "Sharing", "lines": [
+        {"id": "M2", "name": "Sharing", "lane": "next", "lines": [
             {"kind": "new", "item": None, "title": "Export as CSV", "note": "Excel opens it", "after": ["R-6"]},
             {"kind": "changed", "item": "R-7", "title": "Link", "note": "also protects the export"},
             {"kind": "moved", "item": "R-8", "title": "Copy", "note": "from place 3 to place 1"}]},
-        {"id": "M3", "name": "Extras", "lines": [
+        {"id": "M3", "name": "Extras", "lane": "later", "lines": [
             {"kind": "cut", "item": "R-9", "title": "Print", "note": "no work was started"}]},
     ]
 
 
 def test_a_move_to_another_milestone_names_both(card):
     out = card(moved("R-6", 2, milestone="M3"))
-    assert out["milestones"] == [{"id": "M3", "name": "Extras", "lines": [
+    assert out["milestones"] == [{"id": "M3", "name": "Extras", "lane": "later", "lines": [
         {"kind": "moved", "item": "R-6", "title": "Sign in", "note": "from M2 to M3, place 2"}]}]
 
 
