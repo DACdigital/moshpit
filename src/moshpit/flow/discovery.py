@@ -871,6 +871,25 @@ def save_material(project: dict, filename: str, data: bytes) -> dict:
 
 # question bank --------------------------------------------------------------------------------------
 
+def _bank_refused(why: str) -> GateError:
+    """The answer to a bank file the prompt code cannot use: the file, and what is wrong with it. Fixed words only,
+    never a value of the file: a YAML parser puts the file's own line in its error."""
+    return GateError(422, "BANK_UNREADABLE", f"question-bank.yaml cannot be read: {why}")
+
+
+def _bank_types(text: str) -> list[dict]:
+    """The types a bank file holds, in the shape the prompt code reads them: a mapping whose `types` is a list of
+    mappings, each with an id. The file is hand-edited, so a shape it does not have is refused by name."""
+    try:
+        data = yaml.safe_load(text) or {}  # an empty file is an empty bank, as before
+    except yaml.YAMLError:
+        raise _bank_refused("it is not valid YAML") from None
+    types = data.get("types", []) if isinstance(data, dict) else None
+    if not isinstance(types, list) or any(not isinstance(t, dict) or not t.get("id") for t in types):
+        raise _bank_refused("it must be a mapping whose types is a list of types, each with an id")
+    return types
+
+
 def read_bank(repo: Path | str | None = None) -> list[dict]:
     """The question bank: the project's own file, else the one in the template."""
     f = ddir(repo) / "question-bank.yaml" if repo else None
@@ -883,7 +902,7 @@ def read_bank(repo: Path | str | None = None) -> list[dict]:
             text = read_text_safe(f)
     except ReadError as e:
         raise GateError(422, "BANK_UNREADABLE", str(e)) from None
-    return (yaml.safe_load(text) or {}).get("types", [])
+    return _bank_types(text)
 
 
 def _role_groups(repo: Path | str | None, ptypes: list[str] | str, role: str) -> tuple[list[dict], dict[str, list[str]]]:
@@ -896,7 +915,11 @@ def _role_groups(repo: Path | str | None, ptypes: list[str] | str, role: str) ->
         found = [t for t in bank if t["id"] == "generic"][:1]
     groups: dict[str, list[str]] = {}
     for t in found:
-        for g in t.get(role, []):
+        gs = t.get(role, [])
+        if not isinstance(gs, list) or any(not isinstance(g, dict) or "group" not in g
+                                           or not isinstance(g.get("questions"), list) for g in gs):
+            raise _bank_refused("the groups of a type must be a list, each with a group and its questions")
+        for g in gs:
             seen = groups.setdefault(g["group"], [])
             seen.extend(q for q in g["questions"] if q not in seen)
     return found, groups
