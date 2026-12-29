@@ -28,7 +28,7 @@ def _summary(card: dict) -> str:
     return "\n".join(lines + [f"new text: {b['title']}" for b in card["brief"]])
 
 
-def propose(conn: sqlite3.Connection, bus: EventBus, project: dict, *, agent_id: str, run_id: str | None,
+def propose(conn: sqlite3.Connection, bus: EventBus | None, project: dict, *, agent_id: str, run_id: str | None,
             message_id: str, title: str, why: str, cost: str, risk: str, changes: object, brief: object) -> dict:
     """Put a card for one message of the person. Returns the open approval."""
     pid = project["id"]
