@@ -446,13 +446,21 @@ def test_a_hook_of_the_users_own_config_adds_nothing_to_a_call(made, tmp_path, m
     assert not [option for option in gitsafe.no_programs(repo) if "hook.mine" in option]
 
 
+@pytest.mark.parametrize("layout", ["folder", "task folder"])
 @pytest.mark.parametrize("bare", ["all", "explicit"])
-def test_the_users_settings_do_not_change_which_entries_are_checked(made, tmp_path, monkeypatch, bare):  # noqa: F811
+def test_the_users_settings_do_not_change_which_entries_are_checked(made, tmp_path, monkeypatch, bare, layout):  # noqa: F811
     """A folder with the git data at its top: its own entries count, whatever the user's config says about such folders."""
     repo, marker, prog = made
-    folder = tmp_path / "folder"
-    shutil.copytree(repo / ".git", folder)
-    run_git(repo, "config", "--file", str(folder / "config"), "filter.x.clean", str(prog))
+    if layout == "folder":
+        folder, config = tmp_path / "folder", "config"
+        shutil.copytree(repo / ".git", folder)
+    else:  # the git data at the top of a task folder, in place of its `.git` file
+        folder, config = repo / ".worktrees" / "T-1", "config.worktree"
+        run_git(repo, "config", "extensions.worktreeConfig", "true")
+        run_git(repo, "worktree", "add", "-q", "-b", "task", str(folder))
+        (folder / ".git").unlink()
+        shutil.copytree(repo / ".git", folder, dirs_exist_ok=True, ignore=shutil.ignore_patterns("worktrees"))
+    run_git(repo, "config", "--file", str(folder / config), "filter.x.clean", str(prog))
     home = tmp_path / "home"
     home.mkdir()
     (home / ".gitconfig").write_text(f"[safe]\n\tbareRepository = {bare}\n")
