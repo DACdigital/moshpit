@@ -5,6 +5,7 @@ import hashlib
 import os
 import subprocess
 import threading
+from datetime import UTC, datetime
 
 import pytest
 from fastapi.testclient import TestClient
@@ -64,7 +65,7 @@ def test_attaching_says_what_is_there_and_changes_nothing(client, repo):
         "invoice-desk", "Invoice desk", "looking", "master", commit)
     checkout = body["folder"]
     assert (checkout["changed"], checkout["untracked"]) == (["README.md"], ["notes.txt"])
-    assert checkout["fetch_problem"] == "there is no remote to fetch from"
+    assert body["first_look"]["fetch_problem"] == "there is no remote to fetch from"
     assert client.get("/v1/attach/invoice-desk").json() == body
     assert checksum(repo) == before
 
@@ -84,7 +85,7 @@ def test_attaching_fetches_and_moves_only_the_remote_branches(client, tmp_path, 
     run_git(origin, "commit", "-q", "--allow-empty", "-m", "second")
     body = attach(client, clone).json()
     checkout = body["folder"]
-    assert (checkout["fetch_problem"], checkout["upstream"], checkout["behind"]) == (None, "origin/main", 1)
+    assert (body["first_look"]["fetch_problem"], checkout["upstream"], checkout["behind"]) == (None, "origin/main", 1)
     assert checkout["last_fetch"]
     assert run_git(clone, "rev-parse", "HEAD") == head
     # looking again does not fetch: what the first look found stands
@@ -241,8 +242,8 @@ def test_a_linked_objects_folder_is_not_fetched_into(client, tmp_path, monkeypat
     (clone / ".git" / "objects").rename(elsewhere)
     (clone / ".git" / "objects").symlink_to(elsewhere)
     before = checksum(elsewhere)
-    checkout = attach(client, clone).json()["folder"]
-    assert checkout["fetch_problem"] == "the repository's objects folder is a link, so nothing was fetched"
+    look = attach(client, clone).json()["first_look"]
+    assert look["fetch_problem"] == "the repository's objects folder is a link, so nothing was fetched"
     assert checksum(elsewhere) == before
 
 
@@ -308,7 +309,65 @@ def test_a_branch_name_that_is_not_utf8_is_refused(client, repo, route, code):
     assert (refused.status_code, refused.json()["error"]["code"]) == (409, code), refused.text
 
 
+def test_what_the_first_look_found_is_not_said_as_the_state_now(client, repo):
+    made = attach(client, repo).json()
+    assert made["first_look"]["fetch_problem"] == "there is no remote to fetch from"
+    os.utime(repo / ".git" / "index")
+    (repo / ".git" / "FETCH_HEAD").write_text("")  # the person fetches afterwards
+    again = client.get(f"/v1/attach/{made['id']}").json()
+    assert "fetch_problem" not in again["folder"]
+    assert again["folder"]["last_fetch"] > made["first_look"]["at"][:10]
+    assert again["first_look"] == made["first_look"]
+
+
+def test_a_later_fetch_of_the_person_counts_as_the_last_one(client, tmp_path, monkeypatch):
+    monkeypatch.setattr(gitsafe, "EXTRA_PROTOCOLS", ("file",))
+    origin = init_repo(tmp_path.parent / f"{tmp_path.name}-origin")
+    clone = tmp_path.parent / f"{tmp_path.name}-clone"
+    subprocess.run(["git", "clone", "-q", f"file://{origin}", str(clone)], check=True)
+    made = attach(client, clone).json()
+    (clone / ".git" / "FETCH_HEAD").write_text("")
+    later = datetime.now(UTC).timestamp() + 3600
+    os.utime(clone / ".git" / "FETCH_HEAD", (later, later))
+    again = client.get(f"/v1/attach/{made['id']}").json()
+    assert again["folder"]["last_fetch"] > made["folder"]["last_fetch"]
+
+
+def test_the_persons_choices_are_kept_with_the_record(client, database, repo):
+    attach(client, repo, project_type="generic", max_parallel_agents=7, share=40)
+    conn = db.connect(database)
+    row = conn.execute("SELECT project_type, max_agents, share FROM attach").fetchone()
+    conn.close()
+    assert tuple(row) == ('["generic"]', 7, 40)
+
+
+def test_the_database_is_free_while_the_folder_is_looked_at(client, database, repo, monkeypatch):
+    from moshpit import attach_routes
+
+    real = attach_routes.fetched_state
+
+    def looking(path):
+        other = db.connect(database)
+        other.execute("PRAGMA busy_timeout = 0")
+        other.execute("BEGIN IMMEDIATE")  # raises "database is locked" when the look holds the lock
+        other.rollback()
+        other.close()
+        return real(path)
+
+    monkeypatch.setattr(attach_routes, "fetched_state", looking)
+    assert attach(client, repo).status_code == 201
+
+
+@pytest.mark.parametrize(("typed", "code"), [("~nobody-of-this-name/x", "PATH_INVALID"), ("!!!", "ATTACH_REFUSED")])
+def test_a_path_or_name_that_leads_nowhere_is_refused(client, repo, typed, code):
+    refused = attach(client, typed) if typed.startswith("~") else attach(client, repo, name=typed)
+    assert refused.json()["error"]["code"] == code, refused.text
+
+
 @pytest.mark.parametrize("body", [
+    {"name": "x" * 201, "repo_path": "/x"}, {"name": "A", "repo_path": "/x", "share": 101},
+    {"name": "A", "repo_path": "/x", "max_parallel_agents": 201},
+    {"name": "A", "repo_path": "/x", "max_parallel_agents": True},
     {"name": "", "repo_path": "/x"}, {"name": "  ", "repo_path": "/x"}, {"name": "A", "repo_path": ""},
     {"name": "A", "repo_path": "/x", "share": 0}, {"name": "A", "repo_path": "/x", "max_parallel_agents": 0},
     {"name": "A", "repo_path": "/x", "project_type": "no such type"},
