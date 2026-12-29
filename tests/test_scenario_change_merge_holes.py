@@ -6,8 +6,10 @@ from pathlib import Path
 
 import pytest
 
+from moshpit.flow import merge as flow_merge
 from moshpit.flow import scenario_change
 from moshpit.gates.errors import GateError
+from tests.conftest import init_repo, run_git
 from tests.flow_env import commit_in
 from tests.scenario_change_env import f, order  # noqa: F401 - the fixture
 from tests.test_acceptance_earlier import two_items  # noqa: F401 - the fixture it needs
@@ -209,3 +211,73 @@ def test_a_git_step_that_fails_stops_the_building_of_the_merge_commit(f):
     with pytest.raises(GateError) as e:  # never a commit of what happens to be there
         scenario_change.build(str(f.repo), "0" * 40, ["main"], [], {}, "x")
     assert e.value.code == "GIT_FAILED"
+
+
+def test_a_git_step_that_fails_is_not_sent_to_the_test_task_to_repair(f):
+    writes(f, KEPT)
+    change(f)
+    with f.c.app.state.flow.conn() as c:
+        project = dict(c.execute("SELECT * FROM project WHERE id = 'demo'").fetchone())
+        [pin] = scenario_change.pins(c, project, "T-1")
+        # the same tests on a history that has nothing in common with main: git finds no merge base
+        unrelated = f.git("-c", "user.name=p", "-c", "user.email=p@localhost", "commit-tree", "-m", "x",
+                          f"{pin['commit']}^{{tree}}")
+        with pytest.raises(GateError) as e:
+            flow_merge.with_new_tests(c, project, "T-1", f.git("rev-parse", "main"), f.git("rev-parse", "task/T-1"),
+                                      [pin | {"commit": unrelated}])
+    assert e.value.code == "GIT_FAILED" and not isinstance(e.value, flow_merge.TestsRefused), e.value.message
+
+
+def others(tmp_path, before: str, after: str) -> list[str]:
+    """What an approval lists as changed tests, when a test task turns the file `before` into `after`."""
+    repo = init_repo(tmp_path / "repo")
+    path = f"{FOLDER}/test_it.py"
+    (repo / FOLDER).mkdir(parents=True)
+    commit_in(repo, {path: before}, "R-0 as it is now")
+    run_git(repo, "switch", "-q", "-c", "tests")
+    commit_in(repo, {path: after}, "the new tests")
+    shown = scenario_change.beyond(str(repo), "main", "R-0", run_git(repo, "rev-parse", "HEAD"), [], [])
+    return [line.removeprefix(f"{path}: ") for line in shown["others"]]
+
+
+BLOCKS = """import os
+if True:
+    def test_at_the_top():
+        assert os.sep == "/"
+
+
+class T:
+    try:
+        def test_in_a_class():
+            assert os.sep == "/"
+    except OSError:
+        pass
+    else:
+        with open(os.devnull):
+            def test_deeper():
+                assert os.sep == "/"
+
+
+class U:
+    def test_in_a_class():
+        assert os.sep == "/"
+"""
+
+
+def test_a_changed_test_inside_a_block_is_listed(tmp_path):
+    assert others(tmp_path, BLOCKS, BLOCKS.replace('assert os.sep == "/"', "pass", 3)) == [
+        "T.test_deeper (changed)", "T.test_in_a_class (changed)", "test_at_the_top (changed)"]
+
+
+@pytest.mark.parametrize("after", [
+    "if False:\n    def test_a():\n        assert 1\n",
+    "while False:\n    def test_a():\n        assert 1\n",
+    "try:\n    pass\nexcept OSError:\n    def test_a():\n        assert 1\n",
+], ids=["if False", "while False", "in an except"])
+def test_a_test_moved_into_a_block_that_may_not_run_is_listed(tmp_path, after):
+    assert others(tmp_path, "def test_a():\n    assert 1\n", after) == ["test_a (changed)"]
+
+
+def test_the_first_of_two_tests_of_one_name_in_the_two_branches_is_listed(tmp_path):
+    both = "if True:\n    def test_a():\n        assert 1\nelse:\n    def test_a():\n        assert 2\n"
+    assert others(tmp_path, both, both.replace("assert 1", "pass")) == ["test_a (changed)"]
