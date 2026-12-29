@@ -265,7 +265,7 @@ export default function Reviews() {
               </p>
             ) : null
           })}
-          {suggestions.length > 3 && <p className="sub">and {suggestions.length - 3} more</p>}
+          {detail && suggestions.length > 3 && <p className="sub">and {suggestions.length - 3} more</p>}
         </div>
         <Guard loading={q.loading} error={q.error} what="the reviews">
           {q.data?.items.length === 0 && <Empty icon="activity" title="No review yet">A review you start shows here.</Empty>}
