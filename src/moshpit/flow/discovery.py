@@ -428,7 +428,9 @@ def read_estimate(repo: Path | str) -> dict | None:
         data = yaml.safe_load(text)
     except yaml.YAMLError:
         raise GateError(422, "ESTIMATE_UNREADABLE", "estimate.yaml is not valid YAML") from None
-    return data if isinstance(data, dict) and isinstance(data.get("epics"), list) else None
+    # A file a person edited by hand is shaped here, so that every reader gets epics, tasks, role, hours and
+    # priority; a broken shape is a 422 naming the epic or the task, not an error in whichever reader runs first.
+    return normalize_estimate(data) if isinstance(data, dict) and isinstance(data.get("epics"), list) else None
 
 
 def _num(v):
