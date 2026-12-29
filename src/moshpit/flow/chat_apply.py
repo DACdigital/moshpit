@@ -182,8 +182,8 @@ def _new_tasks(conn: sqlite3.Connection, pid: str, aid: str) -> list[str]:
     """The tasks of the plan that were not there when the planner of the card started."""
     had = json.loads(conn.execute("SELECT detail FROM audit_event WHERE project_id = ? AND object_id = ? AND action = ?"
                                   " ORDER BY id DESC LIMIT 1", (pid, aid, replan.STARTED)).fetchone()[0])["tasks_before"]
-    return [r[0] for r in conn.execute("SELECT id FROM task WHERE project_id = ? AND status != 'cancelled'"
-                                       " ORDER BY rowid", (pid,)) if r[0] not in had]
+    return [r[0] for r in conn.execute("SELECT id FROM task WHERE project_id = ? ORDER BY rowid", (pid,))
+            if r[0] not in had]
 
 
 def _changed(flow: "FlowService", pid: str) -> None:

@@ -7,6 +7,10 @@ import json
 
 import pytest
 
+from moshpit import db
+from moshpit.events import EventBus
+from moshpit.flow import chat_card, lead_chat, plan
+from tests.test_chat_change import PLAN, cut, new
 from tests.test_ui_lead_chat import PHONE, WIDE, browser, put, server  # noqa: F401  (fixtures)
 from tests.ui_demo import DEMO_ID
 from tests.ui_routes import close_page, pump
@@ -57,7 +61,8 @@ def open_page(browser, server):
             body = response.json()
             approval = {"id": "AP-31", "gate": "proposal", "title": "Change", "status": card["state"], "mode": "human",
                         "payload": {"chat": "m1"}, "created_at": card["at"], "escalated": 0, "configured_mode": "human"}
-            body["proposals"] = [{**approval, "card": card}]
+            body["proposals"] = [{**approval, "card": card},
+                                 {**approval, "id": "AP-32", "status": "open", "payload": {"title": "Not a card"}}]
             route.fulfill(response=response, json=body)
 
         page.route(MESSAGES, messages)
@@ -91,6 +96,8 @@ def test_an_open_card_shows_the_change_and_accept_sends_the_decision(open_page, 
 
     until(lambda: sent, "nothing was sent", pump=pump(page))
     assert sent == [("decide", {"outcome": "approve"})]
+    # the list may still say open for a moment: the card takes no second decision
+    until(lambda: card_of(page).get_by_role("button", name="Accept").is_disabled(), "still enabled", pump=pump(page))
 
 
 def test_reject_needs_a_reason_and_sends_it(open_page):
@@ -109,6 +116,7 @@ def test_reject_needs_a_reason_and_sends_it(open_page):
 def test_change_it_sends_the_words_as_a_message_and_then_closes_the_card(open_page):
     page, sent = open_page(CARD)
     card_of(page).get_by_role("button", name="Change it").click()
+    assert page.get_by_role("dialog").get_by_role("button", name="Send").is_disabled()
     page.get_by_role("dialog").get_by_role("textbox").fill("Only for accountants.")
     page.get_by_role("dialog").get_by_role("button", name="Send").click()
 
@@ -156,3 +164,35 @@ def test_the_card_fits_a_phone(open_page):
         .filter(e => { const r = e.getBoundingClientRect(); return r.width && (r.right > innerWidth || r.left < 0) })
         .map(e => e.className)""")
     assert wider == []
+
+
+@pytest.mark.parametrize("path", ["chat", "inbox"])
+def test_the_page_draws_the_card_the_server_sends(browser, server, path):
+    """Nothing is answered by the test: the card is made by moshpit and read by the page. No button is pressed, as a
+    decision would start an agent."""
+    base, app = server
+    conn = db.connect(app.state.db_path)
+    conn.execute("UPDATE project SET current_phase = 'build' WHERE id = ?", (DEMO_ID,))
+    project = dict(conn.execute("SELECT id, repo_path FROM project WHERE id = ?", (DEMO_ID,)).fetchone())
+    for table in ("task", "spec", "roadmap_item", "milestone"):  # a roadmap with ids the card can name
+        conn.execute(f"DELETE FROM {table} WHERE project_id = ?", (DEMO_ID,))
+    conn.commit()
+    plan.write_plan(conn, None, project, PLAN, agent_id=None)
+    message = lead_chat.send(conn, DEMO_ID, "Add an export.", "t")["id"]
+    conn.commit()
+    chat_card.propose(conn, EventBus(), project, agent_id="A-01", run_id=None, message_id=message,
+                      title="Export a list as CSV", why="You asked.", cost="Small", risk="Low",
+                      changes=[new(), cut("R-9")], brief={})
+    conn.commit()
+    conn.close()
+    page = browser.new_context(viewport=WIDE).new_page()
+    try:
+        page.goto(f"{base}/#/p/{DEMO_ID}/{path}")
+        card = page.get_by_role("article", name="Proposal: Export a list as CSV")
+        card.get_by_text("Export as CSV").wait_for()
+        for words in ("Sharing", "Extras", "Print", "no work was started", "Small (the lead's guess)"):
+            assert words in card.inner_text(), words
+        assert card.get_by_role("button", name="Accept").is_enabled()
+    finally:
+        close_page(page)
+        page.context.close()

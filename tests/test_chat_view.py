@@ -2,7 +2,10 @@
 
 import threading
 
-from moshpit.flow import lead_chat
+import pytest
+
+from moshpit.flow import chat_view, lead_chat
+from moshpit.gates import approvals
 from moshpit.integrations.config import data_dir_of
 from tests.test_chat_apply import EXPORT, Planner, added, outcome, task_of
 from tests.test_chat_card import api, conn, mid, put  # noqa: F401  (fixtures)
@@ -97,3 +100,43 @@ def test_the_inbox_shows_the_same_card(api, conn, put):
 
 def test_a_message_without_a_card_has_none(api, conn, mid):
     assert [m["cards"] for m in messages(api)] == [[]]
+
+
+def test_a_proposal_of_the_advisor_is_not_a_card(api, conn, mid):
+    a = approvals.raise_gate(conn, api.c.app.state.flow.bus, "demo", "proposal", "Drop the printing",
+                             agent_id="A-01", payload={"kind": "cut", "title": "Drop the printing"}).approval
+    conn.commit()
+
+    assert [m["cards"] for m in messages(api)] == [[]]
+    [proposal] = [p for p in api.ok(api.get("/inbox"))["proposals"] if p["id"] == a["id"]]
+    assert "card" not in proposal
+
+
+def test_a_card_whose_message_is_not_shown_is_left_out(conn, put):
+    put()
+
+    assert chat_view.put_on(conn, "demo", []) == []
+
+
+@pytest.mark.parametrize("kind", ["brief only", "planned", "failed"])
+def test_the_pages_are_told_when_a_card_is_finished(api, conn, put, kind):
+    Planner(api, added(EXPORT) if kind == "planned" else None)
+    if kind == "brief only":
+        a = put(changes_override=[], brief={"scope": "Lists can be exported."})
+    else:
+        a = put(new())
+
+    async def listen():  # the queue belongs to the loop that publishes to it
+        return api.c.app.state.flow.bus.subscribe()
+    events = api.c.portal.call(listen)
+
+    settle(api, conn, a)
+
+    seen = []
+
+    def told():
+        while not events.empty():
+            seen.append(events.get_nowait())
+        return any(e.get("kind") == "chat" for e in seen)
+
+    api.until(told, "no chat event")
