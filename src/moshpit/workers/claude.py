@@ -8,6 +8,7 @@ import asyncio
 import contextlib
 import errno
 import fnmatch
+import functools
 import hashlib
 import json
 import logging
@@ -45,12 +46,13 @@ from moshpit.db import default_db_path, now
 from moshpit.gates.engine import match_action
 from moshpit.privacy import minimal_env, safe_text, short_reason, unseen
 from moshpit.safe_read import ReadError, make_dirs_under, read_text_safe, write_new_under
-from moshpit.shellwords import (MAX_COMMAND, CommandTooLong, covered_parts, is_compound,
+from moshpit.shellwords import (MAX_COMMAND, CommandTooLong, command_strings, covered_parts, is_compound,
                                 simple_commands)
 from moshpit.workers.mcp import ALL_NAMES
 from moshpit.workers import browser_log, connectors, runspace
 from moshpit.worktree import review_key
 from moshpit.workers.readonly import (HOME_MARK, OUTSIDE_DENY, build_classes, command_shape, listed_only,
+                                      read_forms,
                                       read_only_bash, resolved_denied, rule_allows, rule_pattern_match, uses_cd)
 from moshpit.workers.base import (
     AuthStatus,
@@ -616,6 +618,7 @@ def sandbox_status() -> dict:
 
 
 _HOME_VAR = re.compile(r"\$\{HOME\}|\$HOME(?![A-Za-z0-9_])")  # the whole name: `$HOMEX` is another variable
+ROLE_DENIES = "A deny rule of your role covers this command."
 COMPOUND_DENY = ("Your role's allow list does not cover this command. Run simple commands one by one, without pipes, "
                  "$(...), heredocs, redirections to a file or a line that ends in a backslash (for a long commit message use git commit -F <file>). A "
                  "rule that names a chain counts only for that exact text, without *.")
@@ -1037,6 +1040,13 @@ class ClaudeAdapter:
                         and not read_only_bash(command, spec.workdir)):
                     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                                    "permissionDecisionReason": COMPOUND_DENY}}
+                forms = read_forms(command) if read_only_bash(command, spec.workdir) else []
+                parse = functools.cache(command_strings)  # each form is parsed once, however long the deny list is
+                if any(  # the CLI matches a deny rule by its first words only, and `x *` covers a bare `x` for it
+                        match_action(d, f"Bash({form}{end})", whole_text=True, commands=parse)
+                        for d in spec.disallowed_tools for form in forms for end in ("", " ")):
+                    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                                   "permissionDecisionReason": ROLE_DENIES}}
                 if _read_only(spec):  # the CLI would allow a plain read by itself: every command goes to the callback
                     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "ask"}}
             return {"continue_": True}
