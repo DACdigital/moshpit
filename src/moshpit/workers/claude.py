@@ -1040,8 +1040,8 @@ class ClaudeAdapter:
                     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                                    "permissionDecisionReason": COMPOUND_DENY}}
                 if read_only_bash(command, spec.workdir) and any(  # the CLI matches a deny rule by its first words only
-                        match_action(d, f"Bash({form})", whole_text=True)
-                        for d in spec.disallowed_tools for form in read_forms(command)):
+                        match_action(d, f"Bash({form}{end})", whole_text=True)  # `x *` covers a bare `x` for the CLI
+                        for d in spec.disallowed_tools for form in read_forms(command) for end in ("", " ")):
                     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                                    "permissionDecisionReason": ROLE_DENIES}}
                 if _read_only(spec):  # the CLI would allow a plain read by itself: every command goes to the callback

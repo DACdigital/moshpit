@@ -59,6 +59,7 @@ check does not try to model bash. It fails closed: anything bash could expand or
 """
 
 import fnmatch
+import itertools
 import json
 import logging
 import os
@@ -899,16 +900,19 @@ def _paths_ok(parts: list[list[str]], root: str) -> bool:
 
 def read_forms(command: str) -> list[str]:
     """Each part of a command `read_only_bash` accepts, as a deny rule may name it: quotes removed, and git also
-    without its GIT_GLOBAL options."""
+    with any choice and order of its GIT_GLOBAL options."""
     split = _split(command)
     out = []
     for words in split[0] if split else []:
         out.append(shlex.join(words))
         if words[0] == "git":
             rest = words[1:]
+            found = set()
             while rest and rest[0] in GIT_GLOBAL:
+                found.add(rest[0])
                 rest = rest[1:]
-            out.append(shlex.join(["git", *rest]))
+            out.extend(shlex.join(["git", *pick, *rest])
+                       for n in range(len(found) + 1) for pick in itertools.permutations(sorted(found), n))
     return out
 
 

@@ -2512,8 +2512,9 @@ class RunManager:
             # a rule holds for the call as written and for every other form: a flag or another spelling goes past none
             forms = dict.fromkeys((command, *others))
             gates = {f: decide_mode(policy, "risky", role=live.role_id, action=f"Bash({f})") for f in forms}
-            if any(g.mode == "deny" or tool_allowed(spec.disallowed_tools, "Bash", {"command": f})
-                   for f, g in gates.items()):
+            if any(g.mode == "deny" for g in gates.values()) or any(  # for the CLI a deny of `x *` covers a bare `x`
+                    match_action(d, f"Bash({f}{end})", whole_text=True)
+                    for d in spec.disallowed_tools for f in forms for end in ("", " ")):
                 return asked
             for f, gate in gates.items():  # this replaces the default question only: the gate-wide default or nothing
                 if not (gate.configured_mode == "auto" or (gate.level in (0, 4) and gate.configured_mode == "human")):

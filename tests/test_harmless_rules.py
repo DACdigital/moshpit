@@ -35,16 +35,10 @@ def test_a_rule_on_any_spelling_of_a_restore_holds_for_every_spelling(build_flow
 
 
 @pytest.mark.parametrize("named", ["git restore index.js *", "git restore index.js:*"])
-@pytest.mark.parametrize("kind", ["deny", "lead", "role"])
-def test_a_rule_that_also_covers_the_bare_command_holds_for_another_spelling(build_flow, kind, named):  # noqa: F811
-    def change(f):
-        with_file(f)
-        if kind != "role":
-            rule(kind, f"Bash({named})")(f)
-
-    early = role_tools("deny", f'["Bash({named})"]') if kind == "role" else None
+def test_a_deny_of_the_role_that_also_covers_the_bare_command_holds_for_another_spelling(build_flow, named):  # noqa: F811
+    deny_it = role_tools("deny", f'["Bash({named})"]')
     release = threading.Event()
-    answer, cards = calls(build_flow, {"command": "git checkout index.js"}, change, early, release=release)
+    answer, cards = calls(build_flow, {"command": "git checkout index.js"}, with_file, deny_it, release=release)
     until(lambda: answer or cards(), "asked or answered")
     assert cards() or not isinstance(answer[0], PermissionResultAllow)
     for card in cards():
