@@ -391,11 +391,20 @@ def _allowed_unasked(conn: sqlite3.Connection, project_id: str) -> bool:
     return detail.get("unasked") is True and detail.get("argv") == get(conn, project_id, "test")
 
 
-def runs_unasked(conn: sqlite3.Connection, project_id: str, command: str) -> bool:
-    """Whether an agent may run this shell command without a card. Only blanks, tabs and newlines are trimmed, which
-    a shell ignores too: any other character is part of a word."""
+# They only change how much a test run prints.
+_VERBOSITY = frozenset({"-q", "-qq", "--quiet", "-v", "-vv", "--verbose"})
+
+
+def runs_unasked(conn: sqlite3.Connection, project_id: str, command: str) -> str | None:
+    """The accepted line when an agent may run this shell command without a card: that line, alone or with verbosity
+    flags after it. Only blanks, tabs and newlines are trimmed, which a shell ignores too: any other character is part
+    of a word."""
     line = _unasked_line(conn, project_id)
-    return command.strip(" \t\n") == line and _allowed_unasked(conn, project_id)
+    text = command.strip(" \t\n")
+    if not line or text != line and not (
+            text.startswith(line + " ") and all(w in _VERBOSITY for w in text[len(line) + 1:].split(" "))):
+        return None
+    return line if _allowed_unasked(conn, project_id) else None
 
 
 def _declined(conn: sqlite3.Connection, project_id: str) -> bool:
