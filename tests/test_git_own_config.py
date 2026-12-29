@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from moshpit import gitsafe
-from moshpit.flow import gitio
+from moshpit.flow import earlier, gitio
 from moshpit.gates.errors import GateError
 from moshpit.template import write_template
 from tests.conftest import init_repo, run_git
@@ -380,11 +380,31 @@ def test_merges_and_an_abort_keep_the_edits_of_a_submodule(submodule, tmp_path, 
     assert (repo / "sm" / "README.md").read_text() == "mine\n"
 
 
+def test_new_tests_put_in_place_keep_the_edits_of_a_submodule(submodule):
+    repo, _, _ = submodule
+    run_git(repo, "config", "submodule.recurse", "true")
+    folder = repo / "tests" / "acceptance" / "R-0"
+    folder.mkdir(parents=True)
+    (folder / "test_a.py").write_text("old\n")
+    run_git(repo, "add", "tests")
+    run_git(repo, "commit", "-q", "-m", "old test")
+    run_git(repo, "checkout", "-q", "-b", "newer", "main")
+    (folder / "test_a.py").write_text("new\n")
+    run_git(repo, "commit", "-q", "-m", "new test", "--", "tests")
+    newer = run_git(repo, "rev-parse", "HEAD")
+    run_git(repo, "checkout", "-q", "main")
+    (repo / "sm" / "README.md").write_text("mine\n")
+    earlier.overlay(lambda *args: gitsafe.run(repo, *args, cwd=repo), [("R-0", newer)])
+    assert (folder / "test_a.py").read_text() == "new\n"
+    assert (repo / "sm" / "README.md").read_text() == "mine\n"
+
+
 def test_no_host_call_swaps_the_files_of_the_work_tree():
     """moshpit has no host call that swaps the files of a work tree, `.gitmodules` among them. A new one needs its own
     check of what it does with submodules. `git lfs checkout` writes only the files whose blob is an LFS pointer, never
     a submodule, and runs in the sandbox. flow/pictures.py checks out only into a new folder with a git dir of its
-    own, so no submodule, filter or hook of the project is in reach (tests/test_pictures.py shows it)."""
+    own, so no submodule, filter or hook of the project is in reach (tests/test_pictures.py shows it). flow/earlier.py
+    checks out one acceptance test folder, by path, in a scratch tree: see the test above."""
     swap = re.compile(r"""["'](checkout|switch|stash|restore|cherry-pick|rebase|pull|revert|am|apply)["']""")
     src = Path(gitsafe.__file__).parent
     # pictures.py: the name of its temp folder, and a checkout through its `git`, which is on the git dir it made
@@ -397,4 +417,73 @@ def test_no_host_call_swaps_the_files_of_the_work_tree():
         return text
 
     found = [path.name for path in src.rglob("*.py") if "workers" not in path.parts and swap.search(left(path))]
-    assert found == []
+    assert found == ["earlier.py"]
+
+
+def test_a_user_config_that_git_cannot_read_does_not_hide_the_projects_own(made, tmp_path, monkeypatch):  # noqa: F811
+    """One listing serves the user's entries and the project's. When the user's file breaks it, the project's entries are
+    read without that file and still checked."""
+    repo, _, prog = made
+    run_git(repo, "config", "filter.x.clean", str(prog))
+    home = tmp_path / "broken-home"
+    home.mkdir()
+    (home / ".gitconfig").write_text("[broken\n")
+    monkeypatch.setenv("HOME", str(home))
+    refused(repo, "filter.x.clean")
+
+
+@pytest.mark.parametrize("link", [False, True], ids=["plain folder", "a .git link that leads nowhere"])
+def test_committed_gitmodules_count_when_git_runs_below_the_top_of_its_tree(tmp_path, link):
+    """The committed `.gitmodules` is at the top of the tree, wherever in the tree git runs."""
+    repo = init_repo(tmp_path / "proj")
+    (repo / ".gitmodules").write_text('[submodule "kept"]\n\tignore = none\n')
+    (repo / "sub").mkdir()
+    (repo / "sub" / "file").write_text("x\n")
+    run_git(repo, "add", "-A")
+    run_git(repo, "commit", "-q", "-m", "modules")
+    (repo / ".gitmodules").unlink()
+    if link:
+        (repo / "sub" / ".git").symlink_to(tmp_path / "nothing")
+    assert "--config-env=submodule.kept.ignore=MOSHPIT_DIRTY" in gitsafe.no_programs(repo / "sub")
+
+
+def test_committed_gitmodules_count_before_the_first_commit(tmp_path):
+    """Git cannot tell about HEAD here: what is only in the index is still read."""
+    repo = tmp_path / "new"
+    repo.mkdir()
+    run_git(repo, "init", "-q")
+    (repo / ".gitmodules").write_text('[submodule "kept"]\n\tignore = none\n')
+    run_git(repo, "add", ".gitmodules")
+    (repo / ".gitmodules").unlink()
+    assert "--config-env=submodule.kept.ignore=MOSHPIT_DIRTY" in gitsafe.no_programs(repo)
+
+
+def test_a_hook_of_the_users_own_config_adds_nothing_to_a_call(made, tmp_path, monkeypatch):  # noqa: F811
+    """Git does not read the user's config on a call, so nothing of it needs a switch-off."""
+    repo = made[0]
+    (tmp_path / ".gitconfig").write_text('[hook "mine"]\n\tevent = pre-commit\n\tcommand = true\n')
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert not [option for option in gitsafe.no_programs(repo) if "hook.mine" in option]
+
+
+@pytest.mark.parametrize("layout", ["folder", "task folder"])
+@pytest.mark.parametrize("bare", ["all", "explicit"])
+def test_the_users_settings_do_not_change_which_entries_are_checked(made, tmp_path, monkeypatch, bare, layout):  # noqa: F811
+    """A folder with the git data at its top: its own entries count, whatever the user's config says about such folders."""
+    repo, marker, prog = made
+    if layout == "folder":
+        folder, config = tmp_path / "folder", "config"
+        shutil.copytree(repo / ".git", folder)
+    else:  # the git data at the top of a task folder, in place of its `.git` file
+        folder, config = repo / ".worktrees" / "T-1", "config.worktree"
+        run_git(repo, "config", "extensions.worktreeConfig", "true")
+        run_git(repo, "worktree", "add", "-q", "-b", "task", str(folder))
+        (folder / ".git").unlink()
+        shutil.copytree(repo / ".git", folder, dirs_exist_ok=True, ignore=shutil.ignore_patterns("worktrees"))
+    run_git(repo, "config", "--file", str(folder / config), "filter.x.clean", str(prog))
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".gitconfig").write_text(f"[safe]\n\tbareRepository = {bare}\n")
+    monkeypatch.setenv("HOME", str(home))
+    refused(folder, "filter.x.clean")
+    assert not marker.exists()

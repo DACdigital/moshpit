@@ -8,6 +8,7 @@ from tests.tool_helpers import tool_names
 
 class Recorder:
     lead_findings = True  # the setting is on, so every tool the lead may use is built
+    scenario_changes = True  # likewise
 
     def __init__(self):
         self.calls = []
@@ -96,7 +97,7 @@ EVERY_WORKER = {"moshpit_status", "moshpit_ask", "moshpit_ask_po", "moshpit_hand
                 "moshpit_html_text", "moshpit_propose_prompt", "moshpit_ask_batch"}
 LEAD_ONLY = {"moshpit_decide", "moshpit_escalate", "moshpit_propose_role", "moshpit_verdict_write", "moshpit_answer",
              "moshpit_brief_amend", "moshpit_replan", "moshpit_proposal_applied", "moshpit_retry_review",
-             "moshpit_task_restart", "moshpit_tests_send_back", "moshpit_findings_list", "moshpit_finding_drop",
+             "moshpit_task_restart", "moshpit_tests_send_back", "moshpit_scenario_change", "moshpit_findings_list", "moshpit_finding_drop",
              "moshpit_approval_read", "moshpit_chat_answer", "moshpit_send_to_builder"}
 
 

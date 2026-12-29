@@ -5,22 +5,23 @@ import { Icon } from './lib/avatar'
 
 export const MODES: { id: Autonomy; name: string; icon: string; means: string; short: string }[] = [
   { id: 'supervised', name: 'Crowd control', icon: 'lock', means: 'You decide every gate. Agents wait for your pass.', short: 'You approve plans and merges' },
-  { id: 'autonomous', name: 'Let it rip', icon: 'flame', means: 'The lead agent decides most gates and pushes task branches once push is set up.', short: 'The lead agent decides, you can step in' },
+  { id: 'autonomous', name: 'Let it rip', icon: 'flame', means: 'The lead agent decides most gates for you. Task branches are pushed once push is set up.', short: 'The lead agent decides, you can step in' },
 ]
 
 /** One try to change the mode. The project is read again after it, whatever the answer was. */
 export function useModeChange(pid: string, onChanged: () => void, onError: (text: string) => void) {
-  const [busy, setBusy] = useState(false)
+  const [saving, setSaving] = useState<string[]>([])  // the projects whose change is on its way
+  const busy = saving.includes(pid)
   const choose = async (mode: Autonomy) => {
     // Sent even for the mode shown: it can be the one before the last change, not yet read again.
-    setBusy(true)
+    setSaving((s) => [...s, pid])
     try {
       await api.setAutonomy(pid, mode)
     } catch (e) {
       onError(`Could not confirm the mode change: ${errText(e)}`)  // the server can have applied it
     }
     onChanged()
-    setBusy(false)
+    setSaving((s) => s.filter((p) => p !== pid))
   }
   return { busy, choose }
 }
@@ -54,7 +55,8 @@ export function ModeChip({ pid, autonomy, onChanged, onError }: { pid: string; a
     if (!open) return
     let frame = 0
     const follow = () => {
-      const next = place(chip.current!)
+      if (!chip.current) return  // the chip is off the page, the effect's cleanup is still to come
+      const next = place(chip.current)
       setAt((was) => (was && (was.x !== next.x || was.y !== next.y) ? next : was))
       frame = requestAnimationFrame(follow)
     }

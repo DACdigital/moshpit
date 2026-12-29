@@ -113,7 +113,9 @@ h2.sec small { font: 700 12px/1 var(--cond); letter-spacing: .14em; text-transfo
 [data-theme="neon"] .leg.active { box-shadow: 0 0 18px rgba(232,184,74,.35); }
 .leg .nm { color: var(--text); font-size: 15px; }
 .leg.active .nm { color: var(--gold); }
-.leg .hc { top: 48px; left: 0; width: 240px; }
+/* the card is anchored to the leg's right edge: anchored left, the rightmost leg's card pushed the page
+   sideways (917px in a 901px window); anchored right, no leg's card leaves the window */
+.leg .hc { top: 48px; left: auto; right: 0; width: 240px; }
 .leg:hover .hc, .leg:focus .hc { opacity: 1; transform: none; }
 .legs.small .leg { padding: 6px 8px; font-size: 11px; }
 .legs.small .leg .i { display: none; }
@@ -324,6 +326,18 @@ time { text-transform: none; }  /* "19 Dec 22:41", also inside the uppercase hea
 .chat.lead .c-in textarea { flex: 1; }
 .chat.lead .rlb .band { color: inherit; }  /* not the colour of a card's text: this is a panel */
 .chat .looked { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 8px; }
+/* a card of the chat: the lines of the change, on the card's own colours */
+.chat .msg.wide { width: 92%; } .chat .msg.wide > div { flex: 1; min-width: 0; } .chat .msg .rcard { margin-top: 8px; }
+.rcard { text-align: left; overflow-wrap: anywhere; } .rcard.done { opacity: 1; } .rcard .row { margin-top: 8px; } .rcard .acts { margin-top: 10px; }
+.rcard .pill:not(.cyan), .rcard .verdict, .rcard summary { color: var(--card-text); } .rcard .pill.cyan { color: var(--card-text); }
+.c-h { margin: 12px 0 6px; font: 700 12px/1 var(--cond); letter-spacing: .1em; text-transform: uppercase; color: var(--card-text-2); }
+.c-m { display: flex; gap: 8px; align-items: center; margin: 8px 0 4px; }
+.c-l { list-style: none; margin: 0 0 6px; padding: 0; }
+.c-l li { display: grid; grid-template-columns: 78px 1fr; gap: 8px; padding: 6px 0; border-top: 1px solid var(--card-2); align-items: start; }
+.c-l .rl { justify-self: start; } .c-n { display: block; font-size: 13px; color: var(--card-text-2); }
+.c-e { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; font-size: 13px; margin: 10px 0 0; }
+.c-e span:nth-child(odd) { color: var(--card-text-2); }
+.rcard .row + .detail { margin-top: 8px; }
 .doc .sec { padding: 10px 0; border-bottom: 1px dashed var(--seam-soft); }
 .doc .sec h4 { margin: 0 0 6px; display: flex; align-items: center; gap: 8px; font: 700 14px/1 var(--cond); letter-spacing: .1em; text-transform: uppercase; }
 .doc .sec .txt { white-space: pre-wrap; font-size: 14.5px; }
@@ -587,6 +601,8 @@ pre.diff .del { color: var(--danger); }
   .chat.lead .log { padding: 0 0 130px; overflow: visible; }
   .chat.lead .compose { position: fixed; left: 0; right: 0; bottom: calc(var(--tabs-h) + var(--strip-h)); z-index: 70; padding-right: 80px; }  /* the note button floats at its right end */
   .chat.lead .compose .hint { display: none; }
+  .chat .msg.wide { width: 100%; max-width: 100%; flex-wrap: wrap; } .chat .msg.wide:not(.me) .rcard { margin-left: -50px; }
+  .rcard summary { padding: 18px 0; }
   .chat.lead .compose textarea { min-height: 48px; }
   .legs { overflow-x: auto; }
   .leg { flex: none; }

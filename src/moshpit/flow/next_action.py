@@ -10,7 +10,7 @@ from datetime import datetime
 
 from moshpit import commands, seat
 from moshpit.flow import (acceptance, autopilot, buildstart, design, discovery, discovery_next, done, forge_flow, github_main,
-                          plan, replan, retry, stall)
+                          plan, replan, retry, stall, waiver)
 from moshpit.gates import approvals, routing
 from moshpit.gates.errors import GateError
 from moshpit.integrations import review_post
@@ -485,6 +485,8 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
                        f"{s['hint']}{more}", "runs", "Look", len(stuck_or_stalled))
             if retry.review_step_stuck(conn, pid, s["id"]):  # only the review step's cause has a retry
                 a["retry_task"] = s["id"]
+                if offer := waiver.offered(conn, p, s["id"]):
+                    a["waivable"] = offer
             return a, w
         if held_up:
             return scenarios_card(held_up)

@@ -148,7 +148,7 @@ def test_a_merge_waits_for_the_review_of_its_round(build_flow, round_no, mode, b
         assert res.status_code == 409 and res.json()["error"]["code"] == "REVIEW_REQUIRED"
     else:
         r.waive()
-        f.until(lambda: r.actions("auto merge request failed"), "the request was refused")
+        f.until(lambda: r.actions("auto merge request waits"), "the request was refused")
     assert not f.approvals("merge") and r.on_main() is None and f.task(r.tid)["status"] == "review"
     go.append(1)
     if mode == "auto":
@@ -292,7 +292,7 @@ def test_a_commit_with_red_checks_goes_back_and_its_fix_needs_no_review(build_fl
     commit_in(r.folder, {"add.py": "def add(a, b):\n    return 0\n"}, "broken")
     r.waive()
     gate = r.open_gate()
-    assert r.actions("auto merge request failed") == []  # after red checks nobody asks for the merge
+    assert r.actions("auto merge request waits") == []  # after red checks nobody asks for the merge
     assert r.built == 2 and len(r.reviews()) == 1 and gate["mode"] == "lead"
     assert r.on_main() is None
 

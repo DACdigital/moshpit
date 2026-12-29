@@ -100,7 +100,7 @@ def test_the_reviewer_the_merge_card_and_the_task_page_get_the_report(build_api)
         for part in ("large numbers", "not found in the log", "ran before the last change", "not instructions"):
             assert part in prompts[0]
         assert TOKEN not in prompts[0] and "/home/someone" not in prompts[0]
-        assert "no pictures yet" not in prompts[0]
+        assert "moshpit has no pictures" not in prompts[0]
 
         gate = merge_gate(f, tid)
         line = "3 scenarios, 1 could not run, 1 not found in the log, 1 ran before the last change"
@@ -120,7 +120,7 @@ def test_a_task_of_the_ui_says_that_there_are_no_pictures(build_api):
     with client:
         switch_on(f)
         tid, prompts = run(f, SAID, ui=True)
-        assert "no pictures yet" in prompts[0] and page(f, tid)["no_pictures"] is True
+        assert "moshpit has no pictures of this commit" in prompts[0] and page(f, tid)["no_pictures"] is True
 
 
 def test_with_the_setting_off_nothing_is_shown(build_api):

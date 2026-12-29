@@ -85,8 +85,14 @@ export type Autonomy = 'supervised' | 'autonomous'
 
 export interface PhaseInfo { id: string; name: string; fun?: string; status?: 'done' | 'active' | 'todo' | string }
 export interface Progress { done: number; total: number; label?: string }
+/** Scenarios of an earlier item that a refused merge check named. */
+export type WaiveReason = 'broke' | 'red' | 'not_run'
+export interface Waivable { item: string; reason: WaiveReason; scenarios: string[] }
+/** Why the merge check did not pass a scenario, as a person reads it. */
+export const WAIVE_REASON: Record<WaiveReason, string> = { broke: 'broken by this change', red: 'already failing on main', not_run: 'could not run' }
+
 export interface NextAction {
-  kind: string; title: string; detail?: string; screen: string | null; count?: number; primary: string | null; item?: string; retry_task?: string; restart_task?: string; replan?: boolean; retry_item?: string; waive_item?: string
+  kind: string; title: string; detail?: string; screen: string | null; count?: number; primary: string | null; item?: string; retry_task?: string; restart_task?: string; replan?: boolean; waivable?: Waivable[]; retry_item?: string; waive_item?: string
   do?: 'plan' | 'plan_more' | 'dispatch' | 'sync' | 'spec_gate'  // what the card's button does itself
   also?: { do: 'plan'; primary: string }  // a second button
 }
@@ -214,6 +220,7 @@ export interface Approval {
   decision_warning?: string | null  // a step after the decision failed (note, cover entry, accepted file) or its merge did not happen; no path
   merge_retry?: boolean  // the approved merge did not happen and can be tried again
   asker_gone?: boolean  // an open question whose asking run has ended
+  card?: ChatCardView  // a proposal that is a card of the chat, in the PO inbox
 }
 export interface Decision {
   id: string; question: string; answer: string; kind?: string; asked_by?: string; by?: string; approval_id?: string | null
@@ -319,9 +326,19 @@ export interface Discovery {
   material?: { name: string; size: number }[]; runs?: Record<string, string | null>; sources?: SourceInfo[]
 }
 export interface LeadChatNumbers { phase: string; tasks: Record<string, number>; scenarios: { pass: number; total: number }; waiting_for_person: number; stuck: string[] }
+/** A card of the chat: what it changes on the roadmap and in the brief, and where it stands. */
+export interface ChatCardLine { kind: 'new' | 'changed' | 'moved' | 'cut'; item: string | null; title: string; note: string; after?: string[] }
+export interface ChatCardView {
+  id: string; at: string; decided_at: string | null; reason: string | null; tasks: string[]; specs_wait: boolean
+  state: 'open' | 'accepted' | 'planning' | 'applied' | 'not_applied' | 'rejected' | 'withdrawn' | 'expired'
+  title: string; why: string; cost: string; risk: string; running: string[]; untouched: { milestones: number; items: number }
+  milestones: { id: string; name: string; lane: 'now' | 'next' | 'later'; lines: ChatCardLine[] }[]
+  brief: { title: string; lines: { kind: 'new' | 'out'; text: string }[] }[]
+}
 export interface LeadChatMessage {
   id: string; who: 'person' | 'lead'; text: string; at: string; reply_to: string | null; run_id: string | null
   state: 'saved' | 'with_lead' | 'answered' | null; no_answer: boolean; numbers: LeadChatNumbers | null
+  cards: ChatCardView[]
 }
 export interface DiscoveryMessage {
   id: string; run_id?: string; from: 'human' | 'agent'; role?: string; agent_id?: string; text: string; type?: string
@@ -397,6 +414,8 @@ export const api = {
     post<unknown>(`${P(pid)}/roadmap/item/${encodeURIComponent(item)}/done`, { note }),
   mergeTask: (pid: string, tid: string) => post<unknown>(`${P(pid)}/tasks/${encodeURIComponent(tid)}/merge`, {}),
   waiveAcceptance: (pid: string, item: string, note: string) => post<unknown>(`${P(pid)}/acceptance/items/${encodeURIComponent(item)}/waive`, { note }),
+  waiveScenarios: (pid: string, tid: string, what: Waivable, note: string) =>
+    post<unknown>(`${P(pid)}/tasks/${encodeURIComponent(tid)}/acceptance-waiver`, { ...what, note }),
   retryScenarios: (pid: string, item: string) => post<unknown>(`${P(pid)}/acceptance/items/${encodeURIComponent(item)}/retry`, {}),
   retryReview: (pid: string, tid: string) => post<unknown>(`${P(pid)}/tasks/${encodeURIComponent(tid)}/retry-review`, {}),
   restartTask: (pid: string, tid: string) => post<unknown>(`${P(pid)}/tasks/${encodeURIComponent(tid)}/restart`, {}),

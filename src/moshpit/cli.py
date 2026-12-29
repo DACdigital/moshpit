@@ -11,7 +11,7 @@ from moshpit import db, neutral
 from moshpit.gates.errors import GateError
 from moshpit.loader import LoadError
 from moshpit.pathguard import FsError, check_dir
-from moshpit.sync import ProjectExists, sync_project
+from moshpit.sync import ProjectExists, check_id_free, sync_project
 from moshpit.template import (CommitFailed, NoBranch, TemplateError, check_committed, init_branch, slugify,
                                   write_template)
 
@@ -275,10 +275,12 @@ def main(argv: list[str] | None = None) -> int:
             return _no(e.message)
 
         app = create_app(args.db, lead_auto=True, meter_poll_s=_env_poll_s(), dispatch_auto=True)
-        if not ((dist := default_ui_dist()) / "index.html").is_file():  # the same look as create_app's: no page is served
-            how = ("MOSHPIT_UI_DIST names this folder: put a built UI there or unset it" if os.environ.get("MOSHPIT_UI_DIST")
-                   else "The UI is not built: in the moshpit folder run (cd ui && npm install && npm run build)")
-            print(f"No web pages: {dist} has no index.html. {how}, then start moshpit again.", file=sys.stderr)
+        if not ((dist := default_ui_dist()) / "index.html").is_file():  # the same look as create_app's: no web pages
+            how = ("MOSHPIT_UI_DIST names this folder: put a built UI there or unset it, then start moshpit again"
+                   if os.environ.get("MOSHPIT_UI_DIST") else
+                   "The UI is not built: in the moshpit folder run (cd ui && npm install && npm run build), "
+                   "then reload the page")
+            print(f"No web pages: {dist} has no index.html. {how}.", file=sys.stderr)
         if address is None:
             uvicorn.run(app, host=HOST, port=args.port, proxy_headers=False)  # see phone_serve.serve
             return 0
@@ -301,12 +303,16 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if not (repo / ".moshpit").exists():
             branch = init_branch(repo)  # before anything is written or committed
+            name = args.name or repo.name
+            if path.exists():  # a refusal creates no database
+                db.init_db(path)
+                # before the seat of this id is read, or anything is committed with it
+                check_id_free(db.connect(path), slugify(name), repo)
             try:
                 import os
 
                 from moshpit.privacy import neutral_actor
 
-                name = args.name or repo.name
                 owner = discovery.decision_owner(path.expanduser().parent, slugify(name),
                                                  neutral_actor(os.environ.get("MOSHPIT_ACTOR")))
                 write_template(repo, name, main_branch=branch, brief=discovery.brief_with_owner(owner))
