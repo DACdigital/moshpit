@@ -444,3 +444,18 @@ def test_a_hook_of_the_users_own_config_adds_nothing_to_a_call(made, tmp_path, m
     (tmp_path / ".gitconfig").write_text('[hook "mine"]\n\tevent = pre-commit\n\tcommand = true\n')
     monkeypatch.setenv("HOME", str(tmp_path))
     assert not [option for option in gitsafe.no_programs(repo) if "hook.mine" in option]
+
+
+@pytest.mark.parametrize("bare", ["all", "explicit"])
+def test_the_users_settings_do_not_change_which_entries_are_checked(made, tmp_path, monkeypatch, bare):  # noqa: F811
+    """A folder with the git data at its top: its own entries count, whatever the user's config says about such folders."""
+    repo, marker, prog = made
+    folder = tmp_path / "folder"
+    shutil.copytree(repo / ".git", folder)
+    run_git(repo, "config", "--file", str(folder / "config"), "filter.x.clean", str(prog))
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".gitconfig").write_text(f"[safe]\n\tbareRepository = {bare}\n")
+    monkeypatch.setenv("HOME", str(home))
+    refused(folder, "filter.x.clean")
+    assert not marker.exists()
