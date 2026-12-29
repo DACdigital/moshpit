@@ -563,11 +563,9 @@ def test_the_held_name_lines_do_not_move_when_the_name_arrives(page, server):
         route.continue_()
     page.unroute(f"**/v1/projects/{DEMO_ID}")
     page.get_by_text("Proposal for Garage Gus").wait_for()  # the name has arrived
-    page.wait_for_timeout(100)  # for the page to settle
     assert abs(top() - before) <= 1, f"the item text moved {top() - before:.0f}px: {before} -> {top()}"  # the held lines held
     # On a phone the proposal heading itself wraps when "for Garage Gus" arrives (one extra line, 19px, Accept goes
-    # down with it): the lead accepted that reflow (2026-12-29). The heading sits below this probe, so the wrap is
-    # out of this test's scope; the held lines above it are what the test keeps.
+    # down with it). The heading sits below this probe, so the wrap is out of this test's scope.
 
 
 def test_the_numbers_show_the_stops_and_the_wait_and_a_problem_may_be_the_crews(page, server):
