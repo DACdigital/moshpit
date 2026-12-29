@@ -442,14 +442,17 @@ def _tests_in(repo: str, commit: str, path: str) -> dict[str, str]:
 
 
 def _classes(node: ast.AST, blocks: str = "") -> Iterator[tuple[str, ast.ClassDef, str]]:
-    """Every class of a module, as (its prefix in a test name, the class, the text of the blocks around it)."""
+    """Every class of a module, as (its prefix in a test name, the class, the text of the blocks around it and
+    its decorators: a skip mark on a class changes its tests."""
     for field, value in ast.iter_fields(node):
         here = blocks if isinstance(node, ast.Module | ast.ClassDef) else blocks + _head(node) + field
         for child in value if isinstance(value, list) else [value]:
+            inside = here
             if isinstance(child, ast.ClassDef):
-                yield f"{child.name}.", child, here
+                inside += "".join(map(ast.dump, child.decorator_list))
+                yield f"{child.name}.", child, inside
             if isinstance(child, ast.stmt | ast.excepthandler | ast.match_case):
-                yield from _classes(child, here)
+                yield from _classes(child, inside)
 
 
 def _functions(node: ast.AST, blocks: str = "") -> Iterator[tuple[ast.FunctionDef | ast.AsyncFunctionDef, str]]:
