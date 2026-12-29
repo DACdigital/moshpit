@@ -144,7 +144,9 @@ export default function Shell() {
     document.body.style.overflow = 'hidden'
     return () => { document.removeEventListener('keydown', onKey); document.body.style.overflow = prev }
   }, [menu])
-  const [toast, setToast] = useState<{ text: string; kind: 'ok' | 'err' } | null>(null)
+  const [toast, setToast] = useState<{ text: string; kind: 'ok' | 'err'; n: number } | null>(null)
+  const seq = useRef(0)
+  const say = useCallback((kind: 'ok' | 'err', text: string) => setToast({ kind, text, n: ++seq.current }), []) // every message gets its own number: a repeated message restarts the box's timer, a re-render does not
   const [noting, setNoting] = useState<{ pid?: string; page: string } | null>(null)  // where the dialog was opened
   const place = useRef({ pid, page: loc.pathname })
   place.current = { pid, page: loc.pathname }
@@ -155,7 +157,7 @@ export default function Shell() {
   const notes = useAsync(api.notes, [], `${notesSaved} ${loc.pathname}`)  // counted again on every page
   const noteCount = notes.data?.items.filter((n) => !n.taken_at).length  // undefined: not read, so no number is shown
   const canNote = !!overview?.projects.length
-  const noteSaved = () => { setNoting(null); notesChanged(); setToast({ kind: 'ok', text: 'Note saved.' }) }
+  const noteSaved = () => { setNoting(null); notesChanged(); say('ok', 'Note saved.') }
   const ov = overview?.projects.find((p) => p.id === pid)
   const counted = pid
     ? [ov ?? { agents_running: detail.data?.agents.filter((a) => a.status === 'running').length ?? 0 }]
@@ -167,9 +169,9 @@ export default function Shell() {
     try {
       const res = await api.stopAll() // the server's stop: queued starts are dropped and the lead stays down
       const n = res.stopped.length + res.dropped_from_queue.length
-      setToast({ kind: 'ok', text: n ? `Amps off. Stopped ${n} run${n === 1 ? '' : 's'}.` : 'Amps off. Nothing was running.' })
+      say('ok', n ? `Amps off. Stopped ${n} run${n === 1 ? '' : 's'}.` : 'Amps off. Nothing was running.')
     } catch (e) {
-      setToast({ kind: 'err', text: errText(e) })
+      say('err', errText(e))
     }
     refresh(); setTick((t) => t + 1)
   }
@@ -178,19 +180,19 @@ export default function Shell() {
     setStarting(true)
     try {
       const lead = await api.startLead(pid!) // say what happened: the start can also be queued or fail
-      if (lead.state === 'failed') setToast({ kind: 'err', text: `The lead did not start: ${lead.reason ?? 'see Runs'}` })
-      else setToast({ kind: 'ok', text: lead.state === 'queued' ? 'Lead queued: it starts when a slot is free.' : 'Lead started.' })
+      if (lead.state === 'failed') say('err', `The lead did not start: ${lead.reason ?? 'see Runs'}`)
+      else say('ok', lead.state === 'queued' ? 'Lead queued: it starts when a slot is free.' : 'Lead started.')
     } catch (e) {
-      setToast({ kind: 'err', text: errText(e) })
+      say('err', errText(e))
     }
     setStarting(false)
     refresh(); detail.reload(); setTick((t) => t + 1)
   }
   useEffect(() => { // an approval saved during a stop says so
-    const say = (e: Event) => setToast({ kind: 'ok', text: `Saved. ${(e as CustomEvent<string>).detail}` })
-    window.addEventListener(STOPPED_EVENT, say)
-    return () => window.removeEventListener(STOPPED_EVENT, say)
-  }, [])
+    const onStopped = (e: Event) => say('ok', `Saved. ${(e as CustomEvent<string>).detail}`)
+    window.addEventListener(STOPPED_EVENT, onStopped)
+    return () => window.removeEventListener(STOPPED_EVENT, onStopped)
+  }, [say])
 
   const ctx = useMemo<ProjectCtx>(() => ({ pid, detail: detail.data, detailError: detail.error, reload: detail.reload, tick, addNote, notesSaved, notesChanged }), [pid, detail.data, detail.error, detail.reload, tick, addNote, notesSaved, notesChanged])
   const d = detail.data
@@ -204,7 +206,7 @@ export default function Shell() {
   const name = d?.name ?? ov?.name
   const waiting = (pid ? (ov ? [ov] : []) : overview?.projects ?? [])
     .reduce((n, p) => n + (p.waiting_approvals ?? p.pending_approvals) + (p.waiting_questions ?? 0) + (p.waiting_proposals ?? 0), 0)
-  const sayError = (text: string) => setToast({ kind: 'err', text })
+  const sayError = (text: string) => say('err', text)
   const changed = () => { detail.reload(); refresh() }
   const themes = (words?: boolean) => (
     <div className="seg2" role="group" aria-label="Theme">
@@ -272,7 +274,7 @@ export default function Shell() {
           <div className="grow" />
           {ON_COMPUTER
             ? <nav className="nav" aria-label="This computer"><NavLink to="/phones" className={({ isActive }) => (isActive ? 'on' : '')} title="Use moshpit on your phone"><Icon name="phone" />Phones</NavLink></nav>
-            : <SignOut onError={(text) => setToast({ kind: 'err', text })} />}
+            : <SignOut onError={(text) => say('err', text)} />}
           <div className="foot">Full metal control room.<br />This computer and signed-in phones.{overview?.version && <><br /><span className="ver">moshpit v{overview.version}</span></>}</div>
         </aside>
 
@@ -363,7 +365,7 @@ export default function Shell() {
         <Confirm danger title="Kill the amps?" ok="Stop all runs" onOk={kill} onCancel={() => setKillAsk(false)}
           text={<>This stops every live and queued run in every project (agents now: {agentWords(overview?.projects ?? [], true)}). Work in progress is saved in its branch. You can start runs again later.</>} />
       )}
-      {toast && <Toast text={toast.text} kind={toast.kind} onDone={() => setToast(null)} />}
+      {toast && <Toast text={toast.text} kind={toast.kind} n={toast.n} onDone={() => setToast(null)} />}
     </PC.Provider>
   )
 }
