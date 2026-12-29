@@ -104,17 +104,26 @@ def test_the_model_is_changed_from_the_agent_page(base, browser, viewport):
         page.goto(f"{base}/#/p/{DEMO_ID}/crew")
         page.locator(".crewgrid .card", has_text="A-06").click(position={"x": 30, "y": 30})
         dialog = page.get_by_role("dialog")
-        dialog.get_by_role("button", name="Change the model").click()
+        dialog.get_by_role("button", name="Change", exact=True).click()
         save = dialog.get_by_role("button", name="Save", exact=True)
         expect(save).to_be_disabled()  # nothing chosen yet
         dialog.get_by_label("New model").select_option("opus")
+        note = dialog.get_by_text("Used from the next run on. A run in progress keeps the old model.", exact=True)
+        cancel = dialog.get_by_role("button", name="Cancel", exact=True)
+        select, label = dialog.get_by_label("New model"), dialog.locator("dt", has_text="Model")
+        assert abs(save.bounding_box()["y"] - cancel.bounding_box()["y"]) < 2  # side by side
+        assert note.bounding_box()["y"] - (save.bounding_box()["y"] + save.bounding_box()["height"]) >= 8
+        if viewport is PHONE:  # under the label, over the full width
+            assert select.bounding_box()["y"] > label.bounding_box()["y"] + label.bounding_box()["height"] - 1
+            assert abs(select.bounding_box()["x"] - label.bounding_box()["x"]) < 2
+            assert note.bounding_box()["width"] > 280
         assert dialog.evaluate("d => d.scrollWidth <= d.clientWidth")
         save.click()
         expect(dialog.get_by_label("New model")).to_have_count(0)
-        expect(dialog.locator("dd", has=page.get_by_role("button", name="Change the model"))).to_contain_text("opus")
-        dialog.get_by_role("button", name="Change the model").click()
+        expect(dialog.locator("dd", has=page.get_by_role("button", name="Change", exact=True))).to_contain_text("opus")
+        dialog.get_by_role("button", name="Change", exact=True).click()
         dialog.get_by_label("New model").select_option("")  # back to the role's model
         save.click()
-        expect(dialog.locator("dd", has=page.get_by_role("button", name="Change the model"))).to_contain_text("sonnet")
+        expect(dialog.locator("dd", has=page.get_by_role("button", name="Change", exact=True))).to_contain_text("sonnet")
     finally:
         page.close()
