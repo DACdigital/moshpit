@@ -1,0 +1,194 @@
+"""A person's "Plan this now" on a milestone kept for later: the planner may fill that milestone, and no other new one,
+until it has its items. A run that writes nothing leaves the milestone kept. Fake planner, real plan write."""
+
+import pytest
+
+from tests.test_task_order_move import PLAN, planned  # noqa: F401  (fixture)
+
+GOAL = "Find a ticket."
+NOTE = "Search\nFind a ticket.\n- By word"
+PAGE = {"sec-fetch-site": "same-origin"}  # moshpit's own page
+
+
+def milestone(mid, item="R-9", name="Search", **more):
+    return {"id": mid, "name": name, "items": [{"id": item, "title": "By word", "spec": "1. A word finds it.",
+                                                "tasks": [{"title": f"search {item}", "owns": [f"{item}.py"]}]}], **more}
+
+
+@pytest.fixture
+def kept(planned):  # noqa: F811
+    r = planned.c.post("/v1/projects/demo/roadmap/future", json={"name": "Search", "goal": GOAL, "features": ["By word"]})
+    assert r.status_code == 201, r.text
+    with planned.c.app.state.flow.conn() as c:
+        c.execute("UPDATE task SET status = 'done'")
+        c.commit()
+    planned.c.portal.call(planned.c.app.state.runs.stop_role, "demo", "planner")  # the first planner's open run
+    planned.mid = r.json()["id"]
+    return planned
+
+
+def planner_writes(f, *extras):
+    """The planner's turn: one plan_write per extra milestone list, on top of the plan there is. Returns (prompts, answers)."""
+    prompts, answers = [], []
+
+    async def planner(client, text, tools):
+        prompts.append(text)
+        for more in extras:
+            try:
+                answers.append(await tools.plan_write({"milestones": PLAN["milestones"] + more}))
+            except Exception as e:  # the agent reads a refusal and goes on
+                answers.append(str(e))
+
+    f.script.on["planner"] = planner
+    return prompts, answers
+
+
+def start(f, answers, n, **body):
+    """A person's start, then wait for `n` answers and the end of the run."""
+    r = f.post("/planning/start", json=body, headers=PAGE)
+    assert r.status_code == 201, r.text
+    f.until(lambda: len(answers) == n, "the planner wrote")
+    f.until(lambda: f.run_idle(r.json()["id"]), "the planner's turn ended")
+    f.c.portal.call(f.c.app.state.runs.stop_role, "demo", "planner")
+
+
+def phases(f):
+    return {p["id"]: p for p in f.get("/roadmap/view").json()["phases"]}
+
+
+def test_the_planner_fills_the_kept_milestone(kept):
+    f, mid = kept, kept.mid
+    prompts, answers = planner_writes(f, [milestone(mid)])
+    start(f, answers, 1, note=NOTE, milestone=mid)
+    assert answers[0].startswith("ok. Created 1 task"), answers
+    assert mid in prompts[0] and NOTE in prompts[0]
+    got = phases(f)
+    assert list(got) == ["M0", "M1", "M2", mid]
+    assert not got[mid]["future"] and [i["id"] for i in got[mid]["items"]] == ["R-9"]
+    assert got[mid]["name"] == "Search" and got[mid]["goal"] == GOAL
+
+
+def test_no_second_milestone_is_made_for_it(kept):
+    f, mid = kept, kept.mid
+    _, answers = planner_writes(f, [milestone("M9")], [milestone(mid), milestone("M9", item="R-10")], [milestone(mid)])
+    start(f, answers, 3, note=NOTE, milestone=mid)
+    for refused in answers[:2]:
+        assert "asked for the kept milestone" in refused, answers
+    assert answers[2].startswith("ok."), answers
+    assert list(phases(f)) == ["M0", "M1", "M2", mid]
+
+
+def test_a_run_that_writes_nothing_leaves_the_milestone_to_start_again(kept):
+    f, mid = kept, kept.mid
+    prompts, answers = planner_writes(f)
+
+    async def fails(client, text, tools):
+        prompts.append(text)
+        raise RuntimeError("the model is gone")
+
+    f.script.on["planner"] = fails
+    r = f.post("/planning/start", json={"note": NOTE, "milestone": mid}, headers=PAGE)
+    assert r.status_code == 201, r.text
+    f.until(lambda: prompts, "the planner got it")
+    f.c.portal.call(f.c.app.state.runs.stop_role, "demo", "planner")
+    got = phases(f)[mid]
+    assert got["future"] and got["goal"] == GOAL and got["features"] == ["By word"]
+    _, answers = planner_writes(f, [milestone(mid)])
+    start(f, answers, 1, note=NOTE, milestone=mid)
+    assert answers[0].startswith("ok."), answers
+
+
+def test_a_later_planner_run_still_may_fill_it(kept):
+    """A question answered later, or a restart, starts a new run: the person's ask still stands."""
+    f, mid = kept, kept.mid
+    _, answers = planner_writes(f, [])
+    start(f, answers, 1, note=NOTE, milestone=mid)
+    prompts, answers = planner_writes(f, [milestone(mid)])
+    flow = f.c.app.state.flow
+    f.c.portal.call(flow.start_planning, "demo", "The answer to your question: by word only.")
+    f.until(lambda: answers, "the planner wrote")
+    assert answers[0].startswith("ok."), answers
+    assert mid in prompts[0]
+
+
+def test_plan_more_work_without_it_takes_the_ask_back(kept):
+    f, mid = kept, kept.mid
+    _, answers = planner_writes(f, [])
+    start(f, answers, 1, note=NOTE, milestone=mid)
+    prompts, answers = planner_writes(f, [milestone(mid)], [milestone("M9")])
+    start(f, answers, 2, note="Something else")
+    assert "kept for later" in answers[0], answers
+    assert answers[1].startswith("ok."), answers  # a new milestone is made again as before
+    assert phases(f)[mid]["future"] and "to be planned" not in prompts[0]
+
+
+def test_the_ask_ends_once_the_milestone_is_filled(kept):
+    f, mid = kept, kept.mid
+    _, answers = planner_writes(f, [milestone(mid)])
+    start(f, answers, 1, note=NOTE, milestone=mid)
+    plan = [milestone(mid), milestone("M9", item="R-10")]
+    _, answers = planner_writes(f, plan)
+    f.c.portal.call(f.c.app.state.flow.start_planning, "demo", "More.")
+    f.until(lambda: answers, "the planner wrote")
+    assert answers[0].startswith("ok."), answers
+
+
+@pytest.mark.parametrize("target, code", [("M0", "MILESTONE_STARTED"), ("M77", "NOT_FOUND")])
+def test_only_a_kept_milestone_is_planned_this_way(kept, target, code):
+    r = kept.post("/planning/start", json={"note": NOTE, "milestone": target}, headers=PAGE)
+    assert r.json()["error"]["code"] == code, r.text
+
+
+def test_only_moshpits_page_asks_for_a_kept_milestone(kept):
+    r = kept.post("/planning/start", json={"note": NOTE, "milestone": kept.mid})
+    assert r.status_code == 403, r.text
+
+
+def test_a_milestone_emptied_again_keeps_no_after(kept):
+    f, mid = kept, kept.mid
+    _, answers = planner_writes(f, [milestone(mid, after=["R-1"])])
+    start(f, answers, 1, note=NOTE, milestone=mid)
+    assert phases(f)[mid]["after"] == ["R-1"], answers
+    emptied = PLAN["milestones"] + [{"id": mid, "name": "Search", "after": ["R-1"], "items": []}]
+
+    async def cut(client, text, tools):
+        answers.append(await tools.plan_write({"milestones": emptied, "remove": ["R-9"]}))
+
+    answers = []
+    f.script.on["planner"] = cut
+    start(f, answers, 1, note="Cut it.")
+    got = phases(f)[mid]
+    assert got["future"] and got["after"] == [], got
+    prompts, answers = planner_writes(f, [milestone("M9", item="R-10")])
+    start_again = f.c.app.state.flow.start_planning
+    f.c.portal.call(start_again, "demo", "More.")
+    f.until(lambda: answers, "the planner wrote")
+    assert answers[0].startswith("ok.") and "to be planned" not in prompts[0], answers  # the ask ended when it was filled
+
+
+def test_a_start_from_elsewhere_leaves_the_ask_as_it_is(kept):
+    f, mid = kept, kept.mid
+    _, answers = planner_writes(f, [])
+    start(f, answers, 1, note=NOTE, milestone=mid)
+    prompts, answers = planner_writes(f, [milestone(mid)])
+    assert f.post("/planning/start", json={"note": "Go on."}).status_code == 201
+    f.until(lambda: answers, "the planner wrote")
+    assert answers[0].startswith("ok.") and mid in prompts[0], answers
+
+
+def test_a_queued_start_fills_it_once_the_planner_has_run(kept):
+    f, mid = kept, kept.mid
+    _, answers = planner_writes(f, [milestone(mid)])
+    with f.c.app.state.flow.conn() as c:
+        c.execute("UPDATE project SET max_parallel_agents = 0 WHERE id = 'demo'")  # every start waits in the queue
+        c.commit()
+    r = f.post("/planning/start", json={"note": NOTE, "milestone": mid}, headers=PAGE)
+    assert r.status_code == 201 and r.json()["state"] == "queued", r.text
+    assert phases(f)[mid]["future"]
+    with f.c.app.state.flow.conn() as c:
+        c.execute("UPDATE project SET max_parallel_agents = 6 WHERE id = 'demo'")
+        c.commit()
+    f.c.portal.call(f.c.app.state.runs.wake_queue)
+    f.until(lambda: answers, "the planner wrote")
+    assert answers[0].startswith("ok."), answers
+    assert not phases(f)[mid]["future"]
