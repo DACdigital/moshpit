@@ -1,12 +1,14 @@
 """The round of a milestone kept for later, first half: it starts, the analyst writes what changes, then the architect."""
 
+import asyncio
 import contextlib
 import json
+from pathlib import Path
 
 import pytest
 
 from moshpit import db
-from moshpit.flow import discovery
+from moshpit.flow import discovery, future
 from moshpit.gates.errors import GateError
 from tests.test_flow import build_flow  # noqa: F401
 from tests.test_plan_kept_now import PAGE
@@ -186,6 +188,19 @@ def test_only_one_round_is_open(round_):
     assert len(rounds(f)) == 1
 
 
+def test_two_starts_at_once_open_one_round(round_):
+    f = round_
+    other = f.ok(f.post("/roadmap/future", {**EXPORT, "name": "Print"}), 201)["id"]
+
+    async def both():
+        return await asyncio.gather(f.service.start_milestone("demo", f.mid),
+                                    f.service.start_milestone("demo", other), return_exceptions=True)
+
+    results = f.c.portal.call(both)
+    assert [r.code for r in results if isinstance(r, GateError)] == ["ROUND_OPEN"]
+    assert len(rounds(f)) == 1
+
+
 def test_the_milestone_of_a_round_is_not_changed_removed_or_planned(round_):
     f = round_
     start(f)
@@ -277,6 +292,38 @@ def test_an_architect_that_could_not_start_is_started_by_the_next_write(round_):
         c.commit()
     write(f, "analyst", **CHANGE)
     started(f, "architect")
+
+
+def test_the_home_folder_is_not_kept_in_a_change(round_):
+    f = round_
+    path = f"{Path.home()}/data.csv"
+    to_architect(f, delivers=f"Reads {path}.", sections={"scope": f"Import {path}."})
+    [row] = rounds(f)
+    assert row["delivers"] == "Reads ~/data.csv."
+    assert json.loads(row["brief_changes"]) == {"scope": "Import ~/data.csv."}
+
+
+def test_another_role_cannot_write_a_change(round_):
+    f = round_
+
+    async def planner(client, text, tools):
+        f.crew.tools["planner"] = tools
+
+    f.script.on["planner"] = planner
+    start(f)
+    f.c.portal.call(f.service._start, "demo", "planner", "Hello.")
+    started(f, "planner")
+    with pytest.raises(PermissionError):
+        write(f, "planner", **CHANGE)
+
+
+def test_the_milestone_of_a_round_is_not_one_a_planner_may_fill(round_):
+    f = round_
+    conn = db.connect(f.c.app.state.db_path)
+    with contextlib.closing(conn):
+        assert [r["id"] for r in future.kept(conn, "demo", [f.mid])] == [f.mid]
+        start(f)
+        assert future.kept(conn, "demo", [f.mid]) == []
 
 
 def test_a_changed_proposal_reaches_the_architect_at_work(round_):
