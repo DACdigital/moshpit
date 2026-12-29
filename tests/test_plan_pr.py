@@ -286,6 +286,12 @@ def test_a_lost_answer_and_a_newer_main_make_no_second_pull_request(p):
     assert p.records() == [{"outcome": "opened", "number": 1, "pr": 1, "commit": head}]
 
 
+def test_a_found_pull_request_that_somebody_changed_is_not_recorded(p):
+    lose_the_answer(p)
+    p.gh.pulls[1]["pull"]["head"] = {"sha": "a" * 40}
+    assert p.open() == Step("stop", "head_moved") and not p.records()
+
+
 def test_a_lost_answer_and_a_closed_pull_request_is_not_opened_again(p):
     lose_the_answer(p)
     p.gh.close(1)
