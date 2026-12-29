@@ -266,7 +266,7 @@ def test_front_matter_of_the_wrong_shape_is_skipped_and_read_says_so(repo, caplo
     assert [s["id"] for s in got] == ["S-002"]
     assert "source skipped" in caplog.text and "S-001.md" in caplog.text
     block = sources.prompt_block(repo)
-    assert "[S-002]" in block and "[S-001]" not in block
+    assert "- [S-002]" in block and "- [S-001]" not in block
     with pytest.raises(GateError) as e:
         sources.read(repo, "S-001")
     assert e.value.status == 422 and e.value.code == "SOURCE_UNREADABLE"

@@ -88,6 +88,10 @@ def kinds(repo: Path | str | None = None) -> dict[str, dict]:
             raise GateError(422, "BAD_SOURCE_KINDS", f"source kind id '{kid}' is not allowed")
         if not isinstance(k, dict):
             raise GateError(422, "BAD_SOURCE_KINDS", f"source kind '{kid}' must be a mapping")
+        for field, want, article in (("server", str, "text"), ("read_tools", list, "a list"),
+                                     ("hosts", list, "a list"), ("host_words", list, "a list")):
+            if k.get(field) is not None and not isinstance(k[field], want):
+                raise GateError(422, "BAD_SOURCE_KINDS", f"source kind '{kid}': {field} must be {article}")
         item = {"id": kid, "name": str(k.get("name") or kid), "hint": str(k.get("hint") or ""),
                 "hosts": [str(h).lower() for h in k.get("hosts") or []],
                 "host_words": [str(h).lower() for h in k.get("host_words") or []]}
@@ -180,6 +184,15 @@ def _parse(text: str, name: str) -> tuple[dict, str]:
     return (meta if isinstance(meta, dict) else {}), body
 
 
+def _check(meta: dict, name: str) -> None:
+    """Refuse a hand-edited header that the rest of the module cannot use."""
+    if not isinstance(meta.get("kind"), str):
+        raise ReadError(f"{name} front matter needs a kind")
+    for field in ("id", "status", "ref", "title", "note", "error"):
+        if meta.get(field) is not None and not isinstance(meta[field], str):
+            raise ReadError(f"{name} front matter: {field} must be text")
+
+
 def _write(repo: Path | str, meta: dict, body: str) -> None:
     head = yaml.safe_dump(meta, sort_keys=False, allow_unicode=True).strip()
     try:
@@ -212,7 +225,9 @@ def read(repo: Path | str, sid: str) -> tuple[dict, str]:
     if not path.is_file():
         raise GateError(404, "SOURCE_NOT_FOUND", f"no source {sid}")
     try:
-        return _parse(read_text_safe(path), path.name)
+        meta, body = _parse(read_text_safe(path), path.name)
+        _check(meta, path.name)
+        return meta, body
     except ReadError as e:
         raise GateError(422, "SOURCE_UNREADABLE", str(e)) from None
 
@@ -225,6 +240,8 @@ def list_sources(repo: Path | str) -> list[dict]:
     for f in sorted(d.glob("S-*.md")):
         try:
             meta, body = _parse(read_text_safe(f), f.name)
+            if meta.get("id"):
+                _check(meta, f.name)
         except ReadError as e:  # one bad snapshot must not hide the others
             log.warning("source skipped: %s", e)
             continue
