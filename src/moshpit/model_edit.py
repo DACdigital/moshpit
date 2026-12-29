@@ -35,8 +35,9 @@ router = APIRouter(prefix="/v1/projects/{pid}/agents/{aid}/model")
 
 
 def _checked(data_dir: Path | str | None, pid: str, role_id: str, model: str) -> None:
+    problem: str | None
     if len(model) > MAX_MODEL or not ALLOWED.fullmatch(model) or secret_line(model):
-        problem: str | None = "The model is haiku, sonnet, opus or local:<endpoint>/<model>."
+        problem = "The model is haiku, sonnet, opus or local:<endpoint>/<model>."
     else:
         try:
             eps = models.endpoints(data_dir, pid) if models.parse(model) else {}
