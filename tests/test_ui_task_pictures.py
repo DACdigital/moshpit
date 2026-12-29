@@ -6,6 +6,7 @@ import base64
 import pytest
 
 from moshpit import db
+from moshpit.events import append_run_event
 from moshpit.flow import picture_store
 from moshpit.flow.pictures import Shot, Taken
 from tests.task_helpers import create_task
@@ -34,6 +35,11 @@ def site(tmp_path_factory):
     try:
         create_task(conn, DEMO_ID, "A task with no pictures of its own", actor_id="A-01")  # T-5
         create_task(conn, DEMO_ID, "A task with a page that has one shot", actor_id="A-01")  # T-6
+        conn.execute("UPDATE run SET task_id = 'T-1' WHERE project_id = ? AND id = 'R-91'", (DEMO_ID,))
+        append_run_event(conn, None, DEMO_ID, "R-91", "system",  # the builder's report, so the order on T-1 can be read
+                         {"event": "done", "summary": "Added a second code to the cart",
+                          "evidence": {"scenarios": [{"title": "two codes", "command": "pytest -q", "result": "pass", "note": ""}]}})
+        conn.commit()
     finally:
         conn.close()
     app = create_app(tmp / "o.db", ui_dist=DIST)
@@ -135,6 +141,19 @@ def test_a_page_address_or_reason_with_html_characters_shows_as_text(site, brows
         assert addr.inner_text() == "<b>bold</b>" and addr.locator("b").count() == 0
         assert sec.get_by_text("ended on <script>bad()</script>").count() == 1
         assert sec.locator("script").count() == 0
+    finally:
+        close_page(page)
+
+
+def test_the_pictures_stand_above_the_builder_report(site, browser):
+    page = open_task(site, browser, "T-1", DESKTOP)
+    try:
+        sec = page.get_by_role("region", name=SECTION)
+        report = page.get_by_role("region", name="What the builder ran")
+        sec.get_by_text("Taken by moshpit").wait_for()
+        report.wait_for()
+        s, b = sec.bounding_box(), report.bounding_box()
+        assert s["y"] + s["height"] <= b["y"] + 1, "the pictures come before What the builder ran"
     finally:
         close_page(page)
 
