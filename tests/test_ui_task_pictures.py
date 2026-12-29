@@ -33,6 +33,7 @@ def site(tmp_path_factory):
     conn = db.connect(tmp / "o.db")
     try:
         create_task(conn, DEMO_ID, "A task with no pictures of its own", actor_id="A-01")  # T-5
+        create_task(conn, DEMO_ID, "A task with a page that has one shot", actor_id="A-01")  # T-6
     finally:
         conn.close()
     app = create_app(tmp / "o.db", ui_dist=DIST)
@@ -47,6 +48,8 @@ def site(tmp_path_factory):
                        Taken("4be1c079d2e5f0a1b2c3d4e5f60718293a4b5c6d",
                              [Shot("<b>bold</b>", "<script>bad()</script>", "desktop", PNG),
                               Shot("<b>bold</b>", "<script>bad()</script>", "phone", PNG)]), AT)
+    picture_store.save(app.state.runs.data_dir, DEMO_ID, "T-6",
+                       Taken("4be1c079d2e5f0a1b2c3d4e5f60718293a4b5c6d", shots[:1]), AT)  # a page with only a desktop shot
     with serve(app) as base:
         yield base
 
@@ -132,5 +135,15 @@ def test_a_page_address_or_reason_with_html_characters_shows_as_text(site, brows
         assert addr.inner_text() == "<b>bold</b>" and addr.locator("b").count() == 0
         assert sec.get_by_text("ended on <script>bad()</script>").count() == 1
         assert sec.locator("script").count() == 0
+    finally:
+        close_page(page)
+
+
+def test_a_page_with_only_one_shot_shows_only_that_shot(site, browser):
+    page = open_task(site, browser, "T-6", DESKTOP)
+    try:
+        sec = page.get_by_role("region", name=SECTION)
+        assert sec.locator("figure").count() == 1, "the missing size draws no empty figure"
+        assert sec.locator("figure.desktop").count() == 1 and sec.locator("figure.phone").count() == 0
     finally:
         close_page(page)

@@ -129,3 +129,26 @@ def test_a_picture_from_the_tests_is_named_as_theirs(browser, base_url, evidence
     finally:
         close_page(page)
         ctx.close()
+
+
+def test_a_failed_scenario_marks_the_folded_tests_line(browser, base_url):
+    scenario = {"id": "S1", "title": "Add", "given": "a", "when": "b", "then": "c", "covers": [], "status": "fail",
+                "run": "r", "ran_at": None, "message": None, "task_id": None,
+                "evidence": {"screenshot": ["/a.png"], "video": [], "trace": []}, "by_viewport": {}}
+    view = {"warning": None, "item_id": "R-1", "status": "approved", "path": None, "uncovered": [],
+            "no_criteria": False, "note": None, "approval_id": None, "test_task_id": "T-1",
+            "test_task_status": "done", "scenarios": [scenario], "totals": {"pass": 0, "fail": 1, "not_run": 0}}
+    ctx = browser.new_context(viewport=PHONE, is_mobile=True, has_touch=True)
+    page = ctx.new_page()
+    try:
+        page.route("**/acceptance/items/R-1", lambda route: route.fulfill(json=view))
+        page.goto(f"{base_url}/#/p/{DEMO_ID}/outcomes/R-1")
+        card = page.locator("main.content article.scenario")
+        card.wait_for(timeout=WAIT_S * 1000)
+        summary = card.locator("details.scn summary")
+        summary.wait_for(timeout=WAIT_S * 1000)
+        assert card.get_by_text("From the project's tests: 1 picture, failed").count() == 1
+        assert summary.get_by_text("fail", exact=True).count() == 1, "the folded line carries the fail mark"
+    finally:
+        close_page(page)
+        ctx.close()
