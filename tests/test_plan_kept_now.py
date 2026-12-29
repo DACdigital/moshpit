@@ -92,7 +92,7 @@ def test_no_second_milestone_is_made_for_it(kept):
     _, answers = planner_writes(f, [milestone("M9")], [milestone(mid), milestone("M9", item="R-10")], [milestone(mid)])
     start(f, answers, 3, note=NOTE, milestone=mid)
     for refused in answers[:2]:
-        assert "asked for the kept milestone" in refused, answers
+        assert "asked for the kept milestone" in refused and "leave other work out" in refused, answers
     assert answers[2].startswith("ok."), answers
     assert list(phases(f)) == ["M0", "M1", "M2", mid]
 
@@ -161,6 +161,23 @@ def test_plan_more_work_without_it_takes_it_back_from_the_open_run(kept):
     assert "kept for later" in answers[0], answers
     assert answers[1].startswith("ok."), answers  # a new milestone is made again as before
     assert phases(f)[mid]["future"] and "to be planned" not in prompts[0]
+
+
+@pytest.mark.parametrize("how", ["resumed", "handed off"])
+def test_a_planner_that_goes_on_from_it_still_fills_it(kept, how):
+    f, mid = kept, kept.mid
+    first = ask_and_leave_open(f, mid)
+    _, answers = planner_writes(f, [milestone(mid)])
+    mgr = f.c.app.state.runs
+    if how == "resumed":
+        f.c.portal.call(mgr.stop_role, "demo", "planner")
+        f.c.portal.call(mgr.resume_run, "demo", first, "Go on.")
+    else:
+        f.c.portal.call(mgr.handoff_now, "demo", first, lambda: "Where I stand.")
+    f.until(lambda: answers, "the planner that goes on wrote")
+    column = "resumed_from" if how == "resumed" else "handoff_from"
+    assert f.sql(f"SELECT 1 FROM run WHERE {column} = ?", first)
+    assert answers[0].startswith("ok."), answers
 
 
 def test_a_second_ask_keeps_the_first(kept):
