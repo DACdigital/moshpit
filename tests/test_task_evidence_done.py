@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from importlib.resources import files
 
 import pytest
 from mcp import types
@@ -23,8 +24,12 @@ def flow(build_api):
 
 
 def switch_on(f):
+    switch(f, "true")
+
+
+def switch(f, value):
     path = f.repo / ".moshpit" / "project.yaml"
-    path.write_text(path.read_text() + "task_evidence: true\n")
+    path.write_text(path.read_text() + f"task_evidence: {value}\n")
     run_git(f.repo, "commit", "-q", "-am", "ask builders for evidence")
 
 
@@ -86,7 +91,14 @@ def test_the_report_is_kept_on_the_done_entry_and_matches_the_log(flow):
     assert got["marks"] == [] and got["output"] == "checks passed"
 
 
-def test_off_by_default_asks_for_nothing(flow):
+def test_a_project_that_says_nothing_is_asked(task_evidence_default, flow):
+    tid, replies, offered, _ = build(flow, [[None, {"scenarios": [NOT_RUN]}]])
+    flow.until(lambda: flow.task(tid)["status"] == "review", "review")
+    assert offered == [True] and replies[0].startswith("Refused: no evidence")
+
+
+def test_false_in_project_yaml_asks_for_nothing(task_evidence_default, flow):
+    switch(flow, "false")
     tid, replies, offered, _ = build(flow, [[None]])
     flow.until(lambda: flow.task(tid)["status"] == "review", "review")
     assert offered == [False] and replies[0].startswith("ok.")
@@ -286,3 +298,18 @@ def test_page_entries_are_read_until_five_are_kept_and_no_further():
 
     said = evidence.report({"scenarios": [NOT_RUN], "pages": Pages()})
     assert said["pages"] == [f"/{n}" for n in range(5)]
+
+
+ROLES = files("moshpit").joinpath("template", "default", "roles")
+
+
+@pytest.mark.parametrize("role", ["agentic-engineer", "backend-dev", "devops", "docs-writer", "frontend-dev",
+                                  "test-agent"])
+def test_a_builder_role_names_the_evidence_argument(role):
+    assert "`evidence` argument of moshpit_done" in ROLES.joinpath(f"{role}.md").read_text()
+
+
+def test_the_reviewer_no_longer_waits_to_be_given_a_report():
+    text = ROLES.joinpath("reviewer.md").read_text()
+    assert "If you are given" not in text and "your first message" in text
+    assert "Only backend-dev, frontend-dev and qa are asked for a \"Self-check\"" in text

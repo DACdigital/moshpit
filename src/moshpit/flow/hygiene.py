@@ -83,8 +83,8 @@ def _project_yaml(project: dict, *keys: str, missing: object = None) -> object:
 
 
 def task_evidence_on(project: dict) -> bool:
-    """Must a builder report what it ran on moshpit_done (`task_evidence` in .moshpit/project.yaml)?"""
-    return _project_yaml(project, "task_evidence") is True
+    """Must a builder report what it ran on moshpit_done? Yes, unless .moshpit/project.yaml has `task_evidence: false`."""
+    return _project_yaml(project, "task_evidence") is not False
 
 
 def agent_browser_on(project: dict) -> bool:
