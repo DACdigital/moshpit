@@ -215,7 +215,7 @@ def test_a_refused_list_answer_stays_on_the_screen_with_the_reason(browser, serv
         card.get_by_role("textbox").nth(1).fill("9090")
         card.get_by_role("button", name="Answer").click()
         alert = page.get_by_role("alert")
-        alert.wait_for()
+        alert.filter(has_text="The list is refreshed.").wait_for()  # said once the reload is in
         assert alert.inner_text().strip().endswith("Already decided. The list is refreshed.")
         card.get_by_role("button", name="SQLite").wait_for()  # the card and what was typed stay on the screen
         assert card.get_by_role("textbox").nth(0).input_value() == "SQLite"

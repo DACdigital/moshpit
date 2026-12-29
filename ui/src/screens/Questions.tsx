@@ -5,7 +5,7 @@ import { Avatar, Icon, RoleTag, specFor, stateOf } from '../lib/avatar'
 import { useAsync } from '../hooks'
 import { useProject } from '../Shell'
 import { waitLine } from '../lib/waits'
-import { Empty, ErrorBox, Guard, NoteDialog, PageHead, Time, useAction } from '../ui'
+import { Empty, ErrorBox, Guard, NoteDialog, PageHead, Stale, Time, useAction } from '../ui'
 
 /** True when the approval carries a non-empty questions list (the AskUserQuestion shape): `questions` is an array
  *  of `{ text, multi, options }`. An empty array is no questions, the same as the server reads it. */
@@ -80,6 +80,7 @@ function QuestionRow({ a, d, pid, onDone }: { a: Approval; d: ProjectDetail | nu
         <div className="stack" style={{ marginBottom: 8 }}>
           <textarea value={answer} onChange={(e) => setAnswer(e.target.value)} placeholder="Your answer" rows={2} aria-label={`Your answer to ${label}`} style={{ background: 'var(--card-2)', color: 'var(--card-text)' }} />
         </div>
+        {sent && <p className="detail" role="status">Sent.</p>}
         <div className="acts">
           <button className="btn btn-go" disabled={busy || !answer.trim()} onClick={() => go(() => api.decide(pid, a.id, 'answer', undefined, answer.trim()))}><Icon name="send" />Answer</button>
           {suggested && <button className="btn btn-no" disabled={busy} onClick={() => setAnswer(suggested)}>Use suggested</button>}
@@ -132,6 +133,7 @@ function QuestionListRow({ a, d, pid, onDone }: { a: Approval; d: ProjectDetail 
             <textarea value={answers[i] ?? ''} onChange={(e) => setAt(i, e.target.value)} placeholder="Your answer" rows={2} aria-label={`Your answer to question ${i + 1}`} style={{ background: 'var(--card-2)', color: 'var(--card-text)' }} />
           </div>
         ))}
+        {sent && <p className="detail" role="status">Sent.</p>}
         <div className="acts">
           <button className="btn btn-go" disabled={busy || !ready} onClick={() => go(() => api.decide(pid, a.id, 'answer', undefined, answerMap))}><Icon name="send" />Answer</button>
           <button className="btn btn-no" disabled={busy} onClick={() => setDlg(true)}><Icon name="x" />Reject</button>
@@ -145,16 +147,20 @@ function QuestionListRow({ a, d, pid, onDone }: { a: Approval; d: ProjectDetail 
 export default function Questions() {
   const { pid, detail, tick } = useProject()
   const q = useAsync(() => api.approvals(pid!, 'open', false), [pid], tick)
-  const [failed, setFailed] = useState<string | null>(null)
+  const [failed, setFailed] = useState<{ text: string; pid: string; seen: unknown } | null>(null)  // a refused call
+  if (failed && failed.pid !== pid) setFailed(null)  // a refusal stays with its project, and does not come back with it
   if (!pid) return <Navigate to="/" replace />
   // Always reload: a question decided in another tab leaves the list, and the refusal stays on the screen.
-  const done = (err?: string) => { setFailed(err ? `${err.replace(/[.\s]+$/, '')}. The list is refreshed.` : null); q.reload() }
+  const done = (err?: string) => { setFailed(err ? { text: `${err.replace(/[.\s]+$/, '')}.`, pid, seen: q.data } : null); q.reload() }
+  const refreshed = failed && q.data && q.data !== failed.seen && !q.error  // only a reload that worked is one
   const items = (q.data?.items ?? []).filter(isOpenQuestion).sort((x, y) => (Number(x.payload?.number) || 1e9) - (Number(y.payload?.number) || 1e9))
   return (
     <>
       <PageHead title="Open questions" sub="Your answers"><span className="plain">{items.length} waiting for you · {q.data?.crew_answered ?? 0} answered by the crew</span></PageHead>
-      <Guard loading={q.loading} error={q.error} what="the open questions">
-        {failed && <ErrorBox error={failed} />}
+      {/* A failed reload keeps the list and what is typed in it: the error shows above, not instead of. */}
+      <Guard loading={q.loading} error={q.data ? null : q.error} what="the open questions">
+        {q.data && q.error ? <Stale error={q.error} what="the open questions" retry={q.reload} /> : null}
+        {failed && <ErrorBox error={refreshed ? `${failed.text} The list is refreshed.` : failed.text} />}
         {items.length === 0
           ? <Empty icon="mic" title="No open questions">When an agent needs an answer from you, it shows up here, one box per question. Answered questions leave the list.</Empty>
           : <div className="stack">{items.map((a) => (hasQuestions(a) // the questions list answers in one card, the single question as before
