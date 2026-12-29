@@ -9,7 +9,7 @@ from importlib import resources
 from pathlib import Path
 
 from moshpit import branchname
-from moshpit.gitsafe import check_add, host_env, no_programs
+from moshpit.gitsafe import check_add, host_env, no_programs, run_host
 from moshpit.privacy import NO_PROGRAMS, git_env, git_identity_args
 from moshpit.project_types import as_list
 from moshpit.safe_read import ReadError, read_bytes_under, read_text_safe, write_new_under
@@ -49,7 +49,7 @@ def slugify(name: str) -> str:
 
 
 def git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", "-C", str(repo), *no_programs(repo), *args], capture_output=True, text=True, check=check, env=host_env(repo))
+    return run_host(repo, *args, text=True, check=check)
 
 
 def identity_args(repo: Path) -> list[str]:
