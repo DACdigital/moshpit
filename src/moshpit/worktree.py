@@ -7,6 +7,7 @@ import re
 import stat
 import threading
 from dataclasses import dataclass
+from collections.abc import Sequence
 from pathlib import Path
 
 from moshpit import branchname, gitsafe, sandbox
@@ -359,12 +360,12 @@ class WorktreeManager:
         found = _git(self.repo, "for-each-ref", "--format=delete %(refname)", *names)
         _git(self.repo, "update-ref", "--no-deref", "--stdin", input=f"{found}\n" if found else "")
 
-    def run_setup(self, path: Path) -> None:
+    def run_setup(self, path: Path, hide: Sequence[Path | str] = ()) -> None:
         """Run the project's setup command (for example `uv sync`) inside a worktree."""
         if not self.setup:
             return
         r = sandbox.run_project_command(self.setup, kind="setup", cwd=path, repo=self.repo,
-                                        timeout=SETUP_TIMEOUT_S, network="user")  # installs need a registry
+                                        hide=hide, timeout=SETUP_TIMEOUT_S, network="user")  # installs need a registry
         if r.limit == "unavailable":
             raise SetupFailed(None, r.output, f"setup command did not run: {r.reason}")
         if r.limit:

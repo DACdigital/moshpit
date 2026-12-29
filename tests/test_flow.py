@@ -1940,7 +1940,7 @@ def test_a_replan_with_a_note_gets_the_full_task_list(build_flow):
     f.until(lambda: f.approvals("spec"), "first plan")
     flow, seen = f.c.app.state.flow, []
 
-    async def capture(pid, role, prompt):
+    async def capture(pid, role, prompt, **_):
         seen.append((role, prompt))
         return {"id": "A-04.9"}
 
