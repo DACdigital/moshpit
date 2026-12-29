@@ -121,6 +121,7 @@ async def _step(flow: "FlowService", pid: str, aid: str) -> bool:
             else:
                 audit.record(c, pid, APPLIED, "approval", aid, {}, **BY)
                 c.commit()
+                _changed(flow, pid)
             return True
         try:  # the roadmap and the brief may be other ones than on the card
             chat_change.card(c, project, card["changes"], {})
@@ -177,6 +178,19 @@ def _missing(conn: sqlite3.Connection, pid: str, aid: str, card: dict) -> str | 
     return f"the planner {', '.join(out)}" if out else None
 
 
+def _new_tasks(conn: sqlite3.Connection, pid: str, aid: str) -> list[str]:
+    """The tasks of the plan that were not there when the planner of the card started."""
+    had = json.loads(conn.execute("SELECT detail FROM audit_event WHERE project_id = ? AND object_id = ? AND action = ?"
+                                  " ORDER BY id DESC LIMIT 1", (pid, aid, replan.STARTED)).fetchone()[0])["tasks_before"]
+    return [r[0] for r in conn.execute("SELECT id FROM task WHERE project_id = ? AND status != 'cancelled'"
+                                       " ORDER BY rowid", (pid,)) if r[0] not in had]
+
+
+def _changed(flow: "FlowService", pid: str) -> None:
+    """A card moved on: the pages that show it read again."""
+    flow.bus.publish({"project_id": pid, "run_id": None, "kind": "chat"})
+
+
 def _finish(flow: "FlowService", conn: sqlite3.Connection, project: dict, a: dict, run_id: str) -> None:
     """The planner of the card ended: is every line in the plan? Only then are the brief texts written."""
     pid, aid, card = project["id"], a["id"], a["payload"]["card"]
@@ -187,13 +201,15 @@ def _finish(flow: "FlowService", conn: sqlite3.Connection, project: dict, a: dic
     if why:
         _fail(flow, conn, pid, a, why)
         return
-    audit.record(conn, pid, APPLIED, "approval", aid, {"run_id": run_id}, **BY)
+    audit.record(conn, pid, APPLIED, "approval", aid, {"run_id": run_id, "tasks": _new_tasks(conn, pid, aid)}, **BY)
     conn.commit()
+    _changed(flow, pid)
 
 
 def _fail(flow: "FlowService", conn: sqlite3.Connection, pid: str, a: dict, why: str) -> None:
     audit.record(conn, pid, NOT_APPLIED, "approval", a["id"], {"reason": why}, **BY)
     conn.commit()
+    _changed(flow, pid)
     flow._later(flow._tell_lead_proposal, pid, a["id"],
                 f"The accepted card {a['id']} ({a['payload']['title']}) could not be applied in full: {why}. Tell the "
                 "person in the chat, and make a new card if the change is still wanted.")
@@ -232,7 +248,9 @@ async def _start_planner(flow: "FlowService", pid: str, a: dict) -> bool:
         with flow.conn() as c:
             prompt = _prompt(flow.project(c, pid), a)
             planner = flow.pick_agent(c, pid, "planner")
-            audit.record(c, pid, replan.STARTED, "approval", aid, {"planner": planner, "was": _prints(c, pid)}, **BY)
+            had = [r[0] for r in c.execute("SELECT id FROM task WHERE project_id = ?", (pid,))]
+            audit.record(c, pid, replan.STARTED, "approval", aid,
+                         {"planner": planner, "was": _prints(c, pid), "tasks_before": had}, **BY)
             c.commit()
         await flow._start(pid, "planner", prompt, on_run_id=begun)
     except BaseException as e:

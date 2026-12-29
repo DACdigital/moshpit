@@ -7,6 +7,7 @@ import { useAsync } from '../hooks'
 import { useProject } from '../Shell'
 import { answerText } from './Pass'
 import { Empty, ErrorBox, Guard, NoteDialog, PageHead, Time, useAction } from '../ui'
+import { ChatCard } from './ChatCard'
 
 const KIND: Record<string, string> = { change: 'Change', add: 'Add', cut: 'Cut', pivot: 'Pivot' }
 
@@ -202,10 +203,13 @@ export default function Inbox() {
   const doneAll = [...qs, ...(data?.proposals ?? [])].filter((a) => !isOpen(a))
   const applied = (id: string) => adv.data?.proposals.find((x) => x.id === id)?.applied
   const decisions = data?.decisions ?? []
+  const proposal = (a: Approval) => a.card
+    ? <ChatCard key={a.id} card={a.card} pid={pid} onDone={q.reload} />
+    : <ProposalCard key={a.id} a={a} d={detail} pid={pid} onDone={q.reload} applied={applied(a.id)} />
   const stack = (items: Approval[], isQ: boolean) => (
     <div className="stack">{items.map((a) => isQ
       ? <QuestionCard key={a.id} a={a} d={detail} pid={pid} onDone={q.reload} />
-      : <ProposalCard key={a.id} a={a} d={detail} pid={pid} onDone={q.reload} applied={applied(a.id)} />)}</div>
+      : proposal(a))}</div>
   )
   return (
     <>
@@ -232,7 +236,7 @@ export default function Inbox() {
           {doneAll.length === 0
             ? <div className="note">Decided questions and proposals show here.</div>
             : <div className="stack">{doneAll.map((a) => a.gate === 'proposal'
-                ? <ProposalCard key={a.id} a={a} d={detail} pid={pid} onDone={q.reload} applied={applied(a.id)} />
+                ? proposal(a)
                 : <QuestionCard key={a.id} a={a} d={detail} pid={pid} onDone={q.reload} />)}</div>}
         </details>
       </Guard>
