@@ -5,11 +5,11 @@ import threading
 
 import pytest
 
-from moshpit import audit, db, mirror, mirror_remote
+from moshpit import audit, db, mirror, mirror_import, mirror_remote
 from moshpit.integrations import plan_push
 from tests.conftest import run_git
 from tests.test_push_caller import needs_sandbox
-from tests.test_push_task import KEY, LS_REMOTE, URL, w  # noqa: F401  (w is a fixture)
+from tests.test_push_task import KEY, LS_REMOTE, PUSH, URL, w  # noqa: F401  (w is a fixture)
 from tests.waiting import until
 
 PLAN = "refs/heads/plan/1"
@@ -164,7 +164,7 @@ def test_a_commit_with_no_history_in_common_with_main_is_refused(p):
     run_git(p.w.work, "checkout", "-q", "--orphan", "other")
     other = p.commit("x.md", "x\n")
     out = p.push(sha=other)
-    assert not out["ok"] and "shares no history" in out["text"]
+    assert out["code"] == "NO_COMMON_HISTORY" and "for the plan branch shares no history" in out["text"]
     p.nothing_sent()
 
 
@@ -221,10 +221,10 @@ def test_a_server_that_is_stopping_sends_nothing(p):
     assert p.w.calls() == []
 
 
-def _push_while(p, change):
-    """The push waits at the look at the server's plan branch; `change` happens; then it goes on."""
+def _push_while(p, change, call=LS_REMOTE):
+    """The push waits at `call` (the look at the server's plan branch); `change` happens; then it goes on."""
     out, path = {}, p.w.conn.execute("PRAGMA database_list").fetchone()[2]
-    (p.w.dir / f"hold{LS_REMOTE}").touch()
+    (p.w.dir / f"hold{call}").touch()
     stopping = threading.Event()
 
     def work():
@@ -288,6 +288,71 @@ def test_a_push_that_cannot_be_noted_still_counts_and_says_so(p):
         folder.chmod(0o700)
     assert out["code"] == "OK" and "could not note this push" in out["text"]
     assert p.w.refs()[PLAN] == p.sha
+
+
+@pytest.mark.parametrize(("over", "category"), [
+    ({"number": 0}, "bad_ref"), ({"number": "1"}, "bad_ref"), ({"timeout": 0}, "bad_timeout"),
+    ({"sha": "main"}, "import_failed"), ({"main_branch": "trunk"}, "main_branch_changed"),
+])
+def test_the_import_of_a_plan_commit_refuses_what_it_cannot_take(p, over, category):
+    kw = {"number": 1, "main_branch": "main", "sha": p.sha, **over}
+    with pytest.raises(mirror.MirrorUnavailable) as e:
+        mirror_import.import_plan(p.w.data, "p", kw.pop("number"), kw.pop("main_branch"), repo_path=p.w.work, **kw)
+    assert e.value.category == category
+    assert run_git(p.w.mirror, "for-each-ref", "refs/moshpit/plan") == ""
+
+
+@needs_sandbox
+def test_a_mirror_that_cannot_keep_the_commit_refuses(p):
+    folder = p.w.mirror / "refs/moshpit/plan"
+    folder.mkdir(parents=True)
+    folder.chmod(0o500)
+    try:
+        out = p.push()
+    finally:
+        folder.chmod(0o700)
+    assert not out["ok"] and "could not be imported" in out["text"]
+    p.nothing_sent()
+
+
+@needs_sandbox
+def test_only_the_branch_of_that_exact_name_counts(p):
+    run_git(p.w.work, "push", "-q", str(p.w.server), f"{p.w.first}:refs/heads/x/refs/heads/plan/1")
+    assert p.push()["code"] == "OK"
+    assert p.w.refs()[PLAN] == p.sha
+
+
+@needs_sandbox
+def test_a_push_that_failed_with_a_server_that_then_cannot_be_read_tells_of_the_push(p):
+    hook = p.w.server / "hooks" / "pre-receive"
+    hook.write_text("#!/bin/sh\nrm -f HEAD\nexit 1\n")  # the push ends with 1, a later look with 128
+    hook.chmod(0o755)
+    out = p.push()
+    assert (out["ok"], out["code"]) == (False, "REMOTE_FAILED")
+    assert "exit 1," in out["text"]
+
+
+@needs_sandbox
+def test_a_server_that_fails_the_first_look_gets_nothing(p):
+    ssh = p.w.dir / "ssh"
+    ssh.write_text(ssh.read_text().replace("#!/bin/sh\n", "#!/bin/sh\nexit 1\n"))
+    out = p.push()
+    assert (out["ok"], out["code"]) == (False, "SERVER_MAIN_UNREADABLE")
+    assert "could not be read" in out["text"]
+
+
+@needs_sandbox
+def test_a_server_stop_during_the_push_is_told_as_that(p):
+    out = _push_while(p, lambda stopping: stopping.set(), call=PUSH)
+    assert (out["ok"], out["code"]) == (True, "SERVER_STOPPED")
+
+
+@needs_sandbox
+def test_a_missing_audit_row_does_not_change_what_happened(p):
+    p.w.sql("CREATE TRIGGER no_audit BEFORE INSERT ON audit_event BEGIN SELECT RAISE(ABORT, 'no'); END")
+    out = p.push()
+    assert out["code"] == "OK" and "audit row could not be written" in out["text"]
+    assert p.w.refs()[PLAN] == p.sha and not p.w.conn.in_transaction
 
 
 def test_with_a_transaction_open_nothing_happens(p):
