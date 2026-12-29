@@ -158,6 +158,20 @@ def test_a_definition_that_starts_in_build_closes_the_attachment_of_its_folder(e
     assert "This project has no brief" in planner_prompt(env, "another-name")
 
 
+def test_a_definition_that_starts_in_build_in_a_folder_never_attached_is_added_as_it_is(env, code):
+    template.write_template(code, "Invoice desk", main_branch="master", phase="build")
+    env.ok(add(env, code), 201)
+    p = env.c.get("/v1/projects/invoice-desk").json()
+    assert {x["id"]: x["status"] for x in p["phases"]} == {"discovery": "pending", "design": "pending", "build": "active"}
+
+
+@pytest.mark.parametrize("name", ["yes", "null", "2026", "2026-12-29"], ids=["bool", "null", "number", "date"])
+def test_an_id_that_yaml_would_read_as_something_else_stays_the_id(env, code, name):
+    env.ok(attach(env.c, code, name), 201)
+    assert env.ok(skip(env, name), 201)["project_id"] == name
+    assert env.c.get(f"/v1/projects/{name}").json()["name"] == name
+
+
 def test_a_dead_moshpit_link_is_said_before_the_attachment(env, code):
     attached(env, code)
     (code / ".moshpit").symlink_to(code / "nowhere")
