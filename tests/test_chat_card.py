@@ -118,6 +118,19 @@ def test_the_texts_are_compared_before_the_database_is_locked(api, conn, put):
         other.close()
 
 
+def test_the_texts_are_compared_once_and_not_under_the_lock(conn, put):
+    locked: list[bool] = []
+
+    class Brief(dict):
+        def items(self):  # the comparison walks the sections
+            locked.append(conn.in_transaction)
+            return super().items()
+
+    put(brief=Brief(scope="Lists can be exported."), changes_override=[])
+
+    assert locked == [False]
+
+
 def test_a_brief_that_is_not_a_table_of_texts_is_refused(put):
     assert refused(put, brief="all of it", changes_override=[]) == "BAD_CHANGE"
 

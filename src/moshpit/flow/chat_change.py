@@ -1,7 +1,6 @@
 """The change list of a chat card: what the lead asks to change in the roadmap and the brief. moshpit checks every id
 against the database and makes the card's lines from its own data, so a card cannot show another thing than what is
-there. The same check runs again when an accepted
-card is applied."""
+there. The same check runs again when an accepted card is applied."""
 
 import difflib
 import json
