@@ -274,6 +274,7 @@ def _release(run: _Run, claim: dict, why: str, words: str = "") -> None:
     run.conn.commit()
 
 
+@_on_merged
 def _take_back(run: _Run, claim: dict, merge_commit: str) -> Step:
     """GitHub has the merge. The task is done once the project's main has it too."""
     conn, project, pid, tid = run.conn, run.project, run.project["id"], run.tid

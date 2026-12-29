@@ -387,6 +387,18 @@ def test_a_rule_refuses_to_take_over_what_a_person_merged(m, monkeypatch, code, 
     assert bool(card) is (code == "REVIEW_CHANGES")
 
 
+def test_git_failing_right_after_the_merge_call_does_not_say_not_merged(m, monkeypatch):
+    def fail(*a, **kw):
+        raise GateError(409, "GIT_FAILED", "FAKE reason.")
+
+    m.decide()
+    m.runs = [said()]
+    m.look()
+    monkeypatch.setattr(github_merge, "git", fail)
+    m.look(after=120)
+    assert m.merge_calls() and m.page() == ["It is merged on GitHub. FAKE reason. moshpit tries again every minute."]
+
+
 def _copy_to(c, table, where, project):
     for row in c.execute(f"SELECT * FROM {table} WHERE {where}").fetchall():
         new = {**dict(row), ("id" if table == "project" else "project_id"): project}
