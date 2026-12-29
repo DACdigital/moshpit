@@ -127,6 +127,25 @@ def test_the_button_says_that_a_review_is_running_and_about_whom(page, server):
     assert page.get_by_role("button", name="Start review").is_enabled()
 
 
+def test_a_review_of_the_whole_crew_is_named_before_the_detail_of_the_project(page, server):
+    url, path = server
+    add(path, "running")
+    held = []
+    page.route(f"**/v1/projects/{DEMO_ID}", held.append)
+    page.goto(f"{url}/reviews")
+    page.get_by_role("button", name="A review is running: the whole crew").wait_for()  # no agent to look up
+    assert page.get_by_text("Writing the review of the whole crew", exact=True).is_visible()
+    assert held  # and the detail had not arrived
+
+
+def test_a_project_that_does_not_load_says_so(page, server):
+    url, _ = server
+    page.route(f"**/v1/projects/{DEMO_ID}", lambda route: route.fulfill(status=500, json={"detail": "FAKE-down"}))
+    page.goto(f"{url}/reviews")
+    page.get_by_role("alert").filter(has_text="Could not load the project.").wait_for()
+    assert page.get_by_role("button", name="Start review").count() == 0  # not a button that stays off, unexplained
+
+
 def test_a_start_with_too_little_done_is_listed(page, server):
     url, _ = server
     page.goto(f"{url}/reviews")

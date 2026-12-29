@@ -189,7 +189,7 @@ function Listed({ pid, v, name }: { pid: string; v: ReviewListed; name: Name }) 
 }
 
 export default function Reviews() {
-  const { pid, detail, tick } = useProject()
+  const { pid, detail, detailError, tick } = useProject()
   const { rv } = useParams()
   const [search] = useSearchParams()
   const [subject, setSubject] = useState(search.get('agent') ?? 'crew')
@@ -198,6 +198,7 @@ export default function Reviews() {
   const act = useAction()
   useEffect(act.clear, [rv]) // eslint-disable-line react-hooks/exhaustive-deps -- a refusal is about the moment it was given
   if (!pid) return <Navigate to="/" replace />
+  if (detailError) return <ErrorBox error={detailError} what="Could not load the project." />
   const agents = detail?.agents.filter((a) => a.role_id !== WRITER) ?? []
   // a link can name what cannot be picked: the writer, or an agent that left. What the box shows is what is sent.
   const who = agents.some((a) => a.id === subject) ? subject : 'crew'
