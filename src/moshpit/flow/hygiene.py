@@ -7,14 +7,13 @@ Dependency files are not blockers; they make the merge a human-only decision (D-
 
 import json
 import re
-import subprocess
 from pathlib import Path
 
 import yaml
 
 from moshpit import userconfig
 from moshpit.flow.deps import is_dep_file
-from moshpit.gitsafe import host_env, no_programs
+from moshpit.gitsafe import run_host
 from moshpit.privacy import PLAIN_DIFF
 from moshpit.safe_read import read_text_safe
 
@@ -46,8 +45,7 @@ def seat_credential_hits(text: str) -> list[str]:
 def _git(repo: str, *args: str) -> str:
     """Git output as text. `core.quotepath=off` keeps non-ASCII file names unquoted in diff headers; bytes that are
     not UTF-8 are replaced, not an error."""
-    out = subprocess.run(["git", "-C", repo, *no_programs(repo), "-c", "core.quotepath=off", *args], capture_output=True, check=True,
-                         env=host_env(repo)).stdout
+    out = run_host(repo, *args, before=("-c", "core.quotepath=off"), check=True).stdout
     return out.decode("utf-8", errors="replace")
 
 
@@ -108,11 +106,15 @@ def attribution_rule_on(project: dict) -> bool:
     return userconfig.no_ai_attribution()
 
 
-def scan(repo: str, base: str, branch: str, attribution: bool = False, guard_acceptance: bool = False) -> dict:
+def scan(repo: str, base: str, branch: str, attribution: bool = False, guard_acceptance: bool = False,
+         own_tests: str | tuple[str, ...] | None = None, merged: tuple[str, ...] = ()) -> dict:
     """{blockers: [str], dependency_files: [str]} for the commits and files of branch that base lacks.
     attribution: also block AI attribution in commit messages (see attribution_rule_on).
     guard_acceptance: block a branch that touches .moshpit/scenarios/ or tests/acceptance/; only the
-    po-agent and the test-agent may, so the caller sets it for every other role."""
+    po-agent and the test-agent may, so the caller sets it for every other role.
+    own_tests: for a test-agent task, the one folder of those it may change ("" for none).
+    merged: the paths the merge changes in main. Both rules read them too: with two merge bases, the branch's own diff
+    compares with one of them and can leave out a file that the merge changes."""
     blockers: list[str] = []
     for block in _git(repo, "log", "--format=%h%x00%B%x01", f"{base}..{branch}").split("\x01"):
         if "\x00" not in block:
@@ -123,9 +125,14 @@ def scan(repo: str, base: str, branch: str, attribution: bool = False, guard_acc
             blockers.append(f"commit {sha} has AI attribution: {m.group(0).strip()[:120]}")
     files = _changed_files(repo, base, branch, "--diff-filter=AM")
     blockers += [f"build output committed: {f}" for f in files if BYTECODE.search(f)]
-    if guard_acceptance:
-        from moshpit.flow.acceptance import protected_files  # imported late: acceptance imports the flow
-        blockers += [f"acceptance file changed by a builder: {f}" for f in protected_files(repo, base, branch)]
+    if guard_acceptance or own_tests is not None:
+        from moshpit.flow.acceptance import PROTECTED, protected_files  # imported late: acceptance imports the flow
+        seen = dict.fromkeys([*protected_files(repo, base, branch), *(f for f in merged if f.startswith(PROTECTED))])
+        if guard_acceptance:
+            blockers += [f"acceptance file changed by a builder: {f}" for f in seen]
+        else:
+            blockers += [f"acceptance file of another item changed: {f}" for f in seen
+                         if not own_tests or not f.startswith(own_tests)]
     blockers += [f"seat credential file committed: {f}" for f in files if f.rsplit("/", 1)[-1] == ".credentials.json"]
     # git's own "binary" mark must not stop the credential check, so the diff is read as text; the home path check
     # stays with text files (a binary often carries the path of the tool that made it).
@@ -183,8 +190,7 @@ GATES_FILE = ".moshpit/gates.yaml"
 
 def _gates_at(repo: str, ref: str):
     """The parsed gates.yaml at `ref`: {} if the file is not there, None if it cannot be parsed."""
-    r = subprocess.run(["git", "-C", repo, *no_programs(repo), "show", f"{ref}:{GATES_FILE}"], capture_output=True,
-                       env=host_env(repo))
+    r = run_host(repo, "show", f"{ref}:{GATES_FILE}")
     if r.returncode != 0:
         return {}
     try:

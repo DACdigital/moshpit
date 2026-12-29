@@ -48,7 +48,7 @@ def test_the_record_names_each_picture_and_the_route_serves_it(client, data):
                      old_packages=True))
     got = client.get(URL).json()
     files = [s.pop("file") for s in got["shots"]]
-    assert got == {"kind": "moshpit", "commit": "a" * 40, "at": NOW, "reason": None, "old_packages": True,
+    assert got == {"kind": "moshpit", "commit": "a" * 40, "at": NOW, "reason": None, "old_packages": True, "inputs": None,
                    "shots": [{"page": "/", "reached": "/login", "size": "phone"},
                              {"page": "/", "reached": "/login", "size": "desktop"}]}
     r = client.get(f"{URL}/{files[1]}")
@@ -105,3 +105,12 @@ def test_a_record_that_cannot_be_read_is_no_record(client, data, text):
 @pytest.mark.parametrize("path", ["/v1/projects/demo/tasks/T-9/pictures", "/v1/projects/nope/tasks/T-1/pictures"])
 def test_an_unknown_task_or_project_is_refused(client, path):
     assert client.get(path).status_code == 404
+
+
+@pytest.mark.parametrize("entry", ["text", None, {}, {"file": None}, {"page": "/"}], ids=str)
+def test_a_damaged_entry_of_the_record_is_no_such_picture(client, data, entry):
+    save(data, taken(Shot("/", "/", "phone", PNG)))
+    at = data / "pictures" / "demo" / "T-1" / "record.json"
+    at.write_text(json.dumps({"shots": [entry]}))
+    r = client.get(f"{URL}/x.png")
+    assert r.status_code == 404 and r.json()["error"]["code"] == "PICTURE_NOT_FOUND"

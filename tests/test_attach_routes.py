@@ -388,7 +388,7 @@ def test_an_older_database_gets_the_table(database, repo):
     db.init_db(database)
     conn = db.connect(database)
     conn.execute("DROP TABLE attach")
-    conn.execute("UPDATE schema_version SET version = 48")
+    conn.execute("UPDATE schema_version SET version = 49")
     conn.commit()
     conn.close()
     with TestClient(create_app(database)) as client:
