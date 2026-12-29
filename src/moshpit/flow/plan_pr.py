@@ -21,18 +21,23 @@ BODY = ("moshpit opened this pull request for what the project's main has and Gi
         "only when every changed file is under .moshpit/; otherwise a person does.")
 
 
-def _last(conn: sqlite3.Connection, pid: str, action: str, where: str = "1") -> dict:
+def _last(conn: sqlite3.Connection, pid: str, action: str, where: str = "1", *args: str) -> dict:
     row = conn.execute(f"SELECT detail FROM audit_event WHERE project_id = ? AND action = ? AND {where}"
-                       " ORDER BY id DESC LIMIT 1", (pid, action)).fetchone()
+                       " ORDER BY id DESC LIMIT 1", (pid, action, *args)).fetchone()
     return json.loads(row["detail"]) if row else {}
+
+
+def _last_pr(conn: sqlite3.Connection, pid: str, repo: str) -> dict:
+    """The state of the last plan pull request of this repository: a number means another one elsewhere."""
+    return _last(conn, pid, ACTION, "json_extract(detail, '$.repo') = ?", repo)
 
 
 class _Off(forge.Stopped):
     """The project's mode or forge section is no longer what the step started with."""
 
 
-def _record(conn: sqlite3.Connection, pid: str, number: int, pr: int, commit: str) -> dict:
-    row = {"outcome": "opened", "number": number, "pr": pr, "commit": commit}
+def _record(conn: sqlite3.Connection, pid: str, repo: str, number: int, pr: int, commit: str) -> dict:
+    row = {"outcome": "opened", "repo": repo, "number": number, "pr": pr, "commit": commit}
     audit.record(conn, pid, ACTION, "project", pid, row, actor_type="moshpit", actor_id="moshpit")
     conn.commit()
     return row
@@ -67,14 +72,14 @@ def open_plan_pr(conn: sqlite3.Connection, project: dict, *, merge_on_github: bo
         ask()
         host = forge_merge.GitHubMerge(mode.config.owner_repo, mode.config.token(), forge.asked_first(runner, ask),
                                        mode.config.data_dir)
-        opened = _last(conn, pid, ACTION)
+        opened = _last_pr(conn, pid, host.repo)
         pushed = _last(conn, pid, plan_push.ACTION, "json_extract(detail, '$.code') IN ('OK', 'NO_NEW_COMMITS')")
         if pushed and pushed["number"] > opened.get("number", 0):  # the answer of its create call may have been lost
             number = pushed["number"]
             if found := host.pull_of(f"plan/{number}"):  # any base: a person may have changed it
                 if wrong := _not_as_asked(host.pull(found), main, pushed["commit"]):
                     return wrong
-                opened = _record(conn, pid, number, found, pushed["commit"])
+                opened = _record(conn, pid, host.repo, number, found, pushed["commit"])
         pull = host.pull(opened["pr"]) if opened else None
         if pull and pull.state == "open":
             return Step("wait", "open")
@@ -108,5 +113,5 @@ def open_plan_pr(conn: sqlite3.Connection, project: dict, *, merge_on_github: bo
         return Step("wait", "main")
     except (forge.ForgeError, KeyError, TypeError, ValueError):  # ValueError: also a token file that cannot be used
         return Step("wait", "github")
-    _record(conn, pid, number, made["number"], head)
+    _record(conn, pid, host.repo, number, made["number"], head)
     return Step("done", "opened")

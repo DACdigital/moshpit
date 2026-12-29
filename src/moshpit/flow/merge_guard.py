@@ -150,7 +150,7 @@ class ConfigChange:
                 "config_cut": self.cut, "config_hidden": self.hidden} if self.files else {}
 
 
-def _is_config(path: bytes) -> bool:
+def is_config(path: bytes) -> bool:
     """True for the definition folder, for a name in CONFIG_NAMES or CONFIG_PATTERN, and for anything inside them: a
     folder can take the place of a file."""
     name = _plain(path.decode(errors="replace"))
@@ -160,12 +160,12 @@ def _is_config(path: bytes) -> bool:
 
 def _leads_to_config(link: bytes) -> bool:
     """True when the config can be behind this link."""
-    return _is_config(link) or _plain(link.decode(errors="replace")).split("/")[-1] in LINK_PARENTS
+    return is_config(link) or _plain(link.decode(errors="replace")).split("/")[-1] in LINK_PARENTS
 
 
 def _names(changes: list[Change]) -> list[str]:
     """The files for the card: every config file, but only the first ones of the others, which a link brings in."""
-    config, others = ([c.path.decode(errors="replace") for c in changes if _is_config(c.path) is want]
+    config, others = ([c.path.decode(errors="replace") for c in changes if is_config(c.path) is want]
                       for want in (True, False))
     return [s for n in config for s in display_keys([n])] + display_keys(others)
 
@@ -252,7 +252,7 @@ def config_changes(repo: Path | str, main_sha: str, seen: Preview, approved: fro
     config: list[Change] = []
     others: list[Change] = []
     for c in seen.changes:
-        (config if _is_config(c.path) else others).append(c)
+        (config if is_config(c.path) else others).append(c)
     if not any(_leads_to_config(p) for p in links):
         others = []
     config, others = ([c for c in found if c.path not in approved] for found in (config, others))
