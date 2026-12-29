@@ -487,6 +487,7 @@ jobs:
           echo "git 2.43 part $PART time: $((SECONDS - start)) s (exit $status)"
           exit "$status"
       - name: Keep this part's reports for the git matrix job
+        if: ${{ !cancelled() }}  # a red part too: the issue of a red run takes the failing tests from here
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: git-2.43-part-${{ matrix.part }}
