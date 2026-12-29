@@ -104,8 +104,9 @@ NO_FILES = {"screenshot": [], "video": [], "trace": []}
 @pytest.mark.parametrize(("evidence", "by_viewport", "said"), [
     pytest.param({**NO_FILES, "screenshot": ["/a.png"]}, {}, 1, id="screenshot"),
     pytest.param({**NO_FILES, "video": ["/a.webm"]}, {}, 1, id="video"),
-    pytest.param(NO_FILES, {"phone": {**NO_FILES, "screenshot": ["/p.png"]},
-                            "desktop": {**NO_FILES, "screenshot": ["/d.png"]}}, 1, id="by-viewport"),
+    pytest.param({**NO_FILES, "screenshot": ["/p.png", "/d.png"]},  # the backend puts every file in evidence and groups the same ones
+                 {"phone": {**NO_FILES, "screenshot": ["/p.png"]},
+                  "desktop": {**NO_FILES, "screenshot": ["/d.png"]}}, 1, id="by-viewport"),
     pytest.param({**NO_FILES, "trace": ["/t.zip"]}, {}, 0, id="trace-only"),
     pytest.param(NO_FILES, {}, 0, id="nothing"),
 ])

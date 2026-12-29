@@ -645,7 +645,8 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None,
     if role_id not in NO_PO:
         @tool("moshpit_ask_batch",
               "Ask the human 1 to 10 short questions at once. They show as one numbered list (Q-1, Q-2, ...) with "
-              "one answer box each. Do not write the questions in the chat: say only how many you asked. Each item: "
+              "one answer box each. Do not write the questions in the chat: say only how many you asked, "
+              "their numbers and who is waited on. Each item: "
               "question (up to 500 characters), why (up to 300), suggested_answer (up to 300), options (optional, "
               "short strings), kind. Returns at once; go on with your suggested answers, each answer comes as a "
               "message. " + KIND_HELP,

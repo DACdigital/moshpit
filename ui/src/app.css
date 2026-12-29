@@ -387,9 +387,16 @@ time { text-transform: none; }  /* "19 Dec 22:41", also inside the uppercase hea
 .pill.ok { color: var(--acid); } .pill.warn { color: var(--gold); } .pill.bad { color: var(--danger); } .pill.cyan { color: var(--cyan); }
 code { font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace; font-size: .92em; }
 .toast { position: fixed; right: 20px; bottom: 20px; z-index: 120; max-width: 420px; }
+.toast .errbox { background: linear-gradient(rgba(255,90,69,.10), rgba(255,90,69,.10)), var(--panel); }  /* solid: it lies over the page */
 
 a.btn { text-decoration: none; }
 a.chip { text-decoration: none; }
+.mode-chip { cursor: pointer; }
+.chip.mode-chip > .i:last-child { transform: rotate(90deg); }
+/* --x and --y: the chip's place in the bar; the menu stays inside the bar's right edge */
+.mode-menu { position: absolute; z-index: 45; top: calc(var(--y) + 6px); width: min(340px, 100% - 28px); left: min(var(--x), 100% - min(340px, 100% - 28px) - 14px); display: flex; flex-direction: column; gap: 6px; padding: 8px; background: var(--rail); border: 2px solid var(--ink-hard); border-radius: 10px; box-shadow: 0 14px 30px rgba(0,0,0,.45); }
+[data-theme="neon"] .mode-menu { border-color: #332C3F; }
+.mode-menu .opt b .i { width: 14px; height: 14px; vertical-align: -2px; }
 .page { display: contents; }
 .page-held { visibility: hidden; height: 0; overflow: hidden; }
 .top > .chiprow { display: contents; }  /* on a phone the chip row dissolves: the chips are the bar's own items and wrap by their content */
@@ -525,11 +532,11 @@ pre.diff .del { color: var(--danger); }
   .modal { padding: 16px; }
 
   /* touch targets */
-  .btn, .btn-sm, .chip[href], .seg2 button, .tabs button, .opt, select, input[type=text], input[type=number], input[type=search] { min-height: 44px; }
+  .btn, .btn-sm, .chip[href], .mode-chip, .seg2 button, .tabs button, .opt, select, input[type=text], input[type=number], input[type=search] { min-height: 44px; }
   .btn { justify-content: center; }
   .seg2 button { min-width: 44px; justify-content: center; }
   .chip { height: 32px; }
-  .chip[href] { height: 44px; }
+  .chip[href], .mode-chip { height: 44px; }
   .nav a, .proj-i { min-height: 44px; }
   .check { min-height: 44px; }
   .check input { width: 24px; height: 24px; }
