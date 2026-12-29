@@ -33,16 +33,20 @@ def install(app: FastAPI, dist: Path, mount_ui: Callable[[], None], own_folder: 
     """Answer a page path with `PAGE` until `dist` has an index.html, then call `mount_ui`. Every other 404, the API's
     too, stays as it is."""
     page = PAGE.format(how=OWN_FOLDER if own_folder else BUILD)
+    mounted = False
 
     async def not_found(request: Request, exc: Exception) -> Response:
+        nonlocal mounted
         assert isinstance(exc, HTTPException)  # only a 404 comes here
         path = os.path.normpath(request.url.path.lstrip("/"))  # as StaticFiles reads it
         last = path.rsplit("/", 1)[-1]
         if request.method == "GET" and not path.startswith("v1") and ("." not in last or path == "."):
             if not (dist / "index.html").is_file():
                 return HTMLResponse(page, status_code=404)
-            mount_ui()  # built since the start
-            return RedirectResponse(str(request.url))
+            if not mounted:  # built since the start. Once: the UI files refuse an index linked out of their folder
+                mounted = True
+                mount_ui()
+                return RedirectResponse(str(request.url))
         return await http_exception_handler(request, exc)
 
     app.add_exception_handler(404, not_found)

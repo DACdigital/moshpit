@@ -176,7 +176,7 @@ Before you start you need a GitHub repository with a `main` branch that has at l
     curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
     sudo apt install -y nodejs                         # Node 22: the Node.js of Ubuntu 24.04 is older
     uv sync                                           # installs the Claude CLI the runs use
-    (cd ui && npm install && npm run build)          # the server serves no page without the built UI
+    (cd ui && npm install && npm run build)          # without it there is no web UI, only a page that says to build it
     ```
 
 2. **Sandbox.** Run `sudo apt install bubblewrap socat`, then, on Ubuntu 24.04 and later, the three commands in [Linux sandbox](#linux-sandbox) once from the moshpit folder (nothing to restart yet, the server starts in step 4). While a sandbox tool is missing, no run starts; the log and a banner on every page say so.

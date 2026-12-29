@@ -79,6 +79,17 @@ def test_a_reload_after_the_build_shows_the_ui(tmp_path):
         assert c.get("/notes.d//", follow_redirects=False).status_code == 404
 
 
+def test_an_index_that_the_ui_files_refuse_is_redirected_to_only_once(tmp_path):
+    dist = tmp_path / "dist"
+    with TestClient(create_app(tmp_path / "db" / "m.db", ui_dist=dist)) as c:
+        dist.mkdir()
+        (tmp_path / "outside.html").write_text("<title>elsewhere</title>")
+        (dist / "index.html").symlink_to(tmp_path / "outside.html")  # a file, but not one of the folder
+        assert c.get("/", follow_redirects=False).is_redirect
+        r = c.get("/", follow_redirects=False)
+    assert r.status_code == 404 and r.json() == {"detail": "Not Found"}
+
+
 @pytest.mark.parametrize("named", [False, True], ids=["ui/dist", "MOSHPIT_UI_DIST"])
 def test_the_page_does_not_offer_the_build_for_a_folder_of_your_own(tmp_path, monkeypatch, named):
     monkeypatch.setenv("MOSHPIT_UI_DIST", str(tmp_path / "pages"))  # a folder given to create_app wins over it

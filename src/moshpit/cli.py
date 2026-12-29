@@ -276,9 +276,11 @@ def main(argv: list[str] | None = None) -> int:
 
         app = create_app(args.db, lead_auto=True, meter_poll_s=_env_poll_s(), dispatch_auto=True)
         if not ((dist := default_ui_dist()) / "index.html").is_file():  # the same look as create_app's: no web pages
-            how = ("MOSHPIT_UI_DIST names this folder: put a built UI there or unset it" if os.environ.get("MOSHPIT_UI_DIST")
-                   else "The UI is not built: in the moshpit folder run (cd ui && npm install && npm run build)")
-            print(f"No web pages: {dist} has no index.html. {how}, then start moshpit again.", file=sys.stderr)
+            how = ("MOSHPIT_UI_DIST names this folder: put a built UI there or unset it, then start moshpit again"
+                   if os.environ.get("MOSHPIT_UI_DIST") else
+                   "The UI is not built: in the moshpit folder run (cd ui && npm install && npm run build), "
+                   "then reload the page")
+            print(f"No web pages: {dist} has no index.html. {how}.", file=sys.stderr)
         if address is None:
             uvicorn.run(app, host=HOST, port=args.port, proxy_headers=False)  # see phone_serve.serve
             return 0
