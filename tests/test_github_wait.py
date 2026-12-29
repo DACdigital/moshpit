@@ -169,7 +169,7 @@ def test_a_local_rule_that_refuses_is_on_the_gate_card_and_stops_the_timer(m):
         c.commit()
     m.look(after=60)
     [text] = m.page()
-    assert "review" in text
+    assert "review" in text and text.endswith(".") and not text.endswith("..")
     assert m.app.f.sql("SELECT 1 FROM audit_event WHERE action = ? AND object_id = ?", approvals.STEP_FAILED, m.gate_id)
     calls = len(m.calls)
     m.look(after=60)

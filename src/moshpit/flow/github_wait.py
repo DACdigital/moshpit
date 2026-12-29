@@ -45,7 +45,7 @@ _STOPS = {
     "closed": "The pull request is closed.",
     "newer_work": "It is merged on GitHub, but the task branch has newer work.",
     "not_in_review": "The task is no longer in review.",
-    "rule": "A rule of moshpit refuses the merge{names}.",
+    "rule": "A rule of moshpit refuses the merge{names}",  # the refusal ends with its own dot
 }
 
 
