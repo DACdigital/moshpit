@@ -59,7 +59,7 @@ def test_without_a_built_ui_a_page_says_how_to_build_it(tmp_path, path):
 
 
 @pytest.mark.parametrize(("method", "path"), [("GET", "/v1"), ("GET", "/v1/nope"), ("GET", "/assets/missing.js"),
-                                              ("POST", "/nope")])
+                                              ("GET", "/notes.d//"), ("POST", "/nope")])
 def test_without_a_built_ui_every_other_unknown_path_keeps_its_404(tmp_path, method, path):
     with TestClient(create_app(tmp_path / "db" / "m.db", ui_dist=tmp_path / "nodist")) as c:
         r = c.request(method, path)
@@ -75,14 +75,14 @@ def test_a_reload_after_the_build_shows_the_ui(tmp_path):
         assert r.status_code == 200 and "<title>moshpit</title>" in r.text
         assert c.get("/assets/app.js").text == "console.log(1)"
         assert c.get("/v1/nope").json() == {"detail": "Not Found"}
-        # a path that the UI files refuse is a 404, not a redirect back to itself
+        # read as the UI files read it: a 404, not a redirect back to itself
         assert c.get("/notes.d//", follow_redirects=False).status_code == 404
 
 
 @pytest.mark.parametrize("named", [False, True], ids=["ui/dist", "MOSHPIT_UI_DIST"])
 def test_the_page_does_not_offer_the_build_for_a_folder_of_your_own(tmp_path, monkeypatch, named):
+    monkeypatch.setenv("MOSHPIT_UI_DIST", str(tmp_path / "pages"))  # a folder given to create_app wins over it
     if named:
-        monkeypatch.setenv("MOSHPIT_UI_DIST", str(tmp_path / "pages"))
         app = create_app(tmp_path / "db" / "m.db")
     else:
         app = create_app(tmp_path / "db" / "m.db", ui_dist=tmp_path / "pages")

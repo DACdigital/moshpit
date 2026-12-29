@@ -18,7 +18,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from pydantic import BaseModel, Field
 
 import moshpit
-from moshpit import agent_counts, agent_view, audit, commands, db, gitsafe, models, neutral, seat, seats, startup, stops
+from moshpit import agent_counts, agent_view, audit, commands, db, gitsafe, models, neutral, no_ui, seat, seats, startup, stops
 from moshpit import sandbox as project_sandbox
 from moshpit.command_routes import router as command_router
 from moshpit.appraisals import install as install_appraisal_routes
@@ -654,5 +654,7 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
     dist = Path(ui_dist) if ui_dist else default_ui_dist()
     if (dist / "index.html").is_file():  # the built UI, mounted last so it never shadows /v1
         app.mount("/", SpaFiles(directory=dist, html=True), name="ui")
+    else:
+        no_ui.install(app, dist, SpaFiles, own_folder=not ui_dist and bool(os.environ.get("MOSHPIT_UI_DIST")))
 
     return app
