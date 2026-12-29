@@ -289,3 +289,8 @@ def test_the_first_of_two_tests_of_one_name_in_the_two_branches_is_listed(tmp_pa
 ], ids=["if False", "in an except"])
 def test_a_class_moved_into_a_block_that_may_not_run_is_listed(tmp_path, after):
     assert others(tmp_path, "class T:\n    def test_a(self):\n        assert 1\n", after) == ["T.test_a (changed)"]
+
+
+def test_a_skip_mark_on_a_class_lists_its_tests(tmp_path):
+    plain = "import pytest\n\n\nclass T:\n    def test_a(self):\n        assert 1\n"
+    assert others(tmp_path, plain, plain.replace("class T:", "@pytest.mark.skip\nclass T:")) == ["T.test_a (changed)"]
