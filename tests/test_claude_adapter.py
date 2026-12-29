@@ -1,15 +1,24 @@
 import asyncio
+import contextlib
 import json
 import os
+import signal
+import threading
 
 import pytest
 from pathlib import Path
 from claude_agent_sdk import PermissionResultAllow, PermissionResultDeny
 
 from moshpit.workers.base import Decision, RunSpec, Seat, SessionRef, UnknownRequest
-from moshpit.workers.claude import ClaudeAdapter, clean_env, rate_limit_data, tool_allowed
+from moshpit.workers.claude import ClaudeAdapter, SandboxUnavailable, clean_env, rate_limit_data, tool_allowed
+from moshpit.worktree import WorktreeManager
+from moshpit.workers import claude as claude_adapter
+from tests.conftest import init_repo
 from tests.fakes import (FakeSDK, init_msg, rate_limit_msg, result_msg, text_msg, tool_msg,
                          tool_result_msg)
+from tests.sandbox_seam import without_bash_sandbox
+from tests.test_tmpfolder import _alive
+from tests.waiting import WAIT_S, until_async
 
 
 # What the hook answers for a Bash call it does not deny in a read-only run: on to the permission callback.
@@ -103,7 +112,7 @@ def test_options_are_isolated(tmp_path, monkeypatch):
     assert o.system_prompt["append"] == "be good"
     assert "mcp__moshpit__status" in o.allowed_tools and "Read" not in o.allowed_tools  # held to the workdir
     assert o.sandbox["enabled"] is True and o.sandbox["autoAllowBashIfSandboxed"] is False
-    assert o.sandbox["allowUnsandboxedCommands"] is False
+    assert o.sandbox["allowUnsandboxedCommands"] is False and o.sandbox["failIfUnavailable"] is True
     assert o.hooks["PreToolUse"]
     # the CLI is started by the env -i wrapper with an allow list: the secret names are not on it, and our own
     # environment was never changed
@@ -200,7 +209,28 @@ def test_permission_request_waits_for_answer(tmp_path):
     assert isinstance(r_deny, PermissionResultDeny) and r_deny.message == "no pushing"
 
 
-def test_edit_outside_worktree_denied_and_remember(tmp_path):
+@pytest.mark.parametrize("allowed", [[], ["Read", "Write", "Edit(*.py)"]])
+def test_the_callback_allows_no_edit_and_asks_nobody(tmp_path, allowed):
+    """The CLI allows edits inside the worktree by its own rule. A call that reaches moshpit is refused, also one a
+    person could have approved before: a question would put no event before the answer."""
+    sdk = FakeSDK()
+    a = ClaudeAdapter(sdk)
+
+    async def go():
+        h = await a.start(spec(tmp_path, allowed_tools=allowed))
+        await collect(a, h)
+        c = sdk.clients[0]
+        out = [await asyncio.wait_for(c.call_tool_gate(tool, {"file_path": path}), 10)
+               for tool in ("Write", "Edit") for path in ("/etc/passwd", str(tmp_path / "x.py"))]
+        await a.stop(h)
+        return c.options, out
+
+    o, out = asyncio.run(go())
+    assert not any(t.split("(")[0] in ("Read", "Write", "Edit") for t in o.allowed_tools)
+    assert all(isinstance(r, PermissionResultDeny) for r in out)
+
+
+def test_a_person_can_allow_a_tool_for_the_rest_of_the_run(tmp_path):
     sdk = FakeSDK()
     a = ClaudeAdapter(sdk)
 
@@ -208,40 +238,31 @@ def test_edit_outside_worktree_denied_and_remember(tmp_path):
         h = await a.start(spec(tmp_path, allowed_tools=[]))
         await collect(a, h)
         c = sdk.clients[0]
-        outside = await c.call_tool_gate("Write", {"file_path": "/etc/passwd"})
-        t = asyncio.create_task(c.call_tool_gate("Write", {"file_path": str(tmp_path / "x.py")}))
+        t = asyncio.create_task(c.call_tool_gate("Bash", {"command": "make"}))
         ev = await a.events(h).__anext__()
         await a.answer(h, ev.data["request_id"], Decision(True, remember=True))
         first = await t
-        second = await c.call_tool_gate("Write", {"file_path": str(tmp_path / "y.py")})  # remembered
+        second = await c.call_tool_gate("Bash", {"command": "make all"})  # remembered
         await a.stop(h)
-        return outside, first, second
+        return first, second
 
-    outside, first, second = asyncio.run(go())
-    assert isinstance(outside, PermissionResultDeny)
+    first, second = asyncio.run(go())
     assert isinstance(first, PermissionResultAllow) and isinstance(second, PermissionResultAllow)
 
 
-def test_allowed_edit_tools_still_get_the_path_check(tmp_path):
-    """The SDK auto-approves tools in allowed_tools before can_use_tool runs. Edit tools must not be
-    passed there, so the worktree path check always runs; the allow list is applied in the callback."""
+@pytest.mark.parametrize("role", [{"mode": "plan"}, {"main_checkout": True}, {"allowed_tools": ["Read", "Bash"]},
+                                  {"allowed_tools": ["Edit(docs/**)"]}])
+def test_a_run_that_may_not_edit_gets_no_edit_rule(tmp_path, role):
     sdk = FakeSDK()
     a = ClaudeAdapter(sdk)
 
     async def go():
-        h = await a.start(spec(tmp_path, allowed_tools=["Read", "Write", "Edit(*.py)"]))
-        await collect(a, h)
-        c = sdk.clients[0]
-        outside = await c.call_tool_gate("Write", {"file_path": "/etc/passwd"})
-        inside_ = await c.call_tool_gate("Write", {"file_path": str(tmp_path / "x.py")})
+        h = await a.start(spec(tmp_path, **{"allowed_tools": ["Read", "Edit", "Write"], **role}))
         await a.stop(h)
-        return c.options, outside, inside_
 
-    o, outside, inside_ = asyncio.run(go())
-    assert "Read" not in o.allowed_tools
-    assert not any(t.split("(")[0] in ("Write", "Edit") for t in o.allowed_tools)
-    assert isinstance(outside, PermissionResultDeny)
-    assert isinstance(inside_, PermissionResultAllow)
+    asyncio.run(go())
+    allow = json.loads(sdk.clients[0].options.settings or "{}").get("permissions", {}).get("allow", [])
+    assert not [rule for rule in allow if rule.startswith("Edit(")]
 
 
 def test_ask_user_question_and_exit_plan_mode(tmp_path):
@@ -379,9 +400,48 @@ def test_ask_user_question_answer_becomes_answers_map():
     assert out["answers"] == {"A?": "x", "B?": "y"}
 
 
+@pytest.mark.parametrize("allowed", [["Read", "Grep", "Glob", "LS", "NotebookRead"], []])
+@pytest.mark.parametrize("tool", ["Read", "Grep", "Glob", "LS", "NotebookRead"])
+def test_a_read_that_the_cli_asks_about_is_refused_in_one_plain_line(tmp_path, tool, allowed):
+    """No person is asked, also when the role does not list the tool. The text names no folder of this machine."""
+    sdk = FakeSDK()
+    a = ClaudeAdapter(sdk)
+
+    async def go():
+        h = await a.start(spec(tmp_path, allowed_tools=allowed))
+        await collect(a, h)
+        answer = await asyncio.wait_for(sdk.clients[0].call_tool_gate(tool, {"path": "/elsewhere"}), 30)
+        await a.stop(h)
+        return answer
+
+    answer = asyncio.run(go())
+    assert isinstance(answer, PermissionResultDeny)
+    assert answer.message == "You may read only files in your project folder and your own temporary folder."
+
+
+def test_the_run_may_read_its_own_temporary_folder_and_no_rule_is_added_without_one(tmp_path, monkeypatch):
+    without_bash_sandbox(monkeypatch)
+
+    def permissions(**kw):
+        sdk = FakeSDK()
+        a = ClaudeAdapter(sdk)
+
+        async def go():
+            await a.stop(await a.start(spec(tmp_path, **kw)))
+        asyncio.run(go())
+        settings = sdk.clients[0].options.settings
+        return json.loads(settings).get("permissions")
+
+    assert permissions(scratch="/s/run-1", deny_read=("/x",)) == {
+        "allow": ["Read(//s/run-1/**)"], "deny": ["Read(//x)", "Read(//x/**)"]}
+    assert permissions(scratch="/s/run-1") == {"allow": ["Read(//s/run-1/**)"]}
+    assert permissions(deny_read=("/x",)) == {"deny": ["Read(//x)", "Read(//x/**)"]}
+    assert permissions() is None
+
+
 def test_read_tools_stay_in_the_workdir_and_bash_is_sandboxed(tmp_path, monkeypatch):
-    """Read, Grep and Glob are held to the workdir; the CLI also gets Read deny rules for moshpit and other
-    projects, which hold for sandboxed Bash too."""
+    """The CLI allows reads in the workdir itself (tests/test_read_confinement.py), so the callback refuses the rest;
+    the CLI also gets Read deny rules for moshpit and other projects, which hold for sandboxed Bash too."""
     sdk = FakeSDK()
     a = ClaudeAdapter(sdk)
     other = "/home/someone/projects/tool-source"
@@ -397,11 +457,7 @@ def test_read_tools_stay_in_the_workdir_and_bash_is_sandboxed(tmp_path, monkeypa
                 ("read_home", "Read", {"file_path": "~/.ssh/id_rsa"}),
                 ("grep_out", "Grep", {"pattern": "x", "path": "/home"}),
                 ("glob_out", "Glob", {"pattern": "/home/**/*.py"}),
-                ("glob_up", "Glob", {"pattern": "../**/*.md"}),
-                ("read_in", "Read", {"file_path": str(tmp_path / "a.py")}),
-                ("read_rel", "Read", {"file_path": "src/a.py"}),
-                ("grep_in", "Grep", {"pattern": "x"}),
-                ("glob_in", "Glob", {"pattern": "**/*.py"})]:
+                ("glob_up", "Glob", {"pattern": "../**/*.md"})]:
             out[name] = await c.call_tool_gate(tool, inp)
         await a.stop(h)
         return c.options, out
@@ -409,8 +465,6 @@ def test_read_tools_stay_in_the_workdir_and_bash_is_sandboxed(tmp_path, monkeypa
     o, out = asyncio.run(go())
     for k in ("read_out", "read_up", "read_home", "grep_out", "glob_out", "glob_up"):
         assert isinstance(out[k], PermissionResultDeny), k
-    for k in ("read_in", "read_rel", "grep_in", "glob_in"):
-        assert isinstance(out[k], PermissionResultAllow), k
     assert not {"Read", "Grep", "Glob"} & set(o.allowed_tools)
     assert json.loads(o.settings)["permissions"]["deny"] == [f"Read(/{other})", f"Read(/{other}/**)"]  # the path does not exist: both forms
     hook = o.hooks["PreToolUse"][0].hooks[0]
@@ -420,10 +474,10 @@ def test_read_tools_stay_in_the_workdir_and_bash_is_sandboxed(tmp_path, monkeypa
 
     assert bash(f"pytest -q; cat {other}/README.md")["hookSpecificOutput"]["permissionDecision"] == "deny"
     assert bash("pytest -q tests/") == {"continue_": True}
-    # no fetch or pull, anywhere in a chain; the reason says to rebase on the local main
+    # no fetch or pull, anywhere in a chain; the reason says to merge the local main
     for cmd in ("git fetch origin", "cd sub && git fetch", "git -C . pull --rebase", "git remote add up x"):
         out = bash(cmd)["hookSpecificOutput"]
-        assert out["permissionDecision"] == "deny" and "git rebase main" in out["permissionDecisionReason"], cmd
+        assert out["permissionDecision"] == "deny" and "merge main into your branch" in out["permissionDecisionReason"], cmd
     assert bash("git rebase main") == {"continue_": True}
     from moshpit.workers.claude import bash_reads_denied
     data = str(Path.home() / ".moshpit")
@@ -431,9 +485,6 @@ def test_read_tools_stay_in_the_workdir_and_bash_is_sandboxed(tmp_path, monkeypa
     assert bash_reads_denied("cat ~/.moshpit/moshpit.db", (data,)) == OUTSIDE_DENY
     assert bash_reads_denied("ls $HOME/.moshpit", (data,)) == OUTSIDE_DENY
     assert bash_reads_denied("ls ~/work", (data,)) is None
-    monkeypatch.setenv("MOSHPIT_BASH_SANDBOX", "0")
-    from moshpit.workers.claude import sandbox_settings
-    assert sandbox_settings(())[0] is None
 
 
 def test_no_run_starts_when_the_bash_sandbox_cannot_run(tmp_path, monkeypatch):
@@ -443,8 +494,6 @@ def test_no_run_starts_when_the_bash_sandbox_cannot_run(tmp_path, monkeypatch):
     a = ClaudeAdapter(FakeSDK())
     with pytest.raises(cl.SandboxUnavailable, match="socat"):
         asyncio.run(a.start(spec(tmp_path, allowed_tools=["Bash(pytest*)"])))
-    monkeypatch.setenv("MOSHPIT_BASH_SANDBOX", "0")
-    assert cl.sandbox_settings(())[0] is None  # an explicit opt out still works
 
 
 def test_extra_path_goes_in_front_of_path(monkeypatch):
@@ -459,7 +508,6 @@ def test_sandbox_hosts_come_from_the_project(monkeypatch):
     """D-29: a project can give agent Bash no network at all; None keeps the moshpit default hosts."""
     from moshpit.workers import claude as cl
     monkeypatch.setattr(cl, "sandbox_missing", lambda: [])
-    monkeypatch.delenv("MOSHPIT_BASH_SANDBOX", raising=False)
     assert cl.sandbox_settings(())[0]["network"]["allowedDomains"] == cl.SANDBOX_DOMAINS
     assert cl.sandbox_settings((), ())[0]["network"]["allowedDomains"] == []
     assert cl.sandbox_settings((), ("pypi.org",))[0]["network"]["allowedDomains"] == ["pypi.org"]
@@ -487,6 +535,86 @@ def test_main_checkout_runs_only_read(tmp_path):
         assert isinstance(out[k], PermissionResultDeny) and "main checkout" in out[k].message
 
 
+@pytest.mark.parametrize("main,there,closed", [
+    (True, (".git", ".moshpit"), (".git", ".moshpit")), (True, (), ()), (False, (".git", ".moshpit"), ())])
+def test_only_a_main_checkout_run_has_its_own_folders_closed(tmp_path, main, there, closed):
+    """A missing folder gets no rule: the CLI would put a stand-in file there."""
+    for name in there:
+        (tmp_path / name).mkdir()
+    sdk = FakeSDK()
+    a = ClaudeAdapter(sdk)
+
+    async def go():
+        await a.stop(await a.start(spec(tmp_path, workdir=str(link), main_checkout=main)))
+
+    link = tmp_path / "link"  # a project reached through a link: the rule names the real folder
+    link.symlink_to(tmp_path)
+    asyncio.run(go())
+    denied = sdk.clients[0].options.sandbox["filesystem"].get("denyWrite", [])
+    assert denied == [str(tmp_path.resolve() / name) for name in (*closed, *((".worktrees",) if main else ()))]
+
+
+def test_a_main_checkout_run_closes_the_top_folder_of_the_task_folders_and_makes_it(tmp_path):
+    sdk = FakeSDK()
+    a = ClaudeAdapter(sdk)
+
+    async def go():
+        await a.stop(await a.start(spec(tmp_path, main_checkout=True, task_root="build")))
+
+    asyncio.run(go())
+    denied = sdk.clients[0].options.sandbox["filesystem"]["denyWrite"]
+    assert denied == [str(tmp_path.resolve() / name) for name in (".worktrees", "build")]
+    assert (tmp_path / ".worktrees").is_dir() and (tmp_path / "build").is_dir()
+
+
+def test_a_main_checkout_run_is_refused_when_the_task_folders_cannot_be_made(tmp_path):
+    (tmp_path / "build").write_text("x")
+
+    with pytest.raises(SandboxUnavailable, match="cannot be made"):
+        asyncio.run(ClaudeAdapter(FakeSDK()).start(spec(tmp_path, main_checkout=True, task_root="build")))
+
+
+@pytest.mark.parametrize("name", [".git", ".moshpit", ".worktrees"])
+def test_a_main_checkout_run_is_refused_when_its_own_folder_is_a_link(tmp_path, name):
+    (tmp_path / "real").mkdir()
+    (tmp_path / name).symlink_to(tmp_path / "real")
+
+    with pytest.raises(SandboxUnavailable, match=f"`{name}` in the project folder is a link"):
+        asyncio.run(ClaudeAdapter(FakeSDK()).start(spec(tmp_path, main_checkout=True)))
+
+
+@pytest.mark.parametrize("with_lfs", [False, True])
+def test_a_task_run_with_its_own_git_folder_borrows_only_the_projects_objects(tmp_path, with_lfs):
+    repo = init_repo(tmp_path / "repo")
+    if with_lfs:
+        (repo / ".git" / "lfs" / "objects").mkdir(parents=True)
+    folder = WorktreeManager(repo).create_own("T-1").path
+    sdk = FakeSDK()
+    a = ClaudeAdapter(sdk)
+
+    async def go():
+        await a.stop(await a.start(spec(tmp_path, workdir=str(folder), repo=str(repo))))
+
+    asyncio.run(go())
+    files = sdk.clients[0].options.sandbox["filesystem"]
+    assert str(repo / ".git" / "objects") in files["allowRead"] and str(repo / ".git") not in files["allowRead"]
+    assert (str(repo / ".git" / "lfs" / "objects") in files["allowRead"]) is with_lfs
+    assert files["denyWrite"] == [str(repo / ".git"), *(str(folder / ".git" / name)
+                                                        for name in ("config", "objects/info/alternates"))]  # no `hooks`: missing
+
+
+@pytest.mark.parametrize("linked", ["objects", "lfs/objects"])
+def test_a_task_run_is_refused_when_what_it_borrows_is_a_link(tmp_path, linked):
+    repo = init_repo(tmp_path / "repo")
+    folder = WorktreeManager(repo).create_own("T-1").path
+    (repo / ".git" / "lfs" / "objects").mkdir(parents=True)
+    (repo / ".git" / linked).rename(tmp_path / "elsewhere")
+    (repo / ".git" / linked).symlink_to(tmp_path / "elsewhere")
+
+    with pytest.raises(SandboxUnavailable, match="reached through a link"):
+        asyncio.run(ClaudeAdapter(FakeSDK()).start(spec(tmp_path, workdir=str(folder), repo=str(repo))))
+
+
 @pytest.mark.parametrize("cmd,hit", [
     ("git fetch origin", True), ("cd wt && git fetch", True), ("git -C . pull --rebase", True),
     ("git -c a=b fetch", True), ("git remote add up x", True), ("git remote set-url origin x", True),
@@ -503,11 +631,11 @@ def test_bash_uses_remote(cmd, hit):
     assert bash_uses_remote(cmd) is hit
 
 
-def test_merge_check_send_back_says_rebase_on_local_main():
+def test_merge_check_send_back_says_merge_the_local_main():
     from moshpit.flow.service import merge_check_message
     for reason in ("conflict", "tests_fail"):
         text = merge_check_message({"reason": reason, "files": ["a.py"]}, "main")
-        assert "git rebase main" in text and "never fetch or pull" in text
+        assert "git merge main" in text and "never fetch or pull" in text
 
 
 CD_FORMS = ["cd ..", "cd a", "pushd a", "popd", "chdir a", "git diff && cd a", "git diff | cd a", "ls\ncd a",
@@ -825,8 +953,8 @@ def _build_hook(tmp_path, mode, **kw):
 
 
 def _read_guard_rows(tmp_path):
-    """Command -> the reason constant the agent must be told. Every reason constant needs a row."""
-    from moshpit.workers import claude as c
+    """Command -> the reason constant the agent must be told."""
+    from moshpit.workers import claude as c, readonly
     (tmp_path / "loop").symlink_to(tmp_path / "loop")
     deep = tmp_path / "deep"
     for _ in range(60):  # a symlink to a 60-deep dir: each word walks about 60 components
@@ -834,11 +962,11 @@ def _read_guard_rows(tmp_path):
     deep.mkdir(parents=True)
     (tmp_path / "dl").symlink_to(deep)
     return {
-        "ls " + " ".join(f"f{i}" for i in range(600)): c.TOO_MANY_PATHS,  # 600 words in its own workdir
-        "ls " + " ".join(f"dl/f{i}" for i in range(120)): c.TOO_MANY_PATHS,  # 120 words, over the step budget
-        "cat loop/x": c.PATH_UNCHECKABLE,  # symlink loop
-        "cat " + "a/" * 70 + "x": c.PATH_UNCHECKABLE,  # too many components
-        "cat ~nosuchuserFAKE/x": c.PATH_UNCHECKABLE,
+        "ls " + " ".join(f"f{i}" for i in range(600)): readonly.TOO_MANY_PATHS,  # 600 words in its own workdir
+        "ls " + " ".join(f"dl/f{i}" for i in range(120)): readonly.TOO_MANY_PATHS,  # 120 words, over the step budget
+        "cat loop/x": readonly.PATH_UNCHECKABLE,  # symlink loop
+        "cat " + "a/" * 70 + "x": readonly.PATH_UNCHECKABLE,  # too many components
+        "cat ~nosuchuserFAKE/x": readonly.PATH_UNCHECKABLE,
         "cat /elsewhere/secret": c.OUTSIDE_DENY,  # the only row that says "Outside your workdir"
         "IFS=$'\\n'": c.NEEDS_PARSER_DENY,
         "cat a\x01b": c.CONTROL_CHAR_DENY,
@@ -847,21 +975,17 @@ def _read_guard_rows(tmp_path):
 
 
 def test_the_bash_hook_tells_the_agent_the_reason_the_read_guard_refused(tmp_path):
-    from moshpit.workers import claude as c
+    from moshpit.workers import claude as c, readonly
     rows = _read_guard_rows(tmp_path)
-    assert set(rows.values()) == set(c.READ_DENY_REASONS), "a reason constant with no row"
+    every_reason = {c.OUTSIDE_DENY, readonly.TOO_MANY_PATHS, readonly.PATH_UNCHECKABLE, c.CONTROL_CHAR_DENY,
+                    c.NEEDS_PARSER_DENY, c.COMMAND_TOO_LONG_DENY}
+    assert set(rows.values()) == every_reason, "a reason constant with no row"
     hook = _build_hook(tmp_path, "build", deny_read=("/elsewhere",))
     for cmd, reason in rows.items():
         out = _decide(hook, cmd)["hookSpecificOutput"]
         assert out["permissionDecision"] == "deny", cmd[:30]
         assert out["permissionDecisionReason"] == reason, cmd[:30]
         assert ("Outside your workdir" in out["permissionDecisionReason"]) == (reason == c.OUTSIDE_DENY)
-
-
-def test_the_read_guard_never_returns_a_word_or_path_only_a_reason_constant(tmp_path):
-    from moshpit.workers import claude as c
-    for cmd in _read_guard_rows(tmp_path):
-        assert c.bash_reads_denied(cmd, ("/elsewhere",), str(tmp_path)) in c.READ_DENY_REASONS, cmd[:30]
 
 
 HOSTILE = {
@@ -906,3 +1030,144 @@ def test_the_cap_boundary_in_a_role_allows_8192_and_denies_8193_with_the_message
     assert _reason(out) == _cap_message()
 
 
+
+
+@pytest.mark.parametrize("path", [".git", "{wt}/.git", ".git/config", "sub/.git/hooks/pre-commit", ".GIT/config",
+                                  "a/../.git", "into-git/config", "named/.git/config"])
+def test_no_edit_tool_writes_git_metadata_even_when_the_role_may_edit(tmp_path, path):
+    """git reads `.git` (also a worktree's one-line pointer file) before any command, so the file tools never write it."""
+    wt = tmp_path / "wt"
+    for d in (wt / "real.git-data" / ".git", wt / "named", wt / "plain"):
+        d.mkdir(parents=True)
+    (wt / "into-git").symlink_to(wt / "real.git-data" / ".git")  # an innocent name that leads into a .git
+    (wt / "named" / ".git").symlink_to(wt / "plain")  # a .git name that leads elsewhere
+    sdk = FakeSDK()
+    a = ClaudeAdapter(sdk)
+
+    async def go():
+        h = await a.start(spec(wt, allowed_tools=["Write", "Edit"]))
+        await collect(a, h)
+        c = sdk.clients[0]
+        refused = await c.call_tool_gate("Write", {"file_path": path.format(wt=wt)})
+        await a.stop(h)
+        return refused
+
+    refused = asyncio.run(go())
+    assert isinstance(refused, PermissionResultDeny) and ".git" in refused.message
+
+
+@pytest.mark.parametrize("last", ["wait", "exit"], ids=["claude waits", "claude ended"])
+def test_a_login_check_that_is_given_up_leaves_no_process_behind(tmp_path, monkeypatch, last):
+    pids = tmp_path / "pids"
+    fake = tmp_path / "bin" / "claude"
+    fake.parent.mkdir()
+    fake.write_text(f"#!/bin/sh\nsleep 600 &\necho $$ $! > '{pids}.part'\nmv '{pids}.part' '{pids}'\n{last}\n")
+    fake.chmod(0o755)
+    monkeypatch.setattr(claude_adapter, "resolve_cli", lambda: str(fake))
+
+    async def go():
+        check = asyncio.create_task(ClaudeAdapter(FakeSDK()).check(None))
+        await until_async(pids.exists, what="the check is waiting")
+        if last == "exit":
+            await until_async(lambda: not _alive(int(pids.read_text().split()[0])), what="claude has ended")
+        check.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await check
+        await until_async(lambda: not any(_alive(int(p)) for p in pids.read_text().split()), what="nothing is left")
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("last", ["wait", "exit"], ids=["claude waits", "claude ended"])
+@pytest.mark.parametrize("cancels", [1, 2], ids=["once", "twice"])  # a time limit, then the server stops
+def test_a_login_check_given_up_while_claude_is_still_starting_leaves_nothing(tmp_path, monkeypatch, last, cancels):
+    """The cancel comes before asyncio has connected the pipes, and the child is collected late: the order in which
+    asyncio's own cleanup waits for those pipes for ever."""
+    pids = tmp_path / "pids"
+    fake = tmp_path / "bin" / "claude"
+    fake.parent.mkdir()
+    fake.write_text(f"#!/bin/sh\nsleep 600 &\necho $$ $! > '{pids}.part'\nmv '{pids}.part' '{pids}'\n{last}\n")
+    fake.chmod(0o755)
+    monkeypatch.setattr(claude_adapter, "resolve_cli", lambda: str(fake))
+    collect = threading.Event()
+    connect = asyncio.BaseEventLoop.connect_read_pipe
+    waitpid = asyncio.ThreadedChildWatcher._do_waitpid
+
+    def collect_late(self, *args):
+        collect.wait(10)
+        waitpid(self, *args)
+
+    monkeypatch.setattr(asyncio.ThreadedChildWatcher, "_do_waitpid", collect_late)
+
+    async def go():
+        pipes = asyncio.Event()
+
+        async def connect_late(self, *args):
+            await pipes.wait()
+            return await connect(self, *args)
+
+        monkeypatch.setattr(asyncio.BaseEventLoop, "connect_read_pipe", connect_late)
+        asyncio.set_child_watcher(asyncio.ThreadedChildWatcher())
+        check = asyncio.create_task(ClaudeAdapter(FakeSDK()).check(None))
+        await until_async(pids.exists, what="the check is waiting")
+        if last == "exit":
+            await until_async(lambda: not _alive(int(pids.read_text().split()[0])), what="claude has ended")
+        for _ in range(cancels):
+            check.cancel()
+            await asyncio.sleep(0.1)  # the cancel is taken
+        collect.set()
+        asyncio.get_running_loop().call_later(0.5, pipes.set)
+        done, _ = await asyncio.wait({check}, timeout=WAIT_S)  # the usual wait (tests/waiting.py)
+        assert done and check.cancelled()
+        await until_async(lambda: not any(_alive(int(p)) for p in pids.read_text().split()), what="nothing is left")
+
+    try:
+        asyncio.run(go())
+    finally:
+        collect.set()
+        asyncio.set_child_watcher(None)
+        for pid in pids.read_text().split() if pids.exists() else []:
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(int(pid), signal.SIGKILL)
+
+
+def test_a_login_check_given_up_does_not_wait_for_ever_for_a_child_that_left_its_group(tmp_path, monkeypatch):
+    pids = tmp_path / "pids"
+    fake = tmp_path / "bin" / "claude"
+    fake.parent.mkdir()
+    fake.write_text(f"#!/bin/sh\nsetsid sleep 600 &\necho $! > '{pids}.part'\nmv '{pids}.part' '{pids}'\nwait\n")
+    fake.chmod(0o755)
+    monkeypatch.setattr(claude_adapter, "resolve_cli", lambda: str(fake))
+    monkeypatch.setattr(claude_adapter, "STOP_GRACE_S", 0.2)
+
+    async def go():
+        check = asyncio.create_task(ClaudeAdapter(FakeSDK()).check(None))
+        await until_async(pids.exists, what="the check is waiting")
+        check.cancel()
+        done, _ = await asyncio.wait({check}, timeout=WAIT_S)  # the usual wait (tests/waiting.py)
+        assert done and check.cancelled()
+
+    try:
+        asyncio.run(go())
+    finally:
+        for pid in pids.read_text().split() if pids.exists() else []:
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(int(pid), signal.SIGKILL)
+
+
+def test_a_login_check_given_up_while_a_start_that_fails_is_under_way_is_still_given_up(tmp_path, monkeypatch, caplog):
+    fake = tmp_path / "bin" / "claude"
+    fake.parent.mkdir()
+    fake.write_text("#!/no/such/shell\n")
+    fake.chmod(0o755)
+    monkeypatch.setattr(claude_adapter, "resolve_cli", lambda: str(fake))
+
+    async def go():
+        check = asyncio.create_task(ClaudeAdapter(FakeSDK()).check(None))
+        await asyncio.sleep(0)  # the start is under way and has not failed yet
+        check.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await check
+
+    asyncio.run(go())
+    assert not [r for r in caplog.records if r.levelname == "ERROR"]  # the failed start is nobody's error to report

@@ -2,13 +2,16 @@
 
 from pathlib import Path
 
+import anyio
+
 from moshpit import db
 from moshpit.events import EventBus
 from moshpit.gates import approvals
+from moshpit.netguard import NETWORK_TOOL
 from moshpit.workers.base import Decision
 
 POINT_TO_GATE = {"spec": "spec", "risky": "risky", "stuck": "stuck", "role": "role"}
-ARG_KEYS = ("command", "file_path", "url", "path", "pattern")
+ARG_KEYS = ("command", "file_path", "url", "path", "pattern", "host")
 
 
 def action_string(action: dict) -> str | None:
@@ -27,7 +30,14 @@ def _title(point: str, action: dict, action_str: str | None) -> str:
     if point == "spec":
         return "Approve the spec (plan)"
     if point == "risky":
-        return f"Allow {action_str or 'a tool call'}"[:200]
+        title = f"Allow {action_str or 'a tool call'}"
+        if rule := action.get("asked_by"):  # it is the accepted test command: say why it is asked all the same
+            room = 200 - len(title) - len(" (asked by )")  # the rule is cut, never the command
+            if room > 3:
+                return f"{title} (asked by {rule if len(rule) <= room else rule[:room - 3] + '...'})"
+        if action.get("tool") == NETWORK_TOOL and len(title) > 200:  # the end of a host name says who owns it
+            return f"{title[:99]}...{title[-98:]}"
+        return title[:200]
     if point == "role":
         return f"Role proposal: {(action.get('role') or {}).get('id', 'new role')}"
     text = action.get("question") or ((action.get("questions") or [{}])[0].get("text")) or action.get("reason")
@@ -83,32 +93,39 @@ class EngineGate:
             return Decision(False, note or "The approval was withdrawn.")
         return Decision(False, "The approval expired.")
 
+    def _effects(self, conn, out: dict):
+        """The same effects as a human decision (accept design, merge, ...), put in `out`."""
+        def run(a: dict) -> None:
+            if self.flow is not None:
+                out.update(self.flow.after_decision(conn, a) or {})
+        return run
+
     async def decide(self, approval_id: str, decision: str, reason: str, decided_by: str, *,
-                     project_id: str) -> dict:
+                     project_id: str, inside_scope: bool | None = None,
+                     to_person: bool = False, seen: dict[str, str] | None = None) -> dict:
         """The lead agent's decision (moshpit_decide). Only the lead's own session calls this."""
-        conn = self._connect()
-        try:
-            a = approvals.decide(conn, self.bus, project_id, approval_id, decision, decider_kind="lead",
-                                 decider_id=decided_by, note=reason)
-            if self.flow is not None:  # same effects as a human decision: accept design, merge, ...
-                fx = self.flow.after_decision(conn, a)
-                if fx:
-                    a = {**a, "effects": fx}
-            return a
-        finally:
-            conn.close()
+        def work() -> dict:
+            conn = self._connect()
+            fx: dict = {}
+            try:
+                a = approvals.decide(conn, self.bus, project_id, approval_id, decision, decider_kind="lead",
+                                     decider_id=decided_by, note=reason, effects=self._effects(conn, fx),
+                                     inside_scope=inside_scope,
+                                     to_person=to_person, seen=seen)
+                return {**a, "effects": fx} if fx else a
+            finally:
+                conn.close()
+        # A merge can wait for minutes. An anyio thread, as for the HTTP route: the flow reaches the loop from it.
+        return await anyio.to_thread.run_sync(work)
 
     async def answer(self, approval_id: str, answer: str, reason: str, decided_by: str, *, project_id: str) -> dict:
         """The lead answers a crew question (moshpit_answer); allowed only when the question is set to the lead."""
         conn = self._connect()
+        fx: dict = {}
         try:
             a = approvals.decide(conn, self.bus, project_id, approval_id, "answer", decider_kind="lead",
-                                 decider_id=decided_by, note=reason, answer=answer)
-            if self.flow is not None:
-                fx = self.flow.after_decision(conn, a)
-                if fx:
-                    a = {**a, "effects": fx}
-            return a
+                                 decider_id=decided_by, note=reason, answer=answer, effects=self._effects(conn, fx))
+            return {**a, "effects": fx} if fx else a
         finally:
             conn.close()
 

@@ -19,7 +19,7 @@ from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
 from moshpit import audit
-from moshpit.flow import acceptance, discovery, plan, po, roadmap_draft
+from moshpit.flow import acceptance, discovery, order_move, order_view, plan, po, roadmap_draft
 from moshpit.flow.gitio import REPO_LOCK, commit_paths, git, snapshot
 from moshpit.flow.gitio import head as commit_head
 from moshpit.flow.routes import Conn, _proj
@@ -44,14 +44,61 @@ def _blockers(conn: sqlite3.Connection, pid: str, item: dict) -> list[dict]:
     for a in conn.execute("SELECT id, task_id, payload FROM approval WHERE project_id = ? AND gate = 'question'"
                           " AND status = 'open'", (pid,)):
         if a["task_id"] in ids and json.loads(a["payload"] or "{}").get("blocking"):
-            out.append({"kind": "question", "ref": a["id"], "text": "a blocking question is open"})
+            out.append({"kind": "question", "ref": a["id"], "task": a["task_id"], "text": "a blocking question is open"})
     return out
 
 
-def _item(conn, data_dir: Path | str, pid: str, it: dict, priority: int) -> dict:
-    sc = acceptance.item_view(conn, data_dir, pid, it["id"])["totals"]
+def _criteria(conn: sqlite3.Connection, pid: str, item: dict, scenarios: list[dict]) -> list[dict]:
+    """The numbered criteria of the item's spec, each with the latest results of the scenarios that cover it."""
+    row = conn.execute("SELECT body FROM spec WHERE project_id = ? AND item_id = ?", (pid, item["id"])).fetchone()
+    out = []
+    for n, text in plan.criteria_texts(row["body"] if row else "").items():
+        found = [s["status"] for s in scenarios if n in s["covers"]]
+        out.append({"n": n, "name": item["criteria_names"].get(str(n)), "text": text,
+                    "scenarios": {"pass": found.count("pass"), "fail": found.count("fail"),
+                                  "not_run": found.count("not-run")}})
+    return out
+
+
+def _times(conn: sqlite3.Connection, pid: str) -> dict[str, dict[str, str]]:
+    """Task -> when it was first built and when it was last done, from the audit log. A task from before the log
+    has neither."""
+    out: dict[str, dict[str, str]] = {}
+    for r in conn.execute("SELECT object_id, ts, detail FROM audit_event WHERE project_id = ? AND object_type = 'task'"
+                          " AND action = 'changed task status' ORDER BY ts, rowid", (pid,)):
+        to = json.loads(r["detail"] or "{}").get("to")
+        if to == "building":
+            out.setdefault(r["object_id"], {}).setdefault("started_at", r["ts"])
+        elif to == "done":
+            out.setdefault(r["object_id"], {})["ended_at"] = r["ts"]
+    return out
+
+
+def _tasks(conn: sqlite3.Connection, pid: str, live: list[dict], times: dict[str, dict[str, str]]) -> list[dict]:
+    """The tasks in plan order, each with the earlier tasks of the item it waits for because they own the same files.
+    Only direct waits: one that another wait already implies is left out."""
+    owns = {r["id"]: json.loads(r["owns"] or "[]")
+            for r in conn.execute("SELECT id, owns FROM task WHERE project_id = ?", (pid,))}
+    before: dict[str, set[str]] = {}  # task -> everything it waits for, followed to the end
+    out = []
+    for t in live:
+        waits = [e for e in before if plan.overlaps(owns[t["id"]], owns[e])]
+        before[t["id"]] = set(waits).union(*(before[e] for e in waits))
+        implied = set().union(*(before[e] for e in waits))
+        out.append({"id": t["id"], "title": t["title"], "status": t["status"], "covers": t["covers"],
+                    "waits_for": [e for e in waits if e not in implied],
+                    "started_at": times.get(t["id"], {}).get("started_at"),
+                    "ended_at": times.get(t["id"], {}).get("ended_at") if t["status"] == "done" else None})
+    return out
+
+
+def _item(conn, data_dir: Path | str, pid: str, it: dict, priority: int, looped: set[str], times: dict) -> dict:
+    accepted = acceptance.item_view(conn, data_dir, pid, it["id"])
+    sc = accepted["totals"]
     live = [t for t in it["tasks"] if t["status"] != "cancelled"]
     return {"id": it["id"], "title": it["title"], "priority": priority, "status": it["status"],
+            "criteria": _criteria(conn, pid, it, accepted["scenarios"]), "tasks": _tasks(conn, pid, live, times),
+            "in_loop": it["id"] in looped and bool(it["held_by"]),
             "after": it["after"], "human_step": it["human_done"], "blocked_by": _blockers(conn, pid, it),
             "tasks_done": sum(t["status"] == "done" for t in live), "tasks_total": len(live),
             "scenarios": {"pass": sc["pass"], "fail": sc["fail"], "not_run": sc["not_run"]}}
@@ -59,18 +106,25 @@ def _item(conn, data_dir: Path | str, pid: str, it: dict, priority: int) -> dict
 
 def build(conn: sqlite3.Connection, data_dir: Path | str, pid: str) -> dict:
     phases, open_n = [], 0
-    for position, m in enumerate(plan.get_roadmap(conn, pid)["milestones"], 1):
-        items = [_item(conn, data_dir, pid, it, n) for n, it in enumerate(m["items"], 1)]
+    milestones = plan.get_roadmap(conn, pid)["milestones"]
+    looped = plan.waits_in_a_loop(milestones)
+    times = _times(conn, pid)
+    for position, m in enumerate(milestones, 1):
+        items = [_item(conn, data_dir, pid, it, n, looped, times) for n, it in enumerate(m["items"], 1)]
         done_n = sum(i["tasks_done"] + i["scenarios"]["pass"] for i in items)
         total_n = sum(i["tasks_total"] + sum(i["scenarios"].values()) for i in items)
+        kept = "goal" in m and not items  # kept for later: it takes no place in Now, Next, Later
         if m["status"] == "done":
             lane = "done"
+        elif kept:
+            lane = "later"
         else:
             lane = LANES[min(open_n, len(LANES) - 1)]
             open_n += 1
         unmet = [i for i in m["after"] if not plan.item_done(conn, pid, i)]
         phases.append({
             "id": m["id"], "name": m["name"], "position": position, "lane": lane, "after": m["after"],
+            "future": kept, "goal": m.get("goal"), "features": m.get("features", []),
             "blocked_by": [{"kind": "item", "ref": i, "text": f"after {i}"} for i in unmet], "items": items,
             "progress": {"tasks_done": sum(i["tasks_done"] for i in items),
                          "tasks_total": sum(i["tasks_total"] for i in items),
@@ -131,7 +185,7 @@ def roadmap_view(pid: str, request: Request, c: sqlite3.Connection = Conn):
     project = _proj(request, c, pid)
     view = build(c, request.app.state.runs.data_dir, pid)
     if view["phases"]:
-        return {**view, "draft": None, "draft_structured": None}
+        return {**view, "acceptance_on": acceptance.settings(project)["on"], "draft": None, "draft_structured": None}
     return {**view, "draft": draft(project["repo_path"]), "draft_structured": roadmap_draft.read(project)}
 
 
@@ -326,6 +380,40 @@ async def _project_lock(pid: str):
         entry[1] -= 1
         if entry[1] == 0:
             _locks.pop(pid, None)
+
+
+class Move(BaseModel):
+    task: str = Field(min_length=1, max_length=100)
+    before: str | None = Field(default=None, max_length=100)  # None: to the end
+    version: int = Field(ge=0)  # of the order this move was made from
+    both: bool = False  # take along what waits for it, or what it waits for
+    reason: str = Field(default="", max_length=2000)
+
+
+@router.post("/roadmap/order/move")
+async def post_move(pid: str, body: Move, request: Request, c: sqlite3.Connection = Conn):
+    """A person moves a task in the one order (flow.order_move)."""
+    await run_in_threadpool(_proj, request, c, pid)
+    async with _project_lock(pid):
+        out = await run_in_threadpool(order_move.move, c, pid, body.task, body.before, version=body.version,
+                                      both=body.both, reason=body.reason, actor_id=request.app.state.actor)
+    request.app.state.bus.publish({"kind": "roadmap", "project_id": pid})  # other open pages load the new order
+    return out
+
+
+@router.get("/roadmap/order")
+async def get_order(pid: str, request: Request, c: sqlite3.Connection = Conn):
+    """The order page: the open tasks top first (flow.order_view) and the version a move has to name."""
+    await run_in_threadpool(_proj, request, c, pid)
+    dispatcher = request.app.state.flow.dispatcher
+    await dispatcher._refresh_health(pid)  # a local endpoint is checked in a thread, not on the loop
+
+    def read() -> dict:
+        lanes = {p["id"]: p["lane"] for p in build(c, request.app.state.runs.data_dir, pid)["phases"]}
+        reasons = {r["task_id"]: r["reason"] for r in dispatcher.evaluate(c, pid)}
+        return order_view.build(c, pid, lanes, reasons)
+
+    return await run_in_threadpool(read)
 
 
 @router.put("/roadmap/order")

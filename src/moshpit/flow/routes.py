@@ -3,6 +3,7 @@
 import os
 import re
 import sqlite3
+from dataclasses import asdict
 from typing import BinaryIO, Iterator, Literal
 
 from fastapi import APIRouter, Depends, FastAPI, Request
@@ -10,14 +11,19 @@ from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 from starlette.types import Receive, Scope, Send
 
-from moshpit import audit, db, stops
-from moshpit.flow import acceptance, design, discovery, plan, sources
+from moshpit import audit, db, notes, stops
+from moshpit.flow import (acceptance, autopilot, chat_delivery, chat_view, design, discovery, future, github_main, lead_chat, plan,
+                          session_import, sources)
+from moshpit.flow import evidence as task_evidence
+from moshpit.flow import picture_store
 from moshpit.flow import next_action as next_mod
 from moshpit.flow.gitio import REPO_LOCK, commit_paths, restore_file
-from moshpit.flow.mockup_server import MOCKUP_CSP
+from moshpit.flow.mockup_server import PAGE_CSP
 from moshpit.flow.service import FlowService
+from moshpit.fs_routes import refuse_unless_moshpit_page, refuse_unless_operator_ui
 from moshpit.gates import tasks
 from moshpit.gates.errors import GateError
+from moshpit.privacy import scrub_paths
 
 router = APIRouter(prefix="/v1/projects/{pid}")
 PERSON = [Depends(stops.person_request)]  # the routes where a person starts, sends or assigns work
@@ -28,6 +34,14 @@ class ChatMessage(BaseModel):
     text: str = Field(min_length=1, max_length=20_000)
     to: Literal["analyst", "architect", "both"] | None = None
     replaces: str | None = Field(None, max_length=200)  # the chat item this one is sent again for
+
+
+class ImportSessions(BaseModel):
+    ids: list[str] = Field(min_length=1, max_length=session_import.MAX_IDS)
+
+
+class LeadMessage(BaseModel):
+    text: str = Field(min_length=1, max_length=lead_chat.MAX_TEXT, pattern=r"\S")  # not only blanks
 
 
 class NewSource(BaseModel):
@@ -156,6 +170,37 @@ def override_decision(pid: str, did: str, body: Override, request: Request, c: s
     return _flow(request).override_decision(c, pid, did, body.answer, body.note)
 
 
+@router.get("/discovery/sessions")
+def list_sessions(pid: str, request: Request, c: sqlite3.Connection = Conn):
+    """The person's Claude Code sessions of this project that can be imported: metadata only, never content.
+    Errors: FOREIGN_HOST, FOREIGN_ORIGIN (the request does not come from moshpit's own page)."""
+    refused = refuse_unless_operator_ui(request)
+    if refused:
+        return refused
+    p = _proj(request, c, pid)
+    return {"items": [asdict(s) for s in session_import.listed_sessions(c, p)]}
+
+
+@router.post("/discovery/sessions/import", status_code=202, dependencies=PERSON)
+async def import_sessions(pid: str, body: ImportSessions, request: Request):
+    """Import the picked sessions, one note each, in the background.
+    Errors: FOREIGN_HOST, FOREIGN_ORIGIN, SESSION_NOT_FOUND, SESSION_OTHER_PROJECT, ANALYST_BUSY, IMPORT_RUNNING."""
+    refused = refuse_unless_operator_ui(request)
+    if refused:
+        return refused
+    return {"items": await session_import.start(_flow(request), pid, body.ids)}
+
+
+@router.get("/discovery/sessions/import")
+def import_progress(pid: str, request: Request, c: sqlite3.Connection = Conn):
+    """How far the last import is: per session waiting, running, done or failed with the reason."""
+    refused = refuse_unless_operator_ui(request)
+    if refused:
+        return refused
+    _proj(request, c, pid)
+    return {"items": session_import.progress(_flow(request), pid)}
+
+
 @router.get("/discovery/sources")
 def list_sources(pid: str, request: Request, c: sqlite3.Connection = Conn):
     """Sources with status (pending, fetched, failed), who added them and when they were fetched."""
@@ -179,7 +224,7 @@ async def add_source(pid: str, body: NewSource, request: Request):
     info = flow.add_source(pid, body.kind, body.ref, body.note, body.text if body.kind == "text" else None)
     out = {"source": info, "fetch": None}
     if info["status"] == "pending" and body.fetch:
-        out["fetch"] = await flow.fetch_sources(pid)
+        out.update(await flow.fetch_saved(pid))
     return out
 
 
@@ -190,7 +235,9 @@ async def add_links(pid: str, body: PastedLinks, request: Request):
     in the project are skipped. One fetcher run reads them all."""
     flow = _flow(request)
     out = flow.add_links(pid, body.text, body.note)
-    out["fetch"] = await flow.fetch_sources(pid) if out["added"] and body.fetch else None
+    out["fetch"] = None
+    if out["added"] and body.fetch:
+        out.update(await flow.fetch_saved(pid))
     return out
 
 
@@ -215,8 +262,13 @@ async def retry_source(pid: str, sid: str, request: Request):
 def edit_section(pid: str, key: str, body: SectionEdit, request: Request, c: sqlite3.Connection = Conn):
     """The human edits a section of the brief or the architecture, or overrides its completeness flag."""
     p = _proj(request, c, pid)
-    return discovery.update_section(c, request.app.state.bus, p, key, body.text, body.complete,
-                                    actor_type="human", actor_id=request.app.state.actor)
+    db.begin_write(c)  # not between a signer's check of the text and the signature
+    doc = discovery.update_section(c, request.app.state.bus, p, key, body.text, body.complete,
+                                   actor_type="human", actor_id=request.app.state.actor)
+    # the page adds it to what the person will sign. From the text they sent, not from the file: another writer's text
+    # that lands right after this save is not theirs
+    typed = {key: scrub_paths(body.text.strip())} if body.text else {}
+    return doc | {"fingerprint": discovery.print_of(typed)}
 
 
 @router.post("/discovery/material", status_code=201, dependencies=PERSON)
@@ -267,8 +319,33 @@ def discovery_messages(pid: str, request: Request, c: sqlite3.Connection = Conn)
 
 @router.post("/discovery/messages", status_code=202, dependencies=PERSON)
 async def post_discovery_message(pid: str, body: ChatMessage, request: Request):
-    return await _flow(request).discovery_message(pid, body.text, body.to, body.replaces)
+    return await _flow(request).discovery_message(pid, body.text, body.to, body.replaces, person=True)
 
+
+# Chat with the lead -----------------------------------------------------------------------------
+
+@router.get("/chat/messages")
+async def chat_messages(pid: str, request: Request):
+    """The newest messages of the chat between the person and the lead, oldest first. `lead`: one runs or waits for
+    a place."""
+    flow = _flow(request)
+    with flow.conn() as c:
+        _proj(request, c, pid)
+        items = chat_view.put_on(c, pid, lead_chat.newest(c, pid))
+    return {"items": items, "lead": chat_delivery.lead_coming(flow, pid)}  # on the event loop: the manager's lists
+
+
+@router.post("/chat/messages", status_code=201)
+def post_chat_message(pid: str, body: LeadMessage, request: Request, c: sqlite3.Connection = Conn):
+    """Save what the person wrote to the lead, then give it to the lead in the background."""
+    _proj(request, c, pid)
+    message = lead_chat.send(c, pid, body.text, _flow(request).actor)
+    c.commit()
+    _flow(request).kick_chat(pid)
+    return {**message, "cards": []}  # the shape of a read; a new message has no card
+
+
+# Discovery checks -------------------------------------------------------------------------------
 
 @router.get("/discovery/checks")
 def discovery_checks(pid: str, request: Request, c: sqlite3.Connection = Conn):
@@ -294,20 +371,31 @@ def send_back_discovery(pid: str, body: SendBack, request: Request, c: sqlite3.C
 @router.get("/next")
 def next_action(pid: str, request: Request, c: sqlite3.Connection = Conn):
     """Your move: the one thing the human should do next in this project."""
-    _proj(request, c, pid)
-    return next_mod.compute(c, pid, request.app.state.runs)
+    p = _proj(request, c, pid)
+    return next_mod.compute(c, pid, request.app.state.runs) | {"github_main": github_main.ahead(c, p)}
+
+
+@router.post("/github-main/look")
+async def look_at_github(pid: str, request: Request):
+    """Look at GitHub's main now and answer with the result. It starts no work, so it does not lift a stop."""
+    if refused := refuse_unless_operator_ui(request):
+        return refused
+    return await _flow(request).look_at_github_now(pid)
 
 
 # Design -------------------------------------------------------------------------------------
 
 @router.post("/design/start", status_code=201, dependencies=PERSON)
 async def start_design(pid: str, request: Request):
-    return await _flow(request).start_design(pid)
+    flow = _flow(request)
+    async with autopilot.lock(flow, pid):
+        return await flow.start_design(pid)
 
 
 @router.get("/design")
 def get_design(pid: str, request: Request, c: sqlite3.Connection = Conn):
-    return design.get_design(c, _proj(request, c, pid))
+    return {**design.get_design(c, _proj(request, c, pid)),
+            "start_refused": _flow(request).design_start_refused(c, pid)}
 
 
 @router.get("/design/v{version}/{name}")
@@ -316,7 +404,7 @@ def design_file(pid: str, version: int, name: str, request: Request, c: sqlite3.
     content = design.read_asset(p, version, name)
     headers = {"Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff"}
     if name.endswith(".html"):  # mockups are untrusted: no network, no access to this origin
-        headers["Content-Security-Policy"] = MOCKUP_CSP
+        headers["Content-Security-Policy"] = PAGE_CSP
     return Response(content, media_type="text/html" if name.endswith(".html") else "image/png", headers=headers)
 
 
@@ -348,25 +436,62 @@ def patch_comment(pid: str, uid: str, body: CommentStatus, request: Request, c: 
 @router.post("/design/request-changes", status_code=201, dependencies=PERSON)
 async def request_changes(pid: str, request: Request, body: ChangeRequest | None = None):
     """Send the open comments to the designer and start the next version."""
-    return await _flow(request).request_changes(pid, body.note if body else None)
+    flow = _flow(request)
+    async with autopilot.lock(flow, pid):
+        return await flow.request_changes(pid, body.note if body else None)
 
 
 @router.post("/design/approve", status_code=201)
 def approve_design(pid: str, request: Request, body: ApproveDesign | None = None, c: sqlite3.Connection = Conn):
     """Raise the phase exit gate of Design for a version (default: the latest)."""
-    return _flow(request).approve_design(c, pid, body.version if body else None)
+    out = _flow(request).approve_design(c, pid, body.version if body else None)
+    if out["outcome"] != "denied":  # a gate is raised: both design steps are answered
+        autopilot.clear(c, pid, "design")
+        autopilot.clear(c, pid, "design_gate")
+        c.commit()
+    return out
 
 
 # Build --------------------------------------------------------------------------------------
 
 class PlanNote(BaseModel):
     note: str | None = Field(default=None, max_length=8000)
+    note_ids: list[str] = Field(default=[], max_length=100)  # feedback notes to take in
+    milestone: str | None = Field(default=None, max_length=40)  # a kept one to plan now ("Plan this now")
 
 
 @router.post("/planning/start", status_code=201, dependencies=PERSON)
 async def start_planning(pid: str, request: Request, body: PlanNote | None = None):
-    """Start the planner. A replan passes the PO's note; the planner gets the full context either way."""
-    return await _flow(request).start_planning(pid, note=body.note if body else None)
+    """Start the planner. A replan passes the PO's note; the planner gets the full context either way. Feedback notes
+    in `note_ids` go with it and are marked taken once it started; only moshpit's own page may send them. Text typed on that page is
+    saved as a note too: the person's own request. From elsewhere it only goes to the planner.
+    `milestone` lets the planner fill that kept milestone; a start from the page with its own text or notes and
+    without it takes that back."""
+    flow = _flow(request)
+    note, ids = (body.note, list(dict.fromkeys(body.note_ids))) if body else (None, [])
+    refused = refuse_unless_moshpit_page(request)
+    milestone = body.milestone if body else None
+    if (ids or milestone) and refused:
+        return refused
+    typed = (note or "").strip()
+    typed_id = db.new_uid() if typed and not refused else None
+    async with autopilot.lock(flow, pid):
+        if ids:
+            with flow.conn() as c:
+                note = notes.planning_text(c, pid, ids, note or "")
+        if ids or typed_id:
+            note = f"{note}\n\n{notes.source_line(typed_id)}"
+        async with flow.noted(pid, note):
+            run = await flow.start_planning(pid, note=note, to_open=True,
+                                            kept=None if refused else milestone or ("" if typed or ids else None))
+        with flow.conn() as c:
+            if typed_id:
+                notes.add(c, pid, typed, f"/p/{pid}", flow.actor, typed_id)
+                ids.append(typed_id)
+            notes.take(c, pid, ids, run["id"], flow.actor)
+            autopilot.clear(c, pid, "planning")  # a person took the step again
+            c.commit()
+        return run
 
 
 @router.put("/roadmap/{kind}/{target}/after")
@@ -378,6 +503,22 @@ def set_after(pid: str, kind: Literal["milestone", "item"], target: str, body: S
     def guard(conn: sqlite3.Connection, items: set[str]) -> None:  # runs under the write lock, so no replan slips in
         flow.refuse_during_replan(conn, pid, f"set after of {kind} {target}", items)
     return plan.set_after(c, _proj(request, c, pid), kind, target, body.after, actor_id=request.app.state.actor, guard=guard)
+
+
+@router.post("/roadmap/future", status_code=201, dependencies=PERSON)
+def add_future(pid: str, body: future.Future, request: Request, c: sqlite3.Connection = Conn):
+    """Keep a milestone for later: a name, a goal and rough features. Not an MCP tool."""
+    return future.add(c, _flow(request).bus, _proj(request, c, pid), body, actor_id=request.app.state.actor)
+
+
+@router.put("/roadmap/future/{mid}", dependencies=PERSON)
+def edit_future(pid: str, mid: str, body: future.Future, request: Request, c: sqlite3.Connection = Conn):
+    return future.edit(c, _flow(request).bus, _proj(request, c, pid), mid, body, actor_id=request.app.state.actor)
+
+
+@router.delete("/roadmap/future/{mid}", dependencies=PERSON)
+def remove_future(pid: str, mid: str, request: Request, c: sqlite3.Connection = Conn):
+    return future.remove(c, _flow(request).bus, _proj(request, c, pid), mid, actor_id=request.app.state.actor)
 
 
 @router.post("/roadmap/item/{item}/done", status_code=201)
@@ -401,6 +542,13 @@ def get_spec(pid: str, item_id: str, request: Request, c: sqlite3.Connection = C
     return dict(row)
 
 
+@router.post("/specs/{item_id}/ask", status_code=201, dependencies=PERSON)
+def ask_for_spec(pid: str, item_id: str, request: Request, c: sqlite3.Connection = Conn):
+    """Put a draft spec that blocks tasks, with no approval open for it, on the Spec review page."""
+    _proj(request, c, pid)
+    return plan.ask_for_draft(c, _flow(request).bus, pid, item_id, request.app.state.actor, request.app.state.runs)
+
+
 @router.post("/build/dispatch", dependencies=PERSON)
 async def dispatch(pid: str, request: Request):
     """Assign every ready task to a free agent of its role."""
@@ -413,6 +561,13 @@ async def retry_review(pid: str, tid: str, request: Request):
     ignored, and the command that runs is the project's test_command."""
     f = _flow(request)
     return await f.retry_review(pid, tid, by="human", actor_id=f.actor)
+
+
+@router.post("/tasks/{tid}/restart", dependencies=PERSON)
+async def restart_task(pid: str, tid: str, request: Request):
+    """Start again a stuck task that no approval, review retry or resume takes on."""
+    f = _flow(request)
+    return await f.restart_stuck(pid, tid, actor_id=f.actor)
 
 
 class Reason(BaseModel):
@@ -485,7 +640,7 @@ async def start_review(pid: str, tid: str, request: Request):
 @router.post("/tasks/{tid}/merge-request", status_code=201)
 def merge_request(pid: str, tid: str, request: Request, c: sqlite3.Connection = Conn):
     """Raise the merge gate. When it is approved the branch is merged into main by moshpit (local, no push)."""
-    return _flow(request).request_merge(c, pid, tid)
+    return _flow(request).ask_merge(c, pid, tid)
 
 
 @router.post("/tasks/{tid}/merge")
@@ -496,14 +651,16 @@ def merge_now(pid: str, tid: str, request: Request, c: sqlite3.Connection = Conn
 
 @router.get("/acceptance")
 def acceptance_list(pid: str, request: Request, c: sqlite3.Connection = Conn):
-    """Outcome review. {enabled, items: [{item_id, status, uncovered, no_criteria, totals}]}.
+    """Outcome review. {enabled, items: [{item_id, status, uncovered, no_criteria, totals, warning,
+    test_task_id, test_task_status}]}.
     status: writing | review | approved | skipped. totals: {pass, fail, not_run}, counted over the scenarios."""
     p = _proj(request, c, pid)
     data_dir = request.app.state.runs.data_dir
     items = [acceptance.item_view(c, data_dir, pid, r["item_id"]) for r in
              c.execute("SELECT item_id FROM scenario_set WHERE project_id = ? ORDER BY item_id", (pid,))]
     return {"enabled": acceptance.settings(p)["on"],
-            "items": [{k: i[k] for k in ("item_id", "status", "uncovered", "no_criteria", "totals")} for i in items]}
+            "items": [{k: i[k] for k in ("item_id", "status", "uncovered", "no_criteria", "totals", "warning",
+                                        "test_task_id", "test_task_status")} for i in items]}
 
 
 @router.get("/acceptance/items/{item}")
@@ -521,14 +678,15 @@ def acceptance_item(pid: str, item: str, request: Request, c: sqlite3.Connection
 
 @router.get("/acceptance/tasks/{tid}")
 def acceptance_task(pid: str, tid: str, request: Request, c: sqlite3.Connection = Conn):
-    """Same as the item view, for one task: {task: {id, title, status, role_id, item_id}, done_summary, ...item view},
-    where each scenario shows only runs made for this task (not-run when there is none)."""
-    _proj(request, c, pid)
+    """Same as the item view, for one task: {task: {id, title, status, role_id, item_id}, done_summary, evidence, ...item
+    view}, where each scenario shows only runs made for this task (not-run when there is none). `evidence` is what the
+    builder said it ran, checked against the run log, or null."""
+    project = _proj(request, c, pid)
     t = tasks.get(c, pid, tid)
     view = acceptance.item_view(c, request.app.state.runs.data_dir, pid, t["item_id"], tid) if t["item_id"] else {
         "item_id": None, "status": "none", "scenarios": [], "uncovered": [], "totals": {"pass": 0, "fail": 0, "not_run": 0}}
     return {"task": {k: t[k] for k in ("id", "title", "status", "role_id", "item_id")},
-            "done_summary": acceptance.done_summary(c, pid, tid), **view}
+            "done_summary": acceptance.done_summary(c, pid, tid), "evidence": task_evidence.view(c, project, t), **view}
 
 
 class Waive(BaseModel):
@@ -539,9 +697,65 @@ class Waive(BaseModel):
 def acceptance_waive(pid: str, item: str, body: Waive, request: Request, c: sqlite3.Connection = Conn):
     """The PO waives the acceptance check of an item, with a note (required). Sets the set to `waived`, records a PO
     decision "Acceptance waived for <item>: <note>" and lets the builder tasks waiting for the tests go on.
-    Returns {item_id, status: "waived", decision}."""
+    Returns {item_id, status: "waived", decision}. Only from moshpit's own UI: a person."""
+    if refused := refuse_unless_operator_ui(request):
+        return refused
     _proj(request, c, pid)
     return _flow(request).waive_acceptance(c, pid, item, body.note)
+
+
+class ScenarioWaiver(BaseModel):
+    item: str = Field(min_length=1, max_length=20)
+    scenarios: list[str] = Field(max_length=acceptance.MAX_SCENARIOS)
+    note: str = Field(min_length=1, max_length=2000)
+    reason: Literal["broke", "red", "not_run"]  # why the check named them, as the person was shown it
+
+
+@router.post("/tasks/{tid}/acceptance-waiver", status_code=201)
+def acceptance_merge_waiver(pid: str, tid: str, body: ScenarioWaiver, request: Request, c: sqlite3.Connection = Conn):
+    """A person lets the named scenarios of an earlier item go for this merge of the task, with a note (required). Only
+    what the last refused merge check named, for the commit it ran on; a new commit voids it.
+    Returns {item, scenarios, note, head}. Only from moshpit's own UI: a person."""
+    if refused := refuse_unless_operator_ui(request):
+        return refused
+    _proj(request, c, pid)
+    return _flow(request).waive_scenarios(c, pid, tid, body.item, body.scenarios, body.note, body.reason)
+
+
+class ScenarioChange(BaseModel):
+    item: str = Field(min_length=1, max_length=20)
+    scenarios: list[dict] = Field(max_length=acceptance.MAX_SCENARIOS)
+    reason: str = Field(min_length=1, max_length=2000)
+    source: str | None = Field(default=None, max_length=40)
+    quote: str | None = Field(default=None, max_length=2000)
+
+
+@router.post("/tasks/{tid}/scenario-change", status_code=201)
+def scenario_change(pid: str, tid: str, body: ScenarioChange, request: Request, c: sqlite3.Connection = Conn):
+    """A person orders that scenarios of an earlier item change with this task. Only from moshpit's own UI."""
+    if refused := refuse_unless_operator_ui(request):
+        return refused
+    _proj(request, c, pid)
+    return _flow(request).order_scenario_change(c, pid, tid, body.item, body.scenarios, body.reason, body.source, body.quote)
+
+
+@router.post("/scenario-changes/{change_id}/withdraw")
+def withdraw_scenario_change(pid: str, change_id: str, request: Request, c: sqlite3.Connection = Conn):
+    """A person takes back an ordered change that is not merged. Only from moshpit's own UI."""
+    if refused := refuse_unless_operator_ui(request):
+        return refused
+    _proj(request, c, pid)
+    return _flow(request).withdraw_scenario_change(c, pid, change_id)
+
+
+@router.post("/acceptance/items/{item}/retry", status_code=202, dependencies=PERSON)
+async def acceptance_retry(pid: str, item: str, request: Request, c: sqlite3.Connection = Conn):
+    """A person starts the po-agent again on an item whose scenarios are not being written. Only from moshpit's own
+    UI. Returns {item_id}. Errors: NOT_WAITING, AGENT_BUSY, the code that refused the start (409)."""
+    if refused := refuse_unless_operator_ui(request):
+        return refused
+    _proj(request, c, pid)
+    return await _flow(request).retry_scenarios(pid, item)
 
 
 class _FileStream(StreamingResponse):
@@ -596,6 +810,24 @@ def evidence_file(pid: str, item: str, scenario: str, run: str, name: str, reque
     return _FileStream(f, first, last - first + 1, status_code=206 if asked else 200, media_type=media, headers=headers)
 
 
+@router.get("/tasks/{tid}/pictures")
+def task_pictures(pid: str, tid: str, request: Request, c: sqlite3.Connection = Conn):
+    """moshpit's own pictures of the task: the record of the latest result, null without one."""
+    _proj(request, c, pid)
+    tasks.get(c, pid, tid)
+    return picture_store.record(request.app.state.runs.data_dir, pid, tid)
+
+
+@router.get("/tasks/{tid}/pictures/{name}")
+def task_picture(pid: str, tid: str, name: str, request: Request, c: sqlite3.Connection = Conn):
+    _proj(request, c, pid)
+    tasks.get(c, pid, tid)
+    png = picture_store.picture(request.app.state.runs.data_dir, pid, tid, name)
+    if png is None:
+        raise GateError(404, "PICTURE_NOT_FOUND", "no such picture")
+    return Response(png, media_type="image/png", headers={"X-Content-Type-Options": "nosniff"})
+
+
 def install(app: FastAPI, dispatch_auto: bool = False, **flow_kw) -> FlowService:
     flow = FlowService(app.state.db_path, app.state.bus, lambda: app.state.runs, app.state.actor, **flow_kw)
     app.state.flow = flow
@@ -604,10 +836,13 @@ def install(app: FastAPI, dispatch_auto: bool = False, **flow_kw) -> FlowService
     if gate is not None and hasattr(gate, "flow"):
         gate.flow = flow  # lead decisions trigger the same flow effects as human ones
     app.include_router(router)
+    app.router.on_startup.append(flow.mark_lead_silent_at_boot)
     app.router.on_startup.append(flow.start_watch)
     app.router.on_startup.append(flow.start_queue_at_boot)  # starts a stopped server left in the queue
     app.router.on_startup.append(flow.tell_lead_of_boot_stuck)  # tasks the restart marked stuck
+    app.router.on_startup.append(flow.tell_lead_late_answers)
     app.router.on_shutdown.append(flow.stop_watch)
+    app.router.on_shutdown.append(flow.stop_pushes)
     if dispatch_auto:  # moshpit starts ready tasks by itself
         app.router.on_startup.append(flow.dispatcher.start)
         app.router.on_shutdown.append(flow.dispatcher.stop)

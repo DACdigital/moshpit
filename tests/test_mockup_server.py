@@ -5,6 +5,7 @@ import contextlib
 import http.server
 import json
 import os
+import secrets
 import socket
 import struct
 import subprocess
@@ -21,7 +22,7 @@ from moshpit.flow import design, render
 from moshpit.flow.mockup_server import LISTENER_NAME, MOCKUP_CSP, MOCKUP_HOST, ServerError, serve_one
 from moshpit.gates.errors import GateError
 from tests.conftest import bind_rw, init_repo
-from tests.waiting import until
+from tests.waiting import WAIT_S, until
 
 pytestmark = pytest.mark.usefixtures("real_toolchain")  # the render runs its python driver in the real sandbox
 NEEDS_CHROME = pytest.mark.skipif(render.find_chrome() is None, reason="no Chrome or Chromium")
@@ -36,7 +37,7 @@ def raw(port: int, request: bytes) -> tuple[int, bytes, str]:
     """A request exactly as given (urllib and Chrome would tidy a `..` or a long line away). A server may close
     while the client still sends, so a reset after some bytes is not an error here."""
     data = b""
-    with socket.create_connection(("127.0.0.1", port), timeout=5) as s:
+    with socket.create_connection(("127.0.0.1", port), timeout=WAIT_S) as s:  # the usual wait (tests/waiting.py)
         with contextlib.suppress(ConnectionError):
             s.sendall(request)
         with contextlib.suppress(ConnectionError):
@@ -127,7 +128,8 @@ def test_after_the_block_the_listener_and_every_handler_thread_have_ended():
 
 def test_a_handler_stuck_on_a_slow_client_is_ended_with_the_block(capfd):
     """The client asks for a big page and never reads it: the handler blocks in its write. Leaving the block must
-    not wait for the client (the socket time limit is far over the wait here), and no handler is left."""
+    not wait for the client (the socket time limit, which would end the handler anyway, is longer than the wait
+    here), and no handler is left."""
     port_of, left, release = [], threading.Event(), threading.Event()
 
     def run():
@@ -139,11 +141,11 @@ def test_a_handler_stuck_on_a_slow_client_is_ended_with_the_block(capfd):
     t = threading.Thread(target=run)
     t.start()
     until(lambda: port_of, "the server is up")
-    s = socket.create_connection(("127.0.0.1", port_of[0]), timeout=5)
+    s = socket.create_connection(("127.0.0.1", port_of[0]), timeout=WAIT_S)  # the usual wait (tests/waiting.py)
     s.sendall(request("GET", "/m.html", OK, port_of[0]))
     until(lambda: any("process_request_thread" in t.name for t in threading.enumerate()), "the handler is writing")
     release.set()
-    until(left.is_set, "the block ended", wait_s=5)
+    until(left.is_set, "the block ended", wait_s=5)  # under REQUEST_TIMEOUT_S, not WAIT_S
     t.join()
     assert alive_server_threads() == []
     s.close()
@@ -152,7 +154,7 @@ def test_a_handler_stuck_on_a_slow_client_is_ended_with_the_block(capfd):
 
 def test_a_client_that_resets_the_connection_leaves_no_traceback(capfd):
     with serve_one("m.html", b"x" * (32 * 1024 * 1024)) as port:
-        s = socket.create_connection(("127.0.0.1", port), timeout=5)
+        s = socket.create_connection(("127.0.0.1", port), timeout=WAIT_S)  # the usual wait (tests/waiting.py)
         s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))  # close sends a reset
         s.sendall(request("GET", "/m.html", OK, port))
         until(lambda: any("process_request_thread" in t.name for t in threading.enumerate()))
@@ -240,7 +242,7 @@ def test_a_server_that_cannot_start_fails_the_render_without_a_host_path(tmp_pat
 
 
 def test_the_render_stops_chrome_and_the_server_when_chrome_times_out(tmp_path, monkeypatch):
-    marker = "31.53"  # a sleep no other test starts: its /proc cmdline finds it
+    marker = f"31.53{secrets.randbelow(10**9):09d}"  # this run's own sleep: sleepers() searches the whole machine
     monkeypatch.setenv("MOSHPIT_CHROME", str(fake_chrome(tmp_path, f"sleep {marker}\n")))
     monkeypatch.setattr(render, "TIMEOUT_S", 1)
     repo = make_mockup(tmp_path)
@@ -500,20 +502,13 @@ HOSTS = ["127.0.0.1", "localhost", "[::1]", "127.0.0.2"]
 @pytest.mark.parametrize("vector", VECTORS)
 def test_a_mockup_cannot_show_another_local_server_whatever_the_vector(tmp_path, victims, host, vector):
     """Loopback is open for the render's own server only: a navigation, a frame, an image or a fetch to any other
-    port, name or address renders nothing of the other server. The magenta page is that server's answer."""
+    port, name or address renders nothing of the other server. The magenta page is that server's answer. The other
+    server also gets no request at all (no read, no side effect)."""
     url = target_url(victims, host)
     if url is None:
         pytest.skip("no IPv6 loopback")
     png = png_of(tmp_path, vector_page(vector, url))
     assert CANARY not in pixels(png)
-
-
-@NEEDS_CHROME
-def test_the_victim_is_never_asked(tmp_path, victims):
-    """Not only the picture: the other server gets no request at all (no read, no side effect)."""
-    for host in ("127.0.0.1", "127.0.0.2"):
-        for vector in ("location.href", "form"):
-            png_of(tmp_path, vector_page(vector, target_url(victims, host)))
     assert sum(v.hits for v in victims.values()) == 0
 
 
@@ -595,7 +590,11 @@ def test_render_refuses_a_file_name_that_climbs_out(layout, tmp_path, file):
 def conn_of(tmp_path):
     db.init_db(tmp_path / "x.db")
     c = db.connect(tmp_path / "x.db")
-    c.execute("PRAGMA foreign_keys = OFF")  # no project row: these tests are about files
+    c.execute("PRAGMA foreign_keys = OFF")
+    # only what write_mockup reads of a project: it is in Design. These tests are about files.
+    c.execute("INSERT INTO project (id, uid, name, repo_path, current_phase, created_at)"
+              " VALUES ('p1', 'u1', 'p1', '.', 'design', '2026-01-01T00:00:00+00:00')")
+    c.commit()
     yield c
     c.close()
 
@@ -813,31 +812,38 @@ def victims_kept(victims: Path) -> bool:
 
 WRITERS = ["render_png", "write_mockup", "write_accepted", "rerender"]
 RACES = ["link", "swap"]
+# write_mockup under a racing link has two rows: its page and its pictures. Never screens.yaml: it is read first, so a
+# link there ends almost every call before any write. The fixed-order table below holds its write.
+RACED = [(writer, race) for race in RACES for writer in WRITERS] + [("write_mockup pictures", "link")]
+RACED_CALLS = 50
 
 
-@pytest.mark.parametrize("race", RACES)
-@pytest.mark.parametrize("writer", WRITERS)
-def test_no_writer_under_the_design_folder_follows_a_link_that_is_raced_in(raced, conn_of, writer, race):
+@pytest.mark.parametrize(("writer", "race"), RACED, ids=[f"{w}-{r}" for w, r in RACED])
+def test_no_writer_under_the_design_folder_follows_a_link_that_is_raced_in(raced, conn_of, monkeypatch, writer, race):
     """Each writer runs while a racer keeps a link at its names, or keeps swapping the folder for a link. The
     victims outside the repo must keep their bytes. A write may fail (the folder was a link at that moment): the
     victims are the assertion."""
     repo, victims, project = raced
+    # The writes raced here are moshpit's own, on the host. The sandboxed Chrome writes only its private folder, so
+    # its picture is handed over without starting it: the racer then gets many attempts where a start cost a second.
+    monkeypatch.setattr(render, "_run_in_sandbox", lambda *args: b"PNGDATA")
     design_root = repo / ".moshpit" / "design"
     folder = design_root / "v1" if writer != "write_accepted" else design_root
-    names = {"render_png": ["a.png", "a.phone.png"], "write_mockup": ["a.html", "a.png", "a.phone.png", "screens.yaml"],
+    names = {"render_png": ["a.png", "a.phone.png"], "write_mockup": ["a.html"], "write_mockup pictures": ["a.png", "a.phone.png"],
              "rerender": ["a.png", "a.phone.png"], "write_accepted": ["accepted"]}[writer]
     calls = {
+        "write_mockup pictures": lambda: design.write_mockup(conn_of, None, project, "a", "<p>x</p>", actor_type="agent", actor_id="t"),
         "render_png": lambda: render.render_png(repo, FOLDER, "a.html", "a.png", (400, 300)),
         "write_mockup": lambda: design.write_mockup(conn_of, None, project, "a", "<p>x</p>", actor_type="agent", actor_id="t"),
         "rerender": lambda: design.rerender(conn_of, None, project, 1, actor_id="t"),
         "write_accepted": lambda: design.write_accepted(conn_of, project),
     }
     with Racer(folder, names, victims, race) as racer:
-        for _ in range(8):
+        for _ in range(RACED_CALLS):
             with contextlib.suppress(Exception):
                 calls[writer]()
             # the racer must have run alongside: wait for it to have gone round at least once per call
-            until(lambda n=racer.rounds: racer.rounds > n, "the racer ran", wait_s=10)
+            until(lambda n=racer.rounds: racer.rounds > n, "the racer ran")
     assert victims_kept(victims)
 
 
@@ -862,6 +868,55 @@ def test_a_failed_accept_never_puts_its_file_back_through_a_folder_swapped_for_a
     assert (victims / "accepted").read_bytes() == b"KEEP"
     assert victims_kept(victims)
     assert (repo / ".moshpit" / "design.real" / "accepted").read_bytes() == b"1\n"  # the new bytes stay, uncommitted
+
+
+def link_to_victim(victims: Path, place: Path) -> None:
+    place.unlink(missing_ok=True)
+    place.symlink_to(victims / place.name)
+
+
+# the write of a file: (the writer, the names a link takes just before that write)
+FIXED_ORDER = {"accepted": ("write_accepted", ["accepted"]),
+               "pictures": ("rerender", ["a.png", "a.phone.png"]),
+               "screens.yaml": ("write_mockup", ["screens.yaml"])}
+
+
+@pytest.mark.parametrize(("writer", "names"), FIXED_ORDER.values(), ids=FIXED_ORDER)
+def test_a_link_placed_just_before_a_write_is_replaced_and_never_written_through(raced, conn_of, monkeypatch,
+                                                                                writer, names):
+    """The races above find this only by chance of timing: here the link takes the name at a fixed moment."""
+    repo, victims, project = raced
+    folder = repo / ".moshpit" / "design" / ("v1" if writer != "write_accepted" else "")
+    placed = []
+
+    def place():  # one name a call: the one about to be written (the two pictures are rendered one after the other)
+        if len(placed) < len(names):
+            link_to_victim(victims, folder / names[len(placed)])
+            placed.append(names[len(placed)])
+
+    real_snapshot = design.snapshot
+
+    def snapshot_then_link(*args):  # the last thing before the accepted file is written
+        old = real_snapshot(*args)
+        place()
+        return old
+
+    def chrome_then_link(*args):  # after the old picture is removed and before the new one and screens.yaml land
+        place()
+        return b"PNGDATA"
+
+    if writer == "write_accepted":
+        monkeypatch.setattr(design, "snapshot", snapshot_then_link)
+        design.write_accepted(conn_of, project)
+    else:
+        monkeypatch.setattr(render, "_run_in_sandbox", chrome_then_link)
+        if writer == "rerender":
+            design.rerender(conn_of, None, project, 1, actor_id="t")
+        else:
+            design.write_mockup(conn_of, None, project, "a", "<p>x</p>", actor_type="agent", actor_id="t")
+
+    assert placed == names and victims_kept(victims)
+    assert [name for name in names if (folder / name).is_symlink()] == []
 
 
 @pytest.mark.parametrize("name", ["a.png", "a.phone.png"])

@@ -22,7 +22,7 @@ def test_merge_and_roadmap_write_during_a_slow_git_merge_both_finish(manual, mon
     tid = ids[0]
     approval = f.ok(f.post(f"/tasks/{tid}/merge-request"), 201)["approval"]["id"]
 
-    real_git, in_merge = merge.git, threading.Event()
+    real_git, in_merge = merge.git_bytes, threading.Event()
 
     def slow_git(repo, *args, **kw):
         if "merge" in args and "--no-ff" in args:
@@ -30,7 +30,7 @@ def test_merge_and_roadmap_write_during_a_slow_git_merge_both_finish(manual, mon
             time.sleep(1.5)  # noqa: TID251  holds a `git merge` open so the second writer arrives inside it; no assert on how long
         return real_git(repo, *args, **kw)
 
-    monkeypatch.setattr(merge, "git", slow_git)
+    monkeypatch.setattr(merge, "git_bytes", slow_git)
     out: dict = {}
 
     def do_merge():
@@ -53,13 +53,13 @@ def test_a_db_writer_does_not_wait_for_the_push_after_a_branch_delete(build_flow
     real_git, in_push, writer_done = push._git, threading.Event(), threading.Event()
     seen: dict = {}
 
-    def slow_push(repo, *args, env=None):
+    def slow_push(repo, *args, env=None, **kw):
         if "push" in args and any(a.endswith(":refs/heads/main") for a in args):  # the merge commit is pinned
             in_push.set()
             # a push over a slow network: it goes on until the DB writer is done. A writer that waits for the push
             # cannot finish first, so this wait ends by its limit and `writer_done` is still unset.
             seen["writer_done_inside_push"] = writer_done.wait(20)
-        return real_git(repo, *args, env=env)
+        return real_git(repo, *args, env=env, **kw)
 
     monkeypatch.setattr(push, "_git", slow_push)
 

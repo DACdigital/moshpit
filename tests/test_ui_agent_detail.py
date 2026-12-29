@@ -3,14 +3,12 @@
 Skipped when playwright, a browser or ui/dist is missing (CI builds the UI and installs chromium)."""
 
 import shutil
-import socket
-import threading
 from pathlib import Path
 
 import pytest
 
 from tests.ui_demo import DEMO_ID, seed_demo
-from tests.waiting import until
+from tests.ui_server import serve
 
 DIST = Path(__file__).resolve().parents[1] / "ui" / "dist"
 PHONE = {"width": 390, "height": 844}
@@ -22,11 +20,9 @@ PLANTED = "<img src=x onerror=alert(1)> sk-FAKE0000000000"
 def base(tmp_path):
     if not (DIST / "index.html").exists():
         pytest.skip("ui/dist is not built (cd ui && npm run build)")
-    import uvicorn
-
+    from moshpit import db
     from moshpit.api import create_app
     from moshpit.sync import sync_project
-    from moshpit import db
 
     path, repo = tmp_path / "m.db", tmp_path / "repo"
     seed_demo(path, repo)
@@ -37,17 +33,8 @@ def base(tmp_path):
         sync_project(conn, repo)
     finally:
         conn.close()
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
-    server = uvicorn.Server(uvicorn.Config(create_app(path, ui_dist=DIST), host="127.0.0.1", port=port,
-                                           log_level="warning"))
-    t = threading.Thread(target=server.run, daemon=True)
-    t.start()
-    until(lambda: server.started, "the test server started", observe=lambda: f"started={server.started}")
-    yield f"http://127.0.0.1:{port}"
-    server.should_exit = True
-    t.join(timeout=10)
+    with serve(create_app(path, ui_dist=DIST), join_timeout=10) as base:
+        yield base
 
 
 @pytest.fixture(scope="module")
@@ -77,9 +64,9 @@ def test_a_card_opens_the_configuration_and_prompt(base, browser, viewport):
         card = page.locator(".crewgrid .card", has_text="A-05")
         card.click(position={"x": 30, "y": 30})  # on the avatar, not on the name
         dialog = page.get_by_role("dialog")
-        for text in ("Backend developer", "Claude seat", "Tools allowed", "Sessions per task", "Last session"):
+        for text in ("Backend developer", "Claude seat", "Tools allowed", "Added by moshpit in a task folder", "Sessions per task", "Last session"):
             expect(dialog).to_contain_text(text)
-        dialog.get_by_text("Agent additions").click()
+        dialog.locator("summary", has_text="Extra instructions").click()
         shown = dialog.locator("details[open] pre")
         expect(shown).to_contain_text("<img src=x onerror=alert(1)> <secret>")  # plain text, the key hidden
         expect(dialog.locator("img[src=x]")).to_have_count(0)
@@ -88,5 +75,21 @@ def test_a_card_opens_the_configuration_and_prompt(base, browser, viewport):
         assert dialog.evaluate("d => d.scrollWidth <= d.clientWidth")
         page.keyboard.press("Escape")
         expect(dialog).to_have_count(0)
+    finally:
+        page.close()
+
+
+def test_no_extra_instructions_says_so(base, browser):
+    from playwright.sync_api import expect
+
+    page = browser.new_page(viewport=PHONE)
+    try:
+        page.goto(f"{base}/#/p/{DEMO_ID}/crew")
+        page.locator(".crewgrid .card", has_text="A-02").click(position={"x": 30, "y": 30})
+        dialog = page.get_by_role("dialog")
+        dialog.locator("summary", has_text="Extra instructions").click()
+        expect(dialog.locator("details[open] pre")).to_have_text(
+            "(empty: this agent has only its role text and the rules)")
+        expect(dialog.get_by_role("button", name="Extra instructions", exact=True)).to_be_visible()
     finally:
         page.close()

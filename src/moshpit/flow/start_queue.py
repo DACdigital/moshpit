@@ -11,7 +11,7 @@ from moshpit import db, stops
 
 KINDS = ("builder_restart", "review", "scenarios")
 MAX_FAILURES = 3  # errors that are not "busy" before the start is given up
-BUSY_CODES = ("TASK_BUSY", "AGENT_BUSY", "NO_AGENT", stops.HELD)  # and a start a pause holds; a stopped one is dropped
+BUSY_CODES = ("TASK_BUSY", "TASK_CHANGED", "AGENT_BUSY", "NO_AGENT", stops.HELD)  # a stopped start is dropped, not queued
 
 
 def item_key(item: str) -> str:

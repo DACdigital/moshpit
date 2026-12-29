@@ -5,81 +5,48 @@ description: Use when you are the fix worker answering a review round on a pull 
 
 # Fix findings
 
-You got a review round. Your job: fix the **class** of each finding, prove it with tests,
-and answer every finding by number. Do not widen the scope.
-Make the smallest change that fully meets the goal: every point of it, its edge cases and their tests; nothing beyond it (no side refactors, renames, reformatting, extra options or helpers the goal does not need). Here the goal is the findings, the nits and the **Fix here too** items.
-**Evidence:** not done until the change was run for real, on top of the tests. UI: Playwright on the running app at phone and desktop width, with a screenshot; backend: 2-3 scenarios on the real server or command, at least one error or edge case; a bug: the old behaviour too. Put an "Evidence" part in the PR body or task report: what was run and what came back (no local paths, hosts or tokens); text-only change: "no runtime change".
+The goal of the round is the numbered findings, the nits, and the **Fix here too** and **Test
+to add** items. Fix the class of each, prove it with tests, answer each by number. Nothing else
+changes ("Minimal and complete" and "Evidence": section 7 of
+[the brief template](../../../docs/worker-brief-template.md)).
 
-Read this skill and [write-tests](../write-tests/SKILL.md) before you touch code. Before you
-push, run [finish-task](../finish-task/SKILL.md) (section 7). Before the `[done]` of the round,
-do the checklist step in [the brief template](../../../docs/worker-brief-template.md).
+Read [write-tests](../write-tests/SKILL.md) before you touch code.
 
-## 1. Read first
+## 1. Read
+- The whole review, and the class ledger in the PR body: one row per class with its instances,
+  guard and closing test.
+- **Fix here too** (H1, H2, ...): part of the round, also in older code, each with a test.
+  Skip those marked "not here".
+- **Test to add**: add the reviewer's test unchanged. If it does not pass, stop and report.
+- A "Fix:" line is the reviewer's idea, not the spec. Marked "untested idea" or not, prove it
+  with a test as you would your own; if it is wrong, say so in your answer and fix the cause.
 
-- Read the whole review. Number the findings if the reviewer did not.
-- Read the "Class ledger" section in the PR body. Each row has: class, instances, guard,
-  closing test.
-- For each finding, find its class. Check if the class is already in the ledger.
+## 2. Stop and report, do not patch
+- The fix needs a new mechanism or a redesign: that is its own small PR.
+- A finding is a new requirement that the spec lacks: the rule goes to the spec first, in its
+  own PR.
+- **Design stop:** a class of finding comes back in a second round, the diff has doubled since
+  the first review, each fix makes a new finding in nearby code, or you can no longer say in one
+  sentence what the PR does. Write down the classes found so far, go back to the trust table,
+  and propose a smaller design or a split. Ask the lead before you continue.
 
-**Fix here too** items (H1, H2, ...) are part of the round, also in older code: fix each one with
-a test, except those marked "not here". In the finish-task hunk map, H1 counts like a finding
-number. If a fix changes guard, sandbox, auth or push code, say so in your `[done]` message: the
-reviewer reads that delta before merge.
+## 3. Fix the class
+1. List every instance: the ledger's, the finding's, and the ones you find (grep, a table of
+   inputs, a small fuzz run). Fixing only the reported line brings the same finding back.
+2. One table or property test holds them all. A later instance is one new row.
+3. Add or update the ledger row.
 
-## 2. Stop conditions
+## 4. Commits and push
+1. Tests first, in their own commit; they fail on the current code. Then the fix.
+2. Before the push: prepush, then [finish-task](../finish-task/SKILL.md) on this round's diff.
+   Item f is the one fix rounds miss most. CI runs the full suite and fail-to-pass; the guard check
+   runs nightly on `main`.
+3. If the fix changes guard, sandbox, auth or push code, say so in `[done]`: the lead reads
+   that change before the merge.
 
-Stop and report to the lead. Do not patch.
-
-- The fix needs a **new mechanism** or a redesign. It goes to its own small PR.
-- A ledger class repeats (the same class was found in an earlier round).
-- The review says "design stop".
-- A finding is a new requirement, not in the spec. A new rule goes to the spec and its own PR.
-
-## 3. Fix the class, not the instance
-
-1. List every known instance: the ones in the ledger, the one in the finding, and the ones
-   you find yourself (grep, a table of inputs, a small fuzz run).
-2. Write ONE table test or property test that covers all of them. A new instance later
-   is one new row, not a new test.
-3. Add or update the row in the PR body's class ledger.
-
-Fixing only the reported line invites the same finding in the next round.
-
-## 4. Order of commits
-
-1. **Tests first**, in their own commit. They must fail on the current code.
-2. **Then the fix**, in a separate commit.
-3. Run `scripts/fail-to-pass.sh --base origin/main --pr-body-file <body file>` and check that
-   the new tests fail on the base and pass on your head.
-
-One-line commit messages. No tracker ids in code, tests or docs.
-
-## 5. Mutation check, per fix
-
-Prove that the test fails when the fix is removed. Every line your fix adds that refuses,
-limits, escapes, catches or filters is a row of the guard table (finish-task item a), with the
-steps in [write-tests](../write-tests/SKILL.md). If the test passes with the line removed, the
-test is too weak: fix the test.
-
-## 6. Git rules
-
-- Merge the base branch into yours. Merges only. **Never rebase, never force-push.**
-- Do not push to the default branch.
-
-## 7. Before you push
-
-1. Run `PR_BODY_FILE=<body file> scripts/prepush.sh`. It runs the linters, the tracker-id
-   and safe-read checks, the tests related to your diff, and fail-to-pass. Push only on
-   `prepush: PASS`. CI runs the full suite and is the final gate.
-2. Run [finish-task](../finish-task/SKILL.md) on this round's diff and put its answers under
-   your "Round N" section. Item e is the one fix rounds miss most: list what your fix adds
-   (state, flag, lock, cap, branch) with a failure-injection test for each, and map every hunk
-   to a finding number.
-3. Update the PR body last, so the claims check (item d) reads the head you push.
-
-## 8. Answer in the PR body
-
-Add a "Round N" section. It answers **every** finding and **Fix here too** item by number:
+## 5. Answer in the PR body
+A "Round N" section answers every finding and item by number, above that round's Self-check.
+Earlier text stays. Update the body last.
 
 ```
 ## Round 2
@@ -87,12 +54,7 @@ Add a "Round N" section. It answers **every** finding and **Fix here too** item 
 2. Fixed with 1 (same class).
 3. Not fixed: <reason>. Needs a new mechanism; proposed as a separate PR.
 4. Not a bug: <reason with evidence>.
+H1. Fixed. Test: tests/test_x.py::test_z.
 ```
 
-Also update the class ledger. Do not leave a finding without an answer.
-
-## 9. Do not
-
-- Do not add rules, checks or refactors the review did not ask for (finish-task item e).
-- Do not skip or xfail a test to get green.
-- Do not comment on or merge the PR. Report to the lead.
+A worker that cannot edit the body sends these lines in `[done]`.

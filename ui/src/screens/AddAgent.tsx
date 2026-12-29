@@ -49,10 +49,12 @@ export function AddAgent({ d, onClose, onCreated }: { d: ProjectDetail; onClose:
         <label htmlFor="aa-model">Model</label>
         <select id="aa-model" value={model || roleModel} onChange={(e) => setModel(e.target.value)}>
           {MODELS.map((m) => <option key={m} value={m}>{m}{m === roleModel ? ' (role default)' : ''}</option>)}
+          {/* a role can run a model the list does not contain (e.g. a local one): show it as its own role default */}
+          {roleModel && !MODELS.includes(roleModel) && <option value={roleModel}>{roleModel} (role default)</option>}
         </select>
       </div>
       <div className="field">
-        <label htmlFor="aa-extra">Prompt additions (optional)</label>
+        <label htmlFor="aa-extra">Extra instructions</label>
         <textarea id="aa-extra" rows={4} maxLength={4000} value={extra} onChange={(e) => setExtra(e.target.value)} placeholder="Extra instructions for this agent only." />
       </div>
       {act.error && <div style={{ marginBottom: 12 }}><ErrorBox error={act.error} /></div>}

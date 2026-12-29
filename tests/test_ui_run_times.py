@@ -7,16 +7,17 @@ import datetime
 import json
 import re
 import shutil
-import socket
 import threading
 from pathlib import Path
 
 import pytest
 
 from moshpit import db
+from moshpit.runs.manager import RunManager
 from tests.ui_demo import DEMO_ID, seed_demo
-from tests.ui_routes import close_page
-from tests.waiting import until
+from tests.ui_routes import close_page, wait_for_frame
+from tests.ui_server import serve
+from tests.waiting import WAIT_S, until
 
 DIST = Path(__file__).resolve().parents[1] / "ui" / "dist"
 PHONE = {"width": 390, "height": 844}
@@ -26,28 +27,35 @@ NOWLINE = ".nowline"
 DUR = re.compile(r"^(\d+s|\d+m( \d+s)?|\dh \dm)$")  # the duration format: "45s", "5m", "5m 5s", "1h 2m"
 
 
-def _ts(seconds_ago: int) -> str:
-    """An ISO timestamp `seconds_ago` before now, in the same format the database writes."""
-    stamp = datetime.datetime.now(datetime.UTC) - datetime.timedelta(seconds=seconds_ago)
+def _ts(seconds_ago: int, base: datetime.datetime | None = None) -> str:
+    """An ISO timestamp `seconds_ago` before now, in the same format the database writes. `base` fixes the clock:
+    every seeded timestamp then derives from one reading of it, so the gap between two of them is exactly the
+    difference of their offsets. Two readings taken one after another can fall on two sides of a whole second, and
+    the truncated gap between them comes out a second off."""
+    now = base if base is not None else datetime.datetime.now(datetime.UTC)
+    stamp = now - datetime.timedelta(seconds=seconds_ago)
     return stamp.isoformat(timespec="seconds")
 
 
-def _add_run(conn, agent, rid: str, started_s: int, status: str, ended_s: int | None = None) -> None:
+def _add_run(conn, agent, rid: str, started_s: int, status: str, ended_s: int | None = None,
+             base: datetime.datetime | None = None) -> None:
     conn.execute("INSERT INTO run (project_id, id, uid, agent_id, mode, status, started_at, ended_at, created_at)"
                  " VALUES (?,?,?,?,?,?,?,?,?)",
-                 (DEMO_ID, rid, db.new_uid(), agent, "plan", status, _ts(started_s),
-                  _ts(ended_s) if ended_s is not None else None, _ts(started_s)))
+                 (DEMO_ID, rid, db.new_uid(), agent, "plan", status, _ts(started_s, base),
+                  _ts(ended_s, base) if ended_s is not None else None, _ts(started_s, base)))
 
 
-def _add_event(conn, rid: str, seq: int, kind: str, payload: dict, seconds_ago: int, ts: str | None = None) -> None:
-    stamp = ts if ts is not None else _ts(seconds_ago)
+def _add_event(conn, rid: str, seq: int, kind: str, payload: dict, seconds_ago: int, ts: str | None = None,
+               base: datetime.datetime | None = None) -> None:
+    stamp = ts if ts is not None else _ts(seconds_ago, base)
     conn.execute("INSERT INTO run_event (project_id, run_id, seq, uid, ts, kind, payload, created_at)"
                  " VALUES (?,?,?,?,?,?,?,?)",
-                 (DEMO_ID, rid, seq, db.new_uid(), stamp, kind, json.dumps(payload), _ts(seconds_ago)))
+                 (DEMO_ID, rid, seq, db.new_uid(), stamp, kind, json.dumps(payload), _ts(seconds_ago, base)))
 
 
 def _seed_runs(conn, agent) -> None:
-    """Eight runs with fixed timestamps, so the durations between steps are exact numbers a test can assert.
+    """Eight runs with fixed timestamps, so the durations between steps are exact numbers a test can assert. One
+    reading of the clock seeds them all, so a gap stays exact however the seed runs against the wall clock.
 
     R-times is live: 24 short steps 5 s apart, then a step that took 5 m 5 s (over five minutes, warned about),
     then a tool call, its result and the current step, which started 65 s ago.
@@ -61,40 +69,46 @@ def _seed_runs(conn, agent) -> None:
     the four plumbing kinds, so a phone test can measure every label.
     R-labels is live with the three labels that can outgrow the column: tool_call, tool_result and
     permission_request."""
-    _add_run(conn, agent, "R-times", 600, "running")
+    base = datetime.datetime.now(datetime.UTC)  # the one reading every seeded timestamp derives from
+    _add_run(conn, agent, "R-times", 600, "running", base=base)
     for i in range(1, 25):
-        _add_event(conn, "R-times", i, "assistant", {"text": f"Earlier message {i}"}, 540 - 5 * (i - 1))
-    _add_event(conn, "R-times", 25, "tool_call", {"name": "bash", "input": {"command": "npm test"}}, 120)
-    _add_event(conn, "R-times", 26, "tool_result", {"text": "all tests passed"}, 115)
-    _add_event(conn, "R-times", 27, "assistant", {"text": "Writing the report"}, 65)
-    _add_run(conn, agent, "R-slow", 700, "running")
-    _add_event(conn, "R-slow", 1, "assistant", {"text": "Stuck on something long"}, 400)
-    _add_run(conn, agent, "R-records", 700, "running")
-    _add_event(conn, "R-records", 1, "assistant", {"text": "Stuck on something long"}, 400)
-    _add_event(conn, "R-records", 2, "usage", {"context_used": 0.42}, 100)
-    _add_event(conn, "R-records", 3, "rate_limit", {"status": "allowed"}, 60)
-    _add_event(conn, "R-records", 4, "system", {"event": "message_queued", "id": "M-1", "text": "please hurry"}, 30)
-    _add_event(conn, "R-records", 5, "turn_end", {"reason": "tool_use"}, 20)
-    _add_run(conn, agent, "R-done", 900, "finished", ended_s=650)
-    _add_event(conn, "R-done", 1, "assistant", {"text": "Working on it"}, 800)
-    _add_event(conn, "R-done", 2, "assistant", {"text": "Done for today"}, 700)
-    _add_run(conn, agent, "R-broken", 300, "running")
-    _add_event(conn, "R-broken", 1, "assistant", {"text": "First step"}, 100)
-    _add_event(conn, "R-broken", 2, "assistant", {"text": "A broken timestamp"}, 0, ts="not-a-date")
-    _add_event(conn, "R-broken", 3, "assistant", {"text": "x" * 195 + "TAIL"}, -60)
-    _add_run(conn, agent, "R-empty", 30, "running")
-    _add_run(conn, agent, "R-kinds", 300, "running")
-    _add_event(conn, "R-kinds", 1, "question", {"question": "Which report should it write first?"}, 250)
-    _add_event(conn, "R-kinds", 2, "error", {"message": "the model dropped the connection"}, 200)
-    _add_event(conn, "R-kinds", 3, "usage", {"context_used": 0.42}, 150)
-    _add_event(conn, "R-kinds", 4, "rate_limit", {"status": "allowed"}, 100)
-    _add_event(conn, "R-kinds", 5, "system", {"event": "message_queued", "id": "M-9", "text": "please hurry"}, 50)
-    _add_event(conn, "R-kinds", 6, "turn_end", {"reason": "tool_use"}, 20)
-    _add_run(conn, agent, "R-labels", 300, "running")
-    _add_event(conn, "R-labels", 1, "tool_call", {"name": "bash", "input": {"command": "npm test"}}, 250)
-    _add_event(conn, "R-labels", 2, "tool_result", {"text": "all tests passed"}, 200)
+        _add_event(conn, "R-times", i, "assistant", {"text": f"Earlier message {i}"}, 540 - 5 * (i - 1), base=base)
+    _add_event(conn, "R-times", 25, "tool_call", {"name": "bash", "input": {"command": "npm test"}}, 120, base=base)
+    _add_event(conn, "R-times", 26, "tool_result", {"text": "all tests passed"}, 115, base=base)
+    _add_event(conn, "R-times", 27, "assistant", {"text": "Writing the report"}, 65, base=base)
+    _add_run(conn, agent, "R-slow", 700, "running", base=base)
+    _add_event(conn, "R-slow", 1, "assistant", {"text": "Stuck on something long"}, 400, base=base)
+    _add_run(conn, agent, "R-records", 700, "running", base=base)
+    _add_event(conn, "R-records", 1, "assistant", {"text": "Stuck on something long"}, 400, base=base)
+    _add_event(conn, "R-records", 2, "usage", {"context_used": 0.42}, 100, base=base)
+    _add_event(conn, "R-records", 3, "rate_limit", {"status": "allowed"}, 60, base=base)
+    _add_event(conn, "R-records", 4, "system",
+               {"event": "message_queued", "id": "M-1", "text": "please hurry"}, 30, base=base)
+    _add_event(conn, "R-records", 5, "turn_end", {"reason": "tool_use"}, 20, base=base)
+    _add_run(conn, agent, "R-done", 900, "finished", ended_s=650, base=base)
+    _add_event(conn, "R-done", 1, "assistant", {"text": "Working on it"}, 800, base=base)
+    _add_event(conn, "R-done", 2, "assistant", {"text": "Done for today"}, 700, base=base)
+    _add_run(conn, agent, "R-broken", 300, "running", base=base)
+    _add_event(conn, "R-broken", 1, "assistant", {"text": "First step"}, 100, base=base)
+    _add_event(conn, "R-broken", 2, "assistant", {"text": "A broken timestamp"}, 0, ts="not-a-date", base=base)
+    _add_event(conn, "R-broken", 3, "assistant", {"text": "x" * 195 + "TAIL"}, -60, base=base)
+    _add_run(conn, agent, "R-empty", 30, "running", base=base)
+    _add_run(conn, agent, "R-kinds", 300, "running", base=base)
+    _add_event(conn, "R-kinds", 1, "question", {"question": "Which report should it write first?"}, 250, base=base)
+    _add_event(conn, "R-kinds", 2, "error", {"message": "the model dropped the connection"}, 200, base=base)
+    _add_event(conn, "R-kinds", 3, "usage", {"context_used": 0.42}, 150, base=base)
+    _add_event(conn, "R-kinds", 4, "rate_limit", {"status": "allowed"}, 100, base=base)
+    _add_event(conn, "R-kinds", 5, "system",
+               {"event": "message_queued", "id": "M-9", "text": "please hurry"}, 50, base=base)
+    _add_event(conn, "R-kinds", 6, "turn_end", {"reason": "tool_use"}, 20, base=base)
+    _add_run(conn, agent, "R-labels", 300, "running", base=base)
+    _add_event(conn, "R-labels", 1, "tool_call", {"name": "bash", "input": {"command": "npm test"}}, 250, base=base)
+    _add_event(conn, "R-labels", 2, "tool_result", {"text": "all tests passed"}, 200, base=base)
     _add_event(conn, "R-labels", 3, "permission_request",
-               {"tool": "write_file", "path": "src/report.md", "reason": "outside the sandbox"}, 100)
+               {"tool": "write_file", "path": "src/report.md", "reason": "outside the sandbox"}, 100, base=base)
+    # a result whose call never arrived keeps its own row, so the tool_result label is measured too
+    _add_event(conn, "R-labels", 4, "tool_result",
+               {"id": "tu_x", "text": "a result with no call of its own"}, 50, base=base)
 
 
 @pytest.fixture
@@ -102,32 +116,23 @@ def run_server(tmp_path):
     """The app on a local port with the seeded runs. Demo data goes into tmp_path, a scratch directory."""
     if not (DIST / "index.html").exists():
         pytest.skip("ui/dist is not built (cd ui && npm run build)")
-    import uvicorn
-
     from moshpit.api import create_app
 
     path = tmp_path / "m.db"
     seed_demo(path, tmp_path / "repo")
     app = create_app(path, ui_dist=DIST)
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
-    t = threading.Thread(target=server.run, daemon=True)
-    t.start()
-    until(lambda: server.started, "the test server started", observe=lambda: f"started={server.started}")
-    # the runs go in after the app is built: the startup recovery marks leftover running runs interrupted
-    conn = db.connect(path)
-    try:
-        agent = conn.execute("SELECT id FROM agent WHERE project_id = ? AND role_id = 'analyst' LIMIT 1",
-                             (DEMO_ID,)).fetchone()["id"]
-        _seed_runs(conn, agent)
-        conn.commit()
-    finally:
-        conn.close()
-    yield f"http://127.0.0.1:{port}"
-    server.should_exit = True
-    t.join(timeout=5)
+    app.state.runs.stale_runs = lambda c, pid: {}  # the seeded runs stand for runs with a process behind them
+    with serve(app) as base:
+        # the runs go in after the app is built: the startup recovery marks leftover running runs interrupted
+        conn = db.connect(path)
+        try:
+            agent = conn.execute("SELECT id FROM agent WHERE project_id = ? AND role_id = 'analyst' LIMIT 1",
+                                 (DEMO_ID,)).fetchone()["id"]
+            _seed_runs(conn, agent)
+            conn.commit()
+        finally:
+            conn.close()
+        yield base
 
 
 @pytest.fixture(scope="module")
@@ -149,11 +154,12 @@ def browser():
 
 
 def open_run(browser, base_url, rid: str, viewport, *, mobile: bool):
-    """Open one run page and wait until its log has rows."""
+    """Open one run page and wait until its log has rows and the frame around it is filled in."""
     ctx = browser.new_context(viewport=viewport, is_mobile=mobile, has_touch=mobile)
     page = ctx.new_page()
     page.goto(f"{base_url}/#/p/{DEMO_ID}/runs/{rid}")
     page.locator(f"{RUNLOG} .ev").first.wait_for()
+    wait_for_frame(page)
     return ctx, page
 
 
@@ -166,18 +172,18 @@ def test_each_step_shows_its_time_and_its_duration_on_desktop(run_server, browse
     try:
         page.locator(f"{RUNLOG} .ev", has_text="Writing the report").wait_for()
         rows = page.locator(f"{RUNLOG} .ev")
-        assert rows.count() == 27, "every stored step is one row"
+        assert rows.count() == 26, "a call and its result share one row: 26 steps, 26 rows"
         # the time of the step, hour:minute:second, on every row
-        for i in range(27):
+        for i in range(26):
             clock = rows.nth(i).locator(".clock").text_content()
             assert re.match(r"^\d{2}:\d{2}:\d{2}$", clock or ""), f"row {i} has no clock: {clock!r}"
         # the duration of a step is the gap to the next one; the seeded gaps are exact
         ds = durations(page)
         assert ds[0] == "5s" and ds[22] == "5s"
         assert ds[23] == "5m 5s", f"the long step shows its duration: {ds[23]!r}"
-        assert ds[24] == "5s" and ds[25] == "50s"
+        assert ds[24] == "55s", f"the call's row runs through its result to the next step: {ds[24]!r}"
         # the last row of a live run is the step being worked on now: its duration keeps counting
-        assert DUR.match(ds[26] or ""), f"the current step has a duration: {ds[26]!r}"
+        assert DUR.match(ds[25] or ""), f"the current step has a duration: {ds[25]!r}"
     finally:
         ctx.close()
 
@@ -252,12 +258,12 @@ def test_the_run_page_fits_a_phone_with_times_and_durations(run_server, browser)
         page.locator(f"{RUNLOG} .ev", has_text="Writing the report").wait_for()
         width = page.evaluate("[document.scrollingElement.scrollWidth, innerWidth]")
         assert width[0] <= width[1], f"the page scrolls sideways: {width[0]} > {width[1]}"
-        assert page.locator(f"{RUNLOG} .ev .clock").count() == 27, "every step keeps its time on a phone"
+        assert page.locator(f"{RUNLOG} .ev .clock").count() == 26, "every step keeps its time on a phone"
         now = page.locator(NOWLINE)
         now.wait_for()
         box = now.locator(".el").bounding_box()
         assert box["x"] >= 0 and box["x"] + box["width"] <= PHONE["width"] + 1, "the elapsed time is fully visible"
-        last = page.locator(f"{RUNLOG} .ev").nth(26).locator(".t").bounding_box()
+        last = page.locator(f"{RUNLOG} .ev").nth(25).locator(".t").bounding_box()
         assert last["x"] + last["width"] <= PHONE["width"] + 1, "the time column fits the phone"
     finally:
         ctx.close()
@@ -292,7 +298,7 @@ def test_broken_timestamps_and_long_text_stay_readable(run_server, browser):
     try:
         page.goto(f"{run_server}/#/p/{DEMO_ID}/runs/R-empty")
         now = page.locator(NOWLINE)
-        now.wait_for(timeout=15000)
+        now.wait_for(timeout=WAIT_S * 1000)  # the usual wait (tests/waiting.py)
         assert "No output yet" in (now.text_content() or ""), "an empty live run says the log fills as the agent works"
     finally:
         ctx.close()
@@ -311,7 +317,7 @@ def test_the_pinned_line_goes_away_when_the_run_ends_while_the_page_is_open(run_
             conn.commit()
         finally:
             conn.close()
-        now.wait_for(state="detached", timeout=15000)
+        now.wait_for(state="detached", timeout=WAIT_S * 1000)  # the usual wait (tests/waiting.py)
     finally:
         ctx.close()
 
@@ -365,6 +371,7 @@ def test_a_held_run_shows_its_state_instead_of_a_working_warning(run_server, bro
         assert "warn" not in (now.get_attribute("class") or ""), f"a {state} run gets no amber warning"
         assert "Stuck on something long" in (now.text_content() or ""), "the last step is still shown"
     finally:
+        close_page(page)
         ctx.close()
 
 
@@ -403,10 +410,12 @@ def test_a_run_that_answers_slowly_still_loads_and_still_refreshes(run_server, b
     page.route(re.compile(r".*/v1/projects/[^/]+/runs/R-slow$"), slow)
     try:
         page.goto(f"{run_server}/#/p/{DEMO_ID}/runs/R-slow")
-        page.locator(".spin").wait_for(timeout=2000)  # the loading state shows while the first answer is held
-        page.locator(f"{RUNLOG} .ev").first.wait_for(timeout=12000)  # then the log shows: no poll killed the request
+        # the run page's loading state shows while the first answer is held; scoped to it because the page wait
+        # keeps its own hidden "Loading the project" spinner in the DOM meanwhile
+        page.locator(".spin", has_text="Tuning up").wait_for(timeout=WAIT_S * 1000)  # the usual wait (tests/waiting.py)
+        page.locator(f"{RUNLOG} .ev").first.wait_for(timeout=WAIT_S * 1000)  # then the log shows: no poll killed the request; the usual wait (tests/waiting.py)
         mode["marker"] = True
-        page.locator(f"{RUNLOG} .ev", has_text="the refreshed marker").wait_for(timeout=20000)
+        page.locator(f"{RUNLOG} .ev", has_text="the refreshed marker").wait_for(timeout=WAIT_S * 1000)  # the usual wait (tests/waiting.py)
     finally:
         close_page(page)
         ctx.close()
@@ -531,8 +540,7 @@ def test_a_working_run_still_ticks_and_turns_amber(run_server, browser):
         assert "warn" in (now.get_attribute("class") or ""), "a working run over five minutes still warns"
         assert page.locator(f"{RUNLOG} .d.over").count() == 1, "its step row is amber too"
         text = now.text_content()
-        page.wait_for_timeout(2200)
-        assert now.text_content() != text, "the elapsed time still counts"
+        until(lambda: now.text_content() != text, "the elapsed time still counts", observe=lambda: now.text_content())
     finally:
         ctx.close()
 
@@ -632,8 +640,51 @@ def test_a_failed_refresh_shows_not_updating_until_the_next_good_one(run_server,
               observe=lambda: el.text_content())
         assert DUR.match(el.text_content() or ""), "the elapsed time is back"
         ticking = el.text_content()
-        page.wait_for_timeout(2200)
-        assert el.text_content() != ticking, "the timer runs again"
+        until(lambda: el.text_content() != ticking, "the timer runs again", observe=lambda: el.text_content())
     finally:
         close_page(page)
         ctx.close()
+
+
+@pytest.mark.parametrize("viewport", [PHONE, DESKTOP], ids=["phone", "desktop"])
+def test_a_run_that_waits_for_a_message_is_idle_on_its_page_and_in_the_list(run_server, browser, tmp_path,
+                                                                            monkeypatch, viewport):
+    monkeypatch.setattr(RunManager, "run_state", lambda self, pid, run_id: "running" if run_id == "R-slow" else None)
+    conn = db.connect(tmp_path / "m.db")
+    try:
+        conn.execute("UPDATE agent SET status = 'waiting', step = 'idle' WHERE project_id = ? AND role_id = 'analyst'",
+                     (DEMO_ID,))
+        conn.commit()
+    finally:
+        conn.close()
+    page = browser.new_page(viewport=viewport)
+    try:
+        page.goto(f"{run_server}/#/p/{DEMO_ID}/runs/R-slow")
+        page.locator("dt:text-is('State') + dd", has_text="idle").wait_for()
+        page.goto(f"{run_server}/#/p/{DEMO_ID}/runs")
+        page.get_by_role("row", name=re.compile("R-slow")).locator(".pill", has_text="idle").wait_for()
+    finally:
+        close_page(page)
+
+
+def test_a_run_that_waits_for_the_po_still_says_what_it_waits_for(run_server, browser, tmp_path, monkeypatch):
+    """A live run that asked the PO: the run is not paused itself, only its agent is, and the server says "paused" for
+    it. The pinned line keeps the agent's step."""
+    monkeypatch.setattr(RunManager, "run_state", lambda self, pid, run_id: "running" if run_id == "R-slow" else None)
+    step = "waiting for the PO: sign the brief"
+    conn = db.connect(tmp_path / "m.db")
+    try:
+        conn.execute("UPDATE agent SET status = 'paused', step = ? WHERE project_id = ? AND role_id = 'analyst'",
+                     (step, DEMO_ID))
+        conn.commit()
+    finally:
+        conn.close()
+    page = browser.new_page(viewport=DESKTOP)
+    try:
+        page.goto(f"{run_server}/#/p/{DEMO_ID}/runs/R-slow")
+        page.locator("dt:text-is('State') + dd", has_text="paused").wait_for()
+        line = page.locator(f"{NOWLINE} .lbl")
+        until(lambda: line.text_content() == step, "the line says what the run waits for", observe=line.text_content)
+    finally:
+        close_page(page)
+

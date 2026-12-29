@@ -248,6 +248,45 @@ def test_missing_allow_list_file_fails_closed(tmp_path):
     assert check_skips.main(["--skips", str(report), "--allowed", str(tmp_path / "nope.txt")]) == 2
 
 
+def reports_of(tmp_path, *bodies):
+    paths = []
+    for i, body in enumerate(bodies):
+        path = tmp_path / f"skips-{i}.json"
+        path.write_text(body)
+        paths.append(str(path))
+    return paths
+
+
+def test_the_skips_of_every_part_are_judged_together(tmp_path, capsys):
+    """A suite split into parts: an entry is stale only when no part skipped it, and an unlisted skip of any part fails."""
+    a, b = "tests/test_a.py::t", "tests/test_b.py::t"
+    paths = reports_of(tmp_path, report_json([(a, "r")]), report_json([(b, "r")]))
+    allowed = tmp_path / "allowed.txt"
+    allowed.write_text(f"{a}: r\n{b}: r\ntests/test_c.py::gone: r\n")
+    assert check_skips.main(["--skips", *paths, "--allowed", str(allowed)]) == 0
+    out = capsys.readouterr().out
+    assert out.split("stale", 1)[1].count("tests/test_c.py::gone") == 1
+    assert a not in out and b not in out
+    allowed.write_text(f"{a}: r\n")
+    assert check_skips.main(["--skips", *paths, "--allowed", str(allowed)]) == 1
+    assert f"{b}: not in the allow list" in capsys.readouterr().out
+
+
+def test_a_skip_every_part_reports_counts_once(tmp_path, capsys):
+    paths = reports_of(tmp_path, report_json([("tests/test_mod.py", "r")]), report_json([("tests/test_mod.py", "r")]))
+    allowed = tmp_path / "allowed.txt"
+    allowed.write_text("tests/test_mod.py: r\n")
+    assert check_skips.main(["--skips", *paths, "--allowed", str(allowed)]) == 0
+    assert "1 skipped test(s)" in capsys.readouterr().out
+
+
+def test_one_bad_part_report_fails_closed(tmp_path):
+    paths = reports_of(tmp_path, report_json([]), report_json([], ran=0))
+    allowed = tmp_path / "allowed.txt"
+    allowed.write_text("")
+    assert check_skips.main(["--skips", *paths, "--allowed", str(allowed)]) == 2
+
+
 def test_the_cli_runs_as_a_script(tmp_path):
     report, allowed = write(tmp_path, report_json([(NODE, REASON)]), [f"{NODE}: {REASON}"])
     ok = subprocess.run([sys.executable, str(TOOL), "--skips", str(report), "--allowed", str(allowed)],
@@ -258,29 +297,29 @@ def test_the_cli_runs_as_a_script(tmp_path):
     assert bad.returncode == 2
 
 
-# The workflow's own allow list: every entry parses, none repeats, and each names a test that exists.
-def workflow_allowed_lines():
+# The workflow's own allow lists: every entry parses, none repeats, and each names a test that exists.
+def workflow_allowed_blocks():
     wf = yaml.safe_load(WORKFLOW.read_text())
-    lines = []
+    blocks = []
     for job in wf["jobs"].values():
         for step in job.get("steps", []):
             block = step.get("env", {}).get("ALLOWED_SKIPS")
             if block:
-                lines.extend(block.splitlines())
-    return lines
+                blocks.append(block.splitlines())
+    return blocks
 
 
 def test_every_workflow_entry_parses_and_names_a_real_test(tmp_path):
-    lines = workflow_allowed_lines()
-    assert len([ln for ln in lines if ln.strip()]) == 11
-    allowed = tmp_path / "allowed.txt"
-    allowed.write_text("\n".join(lines) + "\n")
-    parsed = check_skips.parse_allowed(allowed)
-    assert len(parsed) == 11
-    for node in parsed:
-        path, _, rest = node.partition("::")
-        name = rest.split("[", 1)[0]
-        assert f"def {name}(" in (ROOT / path).read_text(), node
+    blocks = workflow_allowed_blocks()
+    # the pytest job (the runner's user), then git 2.43 (root)
+    assert [len([ln for ln in lines if ln.strip()]) for lines in blocks] == [1, 12]
+    for lines in blocks:
+        allowed = tmp_path / "allowed.txt"
+        allowed.write_text("\n".join(lines) + "\n")
+        for node in check_skips.parse_allowed(allowed):
+            path, _, rest = node.partition("::")
+            name = rest.split("[", 1)[0]
+            assert f"def {name}(" in (ROOT / path).read_text(), node
 
 
 # Real pytest runs: the plugin records pytest's own node ids, and the gate takes them as they are.

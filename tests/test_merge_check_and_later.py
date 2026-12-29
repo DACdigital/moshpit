@@ -1,6 +1,7 @@
 """Merge check collisions, and background work that starts after the commit."""
 
 import asyncio
+import gc
 import sqlite3
 import subprocess
 import threading
@@ -9,14 +10,16 @@ import time
 import anyio
 import pytest
 
-from moshpit import db, gitsafe
-from moshpit.flow import checks
+from moshpit import db, gitsafe, stops
+from moshpit.flow import checks, merge, merge_guard
 from moshpit.flow.service import FlowService
 from moshpit.gates.errors import GateError
+from moshpit.runs.manager import RunError
 from tests.conftest import run_git
 from tests.flow_env import GOOD_ADD
-from tests.test_flow import manual  # noqa: F401  (fixture)
-from tests.waiting import until
+from tests.test_exception_decisions_extra import set_policy
+from tests.test_flow import build_flow, build_one, manual  # noqa: F401  (fixtures)
+from tests.waiting import WAIT_S, until, until_async
 
 
 # Merge check collisions ---------------------------------------------------------------------
@@ -63,7 +66,7 @@ def test_two_concurrent_merge_requests_run_one_check_and_one_gets_409(manual, mo
     assert started.wait(10)
     _request(flow, "demo", tid, out)  # second request while the first check runs
     release.set()
-    first.join(10)
+    first.join(WAIT_S)  # the usual wait (tests/waiting.py)
     kinds = sorted(k for k, _ in out)
     assert kinds == ["err", "ok"] and len(calls) == 1
     err = next(v for k, v in out if k == "err")
@@ -93,18 +96,18 @@ def test_scratch_worktrees_are_unique_and_stale_ones_are_cleaned(repo, tmp_path,
     run_git(repo, "add", ".")
     run_git(repo, "commit", "-q", "-m", "x")
     run_git(repo, "checkout", "-q", "main")
-    wts = tmp_path / "wts"
+    wts = repo / "wts"
     wts.mkdir()
     task = {"id": "T-1", "branch": "task-x", "worktree_path": str(wts / "T-1")}
     gate = tmp_path / "let-the-checks-end"  # both test commands run until the test creates this file
-    project = {"repo_path": str(repo), "main_branch": "main",
-               "test_command": f"while [ ! -e {gate} ]; do sleep 0.02; done"}
+    project = {"repo_path": str(repo), "main_branch": "main"}
+    held = ["sh", "-c", f"while [ ! -e {gate} ]; do sleep 0.02; done"]
     stale = wts / "_merge-T-1-dead"
     stale.mkdir()
     import os
     os.utime(stale, (1_000_000_000, 1_000_000_000))  # a fixed old mtime: the folder is stale, whatever today is
     res, seen = [], []
-    ts = [threading.Thread(target=lambda: res.append(checks.merged_with_main(project, task, timeout=30))) for _ in range(2)]
+    ts = [threading.Thread(target=lambda: res.append(checks.merged_with_main(project, task, test=held, timeout=30))) for _ in range(2)]
     for t in ts:
         t.start()
     def no_failed_call():
@@ -139,7 +142,7 @@ def test_a_stale_test_scratch_worktree_is_cleaned_and_a_young_one_stays(repo, tm
     """A crash during the checks leaves `_test-<id>-<hex>` registered. The next check of the task removes it."""
     import os
     _task_branch(repo)
-    wts = tmp_path / "wts"
+    wts = repo / "wts"
     wts.mkdir()
     stale, young = wts / "_test-T-1-dead", wts / "_test-T-1-live"
     for p in (stale, young):
@@ -147,7 +150,7 @@ def test_a_stale_test_scratch_worktree_is_cleaned_and_a_young_one_stays(repo, tm
     old = stale.stat().st_mtime - 10_000  # the directory's own clock, no wall-clock read
     os.utime(stale, (old, old))
     task = {"id": "T-1", "branch": "task-x", "worktree_path": str(wts / "T-1")}
-    res = checks.merged_with_main({"repo_path": str(repo), "main_branch": "main"}, task, timeout=30)
+    res = checks.merged_with_main({"repo_path": str(repo), "main_branch": "main"}, task, test=None, timeout=30)
     assert res["ok"], res
     listed = run_git(repo, "worktree", "list")
     assert not stale.exists() and "_test-T-1-dead" not in listed
@@ -159,7 +162,7 @@ def test_the_acceptance_commit_is_the_merge_recorded_before_any_project_command(
     from moshpit import sandbox
     from moshpit.flow import acceptance
     _task_branch(repo)
-    wts = tmp_path / "wts"
+    wts = repo / "wts"
     wts.mkdir()
     task = {"id": "T-1", "branch": "task-x", "worktree_path": str(wts / "T-1")}
     heads, seen = [], []
@@ -175,9 +178,9 @@ def test_the_acceptance_commit_is_the_merge_recorded_before_any_project_command(
 
     monkeypatch.setattr(sandbox, "run_project_command", tests_that_move_head)
     monkeypatch.setattr(acceptance, "run", fake_acceptance)
-    project = {"repo_path": str(repo), "main_branch": "main", "test_command": "true"}
-    res = checks.merged_with_main(project, task, timeout=30, acceptance_spec={"item": "R-1", "pid": "p"},
-                                  data_dir=tmp_path / "data")
+    project = {"repo_path": str(repo), "main_branch": "main"}
+    res = checks.merged_with_main(project, task, test=["true"], timeout=30,
+                                  acceptance_spec={"item": "R-1", "pid": "p"}, data_dir=tmp_path / "data")
     assert res["ok"], res
     assert seen == heads and len(heads) == 1
 
@@ -190,10 +193,10 @@ def test_worktree_commands_of_one_repo_never_overlap(repo, tmp_path, monkeypatch
     run_git(repo, "add", ".")
     run_git(repo, "commit", "-q", "-m", "x")
     run_git(repo, "checkout", "-q", "main")
-    wts = tmp_path / "wts"
+    wts = repo / "wts"
     wts.mkdir()
     task = {"id": "T-1", "branch": "task-x", "worktree_path": str(wts / "T-1")}
-    project = {"repo_path": str(repo), "main_branch": "main", "test_command": None}
+    project = {"repo_path": str(repo), "main_branch": "main"}
     real_run = subprocess.run
     guard = threading.Lock()
     state = {"in_flight": 0, "most": 0, "ops": 0}
@@ -214,7 +217,7 @@ def test_worktree_commands_of_one_repo_never_overlap(repo, tmp_path, monkeypatch
 
     monkeypatch.setattr(gitsafe.subprocess, "run", slow_run)
     res = []
-    ts = [threading.Thread(target=lambda: res.append(checks.merged_with_main(project, task, timeout=30))) for _ in range(2)]
+    ts = [threading.Thread(target=lambda: res.append(checks.merged_with_main(project, task, test=None, timeout=30))) for _ in range(2)]
     for t in ts:
         t.start()
     for t in ts:
@@ -264,7 +267,7 @@ def test_later_inside_a_write_waits_for_the_commit_without_a_lock_wait(later_env
 
     async def main():
         await _in_worker(worker)
-        await asyncio.wait_for(asyncio.gather(*list(flow.background)), 5)
+        await asyncio.wait_for(asyncio.gather(*list(flow.background)), WAIT_S)  # the usual wait (tests/waiting.py)
 
     asyncio.run(main())
     assert started == [False]  # one start, and it saw the write closed: it started after the commit
@@ -322,27 +325,28 @@ def test_a_failing_callback_does_not_break_the_commit(later_env):
     assert db.connect(path).execute("SELECT COUNT(*) FROM scratch").fetchone()[0] == 1
 
 
-def test_a_notice_to_the_planner_waits_for_the_commit(later_env):
+def test_a_rejected_specs_note_is_committed_before_it_is_sent(later_env):
     flow, c, _ = later_env
     got = []
+    c.execute("INSERT INTO project (id, uid, name, repo_path, created_at, main_branch) VALUES ('p', 'u', 'P', '/r', 't', 'main')")
+    c.commit()  # a rejected spec reads whether the project is autonomous
 
-    async def to_planner(pid, text):
-        got.append((pid, "after" if not c.in_transaction else "during"))
+    async def deliver(pid):
+        kept = c.execute("SELECT COUNT(*) FROM held_step WHERE step = 'planner_note'").fetchone()[0]
+        got.append((pid, kept, "during" if c.in_transaction else "after"))
 
-    flow._to_planner = to_planner
+    flow.deliver_planner_notes = deliver
     a = {"project_id": "p", "payload": {"item_id": "R-1"}, "task_id": None, "decision_note": "fix it", "id": "AP-1"}
 
     async def main():
         def worker():
-            c.execute("INSERT INTO scratch VALUES (1)")
             flow.spec_rejected(c, a)
-            assert got == [] and not flow.background
-            c.commit()
+            assert not c.in_transaction  # no caller of a decision commits after it
         await _in_worker(worker)
         await asyncio.gather(*list(flow.background))
 
     asyncio.run(main())
-    assert got == [("p", "after")]
+    assert got == [("p", 1, "after")]
 
 
 def test_a_message_to_a_run_waits_for_the_commit(later_env):
@@ -368,3 +372,127 @@ def test_a_message_to_a_run_waits_for_the_commit(later_env):
 
     asyncio.run(main())
     assert got == [("r1", False)]
+
+
+# a step asked for from any thread ---------------------------------------------------------------------------------
+
+async def _plain_thread(fn):
+    t = threading.Thread(target=fn)
+    t.start()
+    await asyncio.to_thread(t.join)
+
+
+async def _on_the_loop(fn):
+    fn()
+
+
+FROM = {"the loop": _on_the_loop, "a thread of a route": _in_worker, "asyncio.to_thread": asyncio.to_thread,
+        "a thread of its own": _plain_thread}
+
+
+@pytest.mark.parametrize("in_a_write", [False, True])
+@pytest.mark.parametrize("run_from", FROM.values(), ids=FROM)
+def test_later_starts_the_step_once_from_every_thread(later_env, run_from, in_a_write):
+    flow, _, path = later_env
+    ran = []
+
+    async def step(pid):
+        ran.append((pid, stops.decided(-1)))
+
+    async def first():
+        """The app has run a background step before, as it does at its start."""
+
+    def ask():
+        c = db.connect(path)
+        with stops.decision(7):
+            if in_a_write:
+                c.execute("INSERT INTO scratch VALUES (1)")
+            flow._later(step, "p")
+            c.commit()
+        c.close()
+
+    async def main():
+        flow._later(first)
+        await run_from(ask)
+        async with asyncio.timeout(5):
+            while flow.background or not ran:
+                await asyncio.sleep(0.01)
+
+    asyncio.run(main(), debug=True)  # debug: a loop that is called from a wrong thread says so
+    assert ran == [("p", 7)]  # and it keeps the decision it was made in
+
+
+@pytest.mark.parametrize("run_from", FROM.values(), ids=FROM)
+@pytest.mark.parametrize(("error", "kept", "logged"), [
+    (RunError(409, stops.STOPPED, "stopped"), [("p", "step", '["p"]')], []),
+    (ValueError("x"), [], ["background step step failed"]),
+], ids=["refused by a stop", "failed"])
+def test_a_step_that_did_not_work_is_kept_or_logged_from_every_thread(later_env, caplog, run_from, error, kept, logged):
+    flow, c, _ = later_env
+    c.execute("INSERT INTO project (id, uid, name, repo_path, created_at, main_branch) VALUES ('p', 'u', 'P', '/r', 't', 'main')")
+    c.commit()
+    ran = []
+
+    async def step(pid):
+        ran.append(pid)
+        raise error
+
+    async def main():
+        flow._later(asyncio.sleep, 0)
+        await run_from(lambda: flow._later(step, "p"))
+        async with asyncio.timeout(5):
+            while flow.background or not ran:
+                await asyncio.sleep(0.01)
+
+    asyncio.run(main())
+    assert [tuple(r) for r in c.execute("SELECT project_id, step, args FROM held_step")] == kept
+    assert [r.getMessage() for r in caplog.records if r.name.startswith("moshpit")] == logged
+
+
+def test_a_step_without_a_server_is_dropped_quietly(later_env, caplog, recwarn):
+    flow, _, _ = later_env
+
+    async def step(pid):
+        raise AssertionError("never")
+    flow._later(step, "p")
+    gc.collect()
+    assert not flow.background and caplog.records == [] and [str(w.message) for w in recwarn] == []
+
+
+@pytest.mark.parametrize("args", [("p",), ()], ids=["with a project", "without arguments"])
+def test_a_step_after_the_end_of_the_server_is_in_the_log(later_env, caplog, recwarn, args):
+    flow, _, _ = later_env
+
+    async def step(pid=None):
+        raise AssertionError("never")
+
+    async def main():
+        flow._later(asyncio.sleep, 0)
+        await until_async(lambda: not flow.background, what="the background step ran")
+    asyncio.run(main())
+    flow._later(step, *args)
+    gc.collect()
+    assert [str(w.message) for w in recwarn] == []
+    assert [r.getMessage() for r in caplog.records if r.levelname == "WARNING"] == [
+        "the background step step was not started: the server has stopped"]
+
+
+def test_a_merge_that_a_rule_approved_and_git_refused_goes_back_to_the_builder(build_flow, monkeypatch):  # noqa: F811
+    """The approving review asks for the merge in a thread, and the rule approves it there."""
+    f = build_flow
+    f.c.app.state.flow.auto_merge_request = True
+    set_policy(f, merge_mode="auto")
+    asked = []
+
+    def refused(*a, **k):
+        asked.append(1)
+        raise merge_guard.MoshpitPaths(409, "MERGE_MOSHPIT_PATHS", "The branch changes a path of moshpit.")
+    monkeypatch.setattr(merge, "merge_task", refused)
+
+    async def reviewer(client, text, tools):
+        await tools.review_report("approve", "ok", [])
+    f.script.on["reviewer"] = reviewer
+    tid = build_one(f)[0]
+    f.until(lambda: asked, "the merge was tried")
+    f.until(lambda: f.sql("SELECT 1 FROM audit_event WHERE action = 'changed task status' AND object_id = ?"
+                          " AND json_extract(detail, '$.from') = 'review'", tid), "the task goes back to the builder")

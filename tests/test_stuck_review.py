@@ -10,14 +10,17 @@ from pathlib import Path
 
 import pytest
 
+from moshpit import audit, commands
 from moshpit.events import EventBus
-from moshpit.flow import next_action
-from moshpit.gates import approvals, questions, tasks
+from moshpit.flow import next_action, start_queue
+from moshpit.gates import approvals, questions
 from moshpit.gates.errors import GateError
 from moshpit.runs.manager import RunError
 from moshpit.sync import sync_project
 from moshpit.template import write_template
+from tests.command_store import clear, set_command
 from tests.flow_env import BAD_ADD, GOOD_ADD, PLAN, builder, commit_in
+from tests import task_helpers as tasks
 
 OLD = "2020-01-01T00:00:00+00:00"
 
@@ -31,8 +34,7 @@ def build_flow(build_api):
 
 def _clear_test_command(f):
     with f.c.app.state.flow.conn() as c:
-        c.execute("UPDATE project SET test_command = NULL WHERE id = 'demo'")
-        c.commit()
+        clear(c, "test")
 
 
 def test_a_review_step_that_fails_marks_the_task_and_tells_the_card_and_the_lead(build_flow):
@@ -72,7 +74,8 @@ def test_any_error_in_the_review_step_marks_the_task_stuck(build_flow, monkeypat
 def pid(conn, repo):
     write_template(repo, "Demo", "demo")
     sync_project(conn, repo)
-    conn.execute("UPDATE project SET current_phase = 'build', test_command = 'true' WHERE id = 'demo'")
+    conn.execute("UPDATE project SET current_phase = 'build' WHERE id = 'demo'")
+    set_command(conn, "test", "true")
     conn.commit()
     return "demo"
 
@@ -129,6 +132,25 @@ def _draft_spec(conn):
     conn.execute("INSERT INTO spec (project_id, item_id, body, status) VALUES ('demo', 'R-1', 'body', 'draft')")
 
 
+def _waiting_setup(conn):
+    _task(conn, "ready")
+    commands.propose(conn, "demo", "setup", "make setup", None, None, "from the repository")
+
+
+def _lead_gate(conn):
+    """A spec approval that the lead decides, with no run of the lead."""
+    _task(conn, "done")
+    conn.execute("INSERT INTO approval (project_id, id, uid, gate, title, status, configured_mode, mode, payload,"
+                 " created_at) VALUES ('demo', 'AP-L1', 'ul1', 'spec', 'Approve spec', 'open', 'lead', 'lead', '{}',"
+                 " '2026-01-01T00:00:00Z')")
+
+
+def _no_reviewer(c):
+    _task(c, "review")
+    c.execute("UPDATE agent SET def_status = 'retired' WHERE role_id = 'reviewer'")
+    start_queue.enqueue(c, "demo", c.execute("SELECT id FROM task").fetchone()["id"], "review", "reviewer", {})
+
+
 # kind -> how to reach it. "pin" kinds already had a button to another screen before the rule: the case pins it.
 CARD_CASES = {
     "start": (lambda c: _phase(c, "discovery"), "pin"),
@@ -142,7 +164,10 @@ CARD_CASES = {
     "dispatch": (lambda c: _task(c, "ready"), "new"),
     "idle": (lambda c: _task(c, "done"), "new"),
     "stuck": (lambda c: _task(c, "stuck"), "new"),
-    "setup": (lambda c: c.execute("UPDATE project SET test_command = NULL WHERE id = 'demo'"), "new"),
+    "accept_command": (_waiting_setup, "new"),
+    "no_agent": (_no_reviewer, "new"),
+    "setup": (lambda c: clear(c, "test"), "new"),
+    "lead_waits": (lambda c: _lead_gate(c), "new"),
 }
 # Kinds that need a running crew, a finished document or a design with screens: reaching them here would fake the
 # whole flow. They go through the same act() as the rest, which is the one place the rule is kept.
@@ -154,17 +179,95 @@ def test_the_table_lists_every_card_kind_next_action_can_return():
     assert kinds == set(CARD_CASES) | NOT_REACHED
 
 
+# cards of the home screen whose button does the thing itself: kind -> what it does
+DOES = {"plan": "plan", "dispatch": "dispatch", "idle": "plan_more", "setup": "sync", "draft_spec": "spec_gate"}
+
+
+def assert_the_card_can_be_acted_on(act):
+    """Every "your move" card has a way to do it: a button that does it (`do`), a screen to open, or the words that
+    make the page show the "Show the command" button."""
+    if act.get("do"):
+        assert act["primary"]
+    elif act["screen"] is None:
+        assert act["primary"] is None and "Commands to review" in act["detail"]
+    else:
+        assert act["screen"] != "home" and act["primary"]
+
+
 @pytest.mark.parametrize("kind", sorted(CARD_CASES))
-def test_a_card_button_never_leads_to_the_screen_the_card_is_shown_on(conn, pid, kind):
+def test_every_card_that_is_your_move_can_be_acted_on(conn, pid, kind):
     setup, _ = CARD_CASES[kind]
     setup(conn)
     conn.commit()
+    card = next_action.compute(conn, pid)
+    act = card["action"]
+    assert act["kind"] == kind and card["waiting_on"] == "you"
+    assert_the_card_can_be_acted_on(act)
+    assert act.get("do") == DOES.get(kind)
+
+
+def test_a_setup_card_with_a_command_to_accept_leads_to_it(conn, pid):
+    clear(conn, "test")
+    commands.propose(conn, "demo", "test", "make test", None, None, "from the repository")
+    conn.commit()
     act = next_action.compute(conn, pid)["action"]
-    assert act["kind"] == kind
-    if act["screen"] is None:
-        assert act["primary"] is None  # no other screen: no button
-    else:
-        assert act["screen"] != "home" and act["primary"]
+    assert act["kind"] == "setup" and "do" not in act
+    assert_the_card_can_be_acted_on(act)
+
+
+def _agent_at_work(conn, role):
+    conn.execute("UPDATE agent SET status = 'running' WHERE project_id = 'demo' AND role_id = ?", (role,))
+    conn.commit()
+
+
+def test_the_lead_card_does_not_cover_others_at_work(conn, pid):
+    _lead_gate(conn)
+    _agent_at_work(conn, "lead")
+    _agent_at_work(conn, "backend-dev")
+    act = next_action.compute(conn, pid)["action"]
+    assert act["kind"] == "wait" and "are on it" in act["title"], act
+
+
+def test_no_second_button_while_agents_work(conn, pid):
+    clear(conn, "test")
+    _agent_at_work(conn, "backend-dev")
+    act = next_action.compute(conn, pid)["action"]
+    assert act["kind"] == "setup" and "also" not in act, act
+
+
+def test_a_lead_that_is_running_is_said_to_be_deciding(conn, pid):
+    _lead_gate(conn)
+    conn.execute("UPDATE agent SET status = 'running' WHERE project_id = 'demo' AND role_id = 'lead'")
+    conn.commit()
+    card = next_action.compute(conn, pid)
+    assert (card["action"]["title"], card["waiting_on"]) == ("The lead is deciding", "agents")
+
+
+@pytest.mark.parametrize("command", ["none", "waits for acceptance", "planned", "autonomous"])
+def test_the_setup_card_also_starts_the_planner_while_nothing_is_planned(conn, pid, monkeypatch, command):
+    clear(conn, "test")
+    if command == "waits for acceptance":
+        commands.propose(conn, "demo", "test", "make test", None, None, "from the repository")
+    if command == "planned":
+        _task(conn, "done")
+    if command == "autonomous":
+        monkeypatch.setattr("moshpit.flow.autopilot.AUTOPILOT", True)
+        conn.execute("UPDATE project SET autonomy = 'autonomous' WHERE id = 'demo'")
+    conn.commit()
+    act = next_action.compute(conn, pid)["action"]
+    assert act["kind"] == "setup"
+    offered = command in ("none", "waits for acceptance")
+    assert act.get("also") == ({"do": "plan", "primary": "Start planning"} if offered else None)
+
+
+def test_planning_that_moshpit_gave_up_on_can_be_started_by_a_person(conn, pid, monkeypatch):
+    monkeypatch.setattr("moshpit.flow.autopilot.AUTOPILOT", True)
+    conn.execute("UPDATE project SET autonomy = 'autonomous' WHERE id = 'demo'")
+    audit.record(conn, "demo", "autopilot gave up", "autopilot", "planning", {"reason": "the planner failed"},
+                 actor_type="moshpit", actor_id="moshpit")
+    conn.commit()
+    act = next_action.compute(conn, pid)["action"]
+    assert (act["kind"], act["replan"], act["primary"]) == ("stuck", True, None)  # the page draws the button under it
 
 
 def test_a_stuck_task_ranks_above_a_task_that_is_only_stalled(conn, pid):
@@ -207,7 +310,6 @@ def test_three_failed_test_runs_show_the_stuck_card(build_flow):
 
 
 def _enqueue(f, tid, kind, role, payload):
-    from moshpit.flow import start_queue
     with f.c.app.state.flow.conn() as c:
         start_queue.enqueue(c, "demo", tid, kind, role, payload)
         c.commit()
@@ -400,7 +502,7 @@ def test_a_builder_restart_refused_with_a_known_fix_is_stuck_at_once_with_a_clea
                             for role, t in f.script.calls), "the lead was told, in builder words")
         card, notice, audit = _everything_the_user_or_the_log_can_see(f, tid)
         assert repo not in card + notice + audit and "<repo>/worktree" in card
-        assert "Start the task again" in card and f.sql("SELECT 1 FROM start_queue") == []
+        assert "Bring the worktree folder back, then retry the review" in card and f.sql("SELECT 1 FROM start_queue") == []
 
 
 def test_the_cause_of_a_failure_falls_back_to_the_code_when_the_project_row_is_gone(build_flow):
@@ -515,9 +617,10 @@ def test_a_broken_end_of_run_hook_never_stops_the_run_from_finishing(build_api, 
         if flow_has == "raises":
             def boom(self, *a):
                 raise RuntimeError("hook broke")
-            runs.flow = type("F", (), {"on_review_run_ended": boom})()
+            runs.flow = type("F", (), {"on_review_run_ended": boom, "_take_over": lambda *a: None,
+                                      "builder_starts": lambda *a: None})()
         else:
-            runs.flow = type("Bare", (), {})()  # no on_review_run_ended at all
+            runs.flow = type("Bare", (), {"_take_over": lambda *a: None, "builder_starts": lambda *a: None})()  # no on_review_run_ended at all
         with caplog.at_level("ERROR", logger="moshpit.runs"):
             f.ok(f.post(f"/tasks/{tid}/review/start"), 201)
             f.until(lambda: "end-of-run hook" in caplog.text, "the failure is logged")

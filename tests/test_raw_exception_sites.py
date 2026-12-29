@@ -2,6 +2,7 @@
 the text can hold a path or a secret. One table: each site is made to fail with an error whose message holds a marker,
 and the marker must be in no result, message or event. The detail stays in the server log."""
 
+import io
 import json
 import logging
 
@@ -16,7 +17,7 @@ MARKER = "/home/FAKE-user/FAKE-secret-marker"
 def _sandbox_plain(tmp_path, monkeypatch):
     monkeypatch.setattr(sandbox, "available", lambda: (True, ""))
     monkeypatch.setattr(sandbox, "build_bwrap", lambda *a, **k: (_ for _ in ()).throw(sandbox.BindRefused(MARKER)))
-    r = sandbox.run_project_command("true", kind="test", cwd=tmp_path, timeout=5)
+    r = sandbox.run_project_command(["true"], kind="test", cwd=tmp_path, timeout=5)
     return json.dumps([r.limit, r.reason, r.stdout])
 
 
@@ -26,12 +27,13 @@ def _acceptance(tmp_path, monkeypatch):
                         lambda p: (_ for _ in ()).throw(acceptance.ReadError(MARKER)))
     wt = tmp_path / "wt"
     wt.mkdir()
-    spec = {"item": "it", "command": "true", "pid": "demo", "scenarios": [{"id": "S1"}]}
+    spec = {"item": "it", "command": ["true"], "pid": "demo", "scenarios": [{"id": "S1"}]}
     return json.dumps(acceptance.run({}, spec, wt, tmp_path / "data", task_id="T-1", commit=None, timeout=5))
 
 
 def _mobile_drive(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(mobilecheck, "drive", lambda job: (_ for _ in ()).throw(RuntimeError(MARKER)))
+    monkeypatch.setattr("sys.stdin", io.StringIO("{}\n"))  # the driver reads its job's secret part first
     mobilecheck.main(["--drive", "{}"])
     return capsys.readouterr().out
 

@@ -11,8 +11,9 @@ import pytest
 from fastapi.testclient import TestClient
 
 from moshpit import db, stops
+from moshpit import lead as lead_module
 from moshpit.api import create_app
-from moshpit.flow import retry
+from moshpit.flow import discovery, retry
 from moshpit.flow import start_queue
 from moshpit.flow.service import FlowService
 from moshpit.gates import approvals
@@ -22,12 +23,15 @@ from moshpit.runs.manager import HANDOFF_PROMPT, RunError, RunManager
 from moshpit.sync import sync_project
 from moshpit.template import write_template
 from moshpit.workers.base import AuthStatus
+from tests.command_store import set_command
 from tests.fakes import init_msg, result_msg
 from tests.run_env import Env
 from tests.test_control_mcp import Mcp, mc  # noqa: F401  (mc is a fixture)
 from tests.test_lead import env, lead_agent, tools_of  # noqa: F401  (env is a fixture)
 from tests.test_runs import hang_behavior
 from tests.test_lead_run_ended import WITH_HUMAN, ask, autonomous, state
+
+pytestmark = pytest.mark.usefixtures("short_stop_grace")
 
 LEAD_RUN = "A-01.1"
 
@@ -772,7 +776,7 @@ def test_the_lead_route_says_what_became_of_the_start(tmp_path, repo, monkeypatc
 def test_a_kill_during_the_checks_leaves_the_task_in_review(env, then):  # noqa: F811
     hang(env)
     tid = env.task("built", "ready")
-    env.conn.execute("UPDATE project SET test_command = 'sleep 3' WHERE id = 'demo'")  # the Kill lands meanwhile
+    set_command(env.conn, "test", "sleep 3")  # the Kill lands meanwhile
     env.conn.commit()
 
     async def go():
@@ -790,7 +794,15 @@ def test_a_kill_during_the_checks_leaves_the_task_in_review(env, then):  # noqa:
         await flow.review_step_failed("demo", tid, "BROKEN", "the reviewer could not start")
         await flow.retry_review("demo", tid)
         await env.until(lambda: flow.checking, 30)
+        stop = env.mgr.adapter.stop
+
+        async def held(*args):  # the checks end while the Kill still waits for the lead's turn
+            await env.until(lambda: not flow.background, 60)
+            await stop(*args)
+
+        env.mgr.adapter.stop = held
         await env.mgr.kill_all()
+        env.mgr.adapter.stop = stop
         if then == "lead started again":
             await wire(env).ensure("demo", manual=True)
         await env.until(lambda: not flow.background, 60)
@@ -884,6 +896,8 @@ def test_a_verdict_ask_swallows_a_stop_and_no_other_refusal(env):  # noqa: F811
     async def go():
         flow = FlowService(env.db_path, env.bus, lambda: env.mgr, "human")
         retire_lead_agent(env)
+        project = dict(env.conn.execute("SELECT * FROM project WHERE id = 'demo'").fetchone())
+        discovery.set_state(env.conn, project, stage="verdict")  # a verdict is wanted, so the lead is asked
         with pytest.raises(GateError) as e:
             await flow._start_verdict("demo")
         return e.value.code
@@ -904,8 +918,9 @@ def test_a_queued_start_of_stopped_work_is_dropped_not_counted(env):  # noqa: F8
     assert ['"why": "stopped by you"' in r["detail"] for r in logged] == [True]
 
 
-def test_a_persons_lead_start_gives_up_on_a_lead_that_does_not_end(env):  # noqa: F811
+def test_a_persons_lead_start_gives_up_on_a_lead_that_does_not_end(env, monkeypatch):  # noqa: F811
     hang(env)
+    monkeypatch.setattr(lead_module, "STOPPING_WAIT_S", 0.2)  # that it gives up is under test, not after how long
 
     async def go():
         lead = wire(env)

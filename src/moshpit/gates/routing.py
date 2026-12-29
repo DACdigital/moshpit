@@ -19,7 +19,13 @@ _RESERVED_REASONS = {
 }
 OWNER_RESERVED = frozenset(_RESERVED_REASONS)
 
-NOT_CLASSIFIED = "not classified"
+NOT_CLASSIFIED = "the agent did not say what kind of question this is"
+
+# what an agent is told each kind means; one text for the tool descriptions and the refusal
+KINDS_TEXT = ("how (a technical choice), what (what to build) or why (its purpose), which the lead can answer; or "
+              "outward (sending or publishing outside the project), budget_limits (a budget or a limit), goal_change "
+              "(changing the goal), security_exception (an exception to a security rule), legal (a legal matter) or "
+              "irreversible (a step that cannot be undone), which only the owner may decide")
 
 
 @dataclass(frozen=True)
@@ -36,11 +42,6 @@ def classify(kind: object) -> Route:
         if kind in OWNER_RESERVED:
             return Route(True, _RESERVED_REASONS[kind])
     return Route(True, NOT_CLASSIFIED)
-
-
-def human_reason(kind: object) -> str | None:
-    """Why this question needs the human, or None when an agent seat may answer it."""
-    return classify(kind).reason
 
 
 def known_kind(kind: object) -> str | None:
@@ -65,6 +66,38 @@ SUPERVISED_REASON = "the project is supervised, so the human answers every quest
 LEAD_ASKED_REASON = "the lead asked it, so no agent seat can answer it"
 NO_LEAD_REASON = "no lead agent is available to answer it"
 RULE_REASON = "a gate rule keeps this question with the human"
+
+
+def settle_proposal(conn, project_id: str, decision, *, role: str | None, lead_role: str | None, autonomy: str):
+    """Who decides an advisor proposal. Returns (decision, human_reason). No gate rule changes it: a supervised
+    project asks the human, an autonomous one the lead first. Whether the lead may accept it is checked when it
+    decides (gates.proposals)."""
+    from moshpit.gates.engine import Decision
+
+    def to(mode: str) -> Decision:
+        return Decision("human", mode, decision.level, decision.reviewer_role)
+
+    if autonomy != "autonomous":
+        return to("human"), None
+    if role is not None and role == lead_role:
+        return to("human"), "the lead made it, so no agent seat can decide it"
+    row = conn.execute("SELECT 1 FROM agent WHERE project_id = ? AND role_id = ? AND def_status = 'active' LIMIT 1",
+                       (project_id, lead_role)).fetchone()
+    return (to("lead"), None) if row else (to("human"), NO_LEAD_REASON)
+
+
+def settle_prompt(decision, *, leads_own: bool, by_lead: bool, has_lead: bool):
+    """Who decides about a prompt text an agent proposed. `decision` is what the gate rules and the autonomy mode gave.
+
+    Nobody approves a change to their own prompt or their own proposal. An agent that is not the lead proposes only for
+    its own prompt, so `auto` sends it to the lead. A proposal for the lead's own prompt (`leads_own`), and one by the
+    lead that would wait for the lead, goes to the human."""
+    from moshpit.gates.engine import Decision
+
+    mode = "lead" if decision.mode == "auto" and not by_lead else decision.mode
+    if leads_own or (by_lead and mode != "auto") or (mode == "lead" and not has_lead):
+        mode = "human"
+    return Decision(decision.configured_mode, mode, decision.level, decision.reviewer_role)
 
 
 def settle_question(conn, project_id: str, decision, *, kind: object, role: str | None, lead_role: str | None,

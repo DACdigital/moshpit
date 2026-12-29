@@ -10,7 +10,7 @@ import pytest
 from moshpit.integrations import push
 from tests.conftest import run_git
 from tests.test_push import Bus, env  # noqa: F401  (fixture)
-from tests.test_push_task import URL, go, rows, sx, task_commit  # noqa: F401  (fixtures and helpers)
+from tests.test_push_repo_checks import sx  # noqa: F401  (fixture)
 
 KEY = {"key": "~/.ssh/FAKE"}
 KEY_NAME = "core.sharedrepository"

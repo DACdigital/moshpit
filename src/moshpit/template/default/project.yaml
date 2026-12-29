@@ -4,7 +4,8 @@ main_branch: "__MAIN_BRANCH__"  # quoted: a branch named 1.0 or a date stays tex
 worktree_dir: .worktrees
 # setup_command: uv sync
 template: default
-# Build-time agents run on the Claude seat of seat_owner (a user id; unset: the first user). The product's own
+# Build-time agents run on the Claude seat of seat_owner (a user id; unset: the first user). A person accepts it on
+# the project home page before it is used. The product's own
 # runtime calls use an API key per project, set under `auth` in integrations.yaml outside this repo; the key
 # is read from the env var named in `key_env`, which must start with MOSHPIT_PRODUCT_ (any other name is refused).
 # Never put seat credentials in this repo.

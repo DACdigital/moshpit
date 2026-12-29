@@ -8,7 +8,7 @@ import logging
 import os
 from pathlib import Path
 
-from moshpit import userconfig
+from moshpit import sandbox, userconfig
 
 log = logging.getLogger(__name__)
 
@@ -37,8 +37,8 @@ def denied_dirs(db_path: Path | str, data_dir: Path | str | None = None) -> list
     """The ONE denied set (real paths), for REST and MCP registration and for `moshpit init`. Built from the
     locations in use: the db's folder (`db_path`), the config file's folder, the run data dir (default ~/.moshpit),
     plus the fixed home folders. A project folder may not be one of them, be anywhere below one, nor hold one: the
-    whole subtree is denied, as the old CLI already did. The credential folders (~/.gnupg, ...) are not here yet:
-    they are one more entry in `fixed`."""
+    whole subtree is denied, as the old CLI already did. The private home files (~/.gnupg, ...) are not here:
+    `check_dir` refuses a folder at or below one, but not a folder that holds one (a dotfiles repo linked from home)."""
     home = Path.home()
     fixed = [home / ".ssh", home / ".config", home / ".moshpit", Path(data_dir) if data_dir else home / ".moshpit"]
     state = [Path(db_path).expanduser().parent, userconfig.path().parent]
@@ -57,7 +57,8 @@ def check_dir(raw: object, data_dir: Path | str | None, *, db_path: Path | str, 
     """Return the real path of `raw`, or raise FsError. With must_exist=False the folder may be missing.
 
     Refused: a path that is not absolute, has `..` or a control character, is outside every allowed root, is at
-    or under a denied folder, or CONTAINS a denied folder (home holds ~/.ssh: working over home is working over it).
+    or under a denied folder or a private home file (sandbox.private_home_paths), or CONTAINS a denied folder (home
+    holds ~/.ssh: working over home is working over it).
     Every OS error on the way (a loop, no permission, bad bytes) is a plain refusal, never a 500.
     """
     if not isinstance(raw, str) or not raw:
@@ -74,6 +75,8 @@ def check_dir(raw: object, data_dir: Path | str | None, *, db_path: Path | str, 
         roots = allowed_roots()
         if not any(_under(real, root) for root in roots):
             raise FsError(403, "PATH_OUTSIDE_ROOTS", "that folder is outside the allowed folders")
+        if any(_under(real, p) for p in sandbox.private_home_paths()):
+            raise FsError(403, "PATH_DENIED", "that folder is not allowed")
         for d in denied_dirs(db_path, data_dir):
             if _under(real, d):
                 raise FsError(403, "PATH_DENIED", "that folder is not allowed")

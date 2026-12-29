@@ -129,6 +129,10 @@ def test_only_the_runner_builds_an_ssh_command():
     bad = []
     for p in sorted(SRC.rglob("*.py")):
         bad += ssh_builders(p.read_text(), str(p.relative_to(SRC)))
+    # One more place names the variable, only to switch ssh off (`privacy.git_env`).
+    off = '{"GIT_SSH_COMMAND": "/bin/false"}'
+    assert (SRC / "privacy.py").read_text().count(off) == 1
+    bad.remove(next(b for b in bad if b.startswith("privacy.py:")))
     assert not bad, "an ssh command built outside gitsafe.py:\n" + "\n".join(bad)
 
 

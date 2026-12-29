@@ -8,10 +8,12 @@ Files (all under `<data dir>/mirrors/`, a 0700 dir):
 - `<id>.git`    the bare repo, 0700, with a fixed config and no hooks dir;
 - `<id>.check`  JSON `{config_sha256, main_branch}`: what the mirror must still look like;
 - `<id>.lock`   the file lock. It lives outside the mirror dir on purpose (the dir is bound read-only into a sandbox
-                during a sync, and `flock` works on a read-only fd).
+                during a sync, and `flock` works on a read-only fd);
+- `<id>.push.lock`  the push lock: one push (later also a remote branch delete) of the project at a time.
 
-Lock order, always: `REPO_LOCK` first, then the flock. Both are taken by `locks`, and released in the reverse order,
-also when the body raises. Never take them one by one.
+Lock order, always: the push lock, then the flock (`locks`). A setup, an import or a fetch can hold either for minutes.
+So nobody may wait for one while holding `REPO_LOCK`, which every project shares, or a DB transaction: that would stop
+the merges and plan writes of all projects. `locks` and `push_lock` do not take `REPO_LOCK`.
 
 A refusal is a `MirrorUnavailable` with a fixed `category` and a fixed text. The text never holds a path; callers use
 the category and never parse text. Every public function runs under `refusals`, so no other error leaves it (an
@@ -33,8 +35,9 @@ from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 
-from moshpit import branchname, gitsafe
-from moshpit.flow.gitio import REPO_LOCK
+from moshpit import branchname, gitsafe, sandbox
+
+LOCK_POLL_S = 0.1  # how often a wait that a stop can end looks at the lock
 
 # The one config a mirror has. `check` compares the file with its hash, so a changed config (a filter, a hook path, an
 # include, a remote) refuses the mirror.
@@ -66,20 +69,31 @@ MESSAGES = {
     "host_key": "the forge host key is not trusted or the host key line is not allowed",
     "bad_remote": "the remote URL is not allowed",
     "bad_ref": "only a task branch may be pushed",
+    "plan_is_main": "the plan branch would be the project's main branch, which moshpit never pushes",
     "missing_ref": "the mirror has no such task branch",
+    "moved": "the task branch in the mirror is not at the commit to push",
+    "no_server_main": "the main branch could not be found on the server",
     "remote_failed": "the remote call failed",
     "bad_path": gitsafe.SshPathRefused.TEXT,
     "bad_key": gitsafe.KeyFileRefused.TEXT,
     "bad_timeout": "the time limit must be a positive number of seconds",
     "git_failed": "git could not be run here, or it ran over a limit",
     "git_too_old": "git on this host is too old for moshpit, or its version cannot be read",
-    "no_sandbox": "there is no sandbox here, so the project repo cannot be read",
+    "no_sandbox": "the project repo cannot be read: moshpit cannot make a sandbox here (the Home page says why)",
+    "push_keys": "a push key in integrations.yaml cannot be told, so the project repo is not read",
     "agent_repo": "the project repo is not one that moshpit can read",
     "no_branch": "no commit could be read on the main branch of the project repo",
     "main_set": "the mirror already has a main branch",
     "import_failed": "the commit could not be imported from the project repo",
+    "stopped": "moshpit is stopping",
+    "too_large": gitsafe.PackTooLarge.TEXT,
+    "not_waiting": "no commit waits for confirmation",
+    "not_recorded": "the audit log could not be written: run the same command again",
+    "main_not_recorded": "main is set but the audit log could not be written: run the same command again to record it",
+    "sha_mismatch": "that sha is not the one that waits for confirmation",
     "bad_task_id": "the task id is not allowed in a branch name",
     "no_main": "the mirror has no main branch yet",
+    "main_pending": "a new main branch waits for a person's confirmation",
     "no_task_branch": "no commit could be read on the task branch of the project repo",
     "not_fast_forward": "the task branch was rewritten: it does not contain the commit the mirror holds",
     "no_common_history": "the task branch shares no history with the main branch",
@@ -88,7 +102,6 @@ MESSAGES = {
 _RUNNER = ((gitsafe.SshPathRefused, "bad_path"), (gitsafe.KeyFileRefused, "bad_key"),
            (gitsafe.HostKeyNotTrusted, "host_key"), (gitsafe.GitTooOld, "git_too_old"),
            (gitsafe.RunnerError, "git_failed"))
-CATEGORIES = tuple(MESSAGES)
 
 log = logging.getLogger(__name__)
 
@@ -105,8 +118,9 @@ def _time_limit_ok(timeout: object) -> bool:
 class MirrorUnavailable(Exception):
     """The mirror may not be used (or made). `state` is `missing` or `refused`; `category` is a key of MESSAGES."""
 
-    def __init__(self, category: str):
-        super().__init__(MESSAGES[category])
+    def __init__(self, category: str, why: str | None = None):
+        self.message = why or MESSAGES[category]  # `why` is moshpit's own text, never git's or a path
+        super().__init__(self.message)
         self.category = category
         self.state = "missing" if category == "missing" else "refused"
 
@@ -234,9 +248,22 @@ def _held() -> set[tuple[int, int]]:
     return _open.files
 
 
+def _wait_for(fd: int) -> None:
+    """Take the lock. Under `sandbox.stoppable` the wait ends with the stop."""
+    stop = sandbox.stop_event()
+    if stop is None:
+        return fcntl.flock(fd, fcntl.LOCK_EX)
+    while True:
+        try:
+            return fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            if stop.wait(LOCK_POLL_S):
+                raise MirrorUnavailable("stopped") from None
+
+
 def _flock(path: Path) -> tuple[int, tuple[int, int]]:
     """The open and locked lock file, and which file it is. A second lock of one file in one thread would wait for
-    itself for ever, with REPO_LOCK held: it is refused."""
+    itself for ever: it is refused."""
     try:
         fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
     except FileNotFoundError:
@@ -251,7 +278,7 @@ def _flock(path: Path) -> tuple[int, tuple[int, int]]:
         if which in _held():
             raise MirrorUnavailable("nested")
         os.fchmod(fd, 0o600)
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        _wait_for(fd)
     except BaseException:
         os.close(fd)
         raise
@@ -259,23 +286,41 @@ def _flock(path: Path) -> tuple[int, tuple[int, int]]:
 
 
 @contextmanager
-def locks(data_dir: Path | str, pid: str) -> Iterator[None]:
-    """REPO_LOCK, then the file lock of the project's mirror; released in the reverse order, also on an exception.
-    The mirrors dir must exist (`create` makes it). One thread cannot open the same mirror twice."""
-    path = lock_path(data_dir, pid)
-    with REPO_LOCK:
+def _file_lock(path: Path) -> Iterator[None]:
+    with refusals():
+        fd, which = _flock(path)
+    _held().add(which)
+    try:
+        yield
+    finally:
+        _held().discard(which)
         with refusals():
-            fd, which = _flock(path)
-        _held().add(which)
-        try:
-            yield
-        finally:
-            _held().discard(which)
-            with refusals():
-                try:
-                    fcntl.flock(fd, fcntl.LOCK_UN)
-                finally:
-                    os.close(fd)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            finally:
+                os.close(fd)
+
+
+@contextmanager
+def locks(data_dir: Path | str, pid: str) -> Iterator[None]:
+    """The file lock of the project's mirror, against other threads and other processes; released also on an exception.
+    The caller holds no `REPO_LOCK` and no DB transaction. The mirrors dir must exist (`create` makes it). One thread
+    cannot open the same mirror twice."""
+    path = lock_path(data_dir, pid)
+    with _file_lock(path):
+        yield
+
+
+@contextmanager
+def push_lock(data_dir: Path | str, pid: str) -> Iterator[None]:
+    """The project's push lock; released also on an exception. It is the outermost lock: `locks` is taken inside it,
+    and a thread that already holds a mirror or push lock is refused (`nested`). The caller holds no `REPO_LOCK` and
+    no DB transaction."""
+    path = lock_path(data_dir, pid).with_suffix(".push.lock")
+    if _held():
+        raise MirrorUnavailable("nested")
+    with _file_lock(path):
+        yield
 
 
 @contextmanager
@@ -308,8 +353,9 @@ def _ensure_mirrors_dir(data: Path) -> Path:
     mirrors = data / "mirrors"
     try:
         if not os.path.lexists(mirrors):
-            os.mkdir(mirrors, 0o700)
-            os.chmod(mirrors, 0o700)  # the umask may have narrowed the mode; never widened it
+            with suppress(FileExistsError):  # another project made it just now: checked below like any other
+                os.mkdir(mirrors, 0o700)
+                os.chmod(mirrors, 0o700)  # the umask may have narrowed the mode; never widened it
         st = os.lstat(mirrors)
     except OSError:
         raise MirrorUnavailable("unreadable") from None  # an OSError text names a path

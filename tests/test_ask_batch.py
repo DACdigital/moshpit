@@ -11,14 +11,15 @@ from moshpit.flow import po
 from moshpit.gates import approvals, questions
 from moshpit.sync import sync_project
 from moshpit.template import write_template
-from moshpit.workers.mcp import tool_names
 from tests.flow_env import GOOD_ADD, commit_in
+from tests.tool_helpers import tool_names
 
 DEV = "A-05"
 
 
 def item(**over):
-    return {"question": "Which database?", "why": "It decides the schema.", "suggested_answer": "SQLite", **over}
+    return {"question": "Which database?", "why": "It decides the schema.", "suggested_answer": "SQLite", "kind": "legal",
+            **over}
 
 
 # ---- validation: one table, every check names the item and the field, never the input ----

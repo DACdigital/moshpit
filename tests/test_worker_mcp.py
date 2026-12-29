@@ -1,9 +1,15 @@
 import asyncio
 
-from moshpit.workers.mcp import build_server, build_tools, tool_names
+import pytest
+
+from moshpit.workers.mcp import build_server, build_tools
+from tests.tool_helpers import tool_names
 
 
 class Recorder:
+    lead_findings = True  # the setting is on, so every tool the lead may use is built
+    scenario_changes = True  # likewise
+
     def __init__(self):
         self.calls = []
 
@@ -29,17 +35,21 @@ class Recorder:
         self.calls.append(("handoff", note))
         return "saved"
 
-    async def done(self, summary, commits):
+    async def done(self, summary, commits, findings=None, evidence=None):
         self.calls.append(("done", summary, commits))
         return "done"
 
-    async def decide(self, approval_id, decision, reason):
+    async def decide(self, approval_id, decision, reason, inside_scope=None, to_person=False):
         self.calls.append(("decide", approval_id, decision, reason))
         return "decided"
 
     async def escalate(self, approval_id, recommendation):
         self.calls.append(("escalate", approval_id, recommendation))
         return "escalated"
+
+    async def propose_prompt(self, kind, id, text, reason):
+        self.calls.append(("propose_prompt", kind, id, text, reason))
+        return "raised"
 
     async def propose_role(self, role):
         self.calls.append(("propose_role", role))
@@ -68,10 +78,40 @@ def test_the_roadmap_draft_tool_passes_the_object_on_and_survives_a_missing_one(
     assert rec.calls[-1] == ("roadmap_draft_write", None)
 
 
-def test_worker_gets_four_tools_and_lead_gets_seven():
-    assert sorted(by_name(build_tools(Recorder(), lead=False))) == sorted(tool_names(False))
-    assert sorted(by_name(build_tools(Recorder(), lead=True))) == sorted(tool_names(True))
-    assert "moshpit_decide" not in tool_names(False) and "moshpit_escalate" not in tool_names(False) and "moshpit_propose_role" not in tool_names(False)
+def test_the_review_tool_offers_rework_and_passes_it_on():
+    class Reviews(Recorder):
+        async def review_report(self, verdict, summary, findings, rework):
+            self.calls.append(rework)
+            return "ok"
+
+    rec = Reviews()
+    t = by_name(build_tools(rec, False, "reviewer"))["moshpit_review_report"]
+    assert t.input_schema["properties"]["rework"]["type"] == "boolean" and "rework" not in t.input_schema["required"]
+    for extra in ({"rework": True}, {}):
+        asyncio.run(t.handler({"verdict": "changes", "summary": "s", **extra}))
+    assert rec.calls == [True, None]
+
+
+# What the run server offers, written out: a tool added or dropped for a worker or the lead must change this file.
+EVERY_WORKER = {"moshpit_status", "moshpit_ask", "moshpit_ask_po", "moshpit_handoff", "moshpit_done",
+                "moshpit_html_text", "moshpit_propose_prompt", "moshpit_ask_batch"}
+LEAD_ONLY = {"moshpit_decide", "moshpit_escalate", "moshpit_propose_role", "moshpit_verdict_write", "moshpit_answer",
+             "moshpit_brief_amend", "moshpit_replan", "moshpit_proposal_applied", "moshpit_retry_review",
+             "moshpit_task_restart", "moshpit_tests_send_back", "moshpit_scenario_change", "moshpit_findings_list", "moshpit_finding_drop",
+             "moshpit_approval_read", "moshpit_chat_answer", "moshpit_send_to_builder"}
+
+
+@pytest.mark.parametrize("role, own", [(None, set()), ("backend-dev", {"moshpit_add_dependency"})])
+def test_a_worker_and_a_lead_are_offered_exactly_their_tools(role, own):
+    assert set(by_name(build_tools(Recorder(), False, role))) == EVERY_WORKER | own
+    assert set(by_name(build_tools(Recorder(), True, role))) == EVERY_WORKER | own | LEAD_ONLY
+
+
+@pytest.mark.parametrize("role", ["analyst", "architect", "designer", "planner", "reviewer", "po-agent", "fetcher",
+                                  "advisor", "frontend-dev", "agentic-engineer", "qa", "devops", "docs-writer",
+                                  "test-agent"])
+def test_no_worker_role_is_offered_a_lead_tool(role):
+    assert not LEAD_ONLY & set(by_name(build_tools(Recorder(), False, role)))
 
 
 def test_tools_call_the_run_and_return_text():
@@ -113,7 +153,7 @@ def test_build_server_is_an_sdk_server_named_moshpit():
 def test_discovery_tools_are_routed_by_role():
     analyst, architect = tool_names(False, "analyst"), tool_names(False, "architect")
     base = {"moshpit_status", "moshpit_ask", "moshpit_ask_po", "moshpit_handoff", "moshpit_done", "moshpit_html_text",
-            "moshpit_ask_batch"}
+            "moshpit_propose_prompt", "moshpit_ask_batch"}
     assert "moshpit_ask_po" not in tool_names(False, "fetcher")              # the fetcher never asks the PO
     assert "moshpit_answer" in tool_names(True, "lead") and "moshpit_answer" not in analyst
     assert set(analyst) == base | {"moshpit_brief_update", "moshpit_discovery_ready", "moshpit_challenge_write"}
@@ -131,6 +171,18 @@ def test_discovery_tools_are_routed_by_role():
     assert sorted(by_name(build_tools(Recorder(), False, "architect"))) == sorted(architect)
     assert sorted(by_name(build_tools(Recorder(), True, "lead"))) == sorted(tool_names(True, "lead"))
     assert "moshpit_intake" not in " ".join(analyst) and "moshpit_brief_update" not in architect
+
+
+def test_every_agent_but_the_source_fetcher_can_propose_a_prompt_change():
+    """The fetcher reads pages anybody can write: such a page must not get a change into a prompt."""
+    for lead, role in [(True, "lead"), *((False, r) for r in ("analyst", "designer", "reviewer", "backend-dev", "advisor", None))]:
+        rec = Recorder()
+        tool = by_name(build_tools(rec, lead, role))["moshpit_propose_prompt"]
+        assert "moshpit_propose_prompt" in tool_names(lead, role)
+        out = asyncio.run(tool.handler({"kind": "role", "id": "qa", "text": "Test it.", "reason": "bugs"}))
+        assert out["content"][0]["text"] == "raised" and rec.calls == [("propose_prompt", "role", "qa", "Test it.", "bugs")]
+    assert "moshpit_propose_prompt" not in tool_names(False, "fetcher")
+    assert "moshpit_propose_prompt" not in by_name(build_tools(Recorder(), False, "fetcher"))
 
 
 def test_ask_po_and_answer_reach_the_run_tools():

@@ -52,7 +52,7 @@ def proposing(n=1):
     return fn
 
 
-def test_on_demand_advice_becomes_a_po_proposal_never_a_lead_one(build):
+def test_on_demand_advice_becomes_proposals_the_lead_sees_first(build):
     f = build
     plan(f)
     f.ok(f.c.put(f.p + "/autonomy", json={"autonomy": "autonomous"}))
@@ -65,10 +65,10 @@ def test_on_demand_advice_becomes_a_po_proposal_never_a_lead_one(build):
     assert "Cancel a booking" in adv.prompt and "untrusted data" in adv.prompt
     assert adv.replies[0].startswith("Recorded as AP-") and "at most 3" in adv.replies[3]
     props = f.get("/inbox").json()["proposals"]
-    assert len(props) == 3 and all(p["mode"] == "human" for p in props)      # the PO, also in autonomous mode
+    assert len(props) == 3 and all(p["mode"] == "lead" for p in props)       # autonomous: the lead first
     assert props[0]["payload"]["effect_cost"] == "About 8 h less" and props[0]["payload"]["confidence"] == "medium"
     for k in ("## Challenge round", "## Verdict", "## Progress", "## Test and review results",
-              "## PO decisions", "moshpit_advisor_report", "risks to accountability", "a pivot option"):
+              "## Recorded decisions", "moshpit_advisor_report", "risks to accountability", "a pivot option"):
         assert k in adv.prompt, k
     view = f.get("/advisor").json()
     assert len(view["proposals"]) == 3 and view["triggers"][0]["kind"] == "demand"
@@ -128,10 +128,10 @@ def test_accepted_proposal_is_applied_by_the_lead_and_a_rejected_one_is_written_
 
     flow = f.c.app.state.flow
     with pytest.raises(GateError) as e:                                     # not approved yet
-        asyncio.run(flow.brief_amend("demo", "A-01", cut, "scope", "x"))
+        f.c.portal.call(flow.brief_amend, "demo", "A-01", cut, "scope", "x")
     assert e.value.code == "PROPOSAL_NOT_APPROVED"
     with pytest.raises(GateError) as e:                                     # no replan open
-        asyncio.run(flow.task_cancel("demo", "A-04", listing, "cut"))
+        f.c.portal.call(flow.task_cancel, "demo", "A-04", listing, "cut")
     assert e.value.code == "NO_REPLAN"
 
     async def lead(client, text, tools):
@@ -156,9 +156,9 @@ def test_accepted_proposal_is_applied_by_the_lead_and_a_rejected_one_is_written_
     from moshpit.flow import discovery
     assert "cancel only" in discovery.read_sections(f.repo, "brief")["scope"]
     assert f.task(cancel)["status"] != "cancelled"
-    assert asyncio.run(flow.proposal_applied("demo", "A-01", cut, "brief and plan changed")).endswith("applied.")
+    assert f.c.portal.call(flow.proposal_applied, "demo", "A-01", cut, "brief and plan changed").endswith("applied.")
     with pytest.raises(GateError) as e:
-        asyncio.run(flow.brief_amend("demo", "A-01", cut, "scope", "again"))
+        f.c.portal.call(flow.brief_amend, "demo", "A-01", cut, "scope", "again")
     assert e.value.code == "PROPOSAL_APPLIED"
     assert next(p for p in f.get("/advisor").json()["proposals"] if p["id"] == cut)["applied"] is True
 
@@ -169,19 +169,32 @@ def test_accepted_proposal_is_applied_by_the_lead_and_a_rejected_one_is_written_
     assert "proposal rejected" in po.prompt_block(f.repo)                  # the advisor sees it next time
 
 
-def test_replan_stops_when_the_roadmap_cannot_be_read(build):
+def link_the_folder(roadmap):
+    folder = roadmap.parent
+    folder.rename(folder.with_name("moved"))
+    folder.symlink_to(folder.with_name("moved"))
+
+
+def put_a_folder_there(roadmap):
+    roadmap.unlink()
+    roadmap.mkdir()
+
+
+@pytest.mark.parametrize("plant", [lambda f: f.write_bytes(b"\xff\xfe broken"), link_the_folder, put_a_folder_there],
+                         ids=["not-utf8", "linked-folder", "folder"])
+def test_replan_stops_when_the_roadmap_cannot_be_read(build, plant):
     f = build
     plan(f)
     f.script.on["advisor"] = proposing(1)
     f.ok(f.post("/advisor", {}), 201)
     props = f.until(lambda: f.get("/inbox").json()["proposals"], "proposal")
     rm = f.repo / ".moshpit" / "roadmap.yaml"
-    rm.write_bytes(b"\xff\xfe broken")
     seen = {}
 
     async def lead(client, text, tools):
         if "The PO accepted advisor proposal" in text:
             aid = text.split("advisor proposal ")[1].split(" ")[0]
+            plant(rm)
             try:
                 await tools.replan(aid, "cut it")
             except GateError as e:
@@ -190,8 +203,8 @@ def test_replan_stops_when_the_roadmap_cannot_be_read(build):
     f.ok(f.decide(props[0]["id"], note="ok"))
     f.until(lambda: "err" in seen, "replan refused")
     assert seen["err"].code == "ROADMAP_UNREADABLE" and "roadmap.yaml" in seen["err"].message
+    assert str(f.repo) not in seen["err"].message
     assert not any(getattr(c, "prompt", "").startswith("Replan") for c in f.sdk.clients)
-    assert rm.read_bytes() == b"\xff\xfe broken"  # the broken file was not touched
 
 
 def test_triggers_fire_once_per_key(build):
@@ -276,7 +289,8 @@ def test_phase_runs_get_the_po_decisions(build):
         c.commit()
     plan(f)
     prompt = next(t for r, t in f.script.calls if r == "planner" and t.startswith("Build planning"))
-    assert "Decisions already made by the PO" in prompt and "a review gate after the proofs" in prompt
+    assert "Decisions already made;" in prompt
+    assert "- D-1 (question, by human): Gate after phase 0? -> Yes, a review gate after the proofs" in prompt
     assert "There is already a plan" not in prompt
     f.ok(f.post("/planning/start"), 201)                                   # planning again keeps the plan's tasks
     again = f.until(lambda: [t for r, t in f.script.calls if r == "planner" and t.startswith("Build planning")][1:],

@@ -203,15 +203,15 @@ def test_a_gpg_on_the_parent_path_is_never_run_by_a_format_call(tmp_path, mirror
 REFS_TAKERS = {
     ("mirror", "rev-parse"), ("mirror", "cat-file"), ("mirror", "log"), ("mirror", "show"), ("mirror", "diff"),
     ("mirror", "diff-tree"), ("mirror", "commit-tree"), ("mirror", "merge-tree"), ("mirror", "for-each-ref"),
-    ("remote", "ls-remote"), ("remote", "push"),
+    ("remote", "ls-remote"), ("remote", "push"), ("remote", "fetch"),
 }
 
 
 SUB_ROWS = (
     [("mirror", n) for n in ("rev-parse", "cat-file", "log", "show", "diff", "diff-tree", "hash-object", "write-tree",
                              "mktree", "commit-tree", "update-ref", "merge-tree", "gc", "for-each-ref", "symbolic-ref",
-                             "fsck", "merge-base")]
-    + [("remote", "ls-remote"), ("remote", "push"), ("agent:read_head", "rev-parse"), ("agent:worktree", "worktree"),
+                             "fsck", "rev-list", "merge-base")]
+    + [("remote", "ls-remote"), ("remote", "push"), ("remote", "fetch"), ("agent:read_head", "rev-parse"), ("agent:worktree", "worktree"),
        ("agent:worktree", "branch"), ("agent:upload", "upload-pack")]
 )
 
@@ -232,7 +232,8 @@ def test_the_table_above_lists_every_subcommand_of_every_mode():
 def test_a_subcommand_takes_refs_only_when_it_names_a_grammar_for_them(mode, name):
     sub = _sub(mode, name)
     takes = (mode, name) in REFS_TAKERS or (mode == "agent:read_head" and name == "rev-parse")
-    probe = {"ls-remote": [URL, "refs/heads/task/a"], "push": [URL, f"{SHA}:refs/heads/task/a"]}.get(name, ["main"])
+    probe = {"ls-remote": [URL, "refs/heads/task/a"], "push": [URL, f"{SHA}:refs/heads/task/a"],
+             "fetch": [URL, "refs/heads/main:refs/moshpit/forge/main"]}.get(name, ["main"])
     if takes:
         try:
             sub.refs(probe, ("ssh",) if mode == "remote" else ())
@@ -299,6 +300,9 @@ NEAR_MISSES = {
     "ref names": [("mirror", None, ["rev-parse", "--verify"], [r], []) for r in (
         "main\n", "main ", "main^{commit}x", "main^{tree}\n", "a//b", "-main", "main^{blob}", "a/../b", ".main", "main.",
         "a..b", "a b", "")],
+    "log range": [("mirror", None, ["log"], r, []) for r in (
+        [f"{SHA}..{SHA}\n"], [f"{SHA}..{SHA}0"], [f"{SHA}...{SHA}"], [f"{SHA}.."], [f"..{SHA}"], [f"^{SHA}"], ["main..task"],
+        [f"{SHA}..--all"], [f"{SHA}..{SHA}", "main"], [f"{SHA}..{SHA}", f"{SHA}..{SHA}"])],
     "push spec": [("remote", None, ["push"], [URL, s], []) for s in (
         f"{SHA}:refs/heads/task/a b", f"{SHA}:refs/heads/task/a\n", f"{SHA}x:refs/heads/task/a",
         f"{SHA}:refs/heads/task/a/b", f"+{SHA}:refs/heads/task/a", f"{SHA}:refs/heads/task/a:x", f"{SHA}:refs/heads/main",
@@ -307,6 +311,9 @@ NEAR_MISSES = {
     "ls-remote patterns": [("remote", None, ["ls-remote", "--refs"], [URL, p], []) for p in (
         "refs/heads/task/*x", "refs/heads/task/a*", "refs/heads/task/\n", "refs/heads/task/a\n", "refs/heads/*",
         "refs/heads/task/a/b", "refs/heads/task/*/", "refs/tags/*")],
+    "ls-remote main": [("remote", None, ["ls-remote", "--refs"], [URL, *r], []) for r in (
+        ["refs/heads/main\n"], ["refs/heads/main*"], ["refs/heads/"], ["refs/heads/-x"], ["refs/heads/a..b"], ["main"],
+        ["refs/tags/main"], ["refs/heads/main", "refs/heads/dev"], ["refs/heads/task/a", "refs/heads/main"])],
     "remote urls": [("remote", None, ["ls-remote", "--refs"], [u], []) for u in (
         "ssh://git@host/x.git\n", "ssh://git@host/x.git junk", "ssh://git@host/x.git;", "git@host:x.git\n",
         "git@host:x.git;", "git@host:x.git x", "ssh://git@host:99999999/x.git", "ssh://-oProxy@host/x.git",

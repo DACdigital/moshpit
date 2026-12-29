@@ -1,4 +1,3 @@
-import asyncio
 import re
 
 import pytest
@@ -39,6 +38,23 @@ def test_create_project_from_template(project):
 def test_get_and_list_projects(client, project):
     assert client.get("/v1/projects/demo").json()["name"] == "Demo"
     assert [p["id"] for p in client.get("/v1/projects").json()["items"]] == ["demo"]
+
+
+def test_the_project_route_cleans_every_agent_step(client, project):
+    """The crew card reads its step from this route: whatever an agent's status is, the step leaves cleaned, so the
+    token never reaches a card. FAKE secret only."""
+    conn = db.connect(client.app_state.db_path)
+    try:
+        for aid, status in (("A-04", "starting"), ("A-05", "running"), ("A-08", "paused")):
+            conn.execute("UPDATE agent SET status = ?, step = ? WHERE project_id = 'demo' AND id = ?",
+                         (status, "API_TOKEN=fakevalue\nwhile the shelf count runs", aid))
+        conn.commit()
+    finally:
+        conn.close()
+    agents = {a["id"]: a["step"] for a in client.get("/v1/projects/demo").json()["agents"]}
+    for aid in ("A-04", "A-05", "A-08"):
+        assert agents[aid] == "API_TOKEN=<secret>\nwhile the shelf count runs"
+    assert "fakevalue" not in client.get("/v1/projects/demo").text
 
 
 def test_error_envelope(client, project, tmp_path):
@@ -166,7 +182,7 @@ def test_resync_takes_the_default_and_a_plain_relative_worktree_dir(client, proj
 def test_a_new_project_with_a_bad_worktree_dir_is_not_created(client, repo):
     from moshpit.template import write_template
 
-    write_template(repo, "Demo", commit=False)
+    write_template(repo, "Demo")
     _set_worktree_dir(repo, "/etc/wts")
     r = client.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)})
     assert r.status_code == 422 and r.json()["error"]["code"] == "INVALID_DEFINITION"
@@ -225,7 +241,7 @@ def test_run_event_bus_and_stream(client, project, tmp_path):
 
     # the "other" project has no row; disable FK checks for this bus-only check
     conn.execute("PRAGMA foreign_keys = OFF")
-    chunks = asyncio.run(scenario())
+    chunks = client.portal.call(scenario)
     assert "id: A-01.1:1" in chunks[0] and '"hello": 1' in chunks[0]
     assert "id: A-01.1:2" in chunks[1]
     seqs = [r["seq"] for r in conn.execute("SELECT seq FROM run_event WHERE project_id='demo'")]

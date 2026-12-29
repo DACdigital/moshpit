@@ -1,6 +1,7 @@
 """Guarded push after a merge. The remote is a local bare repo; nothing touches the network or ssh keys."""
 
 import subprocess
+from pathlib import Path
 
 import pytest
 import yaml
@@ -128,6 +129,7 @@ def test_main_push_and_delete_carry_the_protocol_options(env, monkeypatch):
 
     def spy(cmd, **kw):
         if "push" in cmd:
+            assert "IdentitiesOnly=yes" in kw["env"]["GIT_SSH_COMMAND"]  # the push's own, not the switch-off
             seen.append(cmd)
         return real(cmd, **kw)
     monkeypatch.setattr(push.subprocess, "run", spy)
@@ -154,9 +156,8 @@ def test_repo_hooks_do_not_run_on_push(env):
 def test_branch_must_be_in_the_allow_list(env):
     env.configure(branches=["release"])
     sha = env.commit()
-    out = env.run(sha)
-    assert out["outcome"] == "refused" and "allow list" in out["reason"]
-    assert env.actions() == ["push refused"]
+    assert env.run(sha) == {"outcome": "off"}
+    assert env.actions() == []
     assert run_git(env.bare, "rev-parse", "main") != sha
 
 
@@ -235,3 +236,22 @@ def test_merge_stays_done_when_the_push_fails(build_flow, tmp_path, data_dir):
         out = push.push_after_merge(c, None, {"id": "demo", "repo_path": str(f.repo), "main_branch": "main"}, sha,
                                     actor_type="human", actor_id="m")
     assert out["outcome"] == "pushed" and run_git(bare, "rev-parse", "main") == sha
+
+
+@pytest.mark.parametrize("where", ["config", "attributes", "the sent commit"])
+def test_the_main_of_a_project_that_uses_git_lfs_is_not_pushed(env, where):
+    env.configure()
+    before = run_git(env.bare, "rev-parse", "main")
+    repo = Path(env.project["repo_path"])
+    if where != "config":
+        (repo / ".gitattributes").write_text("*.bin filter=lfs\n")
+        run_git(repo, "add", ".gitattributes")
+    sha = env.commit()
+    if where == "config":
+        run_git(repo, "config", "filter.lfs.clean", "git-lfs clean -- %f")
+    elif where == "the sent commit":  # main no longer names lfs
+        run_git(repo, "rm", "-q", ".gitattributes")
+        run_git(repo, "commit", "-qm", "attributes gone")
+    out = env.run(sha)
+    assert out["outcome"] == "refused" and "uses git-lfs" in out["reason"]
+    assert run_git(env.bare, "rev-parse", "main") == before

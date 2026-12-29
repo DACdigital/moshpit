@@ -7,6 +7,42 @@ from tests.conftest import run_git
 ROLES = {"lead", "analyst", "designer", "planner", "backend-dev", "frontend-dev", "reviewer", "qa",
          "devops", "docs-writer", "agentic-engineer", "architect", "fetcher", "advisor", "po-agent", "test-agent"}
 
+# role id -> (allow, deny), exactly as the template role files name them. The appraiser template role is not
+# here: appraisal_writer.py fixes its one tool by role id in code, whatever its file says.
+ROLE_TOOLS = {
+    "advisor": (["Read", "Grep", "Glob"],
+                ["Bash", "Write", "Edit", "MultiEdit", "NotebookEdit", "WebFetch", "WebSearch"]),
+    "agentic-engineer": (["Read", "Edit", "Write", "Grep", "Glob", "Bash(pytest*)", "Bash(uv run*)",
+                          "Bash(git add*)", "Bash(git commit*)"],
+                         ["Bash(git push*)", "Bash(rm -rf*)"]),
+    "analyst": (["Read", "Grep", "Glob", "WebFetch"], ["Bash(git push*)", "Bash(rm -rf*)"]),
+    "architect": (["Read", "Grep", "Glob", "WebFetch"], ["Bash(git push*)", "Bash(rm -rf*)"]),
+    "backend-dev": (["Read", "Edit", "Write", "Grep", "Glob", "Bash(pytest*)", "Bash(uv run*)",
+                     "Bash(git add*)", "Bash(git commit*)"],
+                    ["Bash(git push*)", "Bash(rm -rf*)"]),
+    "designer": (["Read", "Grep", "Glob"], ["Bash(git push*)", "Bash(rm -rf*)"]),
+    "devops": (["Read", "Edit", "Write", "Grep", "Glob", "Bash(pytest*)", "Bash(uv run*)",
+                "Bash(git add*)", "Bash(git commit*)"],
+               ["Bash(git push*)", "Bash(rm -rf*)"]),
+    "docs-writer": (["Read", "Edit", "Write", "Grep", "Glob", "Bash(pytest*)", "Bash(uv run*)",
+                     "Bash(git add*)", "Bash(git commit*)"],
+                    ["Bash(git push*)", "Bash(rm -rf*)"]),
+    "fetcher": (["ToolSearch", "WebFetch"], ["Bash", "Write", "Edit", "MultiEdit", "NotebookEdit", "WebSearch"]),
+    "frontend-dev": (["Read", "Edit", "Write", "Grep", "Glob", "Bash(npm test*)", "Bash(npm run*)",
+                      "Bash(git add*)", "Bash(git commit*)"],
+                     ["Bash(git push*)", "Bash(rm -rf*)"]),
+    "lead": (["Read", "Grep", "Glob"], ["Bash(git push*)", "Bash(rm -rf*)"]),
+    "planner": (["Read", "Grep", "Glob"], ["Bash(git push*)", "Bash(rm -rf*)"]),
+    "po-agent": (["Read", "Grep", "Glob"], ["Bash(git push*)", "Bash(rm -rf*)"]),
+    "qa": (["Read", "Edit", "Write", "Grep", "Glob", "Bash(pytest*)", "Bash(npm test*)"],
+           ["Bash(git push*)", "Bash(rm -rf*)"]),
+    "reviewer": (["Read", "Grep", "Glob", "Bash(git diff*)", "Bash(git log*)", "Bash(git show*)"],
+                 ["Bash(git push*)", "Bash(rm -rf*)"]),
+    "test-agent": (["Read", "Edit", "Write", "Grep", "Glob", "Bash(pytest*)", "Bash(uv run*)",
+                    "Bash(git add*)", "Bash(git commit*)"],
+                   ["Bash(git push*)", "Bash(rm -rf*)"]),
+}
+
 
 def test_slugify():
     assert slugify("My Cool App!") == "my-cool-app"
@@ -47,6 +83,17 @@ def test_the_reviewer_reads_and_runs_no_code(repo):
     assert "Bash" not in rules
     assert "pytest" not in role.prompt and "uv run" not in role.prompt
     assert "test_command" in role.prompt
+
+
+@pytest.mark.parametrize("role_id", sorted(ROLE_TOOLS))
+def test_each_template_role_names_exactly_its_tools(repo, role_id):
+    """The tool lists of the template role files, exact: a tool removed from or added to any role turns one row red."""
+    assert set(ROLE_TOOLS) == ROLES  # a role added or dropped without its row here fails too
+    write_template(repo, "x")
+    allow, deny = ROLE_TOOLS[role_id]
+    tools = load_definition(repo).roles[role_id].tools
+    assert list(tools.allow) == allow, role_id
+    assert list(tools.deny) == deny, role_id
 
 
 def test_one_agent_per_role_with_stage_names(repo):
@@ -118,22 +165,22 @@ def test_discovery_phase_architect_and_question_bank(repo):
     assert [t["id"] for t in bank] == ["generic", "ai", "llm", "integration", "mobile", "small"]
     for t in bank:
         assert t["name"] and t["description"]
-        assert [g["group"] for g in t["analyst"]] == ["goal and request", "metric", "owner", "users", "scope and phases",
-                                                      "acceptance", "pre-work"]
-        assert {"existing systems", "data", "access", "quality targets", "cost", "privacy", "deployment"} <= {
+        assert [g["group"] for g in t["analyst"]] == ["goal and request", "metric", "users", "scope and phases",
+                                                      "acceptance", "pre-work", "budget", "privacy"]
+        assert {"existing systems", "data", "access", "quality targets", "deployment"} <= {
             g["group"] for g in t["architect"]}
 
 
 def test_process_rule_names_the_recorded_main_branch(repo):
     write_template(repo, "Demo", main_branch="trunk")
     process = (repo / ".moshpit" / "rules" / "process.md").read_text()
-    assert "git rebase trunk" in process and "git rebase main" not in process
+    assert "git merge trunk" in process and "git merge main" not in process
     assert load_definition(repo).project.main_branch == "trunk"
 
 
 def test_process_rule_defaults_to_main(repo):
     write_template(repo, "Demo")
-    assert "git rebase main" in (repo / ".moshpit" / "rules" / "process.md").read_text()
+    assert "git merge main" in (repo / ".moshpit" / "rules" / "process.md").read_text()
 
 
 @pytest.mark.parametrize("branch", ["-x", "", "a b", 'a"b', "a\\b", "a`b", "a#b", "a:b", "a\nb"])
@@ -147,7 +194,7 @@ def test_write_template_refuses_a_main_branch_it_cannot_use(repo, branch):
 def test_write_template_accepts_good_main_branches(repo, branch):
     write_template(repo, "Demo", main_branch=branch)
     process = (repo / ".moshpit" / "rules" / "process.md").read_text()
-    assert f"git rebase {branch}" in process
+    assert f"git merge {branch}" in process
     assert load_definition(repo).project.main_branch == branch
 
 

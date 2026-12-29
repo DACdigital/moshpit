@@ -145,6 +145,7 @@ class ForgeConfig:
     approved_by: str
     approved_at: str
     data_dir: Path | None = None
+    no_checks: bool = False  # a person signed that this repository has no checks; a merge then does not wait for one
 
     def token(self) -> str:
         """The API token, read from its file now. Raises TokenFileError (a ValueError) when the file is refused."""
@@ -154,7 +155,7 @@ class ForgeConfig:
 @dataclass(frozen=True)
 class ForgeMode:
     on: bool
-    code: str  # absent | not_approved | invalid | refused | on
+    code: str  # absent | not_approved | invalid | on
     reason: str
     config: ForgeConfig | None = None
 
@@ -170,6 +171,22 @@ def _date(value) -> str | None:
         except ValueError:
             return None
     return None
+
+
+def _signed(section: dict, key: str) -> tuple[tuple[str, str] | None, str | None]:
+    """((by, at), problem) of a line a person signs, `key: {by, at}`; (None, None) when it is not there."""
+    value = section.get(key)
+    if value is None:
+        return None, None
+    if not isinstance(value, dict):
+        return None, f"forge.{key} must be a mapping with by and at"
+    by = str(value.get("by") or "").strip()
+    if not by:
+        return None, f"forge.{key}.by must not be empty"
+    at = _date(value.get("at"))
+    if not at:
+        return None, f"forge.{key}.at must be a date such as 2026-12-18"
+    return (by, at), None
 
 
 def _check(section, push, data_dir: Path | None) -> tuple[ForgeConfig | None, bool, str | None]:
@@ -196,25 +213,23 @@ def _check(section, push, data_dir: Path | None) -> tuple[ForgeConfig | None, bo
     if not _OWNER_REPO.fullmatch(parts[1]):
         return None, False, "the repository in push.remote must be owner/repo, each part of A-Z, a-z, 0-9, _, . and -"
     name = section.get("token")
+    if name is None:
+        return None, False, f"{where}.token is missing: the name of the token file"
     if not isinstance(name, str) or not _TOKEN_NAME.fullmatch(name):
         return None, False, f"{where}.token name must be 1 to 64 characters of a-z, 0-9, _ and -"
     try:
         read_token_file(data_dir, name, read=False)
     except TokenFileError as e:
         return None, False, f"{where}.token: {e}"
-    approval = section.get("approved")
-    by = at = ""
-    if approval is not None:
-        if not isinstance(approval, dict):
-            return None, False, f"{where}.approved must be a mapping with by and at"
-        by = str(approval.get("by") or "").strip()
-        if not by:
-            return None, False, f"{where}.approved.by must not be empty"
-        at = _date(approval.get("at")) or ""
-        if not at:
-            return None, False, f"{where}.approved.at must be a date such as 2026-12-18"
-    cfg = ForgeConfig(kind, host, name, parts[1], by, at, Path(data_dir) if data_dir else None)
-    return cfg, approval is not None, None
+    approved, problem = _signed(section, "approved")
+    if problem:
+        return None, False, problem
+    no_checks, problem = _signed(section, "no_checks")
+    if problem:
+        return None, False, problem
+    by, at = approved or ("", "")
+    cfg = ForgeConfig(kind, host, name, parts[1], by, at, Path(data_dir) if data_dir else None, no_checks is not None)
+    return cfg, approved is not None, None
 
 
 def forge_mode(conn: sqlite3.Connection, project: dict) -> ForgeMode:
@@ -239,13 +254,6 @@ def forge_mode(conn: sqlite3.Connection, project: dict) -> ForgeMode:
     names = sorted(n for n in startup.start_env_names() if n in startup.GITHUB_TOKEN_NAMES)
     if names:
         return ForgeMode(False, "invalid", f"{', '.join(names)} is set in moshpit's environment; unset it and restart")
-    # A project that may not use forge mode (the Bash sandbox is off: an agent command could read the token). Imported
-    # here: workers.claude imports a lot of the app, and this module is imported early.
-    from moshpit.workers.claude import forge_mode_refusal
-
-    why = forge_mode_refusal()
-    if why:
-        return ForgeMode(False, "refused", why, cfg)
     return ForgeMode(True, "on", "Forge mode is on.", cfg)
 
 

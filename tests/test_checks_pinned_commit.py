@@ -10,6 +10,7 @@ import pytest
 
 from moshpit import db, sandbox
 from moshpit.flow import checks
+from tests.command_store import set_command
 from tests.conftest import run_git
 
 
@@ -28,8 +29,8 @@ def env(tmp_path, repo, conn):
     conn.execute("INSERT INTO task (project_id, id, uid, phase_id, title, status, branch, worktree_path, created_by,"
                  " created_at) VALUES ('p','T-1',?,'ph','t','building','task/x',?,'t',?)",
                  (db.new_uid(), str(wt), db.now()))
-    conn.commit()
-    project = {"id": "p", "repo_path": str(repo), "main_branch": "main", "test_command": "fake-test"}
+    set_command(conn, "test", "fake-test", pid="p")
+    project = {"id": "p", "repo_path": str(repo), "main_branch": "main"}
     task = dict(conn.execute("SELECT * FROM task WHERE id='T-1'").fetchone())
     return repo, wt, project, task
 
@@ -79,7 +80,7 @@ def test_passing_is_false_for_a_forged_head_in_a_repointed_worktree(env, conn):
     def add(sha):
         conn.execute("DELETE FROM test_result")
         conn.execute("INSERT INTO test_result (project_id, uid, task_id, kind, command, commit_sha, outcome, exit_code,"
-                     " log_ref, ran_at) VALUES ('p',?,'T-1','tests','c',?,'pass',0,'l',?)", (db.new_uid(), sha, db.now()))
+                     " log_ref, ran_at) VALUES ('p',?,'T-1','tests','fake-test',?,'pass',0,'l',?)", (db.new_uid(), sha, db.now()))
         conn.commit()
     add(forged)
     assert checks.passing(conn, project, task)[0] is False
@@ -95,3 +96,14 @@ def test_the_sha_is_resolved_from_the_main_repo_not_the_worktree(env, conn, monk
     monkeypatch.setattr(sandbox, "run_project_command", lambda cmd, **kw: sandbox.RunResult(0, "ok", ""))
     checks.run_checks(conn, Bus(), project, task, wt.parent / "data")
     assert _stored(conn) == tested != forged
+
+
+def test_passing_judges_the_commit_the_caller_pinned(env, conn, monkeypatch):
+    repo, wt, project, task = env
+    monkeypatch.setattr(sandbox, "run_project_command", lambda cmd, **kw: sandbox.RunResult(0, "ok", ""))
+    checks.run_checks(conn, Bus(), project, task, wt.parent / "data")
+    pinned = _stored(conn)
+    run_git(wt, "commit", "-q", "--allow-empty", "-m", "the branch moves on")
+    assert checks.passing(conn, project, task, head=pinned) == (True, "")
+    ok, why = checks.passing(conn, project, task)
+    assert not ok and "older commit" in why

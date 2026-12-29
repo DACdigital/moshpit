@@ -72,51 +72,6 @@ def test_finished_tasks_do_not_block_owns(client, project):
     assert make_task(client, owns=["src/api"]).status_code == 201
 
 
-def gate(client, **kw):
-    return client.post(f"{P}/approvals", json={"gate": "spec", "title": "t", **kw})
-
-
-def test_post_approval_returns_the_same_body_as_get(client, project):
-    r = gate(client, payload={"a": 1})
-    assert r.status_code == 201, r.text
-    body = r.json()
-    assert "approval" not in body and body["status"] == "open" and body["gate"] == "spec"
-    assert client.get(f"{P}/approvals/{body['id']}").json() == body
-
-
-def test_duplicate_open_gate_for_a_task_is_refused_with_the_existing_id(client, project):
-    tid = make_task(client).json()["id"]
-    first = gate(client, task_id=tid).json()
-    r = gate(client, task_id=tid)
-    assert r.status_code == 409
-    err = r.json()["error"]
-    assert err["code"] == "DUPLICATE_GATE" and first["id"] in err["message"] and tid in err["message"]
-    assert len(client.get(f"{P}/approvals").json()["items"]) == 1
-
-
-def test_other_task_or_kind_is_not_a_duplicate(client, project):
-    a, b = make_task(client).json()["id"], make_task(client).json()["id"]
-    assert gate(client, task_id=a).status_code == 201
-    assert gate(client, task_id=b).status_code == 201
-    assert client.post(f"{P}/approvals", json={"gate": "risky", "title": "t", "task_id": a,
-                                                "action": "Bash(ls)"}).status_code == 201
-
-
-def test_decided_gate_does_not_block_a_new_one(client, project):
-    tid = make_task(client).json()["id"]
-    first = gate(client, task_id=tid).json()
-    assert client.post(f"{P}/approvals/{first['id']}/decide", json={"outcome": "reject"}).status_code == 200
-    assert gate(client, task_id=tid).status_code == 201
-
-
-def test_denied_gate_is_a_403_with_the_reason(client, project):
-    r = client.post(f"{P}/approvals", json={"gate": "risky", "title": "t", "agent_id": "A-05",
-                                             "action": "Bash(rm -rf /tmp/x)"})
-    assert r.status_code == 403
-    err = r.json()["error"]
-    assert err["code"] == "GATE_DENIED" and err["message"]
-
-
 def _burst(n, call):
     """Run n calls at the same moment behind a barrier; return their responses."""
     import threading
@@ -130,16 +85,6 @@ def _burst(n, call):
 
     with ThreadPoolExecutor(n) as pool:
         return list(pool.map(run, range(n)))
-
-
-def test_concurrent_duplicate_gates_give_one_201_and_five_409(client, project):
-    tid = make_task(client).json()["id"]
-    rs = _burst(6, lambda: gate(client, task_id=tid))
-    assert sorted(r.status_code for r in rs) == [201, 409, 409, 409, 409, 409]
-    winner = next(r for r in rs if r.status_code == 201).json()["id"]
-    assert all(r.json()["error"]["code"] == "DUPLICATE_GATE" and winner in r.json()["error"]["message"]
-               for r in rs if r.status_code == 409)
-    assert len(client.get(f"{P}/approvals").json()["items"]) == 1
 
 
 def test_concurrent_tasks_with_the_same_owns_give_one_201_and_five_409(client, project):

@@ -2,8 +2,8 @@
 
 import asyncio
 from contextlib import closing
+import json
 import logging
-import sqlite3
 import time
 from datetime import datetime, UTC
 from pathlib import Path
@@ -13,7 +13,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from moshpit import db
-from moshpit import seat, stops
+from moshpit import agent_counts, seat, stops
 from moshpit.lead import LeadAgent
 from moshpit.loader import DEFAULT_MAX_AGENTS, LoadError, load_definition
 from moshpit.runs.manager import RunError, RunManager
@@ -44,7 +44,7 @@ def _mgr(request: Request) -> RunManager:
 
 @router.post("/projects/{pid}/runs", status_code=201, dependencies=PERSON)
 async def start_run(pid: str, body: StartRun, request: Request):
-    with closing(sqlite3.connect(request.app.state.db_path)) as conn:
+    with closing(db.connect(request.app.state.db_path)) as conn:
         wrong = seat.mismatch(conn, pid, body.agent_id)
     if wrong:
         raise RunError(409, "SEAT_OWNER_MISMATCH", wrong)
@@ -85,12 +85,26 @@ def context_age_s(mgr: RunManager, c, pid: str, run_id: str) -> float | None:
         return None
 
 
+def _running_turn(c, pid: str, run_id: str) -> list[dict]:
+    """The call records of the turn a working run is in, the latest one of each model call: no usage row has them yet.
+    A turn's total (`usage`) or its end takes their place."""
+    calls = {}
+    for r in c.execute(
+            "SELECT payload FROM run_event WHERE project_id = ? AND run_id = ? AND kind = 'system'"
+            " AND json_extract(payload, '$.event') = 'call_usage' AND seq > (SELECT COALESCE(MAX(seq), 0)"
+            " FROM run_event WHERE project_id = ? AND run_id = ? AND kind IN ('usage', 'turn_end')) ORDER BY seq",
+            (pid, run_id, pid, run_id)):
+        p = json.loads(r["payload"])
+        calls[p["call"]] = p
+    return list(calls.values())
+
+
 def list_runs_data(mgr: RunManager, pid: str, status: str | None = None, limit: int = 100) -> dict:
     """Newest first: run id, agent, status and live state. Queued runs come first with status `queued`."""
     queued = [{"id": q["run_id"], "agent_id": q["agent_id"], "status": "queued", "state": "queued",
                "position": q["position"], "context_age_s": None} for q in mgr.queued() if q.get("project_id", pid) == pid]
     with mgr._db() as c:
-        sql, args = ("SELECT id, agent_id, mode, status, context_used, context_tokens, context_window,"
+        sql, args = ("SELECT id, agent_id, task_id, mode, status, context_used, context_tokens, context_window,"
                      " started_at, ended_at, exit_reason, tokens_per_s"
                      " FROM run WHERE project_id = ?"), [pid]
         if status:
@@ -101,16 +115,26 @@ def list_runs_data(mgr: RunManager, pid: str, status: str | None = None, limit: 
             "SELECT run_id, COALESCE(SUM(calls), 0) AS calls, COALESCE(SUM(tokens_in), 0) AS tin,"
             " COALESCE(SUM(tokens_out), 0) AS tout, COALESCE(SUM(context_sum), 0) AS csum,"
             " COALESCE(MAX(context_max), 0) AS cmax FROM usage_record WHERE project_id = ? GROUP BY run_id", (pid,))}
+        stale = mgr.stale_runs(c, pid)
+        agents = {a["id"]: a for a in c.execute(
+            "SELECT id, status, step, started_at FROM agent WHERE project_id = ?", (pid,))}
+        silent = mgr.silent_runs(pid)
         items = []
         for r in rows:
-            u = use.get(r["id"])
-            calls = u["calls"] if u else 0
+            u = use.get(r["id"])  # read before the call records: a turn that ends in between is not counted twice
+            now = _running_turn(c, pid, r["id"]) if (pid, r["id"]) in mgr.live else []
+            contexts = [x["tokens_in"] + x["cache_read"] + x["cache_write"] for x in now]
+            calls = (u["calls"] if u else 0) + len(now)
+            csum = (u["csum"] if u else 0) + sum(contexts)
             items.append({**r, "context_label": context_label(r["context_used"], r["context_tokens"], r["context_window"]),
                           "context_age_s": context_age_s(mgr, c, pid, r["id"]),
-                          "state": mgr.run_state(pid, r["id"]) or r["status"], "calls": calls,
-                          "tokens_in": u["tin"] if u else 0, "tokens_out": u["tout"] if u else 0,
-                          "avg_context": round(u["csum"] / calls) if u and calls else 0,
-                          "max_context": u["cmax"] if u else 0})
+                          "state": agent_counts.shown_state(mgr.run_state(pid, r["id"]), agents.get(r["agent_id"]))
+                          or ("stale" if r["id"] in stale else r["status"]),
+                          "silent": silent.get(r["id"], ("", None))[1], "calls": calls,
+                          "tokens_in": (u["tin"] if u else 0) + sum(x["tokens_in"] for x in now),
+                          "tokens_out": (u["tout"] if u else 0) + sum(x["tokens_out"] for x in now),
+                          "avg_context": round(csum / calls) if calls else 0,
+                          "max_context": max([u["cmax"] if u else 0, *contexts])})
     return {"items": ([] if status and status != "queued" else queued) + items}
 
 
@@ -199,7 +223,7 @@ async def get_run(pid: str, rid: str, request: Request, after_seq: int = 0):
 
 @router.post("/projects/{pid}/runs/{rid}/messages", status_code=202)
 async def send_message(pid: str, rid: str, body: Message, request: Request):
-    queued = await _mgr(request).send_message(pid, rid, body.text)
+    queued = await _mgr(request).send_message(pid, rid, body.text, person=True)
     return {"run_id": rid, "accepted": True, "queued": queued is not None, "message_id": (queued or {}).get("id")}
 
 
@@ -212,7 +236,7 @@ async def queued_messages(pid: str, rid: str, request: Request):
 @router.post("/projects/{pid}/runs/{rid}/redirect", status_code=202)
 async def redirect(pid: str, rid: str, body: Message, request: Request):
     """Interrupt the current turn, keep the run, and send the message as the next turn."""
-    res = await _mgr(request).redirect(pid, rid, body.text)
+    res = await _mgr(request).redirect(pid, rid, body.text, person=True)
     return {"run_id": rid, "accepted": True, **res}
 
 
@@ -239,7 +263,8 @@ async def start_lead(pid: str, request: Request):
     says what became of it: a start can also be queued or fail, then with the `reason`."""
     run_id, started = await request.app.state.lead.ensure(pid, manual=True)
     mgr = _mgr(request)
-    state, reason = mgr.get_run(pid, run_id)["state"], None
+    # what became of the start, not what the agent does now: a lead that waits for a message still runs
+    state, reason = mgr.run_state(pid, run_id) or mgr.get_run(pid, run_id)["state"], None
     if state == "failed":
         with closing(db.connect(request.app.state.db_path)) as c:
             row = c.execute("SELECT a.step FROM run r JOIN agent a ON a.project_id = r.project_id AND a.id = r.agent_id"
@@ -290,6 +315,7 @@ def install(app: FastAPI, adapter=None, gate=None, data_dir: Path | None = None,
                                       auto_start=lead_auto)
     mgr.lead_exit_hook = lead.on_lead_exit
     mgr.lead_gone_hook = lead.escalate_run_ended
+    mgr.lead_worked_hook = lead.lead_worked
     mgr.recover()
 
     @app.exception_handler(RunError)
@@ -298,6 +324,18 @@ def install(app: FastAPI, adapter=None, gate=None, data_dir: Path | None = None,
                             status_code=e.status)
 
     app.router.on_startup.append(lead.start)
+
+    async def start_task_watch() -> None:
+        app.state.task_watch = asyncio.create_task(app.state.runs.watch_tasks())
+        app.state.silent_watch = asyncio.create_task(app.state.runs.watch_silent())
+
+    async def stop_task_watch() -> None:
+        for name in ("task_watch", "silent_watch"):
+            if task := getattr(app.state, name, None):
+                task.cancel()
+
+    app.router.on_startup.append(start_task_watch)
+    app.router.on_shutdown.append(stop_task_watch)
     if meter_poll_s:
         mgr.align_stale(meter_poll_s)
 

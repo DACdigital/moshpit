@@ -12,6 +12,7 @@ import pytest
 from moshpit.flow import acceptance, checks, deps, mobilecheck, render
 from moshpit.workers import claude
 from moshpit.workers.claude import Seat, clean_env
+from tests.command_store import set_command
 from tests.conftest import bind_rw, run_git
 from tests.test_forge_env_sites import SandboxSpy
 
@@ -68,9 +69,9 @@ def parse(text):
 def test_the_test_command_gets_the_project_allow_list(conn, repo, tmp_path):
     conn.execute("PRAGMA foreign_keys = OFF")
     conn.execute("INSERT INTO project (id, uid, name, repo_path, created_at) VALUES ('p', 'u', 'P', '/r', 't')")
-    conn.commit()
+    set_command(conn, "test", "env", pid="p")
     run_git(repo, "branch", "task/T-1")  # the checks pin the task branch's commit
-    out = checks.run_checks(conn, None, {"id": "p", "test_command": "env", "repo_path": str(repo)},
+    out = checks.run_checks(conn, None, {"id": "p", "repo_path": str(repo)},
                             {"id": "T-1", "worktree_path": str(repo), "branch": "task/T-1"}, tmp_path)
     assert out and out[0]["outcome"] == "pass"
     log = next((tmp_path / "tests" / "T-1").glob("*-tests.log")).read_text()
@@ -86,8 +87,9 @@ def test_the_merge_check_command_gets_the_project_allow_list(repo, tmp_path, mon
     run_git(repo, "switch", "-q", "main")
     wt = tmp_path / "wt" / "T-1"
     wt.mkdir(parents=True)
-    project = {"repo_path": str(repo), "main_branch": "main", "test_command": f"env > {tmp_path}/merge.env"}
-    out = checks.merged_with_main(project, {"id": "T-1", "branch": "task/T-1", "worktree_path": str(wt)}, timeout=30)
+    project = {"repo_path": str(repo), "main_branch": "main"}
+    out = checks.merged_with_main(project, {"id": "T-1", "branch": "task/T-1", "worktree_path": str(wt)},
+                                  test=["sh", "-c", f"env > {tmp_path}/merge.env"], timeout=30)
     assert out["ok"], out
     assert_allowed(parse((tmp_path / "merge.env").read_text()), PROJECT)
 
@@ -95,28 +97,28 @@ def test_the_merge_check_command_gets_the_project_allow_list(repo, tmp_path, mon
 def test_the_acceptance_command_gets_the_acceptance_allow_list(tmp_path, fakes):
     wt = tmp_path / "wt"
     wt.mkdir()
-    spec = {"item": "a", "command": "env > acceptance.env", "pid": "demo", "scenarios": [{"id": "S1"}]}
+    spec = {"item": "a", "command": ["sh", "-c", "env > acceptance.env"], "pid": "demo", "scenarios": [{"id": "S1"}]}
     acceptance.run({}, spec, wt, tmp_path / "data", task_id="T-1", commit=None, timeout=20)
     assert_allowed(parse((wt / "acceptance.env").read_text()), ACCEPTANCE)
 
 
 @pytest.mark.parametrize("lang", [None, "en_US.UTF-8"], ids=["c-locale", "lang-set"])
 def test_the_mobile_start_command_gets_the_project_allow_list(tmp_path, monkeypatch, fakes, real_home, lang):
-    """The start command is started by the checker, a python inside the sandbox: its env is still the project list,
+    """The start command is started in its own sandbox: its env is still the project list,
     with or without a locale in moshpit's env."""
     if lang:
         monkeypatch.setenv("LANG", lang)
     bind_rw(monkeypatch, tmp_path)  # the env file is written outside the sandbox's private /tmp
     monkeypatch.setattr(mobilecheck, "find_chrome", lambda: "/bin/true")
-    spec = {"config": {"start_command": f"env > {tmp_path}/mobile.env; exit 1", "url": "http://127.0.0.1:{port}/"}, "viewports": ["phone"]}
+    spec = {"start": ["sh", "-c", f"env > {tmp_path}/mobile.env; exit 1"], "config": {"url": "http://127.0.0.1:{port}/"}, "viewports": ["phone"]}
     mobilecheck.run_project(spec, tmp_path)
     assert_allowed(parse((tmp_path / "mobile.env").read_text()), PROJECT)
 
 
 def test_the_mobile_checker_gets_its_own_allow_list(tmp_path, monkeypatch, fakes):
     monkeypatch.setattr(mobilecheck, "find_chrome", lambda: "/bin/true")
-    spec = {"config": {"start_command": f"{sys.executable} -m http.server {{port}} --bind 127.0.0.1",
-                       "url": "http://127.0.0.1:{port}/"}, "viewports": ["phone"]}
+    spec = {"start": [sys.executable, "-m", "http.server", "{port}", "--bind", "127.0.0.1"],
+            "config": {"url": "http://127.0.0.1:{port}/"}, "viewports": ["phone"]}
     spy = SandboxSpy(monkeypatch)
     mobilecheck.run_project(spec, tmp_path, timeout=30)
     envs = [env for argv, env in spy.calls if "moshpit.flow.mobilecheck" in " ".join(argv)]

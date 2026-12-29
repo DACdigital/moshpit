@@ -1,13 +1,21 @@
 import { useState } from 'react'
 import { Navigate } from 'react-router-dom'
 import { api, type Approval, type Decision, type ProjectDetail } from '../api'
+import { waitLine } from '../lib/waits'
 import { Avatar, Icon, RoleTag, specFor, stateOf } from '../lib/avatar'
 import { useAsync } from '../hooks'
 import { useProject } from '../Shell'
 import { answerText } from './Pass'
 import { Empty, ErrorBox, Guard, NoteDialog, PageHead, Time, useAction } from '../ui'
+import { ChatCard } from './ChatCard'
 
 const KIND: Record<string, string> = { change: 'Change', add: 'Add', cut: 'Cut', pivot: 'Pivot' }
+
+/** The label for an "Answered by" line, "<who>, <time>". No name there: nobody is named. */
+function decidedBy(by?: string) {
+  const who = by?.includes(',') ? by.split(',')[0].trim() : ''
+  return who === 'human' ? 'Decided by you' : who ? `Decided by ${who}` : 'Decided'
+}
 
 function Who({ a, d }: { a: Approval; d: ProjectDetail | null }) {
   const agent = d?.agents.find((x) => x.id === a.agent_id)
@@ -22,22 +30,30 @@ function Who({ a, d }: { a: Approval; d: ProjectDetail | null }) {
   )
 }
 
+/** A step after the decision failed. From the approval itself, so it shows after a reload and to another person. */
+function Warning({ a }: { a: Approval }) {
+  return a.status === 'open' || !a.decision_warning ? null : <div className="note warn-note" role="alert">{a.decision_warning}</div>
+}
+
 function QuestionCard({ a, d, pid, onDone }: { a: Approval; d: ProjectDetail | null; pid: string; onDone: () => void }) {
   const p = a.payload || {}
   const opts: string[] = Array.isArray(p.options) ? p.options.map(String) : []
   const rec = p.recommendation ? String(p.recommendation) : ''
   const open = a.status === 'open'
   const blocking = !!p.blocking
+  const waits = waitLine(a, d)
   const act = useAction()
+  const [sent, setSent] = useState(false) // a decided card takes no second call while the list reloads
+  const busy = act.busy || sent
   const [answer, setAnswer] = useState('')
   const [dlg, setDlg] = useState(false)
-  const go = async (fn: () => Promise<unknown>) => { await act.run(fn); onDone() }
+  const go = async (fn: () => Promise<unknown>) => { await act.run(async () => { await fn(); setSent(true) }); onDone() }
   return (
     <article className={`pass ${open ? '' : 'done'} ${blocking && open ? 'g-pyro' : 'g-mic'}`} aria-label={`Question: ${p.question || a.title}`}>
       <div className="strip"><span className="hole" /><Icon name={blocking && open ? 'hourglass' : 'mic'} /><span className="vt">{blocking && open ? 'Blocking' : 'Question'}</span><span className="hole" /></div>
       <div className="body">
         <div className="top2"><Who a={a} d={d} /><span className="age"><Time ts={open ? a.created_at : a.decided_at} /></span></div>
-        {blocking && open && <p className="detail" style={{ color: 'var(--danger)', fontWeight: 700, margin: '6px 0 0' }}>The agent's task is paused until you answer.</p>}
+        {waits && <p className="detail" style={blocking ? { color: 'var(--danger)', fontWeight: 700, margin: '6px 0 0' } : undefined}>{waits}</p>}
         <div className="t">{String(p.question || a.title)}</div>
         {open && p.human_reason && <p className="detail">Needs you because: {String(p.human_reason)}</p>}
         {p.context && <p className="detail">{String(p.context)}</p>}
@@ -53,6 +69,7 @@ function QuestionCard({ a, d, pid, onDone }: { a: Approval; d: ProjectDetail | n
             </span>
           </div>
         )}
+        <Warning a={a} />
         {open && (
           <>
             <div className="stack" style={{ marginBottom: 8 }}>
@@ -60,8 +77,8 @@ function QuestionCard({ a, d, pid, onDone }: { a: Approval; d: ProjectDetail | n
               <textarea value={answer} onChange={(e) => setAnswer(e.target.value)} placeholder="Your answer" rows={2} aria-label="Your answer" style={{ background: 'var(--card-2)', color: 'var(--card-text)' }} />
             </div>
             <div className="acts">
-              <button className="btn btn-go" disabled={act.busy || !answer.trim()} onClick={() => go(() => api.decide(pid, a.id, 'answer', undefined, answer.trim()))}><Icon name="send" />Answer</button>
-              <button className="btn btn-no" disabled={act.busy} onClick={() => setDlg(true)}><Icon name="x" />Reject</button>
+              <button className="btn btn-go" disabled={busy || !answer.trim()} onClick={() => go(() => api.decide(pid, a.id, 'answer', undefined, answer.trim()))}><Icon name="send" />Answer</button>
+              <button className="btn btn-no" disabled={busy} onClick={() => setDlg(true)}><Icon name="x" />Reject</button>
             </div>
           </>
         )}
@@ -83,8 +100,10 @@ function ProposalCard({ a, d, pid, onDone, applied }: { a: Approval; d: ProjectD
   const p = a.payload || {}
   const open = a.status === 'open'
   const act = useAction()
+  const [sent, setSent] = useState(false) // as in QuestionCard: a decided card takes no second call while the list reloads
+  const busy = act.busy || sent
   const [dlg, setDlg] = useState<null | 'approve' | 'reject'>(null)
-  const go = async (fn: () => Promise<unknown>) => { await act.run(fn); onDone() }
+  const go = async (fn: () => Promise<unknown>) => { await act.run(async () => { await fn(); setSent(true) }); onDone() }
   const eff: [string, string, unknown][] = [['Goal', 'target', p.effect_goal], ['Cost', 'coins', p.effect_cost], ['Risk', 'flame', p.effect_risk]]
   return (
     <article className={`pass ${open ? '' : 'done'} g-pass`} aria-label={`Proposal: ${p.title || a.title}`}>
@@ -107,17 +126,20 @@ function ProposalCard({ a, d, pid, onDone, applied }: { a: Approval; d: ProjectD
           ))}
         </div>
         <Changes v={p.changes} />
+        {open && p.human_reason && <p className="detail">Needs you because: {String(p.human_reason)}{a.decision_note ? `. ${a.decision_note}` : ''}</p>}
+        {open && a.mode === 'lead' && <p className="detail">The lead agent is deciding. You can still decide it yourself.</p>}
         {!open && (
           <div className="row wrap">
             <span className={`verdict ${a.status}`}><Icon name={a.status === 'rejected' || a.status === 'expired' ? 'x' : a.status === 'withdrawn' ? 'undo' : 'check'} />{a.status}</span>
             {a.status === 'approved' && applied !== undefined && <span className="rl" style={{ ['--c' as string]: applied ? 'var(--acid)' : 'var(--amber)' }}>{applied ? 'Applied' : 'Not applied yet'}</span>}
-            <span className="detail" style={{ margin: 0 }}>by {a.decider_kind === 'human' ? 'you' : a.decider_kind || 'moshpit'}{a.decision_note ? `. Why: ${a.decision_note}` : ''}</span>
+            <span className="detail" style={{ margin: 0 }}>decided by {a.decider_kind === 'human' ? 'you' : a.decider_kind === 'lead' ? 'the lead agent' : a.decider_kind || 'moshpit'}{a.decision_note ? `. Why: ${a.decision_note}` : ''}</span>
           </div>
         )}
+        <Warning a={a} />
         {open && (
           <div className="acts">
-            <button className="btn btn-go" disabled={act.busy} onClick={() => setDlg('approve')}><Icon name="check" />Approve</button>
-            <button className="btn btn-no" disabled={act.busy} onClick={() => setDlg('reject')}><Icon name="x" />Reject</button>
+            <button className="btn btn-go" disabled={busy} onClick={() => setDlg('approve')}><Icon name="check" />Approve</button>
+            <button className="btn btn-no" disabled={busy} onClick={() => setDlg('reject')}><Icon name="x" />Reject</button>
           </div>
         )}
         {act.error && <ErrorBox error={act.error} />}
@@ -139,7 +161,7 @@ function DecisionRow({ x, pid, onDone }: { x: Decision; pid: string; onDone: () 
     <div className="card" style={replaced ? { opacity: .7 } : undefined}>
       <div className="row wrap">
         <span className="rl" style={{ ['--c' as string]: 'var(--gold)' }}>{x.id}</span>
-        <span className="rl" style={{ ['--c' as string]: x.lead ? 'var(--violet)' : 'var(--acid)' }}>{x.lead ? 'Decided by the lead' : 'Decided by you'}</span>
+        <span className="rl" style={{ ['--c' as string]: x.lead ? 'var(--violet)' : 'var(--acid)' }}>{x.lead ? 'Decided by the lead' : decidedBy(x.by)}</span>
         {replaced && <span className="plain">Replaced by {x.replaced_by}</span>}
         {x.replaces && <span className="plain">Replaces {x.replaces}</span>}
         <span className="grow" />
@@ -150,6 +172,7 @@ function DecisionRow({ x, pid, onDone }: { x: Decision; pid: string; onDone: () 
       <div><span className="plain">Answer</span> {x.answer}</div>
       {x.context && <p style={{ color: 'var(--text-2)', fontSize: 13, margin: '4px 0 0' }}>{x.context}</p>}
       {x.note && <p style={{ color: 'var(--text-2)', fontSize: 13, margin: '4px 0 0' }}>Note: {x.note}</p>}
+      {x.followup && <p style={{ color: 'var(--text-2)', fontSize: 13, margin: '4px 0 0' }}>{x.followup}</p>}
       {edit && (
         <div className="stack" style={{ marginTop: 10 }}>
           <div className="field" style={{ marginBottom: 0 }}><label htmlFor={`ov-${x.id}`}>New answer</label><textarea id={`ov-${x.id}`} rows={2} value={answer} onChange={(e) => setAnswer(e.target.value)} /></div>
@@ -180,10 +203,13 @@ export default function Inbox() {
   const doneAll = [...qs, ...(data?.proposals ?? [])].filter((a) => !isOpen(a))
   const applied = (id: string) => adv.data?.proposals.find((x) => x.id === id)?.applied
   const decisions = data?.decisions ?? []
+  const proposal = (a: Approval) => a.card
+    ? <ChatCard key={a.id} card={a.card} pid={pid} warning={<Warning a={a} />} onDone={q.reload} />
+    : <ProposalCard key={a.id} a={a} d={detail} pid={pid} onDone={q.reload} applied={applied(a.id)} />
   const stack = (items: Approval[], isQ: boolean) => (
     <div className="stack">{items.map((a) => isQ
       ? <QuestionCard key={a.id} a={a} d={detail} pid={pid} onDone={q.reload} />
-      : <ProposalCard key={a.id} a={a} d={detail} pid={pid} onDone={q.reload} applied={applied(a.id)} />)}</div>
+      : proposal(a))}</div>
   )
   return (
     <>
@@ -205,12 +231,12 @@ export default function Inbox() {
         {decisions.length === 0
           ? <div className="note">Answers you give are written down here as D-1, D-2 and so on. You can replace an answer later.</div>
           : <div className="stack">{decisions.map((x) => <DecisionRow key={x.id} x={x} pid={pid} onDone={q.reload} />)}</div>}
-        <details style={{ marginTop: 8 }}>
+        <details style={{ marginTop: 8 }} open={doneAll.some((a) => a.decision_warning) || undefined}>
           <summary style={{ cursor: "pointer" }}><h2 className="sec" style={{ display: "inline-flex", margin: "24px 0 10px" }}>Decided <small>{doneAll.length}</small></h2></summary>
           {doneAll.length === 0
             ? <div className="note">Decided questions and proposals show here.</div>
             : <div className="stack">{doneAll.map((a) => a.gate === 'proposal'
-                ? <ProposalCard key={a.id} a={a} d={detail} pid={pid} onDone={q.reload} applied={applied(a.id)} />
+                ? proposal(a)
                 : <QuestionCard key={a.id} a={a} d={detail} pid={pid} onDone={q.reload} />)}</div>}
         </details>
       </Guard>

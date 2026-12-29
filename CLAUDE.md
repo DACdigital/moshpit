@@ -5,7 +5,7 @@ Short entry point for every Claude session in this repo. The full rule set is
 
 ## Skills (in `.claude/skills/`)
 
-- `plan-and-split`: before you code. Write the split analysis; split by default.
+- `plan-and-split`: before you code. Write the split analysis.
 - `write-tests`: whenever you write or change a test.
 - `fix-findings`: when you answer a review round.
 - `finish-task`: before you mark a PR ready and before every fix-round push. Answers go in
@@ -20,4 +20,4 @@ Answer the review checklist in the PR body: see "Checklist before ready" in sect
 ## Commands
 
 - Tests: `scripts/test.sh [pytest args]`. Do not call `pytest` directly.
-- Before every push: `scripts/prepush.sh`.
+- Before every push: `scripts/prepush.sh --ci-set`.

@@ -2,6 +2,7 @@
 the database (the replan's planner run and its proposal), so it ends by itself and survives a restart."""
 
 import asyncio
+import threading
 from pathlib import Path
 
 import pytest
@@ -51,11 +52,18 @@ PLAN3 = {"milestones": PLAN2["milestones"] + [{"id": "M2", "name": "Later", "ite
 ]}]}
 
 
+def recorded(f) -> bool:
+    flow = f.c.app.state.flow
+    with flow.conn() as c:
+        return flow.replan_state(c, "demo") is not None
+
+
 def begin(f, note=NOTE, wait=True, doc=PLAN2):
     plan(f, doc)
     r = Replan(f, note)
     if wait:
-        f.until(lambda: r.tools is not None or r.err, "the replan started")
+        # The planner has its tools a moment before moshpit records the replan, and only a recorded one blocks.
+        f.until(lambda: r.err or (r.tools is not None and recorded(f)), "the replan started")
     return r
 
 
@@ -72,7 +80,7 @@ def test_a_replan_blocks_its_item_from_the_start_and_applied_ends_it(build):
     f = build
     r = begin(f)
     assert_blocked(probe(f), r.aid)
-    asyncio.run(f.c.app.state.flow.proposal_applied("demo", "A-01", r.aid, "done"))  # while the planner still runs
+    f.c.portal.call(f.c.app.state.flow.proposal_applied, "demo", "A-01", r.aid, "done")  # while the planner still runs
     assert probe(f).status_code == 200
     r.release()
 
@@ -205,7 +213,7 @@ def test_another_agent_cannot_write_the_plan_while_a_replan_runs(build):
     r = begin(f)
     flow = f.c.app.state.flow
     with pytest.raises(GateError) as e:
-        asyncio.run(flow.plan_write("demo", "somebody-else", PLAN2))
+        f.c.portal.call(flow.plan_write, "demo", "somebody-else", PLAN2)
     assert e.value.status == 409 and e.value.code == "REPLAN_RUNNING" and r.aid in e.value.message
     r.release()
 
@@ -344,7 +352,7 @@ def test_the_dispatcher_starts_no_task_of_a_replanning_item(build):
     r = begin(f)
     flow = f.c.app.state.flow
     tids = {t["title"]: t["id"] for t in f.get("/tasks").json()["items"]}
-    out = asyncio.run(flow.dispatcher.run_pass("demo"))
+    out = f.c.portal.call(flow.dispatcher.run_pass, "demo")
     started = [s["task_id"] for s in out["started"]]
     assert tids["List bookings"] not in started
     waits = {w["task_id"]: w for w in out["waiting"]}
@@ -375,7 +383,7 @@ def test_a_decision_of_the_proposal_shows_its_replan_and_cannot_be_overridden(bu
     assert_blocked(f.post(f"/decisions/{d['id']}/override", {"answer": "The long one"}), r.aid)
     r.release()
     f.until(lambda: not flow.live_run("demo", "planner"), "planner ended")
-    asyncio.run(flow.proposal_applied("demo", "A-01", r.aid, "done"))
+    f.c.portal.call(flow.proposal_applied, "demo", "A-01", r.aid, "done")
     assert f.post(f"/decisions/{d['id']}/override", {"answer": "The long one"}).status_code == 201
 
 
@@ -416,7 +424,7 @@ def has_row(f, action):
 
 def cancel(f, agent, title="List bookings"):
     tid = next(t["id"] for t in f.get("/tasks").json()["items"] if t["title"] == title)
-    return asyncio.run(f.c.app.state.flow.task_cancel("demo", agent, tid, "cut"))
+    return f.c.portal.call(f.c.app.state.flow.task_cancel, "demo", agent, tid, "cut")
 
 
 def test_the_planner_can_cancel_a_task_before_its_run_row_is_written(build):
@@ -494,8 +502,11 @@ def test_a_cancelled_start_writes_replan_not_started(build):
     async def cancelled(pid, role, prompt):
         raise asyncio.CancelledError
     flow._start = cancelled
-    with pytest.raises(asyncio.CancelledError):
-        asyncio.run(flow.replan("demo", "lead", r.aid, NOTE))
+
+    async def cancelled_replan():  # asserted on the loop: through the portal the cancel arrives as another error
+        with pytest.raises(asyncio.CancelledError):
+            await flow.replan("demo", "lead", r.aid, NOTE)
+    f.c.portal.call(cancelled_replan)
     with flow.conn() as c:
         last = c.execute("SELECT action FROM audit_event WHERE project_id = 'demo' AND action LIKE 'replan%'"
                          " ORDER BY id DESC LIMIT 1").fetchone()
@@ -511,7 +522,25 @@ def test_one_dispatcher_pass_reads_the_replan_state_once(build):
     calls = []
     real = flow.replan_state
     flow.replan_state = lambda c, pid: (calls.append(1), real(c, pid))[1]
-    out = asyncio.run(flow.dispatcher.run_pass("demo"))
+    out = f.c.portal.call(flow.dispatcher.run_pass, "demo")
     assert len(out["started"]) + len(out["waiting"]) >= 2
     assert len(calls) == 1
     r.release()
+
+
+def test_a_resumed_replan_planner_blocks_its_item_again(build):
+    f = build
+    r = begin(f)
+    _release_and_wait_for_the_run_end(f, r)
+    assert probe(f).status_code == 200
+    run_id = f.sql("SELECT id FROM run WHERE project_id = 'demo' AND agent_id = ? ORDER BY rowid DESC", _planner_agent(f))[0]["id"]
+    release = threading.Event()
+
+    async def planner(client, text, tools):
+        await waiting.hold_open(release)
+        await tools.done("replanned", [])
+    f.script.on["planner"] = planner
+    f.c.portal.call(lambda: f.c.app.state.flow.get_mgr().resume_run("demo", run_id, manual=True))
+
+    assert_blocked(probe(f), r.aid)
+    release.set()

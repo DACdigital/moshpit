@@ -130,10 +130,14 @@ def test_an_empty_scratch_the_caller_names_is_used_and_left_empty(mirror, tmp_pa
 # ---------------------------------------------------------------- host spawn: timeout, output cap, group kill
 
 
+LOCAL_RUNNERS = ["run_mirror", "run_objects"]  # both check a call before they look at the folder
+
+
 @pytest.mark.parametrize("bad", [None, 0, -1, float("inf"), float("nan"), "5", True])
 def test_a_host_call_needs_a_real_timeout(bad, mirror, tmp_path):
-    with pytest.raises(gitsafe.ArgRefused):
-        gitsafe.run_mirror(mirror, "rev-parse", timeout=bad)
+    for run in LOCAL_RUNNERS:
+        with pytest.raises(gitsafe.ArgRefused):
+            getattr(gitsafe, run)(mirror, "rev-parse", timeout=bad)
     with pytest.raises(gitsafe.ArgRefused):
         gitsafe.run_remote(mirror, "ls-remote", refs=[URL], key=_key(tmp_path), known_hosts=_known_hosts(tmp_path),
                            timeout=bad)
@@ -141,19 +145,40 @@ def test_a_host_call_needs_a_real_timeout(bad, mirror, tmp_path):
 
 @pytest.mark.parametrize("bad", [None, 0, -1, True, "10", 1.5])
 def test_a_host_call_needs_a_real_output_cap(bad, mirror, tmp_path):
-    with pytest.raises(gitsafe.ArgRefused):
-        gitsafe.run_mirror(mirror, "rev-parse", max_output=bad)
+    for run in LOCAL_RUNNERS:
+        with pytest.raises(gitsafe.ArgRefused):
+            getattr(gitsafe, run)(mirror, "rev-parse", max_output=bad)
     with pytest.raises(gitsafe.ArgRefused):
         gitsafe.run_remote(mirror, "ls-remote", refs=[URL], key=_key(tmp_path), known_hosts=_known_hosts(tmp_path),
                            max_output=bad)
 
 
 def test_a_timeout_kills_the_whole_process_group(mirror, tmp_path, monkeypatch):
+    """At the timeout the whole process group is killed: the helper the script started dies with the group that
+    started it. Only an attempt whose helper started before the kill proves that: on a loaded machine the kill can
+    land first and the script never wrote its pid, so the attempt exercised nothing. The test waits for an attempt
+    that exercised the promise -- the call timed out and the helper is registered -- and then waits for the helper
+    to be gone. Each call keeps its short timeout; the wait is for the attempt, not a longer limit."""
     pidfile = tmp_path / "child.pid"
     body = f"sleep 120 & echo $! > '{pidfile}'; wait"
-    with pytest.raises(gitsafe.RunnerTimeout):
-        _remote(mirror, tmp_path, monkeypatch, body, timeout=0.5)
-    pid = int(pidfile.read_text())
+
+    def attempt() -> int | None:
+        """One timed call: the helper's pid when the call timed out and its script wrote the pid before the kill;
+        None when the attempt exercised nothing -- the call did not time out, or the kill landed before the write
+        and the pidfile is missing or holds no pid. The file is unlinked first, so a pid in it is this attempt's."""
+        pidfile.unlink(missing_ok=True)
+        try:
+            _remote(mirror, tmp_path, monkeypatch, body, timeout=0.5)
+        except gitsafe.RunnerTimeout:
+            pass
+        else:
+            return None
+        try:
+            return int(pidfile.read_text())
+        except (OSError, ValueError):
+            return None
+
+    pid = until(attempt, "an attempt that timed out and registered its helper before the kill")
 
     def gone() -> bool:
         try:
@@ -310,24 +335,16 @@ def test_a_failing_ssh_error_names_neither_the_url_nor_the_key_path(mirror, tmp_
         assert not any(part in r.getMessage() for r in caplog.records)
 
 
-# ---------------------------------------------------------------- git older than 2.40: no agent starts, and it says why
+# ---------------------------------------------------------------- git older than 2.43: no agent starts, and it says why
 
 
 def test_an_old_git_shows_on_the_sandbox_status_and_no_agent_starts(monkeypatch):
-    monkeypatch.setattr(gitsafe, "_git_version_text", lambda: "git version 2.39.0")
+    monkeypatch.setattr(gitsafe, "_git_version_text", lambda: "git version 2.42.0")
     monkeypatch.setattr(claude, "sandbox_missing", lambda: [])
     monkeypatch.setattr(claude.project_sandbox, "available", lambda: (True, ""))
     s = claude.sandbox_status()
-    assert s["ok"] is False and "2.40" in s["message"] and "No agent run starts" in s["message"]
-    with pytest.raises(claude.SandboxUnavailable, match=r"2\.40"):
-        claude.sandbox_settings(())
-
-
-def test_an_old_git_stops_an_agent_even_when_the_bash_sandbox_is_off(monkeypatch):
-    monkeypatch.setattr(gitsafe, "_git_version_text", lambda: "git version 2.39.0")
-    monkeypatch.setenv("MOSHPIT_BASH_SANDBOX", "0")
-    assert claude.sandbox_status()["ok"] is False
-    with pytest.raises(claude.SandboxUnavailable, match=r"2\.40"):
+    assert s["ok"] is False and "2.43" in s["message"] and "No agent run starts" in s["message"]
+    with pytest.raises(claude.SandboxUnavailable, match=r"2\.43"):
         claude.sandbox_settings(())
 
 
@@ -445,8 +462,9 @@ def test_a_known_hosts_that_is_not_0600_is_refused(mode, mirror, tmp_path):
 
 @pytest.mark.parametrize("bad", ["", "-", "--", "-x", "a\0b", " ", "a b", "a\n"])
 def test_an_empty_or_odd_ref_or_path_is_refused_by_the_runner(bad, mirror):
-    with pytest.raises(gitsafe.ArgRefused):
-        gitsafe.run_mirror(mirror, "log", refs=[bad])
+    for run in LOCAL_RUNNERS:
+        with pytest.raises(gitsafe.ArgRefused):
+            getattr(gitsafe, run)(mirror, "log", refs=[bad])
     with pytest.raises(gitsafe.ArgRefused):
         gitsafe.run_mirror(mirror, "log", refs=["main"], paths=[bad])
 
@@ -454,7 +472,7 @@ def test_an_empty_or_odd_ref_or_path_is_refused_by_the_runner(bad, mirror):
 # ---------------------------------------------------------------- the test seams are never set by src
 
 
-SEAMS = ("SSH", "EXTRA_PROTOCOLS", "KEYSCAN")
+SEAMS = ("SSH", "EXTRA_PROTOCOLS", "KEYSCAN", "IMPORT_MAX_BYTES")
 
 
 def _is_gitsafe(n: ast.AST) -> bool:

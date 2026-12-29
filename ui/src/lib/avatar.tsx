@@ -16,6 +16,7 @@ Object.assign(BS.I, {
   play: '<polygon points="6 3 20 12 6 21 6 3"/>',
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
   lock: '<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+  phone: '<rect x="6" y="2" width="12" height="20" rx="2.5"/><path d="M11 18h2"/>',
   chevron: '<path d="m9 18 6-6-6-6"/>',
   folder: '<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.7-.9l-.8-1.2A2 2 0 0 0 7.9 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2z"/>',
   undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5 5.5 5.5 0 0 1-5.5 5.5H11"/>',
@@ -98,10 +99,11 @@ export function RoleTag({ role, label, bare }: { role?: Pick<Role, 'id' | 'label
 export function stateOf(status?: string, startedAt?: string | null, step?: string | null): AvatarState | undefined {
   if (status === 'done' && !startedAt) return undefined
   if (status === 'waiting' && step === 'idle') return undefined
+  if (status === 'starting' && step === 'queued') return 'waiting' // it has no slot yet
   switch (status) {
     case 'running': case 'starting': return 'working'
     case 'waiting': return 'waiting'
-    case 'stuck': case 'failed': return 'stuck'
+    case 'stuck': case 'failed': case 'stale': return 'stuck' // stale: its run has no process
     case 'paused': case 'stopped': return 'paused'
     case 'done': return 'done'
     default: return undefined
@@ -109,5 +111,3 @@ export function stateOf(status?: string, startedAt?: string | null, step?: strin
 }
 
 export const STATE_INFO = STATES
-
-export function stageNameFor(family: string): string { return BS.stageName(family) }

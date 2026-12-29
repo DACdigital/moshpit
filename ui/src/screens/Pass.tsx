@@ -1,8 +1,9 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { api, type Approval, type ProjectDetail } from '../api'
+import { api, type Approval, type ProjectDetail, WAIVE_REASON, type WaiveReason } from '../api'
 import { Avatar, Icon, RoleTag, specFor, stateOf } from '../lib/avatar'
-import { ErrorBox, NoteDialog, Time, useAction } from '../ui'
+import { UncheckedNotes } from '../lib/unchecked'
+import { Diff, ErrorBox, NoteDialog, Time, useAction } from '../ui'
 
 /** Gate kinds in band words, with the plain term always shown. */
 export const GATE_INFO: Record<string, { fun: string; plain: string; cls: string; icon: string }> = {
@@ -13,10 +14,23 @@ export const GATE_INFO: Record<string, { fun: string; plain: string; cls: string
   role: { fun: 'Audition', plain: 'New role', cls: 'g-aud', icon: 'userplus' },
   phase: { fun: 'Backstage pass', plain: 'Phase approval', cls: 'g-pass', icon: 'ticket' },
   spec: { fun: 'Backstage pass', plain: 'Spec approval', cls: 'g-pass', icon: 'scroll' },
+  scenario_change: { fun: 'Set change', plain: 'Scenario change', cls: 'g-pass', icon: 'scroll' },
+}
+
+/** Where the whole change of a merge card can be read. */
+function whereToRead(p: any): string {
+  return `${p.github_main ? "on GitHub's main" : `on the branch ${p.branch}`} (commit ${String(p.github_main || p.head).slice(0, 12)}) before you approve.`
+}
+
+/** File names of a task, as the server cleans those of GitHub's main (`hygiene.display_keys`): the payload has them whole. */
+function plainNames(names: unknown[]): string[] {
+  const shown = names.slice(0, 20).map((n) => String(n).replace(/[^\p{L}\p{N}_ .:/~@+-]/gu, '?')).map((n) => (n.length > 80 ? `${n.slice(0, 77)}...` : n))
+  return names.length > 20 ? [...shown, `and ${names.length - 20} more`] : shown
 }
 
 function summary(a: Approval): string {
   const p = a.payload || {}
+  const deps = Array.isArray(p.dependency_files) ? (p.github_main ? p.dependency_files : plainNames(p.dependency_files)) : []
   if (a.gate === 'stuck') return String(p.question || '')
   if (a.gate === 'risky') return [p.tool || p.action, typeof p.input === 'string' ? p.input : p.command].filter(Boolean).join(': ')
   if (a.gate === 'phase' && Array.isArray(p.checks)) {
@@ -34,9 +48,20 @@ function summary(a: Approval): string {
   if (a.gate === 'phase' && Array.isArray(p.incomplete) && p.incomplete.length) return `Open sections: ${p.incomplete.join(', ')}`
   if (a.gate === 'merge') {
     const parts = [
-      p.reopened ? 'The branch has a new commit since the last approval; checks and review did not run on it.' : '',
+      p.since_review?.unknown ? `What changed since the review could not be worked out. Read the branch ${whereToRead(p)}` : '',
+      p.since_review?.solved?.length ? `A conflict with main was solved by hand: ${p.since_review.solved.join(', ')}.` : '',
+      p.since_review?.files ? `Changed since the review: ${p.since_review.files.join(', ')}. No reviewer read these changes.` : '',
+      p.reopened ? 'The last approval does not count for this merge.' : '',
+      Array.isArray(p.config_changed) && p.config_changed.length
+        ? `This change edits files that decide what the agents are told and may run, or that can start programs on your computer: ${p.config_changed.join(', ')}. A person must read them before the merge, whatever the approval mode.` : '',
+      deps.length
+        ? `This change edits dependency files: ${deps.join(', ')}. Read them ${whereToRead(p)}` : '',
       Array.isArray(p.gates_changed) && p.gates_changed.length ? `This change edits gate rules: ${p.gates_changed.join(', ')}` : '',
       Array.isArray(p.outside_owns) && p.outside_owns.length ? `Changes files outside its owns: ${p.outside_owns.join(', ')}` : '',
+      p.tests_with ? `Checked with the acceptance tests of ${p.tests_with.task}, which were not on main yet.` : '',
+      Array.isArray(p.tests_outside) && p.tests_outside.length ? `The tests also change files outside tests/acceptance, which this merge does not bring: ${plainNames(p.tests_outside).join(', ')}` : '',
+      Array.isArray(p.waived) && p.waived.length ? `A person let these scenarios of earlier items fail: ${p.waived.map((w: { item: string; scenarios: string[]; note: string; reason: WaiveReason }) => `${w.item} ${w.scenarios.join(', ')}, ${WAIVE_REASON[w.reason]} (${w.note})`).join('; ')}` : '',
+      Array.isArray(p.test_setup) && p.test_setup.length ? `Changes files that steer the test run: ${plainNames(p.test_setup).join(', ')}` : '',
     ].filter(Boolean)
     if (parts.length) return parts.join(' ')
   }
@@ -51,15 +76,25 @@ export function answerText(v: unknown): string {
 }
 
 export function PassCard({ a, d, pid, onDone, readOnly }: { a: Approval; d: ProjectDetail | null; pid: string; onDone: () => void; readOnly?: boolean }) {
-  const info = GATE_INFO[a.gate] || { fun: a.gate, plain: a.gate, cls: 'g-pass', icon: 'ticket' }
+  const prompt = a.gate === 'role' ? a.payload?.prompt : undefined  // a proposed prompt text, not a new role
+  const gate = GATE_INFO[a.gate] || { fun: a.gate, plain: a.gate, cls: 'g-pass', icon: 'ticket' }
+  const newRole = a.gate === 'role' ? a.payload?.new_role : undefined  // a role the lead proposed, as a file
+  const info = prompt ? { ...gate, fun: 'New lyrics', plain: 'Prompt change' } : newRole?.base ? { ...gate, plain: 'Role change' } : gate
   const agent = d?.agents.find((x) => x.id === a.agent_id)
   const role = d?.roles.find((r) => r.id === (agent?.role_id || a.payload?.role))
   const act = useAction()
   const [dlg, setDlg] = useState<null | 'reject' | 'reverse' | 'withdraw'>(null)
   const [answer, setAnswer] = useState('')
+  // A card whose call went through takes no second one while the list reloads. The reload brings a new `a`, and
+  // with it the card is usable again, also when nothing changed (a merge that has to be retried once more).
+  const [sentFor, setSentFor] = useState<Approval | null>(null)
+  const busy = act.busy || sentFor === a
+  const latest = useRef(a)  // the list may reload while a call runs: what is marked is the newest `a`
+  latest.current = a
   const open = a.status === 'open'
+  const signs = a.gate === 'phase' && a.payload?.phase_id === 'discovery'  // signed where the text is read
   const opts: string[] = Array.isArray(a.payload?.options) ? a.payload.options.map(String) : []
-  const go = async (fn: () => Promise<unknown>) => { await act.run(fn); onDone() }
+  const go = async (fn: () => Promise<unknown>) => { await act.run(async () => { await fn(); setSentFor(latest.current) }); onDone() }
   // From the approval itself, so it shows after a reload, in another tab and for another person.
   const notices = open || !a.decision_warning ? [] : [a.decision_warning]
   const waitingLead = open && a.mode !== 'human'
@@ -70,7 +105,7 @@ export function PassCard({ a, d, pid, onDone, readOnly }: { a: Approval; d: Proj
   const coveredBy: string | undefined = a.payload?.covered_by
 
   return (
-    <article className={`pass ${open ? '' : 'done'} ${info.cls}`} aria-label={`${info.plain}: ${a.title}`}>
+    <article className={`pass ${open || a.merge_retry ? '' : 'done'} ${info.cls}`} aria-label={`${info.plain}: ${a.title}`}>
       <div className="strip"><span className="hole" /><Icon name={info.icon} /><span className="vt" title={info.fun}>{info.plain}</span><span className="hole" /></div>
       <div className="body">
         <div className="top2">
@@ -82,14 +117,30 @@ export function PassCard({ a, d, pid, onDone, readOnly }: { a: Approval; d: Proj
         </div>
         <div className="t">{a.title}</div>
         {summary(a) && <p className="detail">{summary(a)}</p>}
+        {a.gate === 'merge' && a.task_id && a.payload?.evidence && (
+          <p className="detail">Builder's report: {String(a.payload.evidence)}. <Link to={`/p/${pid}/outcomes?task=${encodeURIComponent(a.task_id)}`}>Read the report</Link></p>
+        )}
         {a.gate === 'stuck' && a.payload?.recommendation && <p className="detail">Agent suggests: {String(a.payload.recommendation)}</p>}
         {notices.map((m) => <div key={m} className="note warn-note" role="alert">{m}</div>)}
+        {prompt && <PromptChange a={a} d={d} />}
+        {a.gate === 'merge' && <UncheckedNotes pid={pid} lines={a.payload?.unchecked} />}
+        {newRole && <RoleChange a={a} d={d} />}
+        {a.gate === 'merge' && a.payload?.config_diff && <ShownChange p={a.payload} diff={a.payload.config_diff} cut={a.payload.config_cut} hidden={a.payload.config_hidden} />}
+        {a.gate === 'merge' && a.payload?.since_review?.diff && <ShownChange p={a.payload} title="Changes since the review" {...a.payload.since_review} />}
         {a.gate === 'spec' && a.payload?.kind === 'scenarios' && <ScenarioList a={a} pid={pid} />}
+        {a.gate === 'scenario_change' && <ScenarioChange item={a.payload?.earlier_item} {...a.payload} />}
+        {a.gate === 'merge' && Array.isArray(a.payload?.scenario_changes) && (
+          <>
+            <p className="detail">Changes scenarios of earlier items. Their new tests passed on the merged code and go to main with it.</p>
+            {a.payload.scenario_changes.map((c: any) => <ScenarioChange key={c.id} {...c} />)}
+          </>
+        )}
         {!open && (
           <div className="row wrap">
             <span className={`verdict ${a.status}`}><Icon name={a.status === 'rejected' || a.status === 'expired' ? 'x' : a.status === 'withdrawn' ? 'undo' : 'check'} />{a.status}</span>
             <span className="detail" style={{ margin: 0, whiteSpace: 'pre-line' }}>
-              by {a.decider_kind === 'human' ? 'you' : a.decider_kind || 'moshpit'}{a.decided_by && a.decider_kind !== 'human' ? ` (${a.decided_by})` : ''}
+              by {coveredBy && a.decided_by === 'lead' ? `moshpit (covered by ${coveredBy})`
+                : <>{a.decider_kind === 'human' ? 'you' : a.decider_kind || 'moshpit'}{a.decided_by && a.decider_kind !== 'human' ? ` (${a.decided_by})` : ''}</>}
               {a.decision_note ? `. Why: ${a.decision_note}` : a.answer ? `. Answer: ${answerText(a.answer)}` : '. No reason given.'}
             </span>
             {coveredBy && (
@@ -97,8 +148,11 @@ export function PassCard({ a, d, pid, onDone, readOnly }: { a: Approval; d: Proj
                 <Icon name="check" />Answered by {coveredBy}
               </Link>
             )}
-            {!readOnly && (a.status === 'approved' || a.status === 'rejected') && a.gate !== 'stuck' && (
-              <button className="btn btn-no btn-sm" onClick={() => setDlg('reverse')}><Icon name="undo" />Reverse</button>
+            {!readOnly && a.merge_retry && a.task_id && (
+              <button className="btn btn-go" disabled={busy} onClick={() => go(() => api.mergeTask(pid, a.task_id!))}><Icon name="disc" />Retry merge</button>
+            )}
+            {!readOnly && (a.status === 'approved' || a.status === 'rejected') && a.gate !== 'stuck' && a.decider_kind !== 'human' && !(prompt && a.status === 'rejected') && !(newRole && a.status === 'approved') && (
+              <button className="btn btn-no btn-sm" disabled={busy} onClick={() => setDlg('reverse')}><Icon name="undo" />Reverse</button>
             )}
           </div>
         )}
@@ -111,11 +165,13 @@ export function PassCard({ a, d, pid, onDone, readOnly }: { a: Approval; d: Proj
               </div>
             )}
             <div className="acts">
-              {a.gate === 'stuck'
-                ? <button className="btn btn-go" disabled={act.busy || !answer.trim()} onClick={() => go(() => api.decide(pid, a.id, 'answer', undefined, answer.trim()))}><Icon name="send" />Answer</button>
-                : <button className="btn btn-go" disabled={act.busy || (remember && !covers.trim())} onClick={() => go(() => api.decide(pid, a.id, 'approve', undefined, undefined, remember ? covers.trim() : undefined))}><Icon name="check" />Approve</button>}
-              <button className="btn btn-no" disabled={act.busy} onClick={() => setDlg('reject')}><Icon name="x" />Reject</button>
-              <button className="btn btn-no" disabled={act.busy} onClick={() => setDlg('withdraw')} title="Raised by mistake: close it with no other effect"><Icon name="undo" />Withdraw</button>
+              {signs
+                ? <Link className="btn btn-go" to={`/p/${pid}/discovery`}><Icon name="pen" />Read and sign</Link>
+                : a.gate === 'stuck'
+                ? <button className="btn btn-go" disabled={busy || !answer.trim()} onClick={() => go(() => api.decide(pid, a.id, 'answer', undefined, answer.trim()))}><Icon name="send" />Answer</button>
+                : <button className="btn btn-go" disabled={busy || (remember && !covers.trim())} onClick={() => go(() => api.decide(pid, a.id, 'approve', undefined, undefined, remember ? covers.trim() : undefined))}><Icon name="check" />Approve</button>}
+              <button className="btn btn-no" disabled={busy} onClick={() => setDlg('reject')}><Icon name="x" />Reject</button>
+              <button className="btn btn-no" disabled={busy} onClick={() => setDlg('withdraw')} title="Raised by mistake: close it with no other effect"><Icon name="undo" />Withdraw</button>
             </div>
             {canRemember && (
               <div className="remember">
@@ -128,14 +184,14 @@ export function PassCard({ a, d, pid, onDone, readOnly }: { a: Approval; d: Proj
         {waitingLead && !readOnly && (
           <div className="acts">
             <span className="detail" style={{ margin: 0 }}>The lead agent is deciding.</span>
-            <button className="btn btn-no btn-sm" disabled={act.busy} onClick={() => go(() => api.takeOver(pid, a.id))} title="Take the decision away from the lead agent"><Icon name="user" />Take over</button>
+            <button className="btn btn-no btn-sm" disabled={busy} onClick={() => go(() => api.takeOver(pid, a.id))} title="Take the decision away from the lead agent"><Icon name="user" />Take over</button>
           </div>
         )}
         {act.error && <ErrorBox error={act.error} />}
       </div>
-      {dlg === 'reject' && <NoteDialog title="Reject with a note" text="The agent gets your note and can try again." ok="Reject" required onCancel={() => setDlg(null)} onOk={(n) => { setDlg(null); go(() => api.decide(pid, a.id, 'reject', n)) }} />}
+      {dlg === 'reject' && <NoteDialog title="Reject with a note" text={a.payload?.github_main ? "GitHub's main stays out of the project, and moshpit does not ask again for the same commit. To take it after all, push another commit there or merge it yourself." : 'The agent gets your note and can try again.'} ok="Reject" required onCancel={() => setDlg(null)} onOk={(n) => { setDlg(null); go(() => api.decide(pid, a.id, 'reject', n)) }} />}
       {dlg === 'withdraw' && <NoteDialog title="Withdraw this gate" text="Use this when the gate should never have been raised. Nothing is sent to any agent and there is no replan." ok="Withdraw" onCancel={() => setDlg(null)} onOk={(n) => { setDlg(null); go(() => api.decide(pid, a.id, 'withdraw', n)) }} />}
-      {dlg === 'reverse' && <NoteDialog title="Reverse this decision" text="The decision is undone and the approval opens again if it is still possible." ok="Reverse" onCancel={() => setDlg(null)} onOk={(n) => { setDlg(null); go(() => api.reverse(pid, a.id, n)) }} />}
+      {dlg === 'reverse' && <NoteDialog title="Reverse this decision" text={prompt ? 'The text from before comes back, unless somebody changed it again. The next run gets it.' : 'The decision is undone and the approval opens again if it is still possible.'} ok="Reverse" onCancel={() => setDlg(null)} onOk={(n) => { setDlg(null); go(() => api.reverse(pid, a.id, n)) }} />}
     </article>
   )
 }
@@ -144,7 +200,7 @@ export function PassCard({ a, d, pid, onDone, readOnly }: { a: Approval; d: Proj
 export function suggestCovers(a: Approval): string {
   if (a.gate === 'risky') {
     const m = /Allow (\w+)\((.*)\)/s.exec(a.title || '')
-    if (!m) return ''
+    if (!m || m[1] === 'SandboxNetworkAccess') return ''  // a yes for a host is for one run: nothing to remember
     if (m[1] !== 'Bash') return `risky ${m[1]}(${m[2]})`
     if (/&&|\|\||[;|`]|\$\(|\n/.test(m[2])) return ''  // a chain: no one-command cover fits
     const words = m[2].trim().split(/\s+/)
@@ -153,6 +209,76 @@ export function suggestCovers(a: Approval): string {
   }
   const id = a.task_id || a.payload?.item_id
   return id ? `${a.gate} ${id}` : ''
+}
+
+/** A proposed prompt text: who proposed it, who will get it, why, and all of the difference. */
+function PromptChange({ a, d }: { a: Approval; d: ProjectDetail | null }) {
+  const p = a.payload.prompt
+  const name = (x: { id: string; stage_name: string }) => `${x.stage_name} (${x.id})`
+  const by = d?.agents.find((x) => x.id === a.agent_id)
+  const to = (d?.agents ?? []).filter((x) => (p.kind === 'role' ? x.role_id : x.id) === p.id)
+  return (
+    <div className="promptchange">
+      <p className="detail">Proposed by {by ? name(by) : a.agent_id}. Why: {p.reason}</p>
+      <p className="detail">{to.length ? `Goes to ${to.map(name).join(', ')}.` : `No agent has the role ${p.id} now.`} An approval counts from the next run. A run that is live now keeps the old text.</p>
+      <Diff text={p.diff} />
+    </div>
+  )
+}
+
+const gwt = (s: any) => <>Given {s.given}; when {s.when}; then {s.then}</>
+
+/** A wanted change of scenarios of an earlier item: old and new text, why, and the person's words it rests on. */
+function ScenarioChange({ item, changes, reason, quote, question, said, source_problem, files, others }: any) {
+  return (
+    <div className="stack" style={{ gap: 6, marginBottom: 8, overflowWrap: 'anywhere' }}>
+      {(Array.isArray(changes) ? changes : []).map((c: any) => (
+        <div key={c.id}>
+          <p className="detail"><b>{item} {c.id}</b> {c.old?.title}</p>
+          <dl className="gwt">
+            <dt>Now</dt><dd>{gwt(c.old || {})}</dd>
+            <dt>New</dt><dd>{c.new ? gwt(c.new) : 'Removed'}</dd>
+          </dl>
+        </div>
+      ))}
+      <p className="detail">Why: {String(reason || '')}</p>
+      {quote && <p className="detail">Quoted words: "{String(quote)}"</p>}
+      {said && <p className="detail">{question ? `Asked: ${question}. ` : ''}Answered: {String(said)}</p>}
+      {source_problem && <div className="note warn-note">Not checked against a person's words: {String(source_problem)}.</div>}
+      {Array.isArray(others) && others.length > 0 && (
+        <div className="note warn-note">Also changes tests that no changed scenario names: {others.join('; ')}.</div>
+      )}
+      {Array.isArray(files) && <p className="detail">Test files: {files.join('; ')}</p>}
+    </div>
+  )
+}
+
+/** A proposed role: who proposed it, why only a person may approve it, and all of the file. */
+function RoleChange({ a, d }: { a: Approval; d: ProjectDetail | null }) {
+  const p = a.payload.new_role
+  const by = d?.agents.find((x) => x.id === a.agent_id)
+  const why: string[] = p.why_person
+  return (
+    <div className="promptchange">
+      <p className="detail">Proposed by {by ? `${by.stage_name} (${by.id})` : a.agent_id}. Approve saves .moshpit/roles/{p.id}.md in the project repo.</p>
+      {why.length > 0 && <div className="note warn-note" style={{ marginBottom: 8 }}>Only you can approve this: {why.join('; ')}.</div>}
+      {p.base && <p className="detail">A run that is live now keeps the old rights until its next session. The settings are written anew, so comments in them are lost.</p>}
+      <Diff text={p.diff} />
+    </div>
+  )
+}
+
+/** Changed lines of the project setup, or since the review, as plain text: an agent wrote them. */
+function ShownChange({ p, title, diff, cut = [], hidden = [] }: { p: any; title?: string; diff: string; cut?: string[]; hidden?: string[] }) {
+  const where = whereToRead(p)
+  return (
+    <div className="promptchange">
+      {title && <p className="detail">{title}</p>}
+      <Diff text={String(diff)} />
+      {cut.length > 0 && <div className="note warn-note" style={{ marginBottom: 8 }}>Not all changed lines are shown: the change is too long for this card. Not shown in full: {cut.join(', ')}. Read the rest {where}</div>}
+      {hidden.length > 0 && <div className="note warn-note" style={{ marginBottom: 8 }}>Some lines are not shown because they can hold a key, a password, a login or a home folder. A line that is not shown can be a command. Files: {hidden.join(', ')}. Read these lines {where}</div>}
+    </div>
+  )
 }
 
 /** The scenarios to approve, in plain Given/When/Then, with any spec criteria they leave out. */

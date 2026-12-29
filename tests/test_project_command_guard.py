@@ -27,12 +27,24 @@ FIXED_TOOL_CALLS = {  # (file, the one enclosing function): why it is not a proj
     ("upload_pack_wrapper.py", "main"): "the sandbox command of the mirror import, built by gitsafe.fetch_import",
 }
 FIXED_PROGRAMS = {"git"}
-# The runner's own low-level starters: only the mobile check and render drivers (which run inside the sandbox) may
-# use one.
-RUNNER_INTERNALS = {"moshpit.sandbox.spawn_group", "moshpit.sandbox._run_group", "moshpit.sandbox.run_host_group"}
-RUNNER_INTERNAL_ALLOWED = {("flow/mobilecheck.py", "drive", "moshpit.sandbox.spawn_group"),
+# The runner's own low-level starters: only the mobile check and render drivers may use one (the render driver runs
+# inside the sandbox, the mobile check driver starts two).
+RUNNER_INTERNALS = {"moshpit.sandbox.run_beside", "moshpit.sandbox.start_beside", "moshpit.sandbox.spawn_group", "moshpit.sandbox._run_group", "moshpit.sandbox.run_host_group",
+                    # git with the caller's own options and env, and no allow list: as free as the starters above
+                    "moshpit.gitsafe.run_as_person"}
+RUNNER_INTERNAL_ALLOWED = {("flow/mobilecheck.py", "run_project", "moshpit.sandbox.run_beside"),
+                           ("flow/mobilecheck.py", "drive", "moshpit.sandbox.spawn_group"),
+                           ("flow/mobilecheck.py", "drive", "moshpit.sandbox.run_host_group"),
                            ("flow/render_driver.py", "drive", "moshpit.sandbox.spawn_group"),
-                           ("gitsafe.py", "_spawn", "moshpit.sandbox.run_host_group")}
+                           # the builder's browser: its caller gives it the accepted start command
+                           ("flow/browser.py", "start", "moshpit.sandbox.start_beside"),
+                           # the fetch of an existing project, with the person's own access
+                           ("flow/attach_fetch.py", "_run", "moshpit.gitsafe.run_as_person"),
+                           ("gitsafe.py", "_spawn", "moshpit.sandbox.run_host_group"),
+                           # the agent CLI's own `--version` and `auth status`, on the host as the run itself starts it
+                           ("workers/claude.py", "cli_version_line", "moshpit.sandbox.run_host_group"),
+                           # not the host: it runs inside the sandbox of a setup command, which takes its place
+                           ("setup_guard.py", "main", "os.execvp")}
 OS_START = re.compile(r"(system|popen|exec\w*|spawn\w*|posix_spawn\w*|fork\w*)$")
 DYNAMIC = {"__import__", "importlib.import_module"}
 DANGEROUS_MODULES = {"subprocess", "os", "pty", "multiprocessing", "asyncio", "posix", "nt", "_posixsubprocess", "ctypes",
@@ -238,6 +250,8 @@ PATTERNS = {
     "run_host_group": "from moshpit import sandbox\nsandbox.run_host_group(c, cwd='.', env={}, timeout=1, max_output=1)\n",
     "run_host_group from": "from moshpit.sandbox import run_host_group\nrun_host_group(c, cwd='.', env={}, timeout=1, max_output=1)\n",
     "run_host_group alias": "from moshpit import sandbox as s\ns.run_host_group(['sh'], cwd='.', env={}, timeout=1, max_output=1)\n",
+    "run_as_person": "from moshpit import gitsafe\ngitsafe.run_as_person(['x'], {}, cwd, timeout=1, max_output=1)\n",
+    "run_as_person from": "from moshpit.gitsafe import run_as_person\nrun_as_person(['x'], {}, cwd, timeout=1, max_output=1)\n",
     "_run_group relative": "from . import sandbox\nsandbox._run_group(['sh'], cwd='.', env=None, timeout=1, max_output=1)\n",
     "import_module": "import importlib\nimportlib.import_module('subprocess')\n",
     "__import__": "__import__('os').system(c)\n",
@@ -304,7 +318,26 @@ def test_the_guard_lets_the_allowed_ones_through():
     assert violations(driver, "flow/render.py")  # and only in the two drivers
     assert violations(driver, "flow/render_driver.py") == []  # the render driver, inside the render sandbox
     assert violations(driver.replace("drive", "other"), "flow/render_driver.py")
+    version = ("from moshpit import sandbox as s\ndef cli_version_line(argv):\n"
+               "    return s.run_host_group(argv, cwd='.', env={}, timeout=1, max_output=1)\n")
+    assert violations(version, "workers/claude.py") == []
+    assert violations(version.replace("cli_version_line", "other"), "workers/claude.py")  # only that function
     hints = "import subprocess\ndef f(p: subprocess.Popen) -> subprocess.CompletedProcess: ...\n"
     assert violations(hints, "x.py") == []  # a type hint starts nothing
     own = "def _run_group(c): ...\n_run_group(1)\n"
     assert violations(own, "flow/acceptance.py") == []  # a function of the file itself, not the runner's
+
+
+def test_only_run_beside_and_a_setup_command_leave_a_sandbox_in_the_network_it_was_started_in():
+    found = []
+    for p in sorted(SRC.rglob("*.py")):
+        tree = ast.parse(p.read_text())
+        parents = _parents(tree)
+        found += [(p.relative_to(SRC).as_posix(), _enclosing(n, parents)) for n in ast.walk(tree)
+                  if isinstance(n, ast.keyword) and n.arg == "own_network"]
+    # build_bwrap only hands it on; run_project_command does it for network="user", which it refuses but for setup
+    assert set(found) == {(RUNNER, "_two_boxes"), (RUNNER, "build_bwrap"), (RUNNER, "run_project_command")}
+    tree = ast.parse((SRC / RUNNER).read_text())
+    run = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "run_project_command")
+    assert [ast.unparse(n.value) for n in ast.walk(run)
+            if isinstance(n, ast.keyword) and n.arg == "own_network"] == ["network == 'none'"]

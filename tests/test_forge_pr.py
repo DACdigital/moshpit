@@ -13,6 +13,7 @@ from moshpit import audit, db
 from moshpit.flow import forge_flow
 from moshpit.integrations import forge, forge_config
 from moshpit.integrations.config import data_dir_of
+from moshpit.privacy import NO_LFS_DOWNLOAD
 from tests.forge_helpers import write_token
 
 TOKEN = "FAKE-forge-token"
@@ -34,12 +35,19 @@ class FakeGh:
             raise subprocess.TimeoutExpired(argv, 60)
         line = " ".join(argv)
         verb = "create" if "--method POST" in line else "ready" if "ready" in line else "find"
+        if "--method PATCH" in line or line.split("?")[0].rsplit("/", 1)[-1].isdigit():  # one pull request: its text
+            verb = "text"
         if verb in self.fail and self.fail[verb][1] > 0:
             err, n = self.fail[verb]
             self.fail[verb] = (err, n - 1)
             return subprocess.CompletedProcess(argv, 1, "", err)
         if verb == "find":
             return subprocess.CompletedProcess(argv, 0, json.dumps([p for p in self.prs if p["state"] == "open"]), "")
+        if verb == "text":
+            pr = next(p for p in self.prs if f"/pulls/{p['number']}" in line)
+            if stdin:
+                pr["sent"]["body"] = json.loads(stdin)["body"]
+            return subprocess.CompletedProcess(argv, 0, json.dumps({**pr, "body": pr["sent"]["body"]}), "")
         if verb == "create":
             body = json.loads(stdin)
             pr = {"number": len(self.prs) + 7, "html_url": f"https://github.com/acme/repo/pull/{len(self.prs) + 7}",
@@ -47,7 +55,10 @@ class FakeGh:
             self.prs.append({**pr, "sent": body})
             return subprocess.CompletedProcess(argv, 0, json.dumps(pr), "")
         for p in self.prs:  # ready
-            p["draft"] = False
+            if str(p["number"]) == argv[3] and p["state"] != "open":  # as gh 2.102 says it, also for a merged one
+                return subprocess.CompletedProcess(argv, 1, "", f"X Pull request acme/repo#{p['number']} is closed. Only draft "
+                                                   'pull requests can be marked as "ready for review"')
+            p["draft"] = "--undo" in argv
         return subprocess.CompletedProcess(argv, 0, "{}", "")
 
 
@@ -99,6 +110,12 @@ def test_the_body_is_scrubbed_of_home_paths_and_attribution(env):
     open_pr(env, criteria=["Co-Authored-By: Claude <a@b.c>", "real"])
     body = env.gh.prs[0]["sent"]["body"]
     assert "/home/zed" not in body and "Claude" not in body and "real" in body
+
+
+def test_a_path_in_the_title_is_hidden_as_in_the_body(env):
+    env.task["title"] = env.task["description"] = "Read /srv/client/x.py"
+    open_pr(env)
+    assert (env.gh.prs[0]["sent"]["title"], env.gh.prs[0]["sent"]["body"]) == ("T-1: Read <path>", "Read <path>")
 
 
 def test_the_pull_request_is_a_draft_by_default_and_can_be_ready(env):
@@ -307,7 +324,7 @@ def test_token_raises_on_an_empty_file_and_on_a_missing_one(env, tmp_path, data_
 
 
 BUNDLES = ("/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/cert.pem")
-FIXED_GH_ENV = {"PATH", "LANG", "TMPDIR", "HOME", "GIT_CEILING_DIRECTORIES", "GH_CONFIG_DIR", "GH_TOKEN",
+FIXED_GH_ENV = {*NO_LFS_DOWNLOAD, "PATH", "LANG", "TMPDIR", "HOME", "GIT_CEILING_DIRECTORIES", "GH_CONFIG_DIR", "GH_TOKEN",
                 "GH_PROMPT_DISABLED", "GH_NO_UPDATE_NOTIFIER"} | ({"SSL_CERT_FILE"} if any(os.path.exists(b) for b in BUNDLES) else set())
 ALLOWED_GH_ENV = FIXED_GH_ENV
 

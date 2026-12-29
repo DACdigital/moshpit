@@ -3,6 +3,8 @@ import json
 
 import pytest
 
+from moshpit.flow.builder_prompt import BACKGROUND, update_hint
+from moshpit.runs import manager
 from moshpit.runs.manager import HANDOFF_PROMPT, RESUME_PROMPT, RunError
 from moshpit.workers.base import AuthStatus, Decision
 from tests.fakes import (init_msg, rate_limit_msg, result_msg, text_msg)
@@ -125,6 +127,7 @@ def test_auth_failure_pauses_agent(env):
 
     run(go())
     assert env.run("A-05.1")["status"] == "failed" and env.agent("A-05")["status"] == "paused"
+    assert env.run("A-05.1")["task_id"] == tid  # a failed start is time on its task too
     assert env.events("A-05.1", "error")[0]["kind"] == "auth"
     assert not env.sdk.clients
 
@@ -295,6 +298,21 @@ def test_a_bad_read_programs_file_gives_the_run_the_defaults_and_one_audit_row(e
     assert set(json.loads(rows[0]["detail"])) == {"problem"} and text not in json.loads(rows[0]["detail"])["problem"]
 
 
+def test_a_run_is_told_the_top_folder_of_the_projects_task_folders(env):
+    env.conn.execute("UPDATE project SET worktree_dir = 'build/trees'")
+    env.conn.commit()
+    _start_lead(env)
+    assert env.sdk.specs[-1].task_root == "build"
+
+
+@pytest.mark.parametrize("value, top", [("build/trees", "build"), ("../x", ".worktrees")])
+def test_a_linked_top_folder_stays_named_and_a_refused_value_gives_the_default(tmp_path, value, top):
+    """The run is refused for a linked folder that is named (tests/test_claude_adapter.py)."""
+    (tmp_path / "elsewhere").mkdir()
+    (tmp_path / "build").symlink_to(tmp_path / "elsewhere")
+    assert manager._task_root({"repo_path": str(tmp_path), "worktree_dir": value}) == top
+
+
 def test_a_read_programs_file_adds_its_programs_to_the_run(env):
     from moshpit.workers.readonly import DEFAULT_PROGRAMS, PROGRAMS_FILE
     env.mgr.data_dir.mkdir(parents=True, exist_ok=True)
@@ -431,7 +449,7 @@ def test_status_ask_handoff_validation_and_decide(env):
         yield init_msg()
         t = tools_of(client)
         results["status"] = await t.status("reading code")
-        results["ask"] = await t.ask("how big?", ["small", "big"], "small")
+        results["ask"] = await t.ask("how big?", ["small", "big"], "small", "legal")
         results["empty"] = None
         try:
             await t.handoff("   ")
@@ -468,6 +486,7 @@ def test_moshpit_ask_sends_its_kind_to_the_gate(env):
         yield init_msg()
         t = tools_of(client)
         results.append(await t.ask("how big?", [], None, "how"))
+        results.append(await t.ask("what colour?", [], None))  # handed back once
         results.append(await t.ask("what colour?", [], None))
         yield result_msg()
 
@@ -477,7 +496,7 @@ def test_moshpit_ask_sends_its_kind_to_the_gate(env):
 
     async def go():
         await env.mgr.start_run("demo", "A-05", tid)
-        await env.until(lambda: len(results) == 2)
+        await env.until(lambda: len(results) == 3)
 
     run(go())
     assert env.gate.calls[0][2]["kind"] == "how" and env.gate.calls[1][2]["kind"] is None
@@ -490,10 +509,10 @@ def test_ask_times_out_then_returns_the_answer(env):
     async def behavior(client, text):
         yield init_msg()
         t = tools_of(client)
-        results.append(await t.ask("why?", [], None))
+        results.append(await t.ask("why?", [], None, "legal"))
         env.gate.hold.set()
         await env.settle()  # the pending request takes its answer: loop turns, not time
-        results.append(await t.ask("why?", [], None))  # same question: same pending request
+        results.append(await t.ask("why?", [], None, "legal"))  # same question: same pending request
         yield result_msg()
 
     env.sdk.behavior = behavior
@@ -513,9 +532,11 @@ def test_ask_times_out_then_returns_the_answer(env):
 def test_a_late_answer_goes_to_the_agent_as_a_message(env):
     """The agent asked, the ask timed out and it did not ask again: the answer comes as a message."""
     env.mgr.ask_wait_s = 0.05
-    results, sent = [], []
+    results, sent, kept = [], [], []
 
     async def deliver(pid, run_id, text, **kw):
+        # the run holds the delivery task, so it cannot be garbage collected before it ends
+        kept.append(asyncio.current_task() in env.mgr.live[(pid, run_id)].gate_tasks)
         sent.append((run_id, text))
         return True
 
@@ -523,9 +544,9 @@ def test_a_late_answer_goes_to_the_agent_as_a_message(env):
 
     async def behavior(client, text):
         yield init_msg()
-        results.append(await tools_of(client).ask("which db?", [], None))
+        results.append(await tools_of(client).ask("which db?", [], None, "legal"))
         env.gate.hold.set()
-        await env.until(lambda: sent, "the answer was sent as a message")  # the turn lives until it is sent
+        await env.until(lambda: sent, what="the answer was sent as a message")  # the turn lives until it is sent
         yield result_msg()
 
     env.sdk.behavior = behavior
@@ -540,6 +561,7 @@ def test_a_late_answer_goes_to_the_agent_as_a_message(env):
     run(go())
     assert results[0].startswith("Still waiting")
     assert sent == [("A-05.1", 'Answer to your question "which db?": sqlite')]
+    assert kept == [True]
 
 
 def test_a_late_answer_with_a_long_question_cuts_the_question_at_a_word_and_keeps_the_reply(env):
@@ -557,9 +579,9 @@ def test_a_late_answer_with_a_long_question_cuts_the_question_at_a_word_and_keep
 
     async def behavior(client, text):
         yield init_msg()
-        results.append(await tools_of(client).ask(long_q, [], None))
+        results.append(await tools_of(client).ask(long_q, [], None, "legal"))
         env.gate.hold.set()
-        await env.until(lambda: sent, "the answer was sent as a message")  # the turn lives until it is sent
+        await env.until(lambda: sent, what="the answer was sent as a message")  # the turn lives until it is sent
         yield result_msg()
 
     env.sdk.behavior = behavior
@@ -582,14 +604,13 @@ def test_a_late_answer_with_a_long_question_cuts_the_question_at_a_word_and_keep
     assert part != long_q and long_q not in text
 
 
-def test_lead_decide_and_propose_role(env):
+def test_lead_decides_an_approval(env):
     out = {}
 
     async def behavior(client, text):
         yield init_msg()
         t = tools_of(client)
         out["decide"] = await t.decide("AP-3", "approve", "tests pass")
-        out["role"] = await t.propose_role({"id": "devops"})
         try:
             await t.decide("AP-3", "maybe", "x")
         except ValueError as e:
@@ -597,7 +618,6 @@ def test_lead_decide_and_propose_role(env):
         yield result_msg()
 
     env.sdk.behavior = behavior
-    env.gate.decisions = {"role": Decision(False, "not now")}
     tid = env.task()
 
     async def go():
@@ -606,8 +626,6 @@ def test_lead_decide_and_propose_role(env):
 
     run(go())
     assert env.gate.decided == [("AP-3", "approve", "tests pass", "A-01")]
-    assert out["role"] == "rejected: not now"
-    assert env.gate.calls[0][0] == "role" and env.gate.calls[0][2] == {"role": {"id": "devops"}}
 
 
 # concurrency queue ------------------------------------------------------------------------------
@@ -636,7 +654,8 @@ def test_queue_at_parallel_limit_and_order(env):
         for expected in ("A-01", "A-04", "A-06"):
             running = next(iter(env.mgr.live.values()))
             await env.mgr.stop("demo", running.run_id)
-            await env.until(lambda: any(lv.agent_id == expected for lv in env.mgr.live.values()))
+            # a run is in `live` before it has a handle, and until then it cannot be stopped
+            await env.until(lambda: any(lv.agent_id == expected and lv.handle for lv in env.mgr.live.values()))
             order.append(next(iter(env.mgr.live.values())).agent_id)
         await env.mgr.stop_all()
         return order
@@ -680,7 +699,7 @@ def test_queue_when_seat_utilization_high_then_drain_on_reset(env):
     run(go())
     assert env.mgr.utilization("default") == 0.3
     # a wake-up was scheduled for the reset
-    assert any(s >= 100 for s in env.sleeps), env.sleeps
+    assert sum(env.sleeps) >= 100, env.sleeps
 
 
 def test_utilization_from_rate_limit_events_queues_new_runs(env):
@@ -744,7 +763,7 @@ def test_rejected_pauses_all_runs_on_the_seat_and_resumes(env):
     assert env.run("A-05.1")["exit_reason"] == "completed"
     # wait until reset (3600 s from now) plus backoff, and a jitter per run
     waits = [s for s in env.sleeps if s > 0]
-    assert any(s >= 3600 for s in waits)
+    assert sum(waits) >= 3600
     rl = [e for e in env.events("A-05.1", "rate_limit")]
     assert [e.get("status") for e in rl][-2:] == ["paused", "resumed"]
     assert env.mgr.seats["default"]["paused_until"] is None
@@ -823,7 +842,7 @@ def test_backoff_grows_with_repeated_rejections(env):
 
     run(go())
     # reset wait 10 s + backoff 30 * 2**2 = 120 s times the jitter (0.5 in tests: lower bound)
-    assert any(abs(s - 70) < 1e-6 for s in env.sleeps), env.sleeps
+    assert abs(sum(env.sleeps) - 70) < 1e-6, env.sleeps
 
 
 # context meter and handoff ------------------------------------------------------------------------
@@ -843,6 +862,54 @@ def handoff_behavior():
     return behavior
 
 
+def test_a_handoff_note_is_not_written_through_a_linked_folder(env, tmp_path):
+    outside, seen = tmp_path / "outside", {}
+    outside.mkdir()
+
+    async def behavior(client, text):
+        yield init_msg()
+        try:
+            seen["reply"] = await tools_of(client).handoff("goal: x.")
+        except ValueError as e:
+            seen["error"] = str(e)
+        yield result_msg()
+
+    env.sdk.behavior = behavior
+    tid = env.task()
+    folder = env.mgr.data_dir / "handoff"
+    folder.mkdir(parents=True)
+    (folder / tid).symlink_to(outside)
+
+    async def go():
+        await env.mgr.start_run("demo", "A-05", tid)
+        await env.until(lambda: seen)
+
+    run(go())
+    assert "cannot be read" in seen["error"] and str(env.mgr.data_dir) not in seen["error"]
+    assert list(outside.iterdir()) == []
+
+
+def test_a_handoff_note_is_saved_in_a_data_folder_that_does_not_exist_yet(env, tmp_path):
+    seen = {}
+
+    async def behavior(client, text):
+        yield init_msg()
+        env.mgr.data_dir = tmp_path / "new" / "data"  # the start of the run made the first one
+        seen["reply"] = await tools_of(client).handoff("goal: x.")
+        yield result_msg()
+
+    env.sdk.behavior = behavior
+    tid = env.task()
+
+    async def go():
+        await env.mgr.start_run("demo", "A-05", tid)
+        await env.until(lambda: seen)
+
+    run(go())
+    assert seen["reply"] == "saved"
+    assert (tmp_path / "new" / "data" / "handoff" / tid / "A-05.1.md").read_text() == "goal: x."
+
+
 def test_context_meter_and_handoff_to_fresh_session(env):
     env.sdk.behavior = handoff_behavior()
     env.sdk.contexts[:] = [{"totalTokens": 800, "maxTokens": 1000, "percentage": 80.0},
@@ -859,7 +926,8 @@ def test_context_meter_and_handoff_to_fresh_session(env):
     r1, r2 = env.run("A-05.1"), env.run("A-05.2")
     assert r1["exit_reason"] == "handoff" and r1["context_used"] == pytest.approx(0.82)
     assert r1["context_peak"] == pytest.approx(0.82)
-    assert env.client(0).prompts == [f"Task {tid}: Add add()\n\nBranch: task/{tid}\n\ntiny", HANDOFF_PROMPT]
+    first = f"Task {tid}: Add add()\n\nBranch: task/{tid}\n\n{BACKGROUND}\n\ntiny\n\n{update_hint('main')}"
+    assert env.client(0).prompts == [first, HANDOFF_PROMPT]
     assert r2["handoff_from"] == "A-05.1" and r2["handoff_note_ref"].endswith("A-05.1.md")
     assert r2["session_id"] != r1["session_id"]
     assert "goal: add()" in env.client(1).prompts[0]
@@ -885,7 +953,7 @@ def test_a_handoff_of_a_builder_carries_the_review_findings_and_the_note(env):
 
     run(go())
     fresh = env.client(1).prompts[0]
-    assert "handle zero" in fresh and "goal: add()" in fresh and "git merge origin/main" in fresh
+    assert "handle zero" in fresh and "goal: add()" in fresh and "git merge main" in fresh
 
 
 def test_a_handoff_note_that_cannot_be_read_ends_the_run_with_an_error_and_no_fresh_session(env):
@@ -1095,7 +1163,7 @@ def test_only_the_lead_run_can_decide_or_escalate(env):
 def test_bash_hint_lists_allowed_commands():
     from moshpit.runs.manager import bash_hint
     h = bash_hint(["Read", "Bash(pytest*)", "Bash(git status)"])
-    assert "no pwd, ls, cat or find" in h and "`pytest*`, `git status`" in h and "may be refused" in h
+    assert "`grep` and `find`" in h and "no pwd, ls or cat" in h and "`pytest*`, `git status`" in h and "may be refused" in h
     assert "without asking" not in bash_hint(["Read"]) and "may be refused" in bash_hint(["Read"])
     assert "refused" not in bash_hint(["Bash"])
 
@@ -1188,7 +1256,7 @@ def test_the_seat_pauses_at_pause_at_and_resumes_after_the_reset(env):
 
     run(go())
     assert seen == ["warning", "paused", "resumed"]
-    assert any(s >= 600 for s in env.sleeps)  # waited for the window to reset
+    assert sum(env.sleeps) >= 600  # waited for the window to reset
     assert env.mgr.seats["default"]["paused_until"] is None
 
 
@@ -1552,7 +1620,7 @@ def test_redirect_keeps_the_session_and_sends_the_message(env):
     async def go():
         await start_hanging(env)()
         await env.until(lambda: env.mgr.live[("demo", "A-05.1")].turn_active)
-        res = await env.mgr.redirect("demo", "A-05.1", "do B instead")
+        res = await env.mgr.redirect("demo", "A-05.1", "do B instead", person=True)
         assert res == {"interrupted": True}
         await env.until(lambda: len(env.client().prompts) == 2)
         assert env.client().prompts[1] == "do B instead" and env.client().interrupted == 1
@@ -1644,6 +1712,12 @@ def test_the_flow_is_told_of_a_run_end_even_when_the_end_handling_raises(env):
     class FakeFlow:
         ends = 0
 
+        def _take_over(self, *a):  # a launch of a task run asks for it
+            pass
+
+        def builder_starts(self, *a):  # a start of a task run tells it
+            pass
+
         def on_run_end(self):
             self.ends += 1
 
@@ -1666,6 +1740,12 @@ def test_both_run_end_hooks_run_when_an_earlier_end_step_raises(env):
     other, and neither is skipped by a step before them."""
     class FakeFlow:
         reviews, ends = 0, 0
+
+        def _take_over(self, *a):
+            pass
+
+        def builder_starts(self, *a):
+            pass
 
         def on_review_run_ended(self, pid, tid, run_id, reason):
             self.reviews += 1

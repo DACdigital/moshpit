@@ -21,10 +21,10 @@ from fastapi.testclient import TestClient
 
 from moshpit.api import create_app
 from moshpit.flow import render
-from moshpit.gates.client import EngineGate
 from moshpit.runs import manager as manager_mod
 from moshpit.runs.manager import RunManager
 from moshpit.template import write_template
+from tests import command_store
 from tests.conftest import init_repo, run_git
 from tests.fakes import FakeSDK, init_msg, result_msg, text_msg
 from tests.run_env import OkAdapter
@@ -108,6 +108,17 @@ def make_project(repo: Path, eval_command: str | None = None, test_command: str 
     run_git(repo, "commit", "-q", "-m", "toy project")
 
 
+class AcceptingClient(TestClient):
+    """Creating a project also accepts the commands of its files, as an operator would before the work starts."""
+
+    def post(self, url, **kw):
+        r = super().post(url, **kw)
+        if url == "/v1/projects" and r.status_code == 201:
+            with self.app.state.flow.conn() as c:
+                command_store.accept(c, r.json()["id"])
+        return r
+
+
 class Flow:
     """HTTP helpers on top of a TestClient."""
 
@@ -137,6 +148,9 @@ class Flow:
         return [a for a in items if gate in (None, a["gate"])]
 
     def decide(self, approval_id, outcome="approve", **kw):
+        if outcome == "approve" and "seen" not in kw:  # as the Discovery page: sign the text it shows
+            if self.get(f"/approvals/{approval_id}").json().get("payload", {}).get("phase_id") == "discovery":
+                kw["seen"] = self.get("/discovery").json()["fingerprint"]
         return self.post(f"/approvals/{approval_id}/decide", {"outcome": outcome, **kw})
 
     def task(self, tid):
@@ -152,6 +166,12 @@ class Flow:
 
     def git(self, *args):
         return run_git(self.repo, *args)
+
+    def design_saved(self):
+        """The designer's first screen is saved and its commit has ended: the audit row comes after `git commit`
+        returns. The commit shows in `git log` earlier, while git still holds the index lock."""
+        self.until(lambda: self.sql("SELECT 1 FROM audit_event WHERE action = 'wrote mockup' AND object_id LIKE 'v1/%'"),
+                   "v1 saved")
 
     # flow steps, each leaves the project at the start of the next phase ---------------------------
 
@@ -180,10 +200,17 @@ class Flow:
             await tools.plan_write(plan)
         self.script.on["planner"] = planner
         self.ok(self.post("/planning/start"), 201)
-        ids = self.until(lambda: [a["id"] for a in self.approvals("spec")], "spec gates")
+        ids = until(lambda: [a["id"] for a in self.approvals("spec")], "spec gates", observe=self.why_no_plan)
         for aid in ids:
             self.ok(self.decide(aid))
         return [t["id"] for t in self.get("/tasks").json()["items"]]
+
+    def why_no_plan(self) -> dict:
+        """For the timeout text: what became of the runs. A plan write that fails reaches only the run's events."""
+        errors = self.sql("SELECT run_id, payload FROM run_event WHERE kind = 'error' ORDER BY rowid DESC LIMIT 2")
+        return {"errors": [(e["run_id"], json.loads(e["payload"]).get("message", "")[:120]) for e in errors],
+                "runs": [tuple(r.values()) for r in self.sql("SELECT id, status, exit_reason FROM run")],
+                "queued": [r["run_id"] for r in self.c.app.state.runs.queued()]}
 
     def wait_task(self, tid, status):
         return self.until(lambda: (t := self.task(tid))["status"] == status and t, f"{tid} {status}")
@@ -254,21 +281,29 @@ def _fake_render_png(repo: Path, folder, name: str, png_name: str, size=render.D
 
 def make_api(tmp_path, repo, monkeypatch, *, eval_command=None, auto_review=True, auto_merge_request=False,
              dispatch_auto=False, acceptance=False, acceptance_command=None, existing_project=False,
-             real_render=False, **flow_kw):
+             real_render=False, accept=True, **flow_kw):
     """Returns (TestClient context manager, Flow). Use `with` on the first.
     `existing_project`: tmp_path already holds the project (a copy of a template), so only the app is built.
+    `accept`: the operator accepts the project's commands as soon as it is created.
     `real_render`: mockups are rendered by the installed Chrome. By default a fake writes the pictures: two browser
     starts per screen took longer than any wait on a loaded machine, in tests that are not about pictures."""
     if not real_render:
         monkeypatch.setattr(render, "render_png", _fake_render_png)
     monkeypatch.setattr(manager_mod, "build_server",
-                        lambda tools, lead=False, role_id=None: {"type": "sdk", "name": "moshpit", "tools": tools})
+                        lambda tools, lead=False, role_id=None, done_only=False: {
+                            "type": "sdk", "name": "moshpit", "tools": tools, "done_only": done_only})
     if not existing_project:
         make_project(repo, eval_command, acceptance=acceptance, acceptance_command=acceptance_command)
     app = create_app(tmp_path / "db" / "api.db")
     sdk = FakeSDK()
-    app.state.runs = RunManager(app.state.db_path, app.state.bus, OkAdapter(sdk), EngineGate(app.state.db_path, app.state.bus),
+    # the app's own gate, as the server gives it to its runs: a lead's decision has the same effects as a person's
+    app.state.runs = RunManager(app.state.db_path, app.state.bus, OkAdapter(sdk), app.state.gate_client,
                                 tmp_path / "data", auth_check=False, idle_nudge=False)
+    # and its lead hooks: a lead's crash reaches the lead agent (it starts no new one here: auto start is off), and the
+    # lead learns of a run that ended or worked
+    app.state.runs.lead_exit_hook = app.state.lead.on_lead_exit
+    app.state.runs.lead_gone_hook = app.state.lead.escalate_run_ended
+    app.state.runs.lead_worked_hook = app.state.lead.lead_worked
     app.state.flow.auto_review = auto_review
     app.state.flow.auto_merge_request = auto_merge_request  # tests ask for the merge themselves
     app.state.flow.feasibility_delay_s = 0.05
@@ -281,7 +316,7 @@ def make_api(tmp_path, repo, monkeypatch, *, eval_command=None, auto_review=True
         app.router.on_startup.append(app.state.flow.dispatcher.start)
         app.router.on_shutdown.append(app.state.flow.dispatcher.stop)
     script = Script(sdk)
-    client = TestClient(app)
+    client = (AcceptingClient if accept else TestClient)(app)
     return client, Flow(client, sdk, script, repo)
 
 

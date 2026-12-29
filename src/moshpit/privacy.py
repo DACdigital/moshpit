@@ -7,6 +7,7 @@ import getpass
 import logging
 import os
 import re
+import unicodedata
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -43,7 +44,7 @@ _BARE_PATH = re.compile(
     rf"|(?<![ \t])(?:(?:[ \t](?:and|or|to|->))?[ \t]+{_PATH_START}\S|[ \t]+$))", re.M)  # once per run of spaces: linear
 _YAML_QUOTE = re.compile(r"\n[ \t]+[^\n]*\n[ \t]*\^")  # the lines of the file a YAML error prints, with their mark
 _GIT_OUTPUT = re.compile(r"\bgit ([\w-]+)((?: [\w-]+)?)[^\n]{0,4096}? failed:(?s:.*)")  # 4096: the longest path
-_SETUP_OUTPUT = re.compile(r"(setup command failed \(-?\d+\)):(?s:.*)")
+_SETUP_OUTPUT = re.compile(r"(setup command failed \(-?\d+[^)\n]*\)):(?s:.*)")
 
 
 def hide_paths(text: str) -> str:
@@ -56,8 +57,18 @@ def cut_file_quotes(text: str) -> str:
     return _YAML_QUOTE.sub("", _cap(text))
 
 
+# The fixed starts of keys, once for the cleaners here, `key_kinds` and `secret_line`. Each also ends normal words (task-,
+# highs_, disk_live_, wxapp-). So no letter or digit may stand before one, except the last one of an escape: \n, \x0a,
+# \u000a, \303 or %20.
+_EDGE = (r"(?:(?<![A-Za-z0-9])|(?<=\\[abfnrtv0])|(?<=\\[0-7]{3})|(?<=\\x[0-9A-Fa-f]{2})|(?<=\\u[0-9A-Fa-f]{4})"
+         r"|(?<=%[0-9A-Fa-f]{2}))")
+_GITHUB, _GITLAB, _SLACK = r"(?:ghp_|gho_|ghu_|ghs_|ghr_|github_pat_)", r"(?:glpat|gldt|glrt)-", r"(?:xox[a-z]?|xapp)-"
+_API, _STRIPE = "sk-", r"(?:sk|rk)_live_"
+_FORGE = rf"{_EDGE}(?:{_GITHUB}|{_GITLAB}|{_SLACK})"
+_AWS, _GOOGLE = r"(?:AKIA|ASIA)[0-9A-Z]{16}\b", r"AIza[\w-]{30,}"
+_PEM_MARK = r"[A-Z ]{0,30}PRIVATE KEY(?: BLOCK)?-----"
 # Key shapes. `sk-` needs 8+ token characters, so `sk-learn` stays. Prefixes in any case.
-_TOKEN = re.compile(r"\b(?:sk-[\w-]{8,}|(?:ghp_|gho_|ghu_|ghs_|ghr_|github_pat_|glpat-|xox[a-z]?-)[\w-]*)", re.IGNORECASE)
+_TOKEN = re.compile(rf"(?:{_EDGE}{_API}[\w-]{{8,}}|{_FORGE}[\w-]*)", re.IGNORECASE)
 _LONG_TOKEN = re.compile(r"(?<![\w-])[A-Za-z0-9_-]{20,}(?![\w-])")  # any long run, also before ": "
 # A whole URL, read once. Its query is cut: a key of a package index or a remote sits there.
 _URL = re.compile(r"\b\w+://[^\s\"'`<>]*")
@@ -90,12 +101,14 @@ _SECRET_WORD = (r"[\w-]*(?:token|secret|password|passwd|passphrase|pwd|apikey|se
 # What a listed name gives away is the rest of its line: no form of value is modelled. With nothing there but YAML block
 # marks, the next line that is not empty goes too.
 _REST = r"(?:[ \t\r]*(?:[|>][-+0-9|>]*[ \t\r]*)?\n(?:[ \t\r]*\n)*)?[^\n]+"
-_PEM_MARK = r"[A-Z ]{0,30}PRIVATE KEY(?: BLOCK)?-----"
+_PEM = re.compile(rf"-----BEGIN {_PEM_MARK}(?s:.*?)(?:-----END {_PEM_MARK}|\Z)")
+_CLOUD_KEY = re.compile(rf"{_EDGE}(?:{_AWS}|{_GOOGLE}|{_STRIPE}[\w-]{{8,}})")
+_JWT = re.compile(r"(?<![\w-])eyJ[\w-]+\.[\w-]+\.[\w-]+")
 _CONFIG_SECRETS = (
-    (re.compile(rf"-----BEGIN {_PEM_MARK}(?s:.*?)(?:-----END {_PEM_MARK}|\Z)"), "<secret>"),
+    (_PEM, "<secret>"),
     (re.compile(r"\bBearer[ \t]+[\w.~+/=-]{8,}", re.IGNORECASE), "Bearer <secret>"),
-    (re.compile(r"\b(?:(?:AKIA|ASIA)[0-9A-Z]{16}\b|AIza[\w-]{30,}|(?:sk|rk)_live_[\w-]{8,})"), "<secret>"),
-    (re.compile(r"(?<![\w-])eyJ[\w-]+\.[\w-]+\.[\w-]+"), "<secret>"),
+    (_CLOUD_KEY, "<secret>"),
+    (_JWT, "<secret>"),
     (re.compile(rf"(?<!\w)([A-Z][A-Z0-9_]+=){_VALUE}"), r"\1<secret>"),  # an env value
     (re.compile(rf"""(?<![\w-])({_SECRET_WORD}[*_`"']{{0,4}}[ \t]*[:=][ \t]*){_REST}""", re.IGNORECASE),
      r"\1<secret>"),
@@ -104,6 +117,42 @@ _CONFIG_SECRETS = (
     # a long run of letters and digits with no separator; names with - or _ stay readable
     (re.compile(r"(?<![A-Za-z0-9+])(?=[A-Za-z+]*\d)(?=[0-9+]*[A-Za-z])[A-Za-z0-9+]{32,}"), "<secret>"),
 )
+# What is a whole key, not only the start of one: a cleaner may hide too much, a check that refuses may not. Each length
+# is below that of a real key. Every pattern takes the rest of its word, so none reads a character twice: linear.
+_KEY_KINDS = tuple((kind, re.compile(shape)) for kind, shape in (
+    ("private key", rf"-----BEGIN {_PEM_MARK}"),
+    ("GitHub token", rf"{_EDGE}{_GITHUB}\w{{30,}}"),
+    ("GitLab token", rf"{_EDGE}{_GITLAB}[\w-]{{20,}}"),
+    ("Slack token", rf"{_EDGE}{_SLACK}[\w-]{{30,}}"),
+    ("AWS access key", _EDGE + _AWS),
+    ("Google API key", _EDGE + _GOOGLE),
+    ("Stripe live key", rf"{_EDGE}{_STRIPE}\w{{20,}}"),
+))
+_API_WORD = re.compile(rf"{_EDGE}{_API}([\w-]{{20,}})")
+_API_RUN = re.compile(r"\w{20}")  # without a dash: `sk-loading-spinner-container-wide` is a name
+# Whether a text has the start of a key at all: fast, so ordinary lines cost nothing.
+_ANY_KEY = re.compile("|".join(("-----BEGIN ", _GITHUB, _GITLAB, _SLACK, _API, _STRIPE, _AWS, _GOOGLE)))
+
+
+def key_starts(text: str) -> list[int]:
+    """Where the start of a key stands in a text, also inside a word, so also where no key is."""
+    return [m.start() for m in _ANY_KEY.finditer(text)]
+
+
+def _whole_keys(text: str) -> list[tuple[str, int]]:
+    """The kind of each whole key in a text, and where the first one of that kind starts."""
+    if not _ANY_KEY.search(text):
+        return []
+    found = [(kind, m.start()) for kind, shape in _KEY_KINDS if (m := shape.search(text))]
+    api = next((word for word in _API_WORD.finditer(text) if _API_RUN.search(word[1])), None)
+    return [*found, ("API key (sk-)", api.start())] if api else found
+
+
+def key_kinds(text: str) -> list[str]:
+    """The kinds of the whole keys in a text, by their fixed shapes. Never the matched text."""
+    return [kind for kind, _ in _whole_keys(text)]
+
+
 _WORD = re.compile(r"\S+")
 # A home folder, wherever it stands: also glued to markdown marks or a shell redirect.
 _HOME_DIR = re.compile(r"""/(?:home|Users)/[^/\s"'`<>:;,]+""")
@@ -123,6 +172,82 @@ def _hide_config_secrets(text: str) -> str:
     for pattern, shown in _CONFIG_SECRETS:
         text = pattern.sub(shown, text)
     return text
+
+
+# What `secret_line` finds beside every whole key of `key_kinds`. Here a shorter key counts too when it has a digit, so a
+# word such as `sk-learn-extra`, a bare prefix (`ghp_`) and "Bearer authentication" are none. The look-ahead is bounded:
+# linear. A login is `user:password@` before the first slash of a URL. A placeholder (/home/$USER) names nobody.
+_REAL_SECRETS = (
+    _CLOUD_KEY, _JWT,
+    re.compile(rf"(?:{_EDGE}{_API}|{_FORGE})(?=[\w-]{{0,200}}\d)[\w-]{{16,}}", re.IGNORECASE),
+    re.compile(r"\bBearer[ \t]+(?=[\w.~+/=-]{0,200}\d)[\w.~+/=-]{16,}", re.IGNORECASE),
+    re.compile(r"://[^\s/@:]*:[^\s/]+@"),
+    re.compile(rf"(?<![A-Za-z0-9])(?!/\w+/[$*{{~]){_HOME_DIR.pattern}"),
+)
+
+
+def secret_line(text: str) -> int | None:
+    """The number of the first line that holds a key, a private key, a login in a URL or a home folder, or None. For a
+    refusal: a key the push and merge scans stop on must not get into a commit. `safe_text` is for a display: it hides
+    far more (every path, NAME=value, "password: ..."), and most of that is ordinary text."""
+    found = [start for _, start in _whole_keys(text)] + [m.start() for p in _REAL_SECRETS if (m := p.search(text))]
+    home = str(Path.home()).rstrip("/")
+    if home and (m := re.search(rf"(?<![A-Za-z0-9]){re.escape(home)}(?![\w-])", text)):
+        found.append(m.start())
+    return text.count("\n", 0, min(found)) + 1 if found else None
+
+
+# For a person who must read a change: a line that gives a secret away is left out whole, and the reader is told. So the
+# shapes are narrower than _CONFIG_SECRETS: a command after `TOKEN=x;` stays, and so does a reference such as ${TOKEN}.
+_REFERENCE = r"""(?!\\?["'`]?(?:(?:basic|bearer|token)[ \t]+)?(?:\$\{\w+\}|\$(?-i:[A-Z_][A-Z0-9_]*))(?:[\s"'`\\,;\])}]|$))"""
+_NAMED = rf"""(?<![\w-]){_SECRET_WORD}[*_`"'\\]{{0,4}}[ \t]*[:=]"""
+_FLAG = r"""(?<![\w-])--(?:password|passwd|passphrase|pwd|token|secret|api[_-]?key)"""
+# a value without quotes: one word, up to the end of the line, a quote, a comma, a closing bracket or a comment
+_BARE = r"""(?!\$\([^()]*\))[^\s"'`\\|>][^\s"'`,\])}]*(?:[ \t\r]*$|["'`,\])}]|[ \t]+\#)"""
+_GIVEN_AWAY = re.compile(
+    rf"""{_NAMED}[ \t]*{_REFERENCE}(?:\\?(["'`])(?!\\?\1)|(?:basic|bearer|token)[ \t]+\S|{_BARE})"""
+    rf"""|{_FLAG}["']?(?:[ \t]*[,=]|[ \t])[ \t]*{_REFERENCE}["']?[^\s"']"""
+    r"""|(?-i:^[\s"'#>|]*(?=[a-z0-9+/]*[A-Z])(?=[A-Z0-9+/]*[a-z])(?=[A-Za-z+/]*\d)[A-Za-z0-9+/]{40,}={0,2}(?:\\n)?[\s"',]*$)""",
+    re.IGNORECASE)
+_NEXT_LINE = re.compile(rf"""(?:{_NAMED}[ \t]*[|>]?[-+0-9]{{0,2}}|{_FLAG}["']?,?)[ \t\r]*$""", re.IGNORECASE)
+# a YAML block under a secret name: its value is in the lines below
+_BLOCK = re.compile(rf"""{_NAMED}[ \t]*[|>][-+0-9]{{0,2}}(?:[ \t]+\#.*)?[ \t\r]*$""", re.IGNORECASE)
+
+
+def gives_secret_away(line: str, before: str = "") -> bool:
+    """True for a line that holds a key, a login, a home folder, a named password, or only a part of a key. `before` is
+    the line above it, which can hold the name."""
+    return bool(secret_line(line) or _GIVEN_AWAY.search(line) or _NEXT_LINE.search(before[-200:]))
+
+
+def secret_block_lines(text: str) -> set[int]:
+    """The numbers of the lines of each private key, from its first line to its last, and of each YAML block under a
+    secret name: the lines after it that are empty or further in than the name."""
+    out: set[int] = set()
+    line, at = 1, 0
+    for m in _PEM.finditer(text):
+        first = line + text.count("\n", at, m.start())
+        line, at = first + m[0].count("\n"), m.end()
+        out.update(range(first, line + 1))
+    name_at = None  # how far in the name of the block is
+    for n, row in enumerate(text.split("\n"), 1):
+        at = len(row) - len(row.lstrip(" "))
+        if name_at is not None and (at > name_at or not row.strip()):
+            out.add(n)
+        else:
+            name_at = at if _BLOCK.search(row[-200:]) else None
+    return out
+
+
+# drawn as nothing, though their category is a letter or a mark; U+FE0F (a coloured emoji) is harmless and stays
+_BLANK = frozenset(map(chr, (0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, *range(0x180B, 0x1810), 0x2800, 0x3164, 0xFFA0,
+                             *range(0xFE00, 0xFE0F), *range(0xE0100, 0xE01F0))))
+
+
+def unseen(c: str) -> bool:
+    """A character that a person cannot see on a screen, or that changes the order of the others. A tab is none."""
+    return c in _BLANK or (c != "\t" and unicodedata.category(c) in ("Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"))
+
 
 TEXT_CAP = 20_000  # characters of one input the cleaners take
 
@@ -152,6 +277,11 @@ def safe_text(text: str, *, last: int | None = None, wrapped: bool = False, long
         text = _LONG_TOKEN.sub("<secret>", text)
     text = hide_paths(scrub_paths(text))
     return text[-last:] if last else text
+
+
+def hide_secrets(text: str) -> str:
+    """Keys, passwords, logins and home folders hidden, for text of an app: its paths and addresses stay."""
+    return _TOKEN.sub("<secret>", _hide_config_secrets(_cap(text)))
 
 
 def error_block(text: str) -> str:
@@ -236,9 +366,6 @@ def forge_free_env(base: Mapping[str, str] | None = None) -> dict[str, str]:
 
 
 BASE_ENV = ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "TERM")
-# What a child that runs a project's test, setup, acceptance, start or install command also needs: the Python venv
-# of the shell it was started from and the cache and config homes of the tools. None of them holds a secret.
-PROJECT_ENV = ("VIRTUAL_ENV", "UV_CACHE_DIR", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME")
 _SECRET_NAME = re.compile(r"^(SSH_AUTH_SOCK$|GIT_|GH_|GITHUB_|GITLAB_|AWS_|GOOGLE_|AZURE_|MOSHPIT_FORGE_)|(_TOKEN|_KEY)$",
                           re.ASCII)
 
@@ -255,9 +382,38 @@ def minimal_env(base: Mapping[str, str] | None = None, extra: tuple[str, ...] = 
     return {k: src[k] for k in (*BASE_ENV, *extra) if k in src}
 
 
-def project_env(base: Mapping[str, str] | None = None, extra: tuple[str, ...] = ()) -> dict[str, str]:
-    """The env of a project command: BASE_ENV, PROJECT_ENV and the site's own `extra` names."""
-    return minimal_env(base, (*PROJECT_ENV, *extra))
+# The `-c` options of every git call of moshpit on a repo, before the subcommand: the repo's (and the user's) config
+# cannot start a program through fsmonitor, a hook file, a signing or signature check, or a background gc. -c beats
+# it. `gitsafe.no_programs` adds what depends on the repo: the hooks that only its config defines.
+NO_PROGRAMS = ["-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null", "-c", "gc.auto=0",
+               "-c", "maintenance.auto=false", "-c", "commit.gpgSign=false", "-c", "tag.gpgSign=false",
+               "-c", "log.showSignature=false", "-c", "merge.verifySignatures=false", "-c", "gpg.program=/bin/false",
+               "-c", "gpg.ssh.program=/bin/false", "-c", "gpg.x509.program=/bin/false",
+               "-c", "diff.submodule=short",  # git would diff inside a submodule with a second git, without PLAIN_DIFF
+               # Keeps git out of submodules: no second git in one, and no merge or checkout changes its files. A
+               # per-name `ignore` beats the first one: `gitsafe.no_programs` gives each of those the same value.
+               "-c", "diff.ignoreSubmodules=dirty", "-c", "submodule.recurse=false"]
+# The git subcommands that print a diff, and the flags that keep a program of the config out of it.
+DIFF_LIKE = frozenset({"diff", "log", "show", "diff-tree", "diff-index", "diff-files", "format-patch", "whatchanged"})
+PLAIN_DIFF = ("--no-ext-diff", "--no-textconv")
+
+
+# Variables that point git at another repository, index or object store. moshpit started with one of them (from a hook,
+# say) would otherwise work there. A call that needs one sets it itself, after `git_env`.
+GIT_LOCATION_VARS = ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+                     "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE")
+
+# In every env that moshpit builds for a git call on the host: git-lfs then downloads no file and leaves the pointer.
+# Set after anything inherited, so a `0` from outside does not count. The two settings beat every config file:
+# - `lfs.url` is an address that reaches nothing, as some git-lfs versions connect before they read the variable;
+# - `merge.lfs.driver` is git's own line merge, as the git-lfs driver downloads: two changes of one file are a conflict.
+#   `|| exit 1`, as git takes the code of a binary file (255) for a failure, not a conflict.
+NO_LFS_DOWNLOAD = {
+    "GIT_LFS_SKIP_SMUDGE": "1",
+    "GIT_CONFIG_COUNT": "2",
+    "GIT_CONFIG_KEY_0": "lfs.url", "GIT_CONFIG_VALUE_0": "file:///dev/null",
+    "GIT_CONFIG_KEY_1": "merge.lfs.driver", "GIT_CONFIG_VALUE_1": "git merge-file --marker-size=%L %A %O %B || exit 1",
+}
 
 
 def git_env(base: dict | None = None) -> dict:
@@ -265,12 +421,25 @@ def git_env(base: dict | None = None) -> dict:
     Forge tokens are dropped too: a git hook or filter is code of the project."""
     # GIT_CONFIG_* can set user.name or user.email too, on the path where no -c identity is passed.
     env = {k: v for k, v in forge_free_env(base).items()
-           if k not in GIT_IDENTITY_ENV and not k.startswith("GIT_CONFIG_")}
+           if k not in GIT_IDENTITY_ENV and k not in GIT_LOCATION_VARS and k != "GIT_CONFIG" and not k.startswith("GIT_CONFIG_")}
     # An agent that can write .git can `git replace` a commit; with this set, a commit id always means that commit.
     env["GIT_NO_REPLACE_OBJECTS"] = "1"
     # A path from an agent or a user is a file name, never a pattern: `a*` must not also match `ab`, and `:(top)` or
     # `:(exclude)` in a name is part of the name. Every git call of moshpit passes a path as a plain string.
     env["GIT_LITERAL_PATHSPECS"] = "1"
+    # No network: an object that a partial clone lacks is not fetched, as that starts ssh or a helper of the config's
+    # choosing. Older git does not know the first name, so no protocol is allowed either (the list is empty). A call
+    # that needs the network sets its own GIT_ALLOW_PROTOCOL.
+    env["GIT_NO_LAZY_FETCH"] = "1"
+    env["GIT_ALLOW_PROTOCOL"] = ""
+    env["MOSHPIT_OFF"] = "false"  # the values `gitsafe.no_programs` gives a switch with `--config-env`
+    env["MOSHPIT_DIRTY"] = "dirty"
+    # The global config is not read: it names programs and settings that moshpit's calls do not need. What a call on a
+    # project does need of it, `gitsafe.host_env` passes on.
+    env["GIT_CONFIG_GLOBAL"] = "/dev/null"
+    env.update(NO_LFS_DOWNLOAD)
+    # No ssh: a call that needs it (the push) sets its own command after this.
+    env.update({"GIT_SSH_COMMAND": "/bin/false"})
     return env
 
 

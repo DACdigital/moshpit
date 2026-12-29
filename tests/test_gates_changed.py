@@ -20,6 +20,7 @@ from tests.conftest import run_git
 from tests.flow_env import GOOD_ADD, PLAN, commit_in
 from tests.test_flow import build_flow  # noqa: F401  (fixture)
 from tests.waiting import until
+from tests.raised_gates import open_gate
 
 GATES = ".moshpit/gates.yaml"
 
@@ -106,12 +107,12 @@ def _gates_builder(edit):
     return fn
 
 
-def _to_merge_request(f, builder_fn):
+def _to_merge_request(f, builder_fn, outside=(GATES, GATES + ".bak")):
     async def reviewer(client, text, tools):
         # a file outside the task's owns needs its own verdict; naming one that is not outside is harmless
         await tools.review_report("approve", "ok",
                                   [{"severity": "advisory", "file": name, "text": "rules file: the human decides"}
-                                   for name in (GATES, GATES + ".bak")])
+                                   for name in outside])
 
     f.script.on["reviewer"] = reviewer
     f.script.on["backend-dev"] = builder_fn
@@ -436,34 +437,35 @@ def test_the_merge_gate_records_the_branch_head_and_the_main_head(build_flow):
     assert a["payload"]["main_head"] == f.git("rev-parse", "main").strip()
 
 
-def test_a_commit_after_approval_reopens_the_gate_and_merges_nothing(build_flow):
+def test_a_commit_after_approval_is_checked_before_the_new_gate_and_merges_nothing(build_flow):
     f = build_flow
     tid = _to_merge_request(f, _gates_builder(lambda t: t))
     a = f.ok(f.post(f"/tasks/{tid}/merge-request"), 201)["approval"]
     text = (f.repo / GATES).read_text()
     commit_in(f.task(tid)["worktree_path"], {GATES: text.replace("lead_role: lead", "lead_role: reviewer")}, "late")
     main_before = f.git("rev-parse", "main").strip()
+    f.c.app.state.flow.auto_merge_request = True  # the new commit is checked first, then its gate opens
     f.ok(f.decide(a["id"]))  # the human approved what they saw
     assert f.git("rev-parse", "main").strip() == main_before
-    assert f.task(tid)["status"] == "review"
-    reopened = f.approvals("merge")
+    reopened = f.until(lambda: f.approvals("merge"), "the new gate")
     assert len(reopened) == 1 and reopened[0]["id"] != a["id"]
+    assert reopened[0]["payload"]["since_review"]["files"] == [GATES]
     assert reopened[0]["payload"]["gates_changed"] == ["lead_role"]
     assert reopened[0]["payload"]["head"] != a["payload"]["head"]
 
 
-def test_a_commit_after_approval_that_touches_no_rules_still_reopens_the_gate(build_flow):
+def test_a_commit_after_approval_that_touches_no_rules_still_needs_a_new_gate(build_flow):
     f = build_flow
     tid = _to_merge_request(f, _gates_builder(lambda t: t))
     a = f.ok(f.post(f"/tasks/{tid}/merge-request"), 201)["approval"]
     commit_in(f.task(tid)["worktree_path"], {"late.py": "x = 1\n"}, "late")  # only the pinned head can see this
     main_before = f.git("rev-parse", "main").strip()
+    f.c.app.state.flow.auto_merge_request = True  # the new commit is checked first, then its gate opens
     f.ok(f.decide(a["id"]))
     assert f.git("rev-parse", "main").strip() == main_before
-    assert f.task(tid)["status"] == "review"
-    reopened = f.approvals("merge")
+    reopened = f.until(lambda: f.approvals("merge"), "the new gate")
     assert len(reopened) == 1 and reopened[0]["payload"]["head"] != a["payload"]["head"]
-    assert human_only("merge", reopened[0]["payload"])
+    assert reopened[0]["payload"]["since_review"]["files"] == ["late.py"]
 
 
 def test_a_commit_that_lands_while_the_merge_runs_is_not_merged(build_flow, monkeypatch):
@@ -495,8 +497,11 @@ def test_the_merge_merges_exactly_the_approved_commit(build_flow):
 
 def _raw_merge_gate(f, tid):
     t = f.task(tid)
-    return f.ok(f.post("/approvals", {"gate": "merge", "title": "merge", "task_id": tid, "role": t["role_id"],
-                                      "payload": {"branch": t["branch"]}}), 201)
+    return open_gate(f.c.app, gate="merge",
+                     title="merge",
+                     task_id=tid,
+                     role=t["role_id"],
+                     payload={"branch": t["branch"]})
 
 
 def test_a_merge_gate_raised_without_gates_changed_cannot_be_approved_by_the_lead(build_flow):
@@ -523,7 +528,8 @@ def test_a_merge_gate_raised_without_gates_changed_and_approved_by_the_human_reo
     main_before = f.git("rev-parse", "main").strip()
     f.ok(f.decide(a["id"]))  # the human never saw the rules change in this gate
     assert f.git("rev-parse", "main").strip() == main_before
-    assert f.approvals("merge")[0]["payload"]["gates_changed"]
+    p = f.until(lambda: f.approvals("merge"), "the new gate")[0]["payload"]
+    assert p["gates_changed"] and p["reviewed"] is True
 
 
 # set_autonomy commits only the autonomy line, built from the text committed on main ----------------

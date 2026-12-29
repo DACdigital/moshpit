@@ -31,7 +31,7 @@ import time
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
-from moshpit import userconfig
+from moshpit import neutral, userconfig
 
 log = logging.getLogger(__name__)
 
@@ -68,11 +68,13 @@ def _env() -> dict[str, str]:
 
 
 def _which(name: str) -> str | None:
-    return shutil.which(name)
+    found = shutil.which(name)
+    return os.path.abspath(found) if found else None  # the dialog starts in another folder than the server
 
 
 def _popen_kwargs() -> dict:
     return dict(shell=False, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=_env(),
+                cwd=neutral.folder(),
                 start_new_session=True, text=True, encoding="utf-8", errors="surrogateescape")
 
 
@@ -169,14 +171,14 @@ def _portal(gdbus: str, deadline: float) -> str | None:
             if lines.get(timeout=5) is None:
                 raise _Unavailable
         except queue.Empty:
-            raise _Unavailable
+            raise _Unavailable from None
         opts = f"{{'directory': <true>, 'handle_token': <'moshpit{secrets.token_hex(6)}'>}}"
         try:
             rc, out, _ = _run([gdbus, "call", *PORTAL, "--object-path", "/org/freedesktop/portal/desktop",
                                "--method", "org.freedesktop.portal.FileChooser.OpenFile", "", TITLE, opts],
                               min(10.0, max(deadline - time.monotonic(), 0.01)))
         except TimeoutError:
-            raise _Unavailable
+            raise _Unavailable from None
         except OSError:  # the call would not start: no answer yet, so the next way is allowed
             raise _Unavailable from None
         m = re.search(r"'(/[^']*)'", out)
@@ -190,7 +192,7 @@ def _portal(gdbus: str, deadline: float) -> str | None:
             try:
                 line = lines.get(timeout=left)
             except queue.Empty:
-                raise TimeoutError
+                raise TimeoutError from None
             if line is None:
                 raise DialogError(502, "FOLDER_DIALOG_FAILED", "the desktop portal stopped answering")
             m = _RESPONSE.match(line)
@@ -255,6 +257,10 @@ def choose_folder(timeout: float | None = None) -> str | None:
             raise DialogError(409, "FS_DIALOG_TIMEOUT_INVALID", "The `fs.dialog_timeout_s` setting in the config file is not "
                               "valid: it must be a number of seconds above 0 and up to 600. Fix the config file; "
                               "moshpit will not guess.") from None
+        try:
+            neutral.folder()  # said as it is, not as "no dialog tool"
+        except neutral.Refused as e:
+            raise DialogError(502, "FOLDER_DIALOG_FAILED", e.reason) from None
         attempts = []
         if (g := _which("gdbus")) and os.environ.get("DBUS_SESSION_BUS_ADDRESS"):
             attempts.append(lambda: _portal(g, deadline))
@@ -265,8 +271,9 @@ def choose_folder(timeout: float | None = None) -> str | None:
         for attempt in attempts:
             try:
                 return attempt()
-            except TimeoutError:  # before OSError: TimeoutError is one
-                raise DialogError(504, "FOLDER_DIALOG_TIMEOUT", "nobody chose a folder in time; the dialog was closed")
+            except TimeoutError as err:  # before OSError: TimeoutError is one
+                raise DialogError(504, "FOLDER_DIALOG_TIMEOUT",
+                                  "nobody chose a folder in time; the dialog was closed") from err
             except OSError:  # not a reason for another dialog either: it ends here as an error
                 raise DialogError(502, "FOLDER_DIALOG_FAILED", "the folder dialog failed") from None
             except _Unavailable:  # the ONLY reason to try the next tool; a failed first start is turned into it inside

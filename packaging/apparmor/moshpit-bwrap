@@ -1,0 +1,9 @@
+# Lets bubblewrap make user namespaces, also inside its own sandbox, which moshpit's agent commands need.
+# It names bubblewrap only; the restriction stays on for every other program. Install steps: README, "Linux sandbox".
+abi <abi/4.0>,
+include <tunables/global>
+
+profile bwrap /usr/bin/bwrap flags=(unconfined) {
+  userns,
+  include if exists <local/bwrap>
+}

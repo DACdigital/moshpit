@@ -2,6 +2,8 @@
 
 import os
 import signal
+import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -11,7 +13,8 @@ from tests.conftest import run_git
 from tests.waiting import until
 from tools import fail_to_pass
 
-CONFTEST = "import sys\nfrom pathlib import Path\nsys.path.insert(0, str(Path(__file__).parent / 'src'))\n"
+SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
+CONFTEST ="import sys\nfrom pathlib import Path\nsys.path.insert(0, str(Path(__file__).parent / 'src'))\n"
 BASE_SRC = "def add(a, b):\n    return a\n"  # the bug: b is ignored
 FIXED_SRC = "def add(a, b):\n    return a + b\n"
 OLD_TEST = "from calc import add\n\n\ndef test_old():\n    assert add(1, 0) == 1\n"
@@ -62,6 +65,87 @@ def test_a_test_that_fails_on_base_and_passes_on_head_is_good(repo, capsys):
     assert code == 0
     assert "| `tests/test_calc.py::test_good` | failed (good) | passed |" in out
     assert "test_old" not in out  # unchanged tests are not checked
+
+
+def test_the_test_runs_use_one_temp_folder_that_is_deleted_afterwards(repo, tmp_path, monkeypatch, capsys):
+    disk = tmp_path / "disk"
+    disk.mkdir()
+    monkeypatch.setenv("PREPUSH_TMP_BASE", str(disk))
+    seen = tmp_path / "seen"
+    test = f"\n\ndef test_where(tmp_path):\n    open({str(seen)!r}, 'a').write(f'{{tmp_path}}\\n')\n    assert add(1, 2) == 3\n"
+    commit(repo, {"src/calc.py": FIXED_SRC, "tests/test_calc.py": OLD_TEST + test})
+    code, out = check(repo, capsys)
+    assert code == 0, out
+    used = seen.read_text().split()
+    assert len(used) == 2 and all(Path(line).is_relative_to(disk) for line in used)  # on base and on head
+    assert list(disk.iterdir()) == []
+
+
+def test_the_signal_handlers_of_the_caller_are_back_afterwards(repo, capsys):
+    before = [signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGHUP)]
+    commit(repo, {"docs/a.md": "changed\n"})
+    check(repo, capsys)
+    assert [signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGHUP)] == before
+
+
+@pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGHUP], ids=["term", "hup"])
+def test_a_stopped_check_leaves_no_folder_and_no_test_process(repo, tmp_path, signum):
+    disk = tmp_path / "disk"
+    disk.mkdir()
+    pid_file = tmp_path / "pid"
+    hang = (f"\n\ndef test_hangs():\n    import os, time\n    open({str(pid_file)!r}, 'w').write(str(os.getpid()))\n"
+            "    time.sleep(60)\n")
+    commit(repo, {"src/calc.py": FIXED_SRC, "tests/test_calc.py": OLD_TEST + hang})
+    tool = subprocess.Popen(
+        [sys.executable, str(Path(fail_to_pass.__file__)), "--repo", str(repo), "--base", "main"],
+        env={**os.environ, "PREPUSH_TMP_BASE": str(disk)}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        preexec_fn=lambda: signal.signal(signal.SIGHUP, signal.SIG_DFL),
+    )
+    try:
+        until(lambda: pid_file.exists() and pid_file.read_text(), "the test run has started")
+        assert list(disk.glob("mpt-*"))
+
+        tool.send_signal(signum)
+
+        assert tool.wait(timeout=30) == 128 + signum
+        assert list(disk.iterdir()) == []
+        until(lambda: not alive(int(pid_file.read_text())), "the test run is gone")
+    finally:
+        if tool.poll() is None:
+            tool.kill()
+
+
+@pytest.mark.parametrize("how", [signal.SIGTERM, signal.SIGHUP, "time limit"], ids=["term", "hup", "time limit"])
+def test_stopping_the_run_around_the_script_stops_the_check_too(tmp_path, how):
+    # nested as in prepush.sh: test.sh --wrap around a shell that runs fail-to-pass.sh, which calls test.sh --wrap again
+    pid_file = tmp_path / "pid"
+    uv = tmp_path / "bin" / "uv"
+    uv.parent.mkdir()
+    uv.write_text('#!/bin/sh\necho $$ > "$PID_FILE"\nexec sleep 300\n')  # stands for `uv run python tools/...`
+    uv.chmod(0o700)
+    env = {k: v for k, v in os.environ.items() if k != "TEST_SH_TIMEOUT"}
+    env.update(PATH=f"{uv.parent}:{os.environ['PATH']}", PID_FILE=str(pid_file), TEST_SH_IN_SCOPE="1")
+    if how == "time limit":
+        env["TEST_SH_TIMEOUT"] = "5"  # the outer limit only: the inner one is set far longer below
+    outer = subprocess.Popen(
+        ["bash", str(SCRIPTS / "test.sh"), "--wrap", "bash", "-c",
+         "TEST_SH_TIMEOUT=600 scripts/fail-to-pass.sh || exit 1"],
+        env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+        preexec_fn=lambda: signal.signal(signal.SIGHUP, signal.SIG_DFL),
+    )
+    try:
+        until(lambda: pid_file.exists() and pid_file.read_text().strip(), "the check has started")
+        if how != "time limit":
+            outer.send_signal(how)
+
+        outer.wait(timeout=30)
+
+        until(lambda: not alive(int(pid_file.read_text())), "the check is gone")
+    finally:
+        if outer.poll() is None:
+            outer.kill()
+        if pid_file.exists() and alive(int(pid_file.read_text())):
+            os.kill(int(pid_file.read_text()), signal.SIGKILL)
 
 
 def test_a_test_that_passes_on_base_is_suspect_and_fails_the_check(repo, capsys):
@@ -185,7 +269,7 @@ def test_a_child_started_by_a_hanging_test_is_killed_with_it(repo, capsys, monke
     pids = [int(p) for p in pid_file.read_text().split()]
     assert pids  # the test did start its child
     try:
-        until(lambda: not any(alive(p) for p in pids), "the test's child process is gone", wait_s=5)
+        until(lambda: not any(alive(p) for p in pids), "the test's child process is gone")
     except AssertionError:
         pass  # the check below names the leftover pids
     leftover = [p for p in pids if alive(p)]
@@ -250,6 +334,131 @@ def test_every_exempt_test_gets_an_exempt_line_whatever_its_base_outcome(base):
     report, code = fail_to_pass.build_report("abcdef1234", rows, {"tests/a.py::test_x": "because"})
     assert "- Exempt: `tests/a.py::test_x`: because" in report
     assert code == 0 and "Suspect" not in report
+
+
+def skip_on(side, name="test_maybe"):
+    """A test that passes on the source it runs on, except where `side` says it is skipped."""
+    when = {"both": "True", "base": "add(1, 2) != 3", "head": "add(1, 2) == 3", "never": "False"}[side]
+    return (f"\n\ndef {name}():\n    import pytest\n    if {when}:\n        pytest.skip('no browser here')\n"
+            "    assert add(1, 0) == 1\n")
+
+
+def test_a_test_skipped_on_both_sides_is_listed_as_not_run_and_the_check_stays_green(repo, capsys):
+    commit(repo, {"src/calc.py": FIXED_SRC, "tests/test_calc.py": OLD_TEST + GOOD + skip_on("both")})
+    code, out = check(repo, capsys)
+    assert code == 0, out
+    assert "| `tests/test_calc.py::test_maybe` | skipped | skipped |" in out
+    assert "- Not run here: `tests/test_calc.py::test_maybe`: no browser here (check that it ran in the tests job)" in out
+    assert "Some cases not run here" not in out
+    assert "2 tests; 1 failed on base; 0 suspect; 0 fail by import; 0 exempt; 0 fail on head; 1 not run here." in out
+
+
+@pytest.mark.parametrize("side, other, row", [
+    ("base", "head", "| skipped | passed |"),
+    ("head", "base", "| PASSED (suspect) | skipped |"),
+], ids=["on base", "on head"])
+def test_a_test_skipped_on_one_side_only_is_suspect(repo, capsys, side, other, row):
+    commit(repo, {"src/calc.py": FIXED_SRC, "tests/test_calc.py": OLD_TEST + skip_on(side)})
+    code, out = check(repo, capsys)
+    assert code == 1, out
+    assert row in out
+    assert f"**Suspect:** `tests/test_calc.py::test_maybe` skipped on {side} only (no browser here)" in out
+    assert "1 suspect" in out and "0 fail on head; 0 not run here." in out and "Not run here:" not in out
+
+
+def test_a_test_that_fails_on_base_and_is_skipped_on_head_is_suspect(repo, capsys):
+    test = ("\n\ndef test_maybe():\n    import pytest\n    if add(1, 2) == 3:\n        pytest.skip('never ran')\n"
+            "    assert False\n")
+    commit(repo, {"src/calc.py": FIXED_SRC, "tests/test_calc.py": OLD_TEST + test})
+    code, out = check(repo, capsys)
+    assert code == 1, out
+    assert "| failed (good) | skipped |" in out
+    assert "**Suspect:** `tests/test_calc.py::test_maybe` skipped on head only (never ran)" in out
+    assert "Fails on head" not in out
+
+
+def test_a_test_skipped_on_base_that_fails_on_head_is_listed_once_as_failing(repo, capsys):
+    test = ("\n\ndef test_maybe():\n    import pytest\n    if add(1, 2) != 3:\n        pytest.skip('old sum')\n"
+            "    assert False\n")
+    commit(repo, {"src/calc.py": FIXED_SRC, "tests/test_calc.py": OLD_TEST + test})
+    code, out = check(repo, capsys)
+    assert code == 1 and "**Fails on head:** `tests/test_calc.py::test_maybe`" in out
+    assert "Suspect" not in out and "0 suspect" in out
+
+
+def test_a_test_that_fails_by_import_on_base_and_is_skipped_on_head_is_suspect(repo, capsys):
+    test = "from calc import sub\n\n\ndef test_sub():\n    import pytest\n    pytest.skip(f'never ran {sub}')\n"
+    commit(repo, {"src/calc.py": FIXED_SRC + "\n\ndef sub(a, b):\n    return a - b\n",
+                  "tests/test_calc.py": OLD_TEST + test})
+    code, out = check(repo, capsys)
+    assert code == 1 and "**Suspect:** `tests/test_calc.py::test_sub` skipped on head only" in out
+    assert "A reviewer must look" not in out and "0 fail by import" in out
+
+
+def test_an_exemption_covers_a_one_sided_skip(repo, capsys):
+    commit(repo, {"src/calc.py": FIXED_SRC, "tests/test_calc.py": OLD_TEST + skip_on("base")})
+    code, out = check(repo, capsys, "fail-to-pass exempt: tests/test_calc.py::test_maybe: needs the new sum\n")
+    assert code == 0, out
+    assert "- Exempt: `tests/test_calc.py::test_maybe`: needs the new sum" in out
+
+
+@pytest.mark.parametrize("module_skip", [
+    'pytest.skip("no browser here", allow_module_level=True)',
+    'pytest.importorskip("no_such_module_here", reason="no browser here")',
+], ids=["skip", "importorskip"])
+def test_a_module_that_skips_as_a_whole_is_not_run_here(repo, capsys, module_skip):
+    commit(repo, {"src/calc.py": FIXED_SRC, "tests/test_browser.py":
+                  f"import pytest\n\n{module_skip}\n\n\ndef test_page():\n    pass\n"})
+    code, out = check(repo, capsys)
+    assert code == 0, out
+    assert "- Not run here: `tests/test_browser.py::test_page`: no browser here" in out
+
+
+def test_a_parametrized_test_with_a_case_that_ran_is_judged_by_that_case(repo, capsys):
+    test = ("\n\nimport pytest\n\n\n@pytest.mark.parametrize('b', [pytest.param(0, marks=pytest.mark.skip), 2,"
+            " pytest.param(3, marks=pytest.mark.skip)], ids=['off', 'on', 'off too'])\ndef test_cases(b):\n    assert add(1, b) == 1 + b\n")
+    commit(repo, {"src/calc.py": FIXED_SRC, "tests/test_calc.py": OLD_TEST + test})
+    code, out = check(repo, capsys)
+    assert code == 0, out
+    assert "| `tests/test_calc.py::test_cases` | failed (good) | passed |" in out
+    assert "- Some cases not run here: `tests/test_calc.py::test_cases`: unconditional skip (check that they ran" in out
+
+
+def test_a_failed_case_stays_failed_when_a_later_case_passes(repo, capsys):
+    test = ("\n\nimport pytest\n\n\n@pytest.mark.parametrize('b', [2, 0], ids=['two', 'zero'])\n"
+            "def test_cases(b):\n    assert add(1, b) == 1 + b\n")
+    commit(repo, {"src/calc.py": FIXED_SRC, "tests/test_calc.py": OLD_TEST + test})
+    code, out = check(repo, capsys)
+    assert code == 0, out
+    assert "| `tests/test_calc.py::test_cases` | failed (good) | passed |" in out
+    assert "Some cases not run here" not in out
+
+
+def test_a_case_skipped_on_base_only_ran_on_head_so_it_is_not_named(repo, capsys):
+    test = ("\n\nimport pytest\n\n\n@pytest.mark.parametrize('b', [2, 0], ids=['two', 'zero'])\n"
+            "def test_cases(b):\n    if b == 0 and add(1, 2) != 3:\n        pytest.skip('old sum')\n"
+            "    assert add(1, b) == 1 + b\n")
+    commit(repo, {"src/calc.py": FIXED_SRC, "tests/test_calc.py": OLD_TEST + test})
+    code, out = check(repo, capsys)
+    assert code == 0, out
+    assert "Some cases not run here" not in out
+
+
+def test_a_case_that_failed_on_base_and_is_skipped_on_head_is_named(repo, capsys):
+    test = ("\n\nimport pytest\n\n\n@pytest.mark.parametrize('b', [2, 0], ids=['two', 'zero'])\n"
+            "def test_cases(b):\n    if add(1, b) == 3:\n        pytest.skip('needs a browser')\n"
+            "    assert add(1, b) == 1 + b\n")
+    commit(repo, {"src/calc.py": FIXED_SRC, "tests/test_calc.py": OLD_TEST + test})
+    code, out = check(repo, capsys)
+    assert code == 0, out
+    assert "- Some cases not run here: `tests/test_calc.py::test_cases`: needs a browser" in out
+
+
+def test_an_expected_failure_ran_so_it_is_not_reported_as_skipped(repo, capsys):
+    test = "\n\nimport pytest\n\n\n@pytest.mark.xfail(reason='known')\ndef test_known():\n    assert False\n"
+    commit(repo, {"src/calc.py": FIXED_SRC, "tests/test_calc.py": OLD_TEST + test})
+    code, out = check(repo, capsys)
+    assert code == 1 and "| `tests/test_calc.py::test_known` | PASSED (suspect) | passed |" in out
 
 
 def test_the_report_says_what_detection_does_not_see(repo, capsys):

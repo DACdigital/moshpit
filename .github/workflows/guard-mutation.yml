@@ -1,0 +1,193 @@
+name: guard-mutation
+
+# Once a night on main, not on pull requests: each guard a merged commit added under src/ is removed, and a test must
+# fail without it. What survived or was not checked is one list, in the job summary and in the artifact
+# `guard-mutation-list`; the next night checks those again. See tools/guard_nightly.py and tools/guard_mutation.py.
+
+on:
+  schedule:
+    - cron: "23 1 * * *"
+  workflow_dispatch:
+    inputs:
+      base:
+        description: "Check what main got after this commit (empty: since the last list)"
+        required: false
+        type: string
+
+concurrency:
+  group: guard-mutation-nightly
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    name: guard-mutation plan
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read  # the last list: where it was made and what it carries
+    outputs:
+      count: ${{ steps.plan.outputs.count }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Which commits have guards to check?
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BASE: ${{ inputs.base }}
+        run: |
+          python3 -m tools.guard_nightly plan --base "$BASE" --out "$RUNNER_TEMP/plan.json" > "$RUNNER_TEMP/plan.txt"
+          tee -a "$GITHUB_OUTPUT" < "$RUNNER_TEMP/plan.txt"
+      - name: Keep the plan for the list
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: guard-mutation-plan
+          path: ${{ runner.temp }}/plan.json
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+
+  part:
+    # Two new guards of a merged commit, or one carried guard at main's head. The list is made by the job below.
+    name: guard-mutation part
+    needs: plan
+    if: needs.plan.outputs.count != '0'
+    runs-on: ubuntu-26.04
+    timeout-minutes: ${{ matrix.minutes }}
+    permissions:
+      contents: read
+      pull-requests: read  # the exemption lines in the pull request's body
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ matrix.commit }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          version: "0.11.17"
+      - name: Install Python from pyproject
+        run: uv python install
+      - name: Install dependencies
+        run: uv sync --locked
+      - name: Sandbox tools for the project-command tests (bubblewrap, and passt for pasta)
+        # The tests run with CI=true: a missing tool fails them. Same step as in tests.yml.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap socat passt git-lfs
+          # The README's setup for Ubuntu ("Linux sandbox"): the sandbox tests need a sandbox inside a sandbox.
+          sudo install -m 644 packaging/apparmor/moshpit-bwrap /etc/apparmor.d/moshpit-bwrap
+          if [ -e /etc/apparmor.d/bwrap-userns-restrict ]; then sudo ln -sf /etc/apparmor.d/bwrap-userns-restrict /etc/apparmor.d/disable/ && sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict; fi
+          sudo apparmor_parser -r /etc/apparmor.d/moshpit-bwrap
+          test "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns)" = 1  # still on: the profile is what allows it
+          pasta --version
+          bwrap --version
+          bwrap --new-session --die-with-parent --unshare-user --unshare-net --unshare-pid --cap-drop ALL --ro-bind / / --dev /dev --proc /proc -- unshare --user --map-root-user --mount --pid --fork true
+      - name: Git identity for tests that commit
+        run: |
+          git config --global user.name "moshpit ci"
+          git config --global user.email "ci@example.invalid"
+          git config --global init.defaultBranch main
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - name: Build the UI (typecheck and bundle, used by the layout tests)
+        working-directory: ui
+        run: |
+          npm ci
+          npm run build
+      - name: Cache the Playwright browser (keyed on the locked dependencies, which pin the Playwright version)
+        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('uv.lock') }}
+      - name: Install Chromium for Playwright tests
+        run: |
+          uv run playwright install chromium
+          # The test session moves HOME (tests/git_isolation.py), so the tests are told where Playwright's browser is.
+          # Without one the browser tests skip and catch nothing: start it once here.
+          export PLAYWRIGHT_BROWSERS_PATH="$HOME/.cache/ms-playwright"
+          echo "PLAYWRIGHT_BROWSERS_PATH=$PLAYWRIGHT_BROWSERS_PATH" >> "$GITHUB_ENV"
+          uv run python -c "from playwright.sync_api import sync_playwright as s; p = s().start(); b = p.chromium.launch(); print(b.version); b.close(); p.stop()"
+      - name: Guard mutation
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BASE: ${{ matrix.base }}
+          GUARD_PATH: ${{ matrix.path }}
+          GUARD_TEXT: ${{ matrix.text }}
+          TESTS_OF: ${{ matrix.tests_of }}
+          LIMIT: ${{ matrix.seconds }}
+          PR_NUMBER: ${{ matrix.pr }}
+          PART: ${{ matrix.part }}
+          PARTS: ${{ matrix.of }}
+          GUARD_MUTATION_ALL_FILES: "1"  # every related test file, not the first 12: nothing is "left out" at night
+          TEST_SH_TIMEOUT: "9300"  # above test.sh's own 30 minutes, above the tool's longest --max-seconds
+        run: |
+          set -o pipefail  # the tool's exit code, not tee's
+          pr=()
+          if [ -n "$PR_NUMBER" ]; then pr=(--pr "$PR_NUMBER"); fi
+          one=()
+          if [ -n "$GUARD_PATH" ]; then one=(--guard-path "$GUARD_PATH" --guard-text "$GUARD_TEXT" --tests-of "$TESTS_OF"); fi
+          # -u and tee: each line is in the log as soon as it is written, so a cancelled or cut part shows how far it got
+          uv run python -u -m tools.guard_mutation --base "$BASE" "${pr[@]}" \
+            --part "$PART/$PARTS" --max-mutants 20 --max-seconds "$LIMIT" "${one[@]}" 2>&1 | tee "$RUNNER_TEMP/guard.txt"
+      - name: Keep this part's report for the list
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: guard-mutation-part-${{ matrix.id }}
+          path: ${{ runner.temp }}/guard.txt
+          retention-days: 7
+          overwrite: true  # a re-run of this part replaces it
+
+  guard-mutation:
+    # The list. Red when it has entries. A cancelled run makes none, so the next night starts from the list before it.
+    needs: [plan, part]
+    if: "!cancelled() && needs.plan.result == 'success'"
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: guard-mutation-plan
+          path: plan
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: needs.plan.outputs.count != '0'
+        with:
+          pattern: guard-mutation-part-*
+          path: reports
+      - name: The list to work off
+        run: |
+          status=0
+          python3 -m tools.guard_nightly list --plan plan/plan.json --reports reports --out "$RUNNER_TEMP/list" || status=$?
+          head -c 900000 "$RUNNER_TEMP/list/list.md" >> "$GITHUB_STEP_SUMMARY"  # a summary holds 1 MiB
+          exit "$status"
+      - name: Keep the list
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          # the next night goes on from the run of the last guard-mutation-list
+          name: ${{ inputs.base && 'guard-mutation-list-manual' || 'guard-mutation-list' }}
+          path: ${{ runner.temp }}/list
+          if-no-files-found: error
+          overwrite: true

@@ -160,6 +160,45 @@ def test_seat_session_token_blocks(repo):
     assert len(_seat_blockers(repo)) == 1
 
 
+@pytest.mark.parametrize("files", [
+    {"b.bin": b"\0\n" + OAUTH_VALUE.encode() + b"\n"},
+    {"b.bin": f"{OAUTH_VALUE}\n", ".gitattributes": "*.bin -diff\n"},
+    {"b.bin": f"x\r{OAUTH_VALUE}\n".encode()},
+    {'b.bin "copy"': f"{OAUTH_VALUE}\n"},
+], ids=["binary", "marked-binary", "carriage-return", "quoted-name"])
+def test_a_seat_token_blocks_in_every_kind_of_file(repo, files):
+    commit(repo, files)
+    found = _seat_blockers(repo)
+    assert len(found) == 1 and "b.bin" in found[0] and OAUTH_VALUE not in found[0]
+
+
+@pytest.mark.parametrize("name", ["logo.png", 'logo "v2".png', "logo\\v2.png", "logo\tv2.png", "logo v2.png ", "żółć.png"])
+def test_a_home_path_inside_a_binary_file_does_not_block(repo, name):
+    """Images and other binaries carry the path of the tool that made them; only text is checked for home paths."""
+    commit(repo, {name: b"\0\n/home/" + b"someone/x\n"})
+    assert hygiene.scan(str(repo), "main", "task/T-1")["blockers"] == []
+
+
+@pytest.mark.parametrize("folder", ["q", 'q "x"', "q\\x", "q\tx", "q\nx", "żółć"])
+def test_the_rules_for_file_names_hold_in_a_folder_with_any_name(repo, folder):
+    commit(repo, {f"{folder}/.credentials.json": "{}\n", f"{folder}/a.pyc": "x\n", f"{folder}/package.json": "{}\n"})
+    found = hygiene.scan(str(repo), "main", "task/T-1")
+    assert [b.split(":")[0] for b in found["blockers"]] == ["build output committed", "seat credential file committed"]
+    assert found["dependency_files"] == [f"{folder}/package.json"]
+    assert hygiene.outside_owns(str(repo), "main", "task/T-1", [folder]) == []
+
+
+@pytest.mark.parametrize("raw,shown", [("a\nb", "a\\nb"), ("a\rb", "a\\rb"), ("a\x1b[2Kb", "a\\x1b[2Kb"), ("a\u2028b", "a\\u2028b"),
+                                       ("a\u202eb", "a\\u202eb"), ("a b", "a b"), ("żółć", "żółć")])
+def test_agent_text_is_shown_on_one_line_without_control_characters(repo, raw, shown):
+    """The text goes into the merge refusal, the reviewer's prompt and the gate card."""
+    commit(repo, {f"{raw}/x.pyc": "x\n", f"{raw}/.credentials.json": "{}\n", "home.txt": f"/home/someone/{raw}/x\n"})
+    found = hygiene.scan(str(repo), "main", "task/T-1")
+    text = hygiene.message(found)
+    assert text.isprintable() and text.count(shown) == 2 + (raw != "a\nb")  # there the line of home.txt ends at the a
+    assert f"{shown}/x.pyc" in hygiene.outside_owns(str(repo), "main", "task/T-1", ["src"])
+
+
 def test_claude_credentials_file_reference_blocks(repo):
     commit(repo, {"run.sh": f"cp ~/{CRED_FILE} /app/\n"})
     assert len(_seat_blockers(repo)) == 1

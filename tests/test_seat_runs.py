@@ -2,6 +2,7 @@
 product API key reaches the run env without leaking."""
 
 import asyncio
+import json
 import logging
 import sqlite3
 
@@ -10,6 +11,7 @@ import yaml
 
 from moshpit import seat
 from moshpit.runs.manager import RunError, _env_cap
+from tests.command_store import set_setting
 from tests.run_env import Env
 from tests.test_dispatcher import ready3  # noqa: F401  (fixture)
 
@@ -31,8 +33,7 @@ def add_user(env, uid, name, config_dir=None):
 
 
 def set_owner(env, uid):
-    p = env.repo / ".moshpit" / "project.yaml"
-    p.write_text(p.read_text() + f"seat_owner: {uid}\n")
+    set_setting(env.conn, "seat_owner", uid)
 
 
 def set_seat(env, uid, agents=None):
@@ -108,52 +109,30 @@ def test_a_queued_entry_is_refused_when_it_finally_launches(env):
     assert e.value.code == "SEAT_OWNER_MISMATCH"
 
 
-def test_a_project_yaml_that_grows_over_the_cap_after_the_check_stops_the_launch(env):
-    add_user(env, "bob", "Bob Other", "/seats/bob")  # the first user: where an unset owner would fall back
+def seat_changes_before_launch(env):
+    """The start passes its first check, then the agent is set to another person's seat before the launch reads it."""
     add_user(env, "ada", "Ada Owner", "/seats/ada")
-    set_owner(env, "ada")
-    set_seat(env, None)  # no seat of their own: the project owner's seat
-    entry = env.mgr._entry("demo", "A-02", "A-02.1", "analyse", None, False, env.agent("A-02"))
-    real_load, cfg = env.mgr._load, env.repo / ".moshpit" / "project.yaml"
-
-    def grow(*a, **k):
-        out = real_load(*a, **k)  # the strict check passed here
-        cfg.write_text("seat_owner: ada\n# " + "x" * (seat.MAX_BYTES + 10) + "\n")
-        return out
-
-    env.mgr._load = grow
-    with pytest.raises(RunError) as e:
-        asyncio.run(env.mgr._launch(entry))
-    assert (e.value.status, e.value.code, e.value.message) == (409, "SEAT_CONFIG", "project.yaml is over 1000000 bytes")
-    assert env.sdk.clients == [] and not env.mgr.live  # nothing started, least of all on Bob's account
-    assert env.q("SELECT id FROM run WHERE id = 'A-02.1'") == []
-
-
-def grow_after_launch_load(env):
-    """The project.yaml passes every check, then grows over the cap just after the launch read the agent."""
     add_user(env, "bob", "Bob Other", "/seats/bob")
-    add_user(env, "ada", "Ada Owner", "/seats/ada")
     set_owner(env, "ada")
     set_seat(env, None)
-    real_load, cfg, calls = env.mgr._load, env.repo / ".moshpit" / "project.yaml", []
+    real_load, calls = env.mgr._load, []
 
-    def grow(*a, **k):
-        out = real_load(*a, **k)
+    def change(*a, **k):
         calls.append(1)
         if len(calls) == 2:  # 1: start_run, 2: the launch
-            cfg.write_text("seat_owner: ada\n# " + "x" * (seat.MAX_BYTES + 10) + "\n")
-        return out
+            set_seat(env, "bob")
+        return real_load(*a, **k)
 
-    env.mgr._load = grow
+    env.mgr._load = change
 
 
 def test_a_direct_start_refused_at_launch_is_a_409_and_gives_the_task_back(env):
-    grow_after_launch_load(env)
+    seat_changes_before_launch(env)
     tid = env.task()
     before = env.agent("A-05")
     with pytest.raises(RunError) as e:
         asyncio.run(env.mgr.start_run("demo", "A-05", tid))
-    assert (e.value.status, e.value.code, e.value.message) == (409, "SEAT_CONFIG", "project.yaml is over 1000000 bytes")
+    assert (e.value.status, e.value.code) == (409, "SEAT_OWNER_MISMATCH")
     assert env.q("SELECT id FROM run") == [] and env.sdk.clients == [] and not env.mgr.live
     task = env.q("SELECT status, agent_id FROM task WHERE id = ?", tid)[0]
     assert task == {"status": "ready", "agent_id": None}  # not building without a run
@@ -161,13 +140,13 @@ def test_a_direct_start_refused_at_launch_is_a_409_and_gives_the_task_back(env):
 
 
 def test_a_queued_start_refused_at_launch_fails_the_agent_with_the_reason(env):
-    grow_after_launch_load(env)
+    seat_changes_before_launch(env)
     entry = env.mgr._entry("demo", "A-02", "A-02.1", "analyse", None, False, env.agent("A-02"))
     env.mgr._load(env.conn, "demo", "A-02", None)  # the first read; the next one is the launch
     env.mgr.queue.append(entry)
     asyncio.run(env.mgr._drain())
     a = env.agent("A-02")
-    assert a["status"] == "failed" and a["step"] == "project.yaml is over 1000000 bytes"
+    assert a["status"] == "failed" and "is set to the seat of Bob Other" in a["step"]
     assert env.sdk.clients == [] and not env.mgr.live and not env.mgr.queue  # no run started
 
 
@@ -539,3 +518,53 @@ def test_a_non_numeric_cap_logs_one_warning_and_means_no_cap(monkeypatch, caplog
         assert _env_cap() is None
     warns = [r for r in caplog.records if r.levelno == logging.WARNING and "MOSHPIT_MAX_AGENTS" in r.getMessage()]
     assert len(warns) == 1
+
+
+# custom headers in the CLI's own config -----------------------------------------------------------
+
+HEADERS = "x-team: FAKE-header-value"
+
+
+def two_runs(env, monkeypatch, config_text, mode="api_key"):
+    """Two runs, one after the other, with `config_text` as the CLI's own config file. Returns the database as text."""
+    config = env.data.parent / "cli-config"
+    config.mkdir()
+    if config_text is not None:
+        (config / ".claude.json").write_text(config_text)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config))
+    monkeypatch.setenv("MOSHPIT_PRODUCT_KEY", KEY)
+    write_auth(env, {"mode": mode, "key_env": "MOSHPIT_PRODUCT_KEY"})
+
+    async def go():
+        for agent in ("A-02", "A-03"):
+            await env.mgr.start_phase_run("demo", agent, "analyse")
+            await env.settle()
+        assert len(env.sdk.clients) == 2
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+    db = sqlite3.connect(env.db_path)
+    text = "\n".join(db.iterdump())
+    db.close()
+    return text
+
+
+def test_ignored_custom_headers_are_named_once_and_their_value_never(env, monkeypatch, caplog):
+    caplog.set_level(logging.DEBUG)
+    text = two_runs(env, monkeypatch, json.dumps({"env": {"ANTHROPIC_CUSTOM_HEADERS": HEADERS}}))
+    assert text.count("ANTHROPIC_CUSTOM_HEADERS") == 1 and caplog.text.count("ANTHROPIC_CUSTOM_HEADERS") == 1
+    assert "FAKE-header-value" not in text + caplog.text
+
+
+@pytest.mark.parametrize("config_text, mode", [
+    (None, "api_key"),
+    ("{}", "api_key"),
+    ('{"env": {"ANTHROPIC_CUSTOM_HEADERS": ""}}', "api_key"),
+    ('{"env": ["ANTHROPIC_CUSTOM_HEADERS"]}', "api_key"),
+    ('["ANTHROPIC_CUSTOM_HEADERS"]', "api_key"),
+    ('{"env": ', "api_key"),
+    ("[" * 100_000, "api_key"),
+    (json.dumps({"env": {"ANTHROPIC_CUSTOM_HEADERS": HEADERS}}), "seat"),
+], ids=["no file", "no env", "empty", "env not an object", "not an object", "not JSON", "too deep", "seat mode"])
+def test_no_note_about_custom_headers_otherwise(env, monkeypatch, caplog, config_text, mode):
+    assert "ANTHROPIC_CUSTOM_HEADERS" not in two_runs(env, monkeypatch, config_text, mode) + caplog.text

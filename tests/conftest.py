@@ -1,15 +1,27 @@
+import asyncio
+import inspect
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
 from moshpit import db
+from tests.waiting import WAIT_S
+from tools import tmpfolder
 
 # Git isolation for the whole session: fake global identity, no system config, scratch cwd, and a guard on the
 # real repo's .git/config. See tests/git_isolation.py.
 pytest_plugins = ["tests.git_isolation"]
+
+try:
+    from playwright.sync_api import expect
+except ImportError:  # the UI tests then skip
+    pass
+else:  # Playwright's own limit is 5 s, which a loaded machine exceeds: expect() waits like the other waits
+    expect.set_options(timeout=WAIT_S * 1000)
 
 VERSION_TIMEOUT = 5  # seconds for one `--version` call
 VERSION_TOOLS = (
@@ -46,6 +58,103 @@ def run_git(repo, *args):
         ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *args],
         capture_output=True, text=True, check=True,
     ).stdout.strip()
+
+
+FAILED = pytest.StashKey[bool]()
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_makereport(item, call):
+    report = yield
+    if report.failed:
+        item.stash[FAILED] = True
+    return report
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _client_on_loopback():
+    """moshpit answers only on localhost or an IP address, so a TestClient that names no base_url uses loopback in
+    place of its own "testserver". A websocket test gives a full ws:// URL: the client ignores base_url there.
+    A base_url with "localhost" arrives on 127.0.0.1, as over a real socket: its address is never a name."""
+    from fastapi.testclient import TestClient
+
+    real = TestClient.__init__
+
+    def init(self, app, base_url="http://127.0.0.1", *args, **kwargs):
+        real(self, app, base_url, *args, **kwargs)
+        inner = self._transport.app
+
+        async def connected(scope, receive, send):
+            if (scope.get("server") or [""])[0] == "localhost":
+                scope["server"] = ("127.0.0.1", scope["server"][1])
+            await inner(scope, receive, send)
+
+        self._transport.app = connected
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(TestClient, "__init__", init)
+        yield
+
+
+@pytest.fixture(autouse=True, scope="session")  # session: also sees a server that a module fixture starts
+def one_event_loop():
+    """While a TestClient is open (`with client:`) or a uvicorn server serves in a thread, the app lives on that loop. A
+    test that runs a second loop leaves the app's background work on a loop that closes, and the server stop then fails
+    at random. Such a call fails here."""
+    import anyio
+    import uvicorn
+    from fastapi.testclient import TestClient
+    runners = (asyncio.runners.__file__, str(Path(anyio.__file__).parent))  # asyncio.run and anyio.run
+    enter, leave, serve, apps = TestClient.__enter__, TestClient.__exit__, uvicorn.Server.serve, []
+
+    async def serving(self, sockets=None):
+        apps.append(self)
+        try:
+            await serve(self, sockets)
+        finally:
+            apps.remove(self)
+
+    def guarded(real, through=()):  # `through`: what may stand between the caller and `real`
+        def run(self, main, **kw):
+            frame = sys._getframe(1)
+            while frame.f_code.co_filename.startswith(through):
+                frame = frame.f_back
+            if apps and Path(frame.f_code.co_filename).is_relative_to(Path(__file__).parent):
+                if inspect.iscoroutine(main):
+                    main.close()
+                raise AssertionError(
+                    f"{frame.f_code.co_filename}:{frame.f_lineno} runs a second event loop while an app runs. Run it on "
+                    "the app's loop: client.portal.call(func, *args), or for a server in a thread "
+                    "asyncio.run_coroutine_threadsafe(coro, its_loop).result()")
+            return real(self, main, **kw)
+        return run
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(TestClient, "__enter__", lambda self: (enter(self), apps.append(self))[0])
+        patch.setattr(TestClient, "__exit__", lambda self, *a: (apps.remove(self), leave(self, *a))[1])
+        patch.setattr(uvicorn.Server, "serve", serving)
+        patch.setattr(asyncio.Runner, "run", guarded(asyncio.Runner.run, runners))
+        loop = asyncio.BaseEventLoop
+        patch.setattr(loop, "run_until_complete", guarded(loop.run_until_complete))
+        yield
+
+
+@pytest.fixture(autouse=True)
+def _no_folders_beside_tmp_path(request, tmp_path):
+    """pytest deletes the tmp_path of a passed test, but not the folders tests make beside it (`<tmp_path>-repo`)."""
+    yield
+    if not request.node.stash.get(FAILED, False):
+        for path in tmp_path.parent.glob(f"{tmp_path.name}-*"):
+            tmpfolder.remove_tree(path)
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _no_real_temp_roots(tmp_path_factory):
+    """A test that runs test.sh or a tool never creates or deletes folders in the real /dev/shm or /tmp."""
+    with pytest.MonkeyPatch.context() as patch:
+        for name in ("TEST_TMP_SHM_ROOT", "TEST_TMP_DISK_ROOT"):
+            patch.setenv(name, str(tmp_path_factory.mktemp(name.lower())))
+        yield
 
 
 @pytest.fixture(autouse=True)
@@ -95,10 +204,23 @@ def real_toolchain(monkeypatch):
 def _own_data_dir(tmp_path, monkeypatch):
     """Tests never write the real ~/.moshpit: the data dir (staged CLI wrapper, gh tmp dir) is inside tmp, and no
     wrapper copy of an earlier test is carried over."""
+    from moshpit import neutral
     from moshpit.workers import claude
 
     monkeypatch.setenv("MOSHPIT_DB", str(tmp_path / "data" / "moshpit.db"))
     monkeypatch.setattr(claude, "_staged", None, raising=False)
+    monkeypatch.setattr(neutral, "_data_dir", None)
+
+
+@pytest.fixture(autouse=True)
+def _own_sandbox_registry(monkeypatch):
+    """What a test registers with sandbox.protect goes with it. The lists grow with every app, and each sandboxed command
+    reads them all: late in a long run a command took seconds and a test ran out of its wait. What a module or session
+    fixture registered is there already, and stays."""
+    from moshpit import sandbox
+
+    monkeypatch.setattr(sandbox, "_protected", list(sandbox._protected))
+    monkeypatch.setattr(sandbox, "_seat_dbs", list(sandbox._seat_dbs))
 
 
 @pytest.fixture(autouse=True)
@@ -118,6 +240,15 @@ def _no_machine_forge_token(monkeypatch):
     monkeypatch.setattr(startup, "start_env_names", lambda: real() - set(startup.GITHUB_TOKEN_NAMES))
 
 
+@pytest.fixture
+def short_stop_grace(monkeypatch):
+    """For tests where a stop waits out a turn that ignores the interrupt and the length of that wait is not under
+    test: the same interrupt, then cancel, after a fraction of a second."""
+    from moshpit.workers import claude
+
+    monkeypatch.setattr(claude, "STOP_GRACE_S", 0.2)
+
+
 @pytest.fixture(autouse=True)
 def _forge_scope(tmp_path):
     """Hosts built by tests.forge_helpers use a data dir inside tmp."""
@@ -129,10 +260,20 @@ def _forge_scope(tmp_path):
 @pytest.fixture(autouse=True)
 def _no_real_cli(monkeypatch):
     """Tests never look for the real claude CLI: the adapter gets a fixed absolute path (a test that runs a fake CLI
-    sets its own)."""
+    sets its own). That path is no program, so its version is answered here; every other one is really asked."""
     from moshpit.workers import claude
 
     monkeypatch.setattr(claude, "resolve_cli", lambda: "/FAKE/claude")
+    real = claude.cli_version_line
+
+    async def version_line(cli_path, env, timeout, args=("--version",)):
+        if env["MOSHPIT_CHILD_CLI"] != "/FAKE/claude":
+            return await real(cli_path, env, timeout, args)
+        if args == ("--version",):
+            return ".".join(map(str, claude.MIN_CLI)).encode()
+        return b'{"loggedIn": true, "authMethod": "api_key", "apiKeySource": "ANTHROPIC_API_KEY"}'  # `auth status`
+
+    monkeypatch.setattr(claude, "cli_version_line", version_line)
 
 
 @pytest.fixture(autouse=True)
@@ -167,16 +308,28 @@ def _fresh_load_warning_dedup():
 
 
 def fake_push_files(folder, data_dir, pid):
-    """What a push needs before it may reach the network: a fake deploy key in `folder` and the project's confirmed
-    host key file in the data dir. Returns the key path."""
+    """What a push needs before it may reach the network: a fake deploy key in `folder`, and in the data dir the folder
+    of the mirrors (for the push lock) and the project's confirmed host key file. Returns the key path."""
     key = folder / "fake_deploy"
     key.write_text("FAKE")
     key.chmod(0o600)
+    (data_dir / "mirrors").mkdir(mode=0o700, exist_ok=True)
     hosts = data_dir / "known_hosts"
     hosts.mkdir(mode=0o700, exist_ok=True)
     (hosts / pid).write_text("fake.invalid ssh-ed25519 FAKE\n")
     (hosts / pid).chmod(0o600)
     return str(key)
+
+
+@pytest.fixture
+def repo_hooks_run():
+    """For a test that uses a repo hook to make a real git step fail: moshpit's git calls run no hook, so this one
+    option is replaced (by a repeat of another) in this test only."""
+    from moshpit import privacy
+    at = privacy.NO_PROGRAMS.index("core.hooksPath=/dev/null")
+    privacy.NO_PROGRAMS[at] = "gc.auto=0"
+    yield
+    privacy.NO_PROGRAMS[at] = "core.hooksPath=/dev/null"
 
 
 def init_repo(path):
@@ -263,6 +416,7 @@ def _sandbox_tools(monkeypatch):
         from moshpit import sandbox
         from moshpit.workers import claude
         monkeypatch.setattr(claude, "sandbox_missing", lambda: [])
+        monkeypatch.setattr(sandbox, "nested_available", lambda: (True, ""))  # test_sandbox_start checks the real one
         if not shutil.which("bwrap"):
             monkeypatch.setattr(claude, "project_sandbox", _AgentSandboxView(sandbox))
 
@@ -283,3 +437,30 @@ def _no_live_sdk(monkeypatch):
         real_init(self, client_factory, *a, **kw)
 
     monkeypatch.setattr(claude.ClaudeAdapter, "__init__", guarded)
+
+
+@pytest.fixture
+def user_config(tmp_path, monkeypatch) -> Path:
+    """A user config of this test's own, for a test that sets one: the session's is shared with every later test.
+    moshpit's git finds it through HOME, the test's git through GIT_CONFIG_GLOBAL."""
+    home = tmp_path / "user-home"
+    home.mkdir()
+    path = home / ".gitconfig"
+    shutil.copy(os.environ["GIT_CONFIG_GLOBAL"], path)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(path))
+    return path
+
+
+@pytest.fixture
+def task_evidence_default():
+    """Ask for this to run with moshpit's own default of `task_evidence` (on)."""
+
+
+@pytest.fixture(autouse=True)
+def _task_evidence_off(request, monkeypatch):
+    """Most tests call moshpit_done without evidence: here a project is asked only when project.yaml says true."""
+    if "task_evidence_default" in request.fixturenames:
+        return
+    from moshpit.flow import hygiene
+    monkeypatch.setattr(hygiene, "task_evidence_on", lambda p: hygiene._project_yaml(p, "task_evidence") is True)

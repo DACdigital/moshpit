@@ -4,13 +4,23 @@ on:
   push:
     branches: [main]
   pull_request:
+  merge_group:  # the merge queue: the whole suite as on a push to main, under the required check names
+  schedule:
+    - cron: "41 */3 * * *"  # the whole suite on git 2.43, when main has moved since the last such run
+  workflow_dispatch:  # the same by hand, whether main has moved or not
 
 concurrency:
-  group: tests-${{ github.ref }}
+  # the git 2.43 runs have their own group: a pending run of a push to main must not be cancelled for one
+  group: >-
+    tests-${{ github.ref }}${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    && '-git-2.43' || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
+
+env:
+  PARTS: "3"  # the parallel jobs of the git 2.43 suite; the pytest jobs set their own number
 
 jobs:
   schema-versions:
@@ -27,12 +37,123 @@ jobs:
         env:
           BASE_REF: ${{ github.event.pull_request.base.ref }}
         run: python3 tools/check_schema_versions.py --base "origin/$BASE_REF"
-  pytest:
+  pick-tests:
+    # A pull request: choose the tests once, so that every part gets the same files and the number of parts can follow
+    # their number. A pull request and a queue entry: say whether only files under docs/ changed, and then no test job
+    # runs. No result here (a red or missing job) means three parts and every test.
+    name: pick tests
+    if: >-
+      github.event_name == 'merge_group' || github.event_name == 'pull_request' && github.base_ref == 'main'
     runs-on: ubuntu-26.04
-    timeout-minutes: 30
+    timeout-minutes: 5
+    outputs:
+      files: ${{ steps.pick.outputs.files }}
+      picked: ${{ steps.pick.outputs.picked }}
+      one_job: ${{ steps.pick.outputs.one_job }}
+      docs_only: ${{ steps.docs.outputs.docs_only }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          fetch-depth: 0  # the choice reads the diff with the base
+          persist-credentials: false
+      - name: Only docs changed?
+        id: docs
+        env:
+          # a queue entry is compared with main as it is now: what is ahead of it in the queue counts as its change
+          BASE: >-
+            ${{ github.event_name == 'merge_group' && 'origin/main'
+            || format('origin/{0}', github.event.pull_request.base.ref) }}
+        # a failure leaves the output empty, and then every test job runs
+        run: python3 -m tools.ci_select --docs-only --base "$BASE" || echo "the docs question did not run"
+      - name: Pick the tests
+        id: pick
+        if: github.event_name == 'pull_request'  # the merge queue runs the whole suite
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+        # a failure leaves the outputs empty, and then every test runs
+        run: |
+          python3 -m tools.ci_select --base "origin/$BASE_REF" \
+            || echo "all tests: the choice did not run" >> "$GITHUB_STEP_SUMMARY"
+  queue-run:
+    # A push to main: did the merge queue already pass this exact commit (tools/ci_green.py)? Then no test job runs and
+    # the caches are saved instead. Anything else, this job failing included, means the tests run.
+    name: already passed in the queue?
+    if: github.event_name == 'push'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    continue-on-error: true
+    outputs:
+      green: ${{ steps.ask.outputs.green }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        timeout-minutes: 2
+        continue-on-error: true
+        with:
+          persist-credentials: false
+      - name: Ask for a green merge queue run of this commit
+        id: ask
+        timeout-minutes: 2
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+        run: python3 -m tools.ci_green
+
+  main-moved:
+    # A scheduled or manual run: has main moved since the last git 2.43 run, and which commit last passed one?
+    name: has main moved?
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      run: ${{ steps.ask.outputs.run }}
+      since: ${{ steps.ask.outputs.since }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Ask about the earlier git 2.43 runs
+        id: ask
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          FORCE: ${{ github.event_name == 'workflow_dispatch' }}
+        run: python3 -m tools.git_runs moved
+
+  pytest-part:
+    # One part of the suite (tests/ci_part.py). The required check is the `pytest` job below.
+    # A pull request into main runs the tests tools/ci_select.py picks, in one job when they are few and in three parts
+    # otherwise. The whole suite runs once, on the runner's git, in six parts: in the merge queue, and on a push to main
+    # it did not pass.
+    needs: [pick-tests, queue-run]
+    # pick-tests is skipped on a push to main and queue-run off it, and neither's failure must skip the tests
+    if: >-
+      ${{ !cancelled() && needs.pick-tests.outputs.docs_only != 'true' && needs.queue-run.outputs.green != 'true'
+      && (github.event_name != 'pull_request' || github.base_ref == 'main')
+      && github.event_name != 'schedule' && github.event_name != 'workflow_dispatch' }}
+    name: pytest part
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    env:
+      PARTS: >-
+        ${{ needs.pick-tests.outputs.one_job == 'true' && '1' || github.event_name == 'pull_request' && '3' || '6' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        part: >-
+          ${{ fromJSON(needs.pick-tests.outputs.one_job == 'true' && '[1]'
+          || github.event_name == 'pull_request' && '[1, 2, 3]' || '[1, 2, 3, 4, 5, 6]') }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # a pull request has the whole history; in the merge queue the schema check reads HEAD^1
+          fetch-depth: ${{ github.event_name == 'pull_request' && '0' || github.event_name == 'merge_group' && '2' || '1' }}
           persist-credentials: false
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
         with:
@@ -42,18 +163,29 @@ jobs:
       - name: Install dependencies
         run: uv sync --locked
       - name: Undeclared and unused dependencies
+        if: matrix.part == 1  # the same in every part: once is enough
         run: uv run deptry src tools
+      - name: Schema versions follow merge order (merge queue)
+        # Two queued pull requests can take the same number and merge clean. HEAD^1 is what this entry is merged onto.
+        if: matrix.part == 1 && github.event_name == 'merge_group'
+        run: python3 tools/check_schema_versions.py --base 'HEAD^1'
       - name: No tracker ids in code
+        if: matrix.part == 1  # the same in every part: once is enough
         run: scripts/check-tracker-ids.sh
       - name: No identity or unexpected keys in the repo git config
+        if: matrix.part == 1  # the same in every part: once is enough
         run: scripts/check-git-config.sh
       - name: Safe file reads
+        if: matrix.part == 1  # the same in every part: once is enough
         run: scripts/check-safe-reads.sh
       - name: No raw exception text in route responses
+        if: matrix.part == 1  # the same in every part: once is enough
         run: scripts/check-raw-exceptions.sh
       - name: Ruff
+        if: matrix.part == 1  # the same in every part: once is enough
         run: uv run ruff check .
       - name: Mypy
+        if: matrix.part == 1  # the same in every part: once is enough
         run: uv run mypy src
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
@@ -71,16 +203,29 @@ jobs:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ hashFiles('uv.lock') }}
       - name: Install Chromium for Playwright tests
-        run: uv run playwright install --with-deps chromium
+        run: |
+          uv run playwright install chromium
+          # Without a browser the browser tests skip, and the pytest job finds that only at the end: start each one here.
+          # The test session moves HOME (tests/git_isolation.py), so the tests are told where Playwright's one is.
+          export PLAYWRIGHT_BROWSERS_PATH="$HOME/.cache/ms-playwright"
+          echo "PLAYWRIGHT_BROWSERS_PATH=$PLAYWRIGHT_BROWSERS_PATH" >> "$GITHUB_ENV"
+          uv run python -c "from playwright.sync_api import sync_playwright as s; p = s().start(); b = p.chromium.launch(); print(b.version); b.close(); p.stop()"
+          timeout 60 google-chrome --headless=new --no-sandbox --disable-gpu --no-first-run --dump-dom about:blank  # the render tests
       - name: Sandbox tools for the sandbox tests (bubblewrap, socat, and passt for pasta)
         # The sandbox tests must never skip in CI: a missing tool fails them. Ubuntu 24.04 limits unprivileged user
         # namespaces by default, and bubblewrap needs them.
         run: |
-          sudo apt-get update
-          sudo apt-get install -y bubblewrap socat passt
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          # A slow or stuck package mirror must not hold the job: each command is cut off, and there is a second try.
+          packages() { sudo timeout 180 apt-get update && sudo timeout 120 apt-get install -y bubblewrap socat passt git-lfs; }
+          packages || packages
+          # The README's setup for Ubuntu ("Linux sandbox"): the sandbox tests need a sandbox inside a sandbox.
+          sudo install -m 644 packaging/apparmor/moshpit-bwrap /etc/apparmor.d/moshpit-bwrap
+          if [ -e /etc/apparmor.d/bwrap-userns-restrict ]; then sudo ln -sf /etc/apparmor.d/bwrap-userns-restrict /etc/apparmor.d/disable/ && sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict; fi
+          sudo apparmor_parser -r /etc/apparmor.d/moshpit-bwrap
+          test "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns)" = 1  # still on: the profile is what allows it
           pasta --version
           bwrap --version
+          bwrap --new-session --die-with-parent --unshare-user --unshare-net --unshare-pid --cap-drop ALL --ro-bind / / --dev /dev --proc /proc -- unshare --user --map-root-user --mount --pid --fork true
       - name: Git identity for tests that commit
         run: |
           git config --global user.name "moshpit ci"
@@ -88,17 +233,138 @@ jobs:
           git config --global init.defaultBranch main
       - name: Run tests
         env:
+          FILES: ${{ needs.pick-tests.outputs.files }}  # empty: every test
           TEST_SH_WORKERS: "4"  # the runner has 4 vCPUs; locally scripts/test.sh runs one process
-        run: scripts/test.sh -rs -p no:cacheprovider
+          TEST_SH_TIMEOUT: "3300"  # above test.sh's own 30 minutes, below the job's 60
+          PART: ${{ matrix.part }}
+          # So that -p tests.ci_part below finds the plugin: `uv run pytest` does not put the checkout on sys.path.
+          PYTHONPATH: ${{ github.workspace }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/report"
+          read -ra files <<< "$FILES"
+          scripts/test.sh "${files[@]}" -rfEs --force-short-summary -p tests.failure_annotations -p no:cacheprovider -p tests.skip_report \
+            --skip-report="$RUNNER_TEMP/report/skips.json" -p tests.ci_part --ci-part="$PART/$PARTS" \
+            --ci-part-report="$RUNNER_TEMP/report/part.json"
       - name: Only the sandbox runner imports what starts a process (import-linter)
+        if: matrix.part == 1  # the same in every part: once is enough
         run: uv run lint-imports
+      - name: Keep this part's report for the pytest job
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: pytest-part-${{ matrix.part }}
+          path: ${{ runner.temp }}/report
+          if-no-files-found: error
+          retention-days: 7  # a re-run of one red part, days later, still needs the others' reports
+          overwrite: true  # a re-run of this part replaces it
+
+  pytest:
+    # Off main it has another name, so a pull request moved to main waits for a run of its own.
+    name: ${{ github.event_name == 'pull_request' && github.base_ref != 'main' && 'pytest (not into main)' || 'pytest' }}
+    env:
+      PARTS: >-
+        ${{ needs.pick-tests.outputs.one_job == 'true' && '1' || github.event_name == 'pull_request' && '3' || '6' }}
+    # The required check: every part succeeded, and together they ran each collected test once.
+    needs: [pick-tests, pytest-part, queue-run]
+    if: >-
+      always() && needs.queue-run.outputs.green != 'true'
+      && (github.event_name != 'pull_request' || github.base_ref == 'main')
+      && github.event_name != 'schedule' && github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - name: "Not run: only docs changed"
+        if: needs.pick-tests.outputs.docs_only == 'true'
+        run: echo "No test ran, only files under docs/ changed." | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Every part succeeded
+        if: needs.pick-tests.outputs.docs_only != 'true'
+        env:
+          RESULT: ${{ needs.pytest-part.result }}
+        run: |
+          echo "parts: $RESULT"
+          test "$RESULT" = success
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: needs.pick-tests.outputs.docs_only != 'true'
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: needs.pick-tests.outputs.docs_only != 'true'
+        with:
+          pattern: pytest-part-*
+          path: reports
+      - name: The parts ran every collected test
+        if: needs.pick-tests.outputs.docs_only != 'true'
+        run: |
+          files=()
+          for k in $(seq "$PARTS"); do files+=("reports/pytest-part-$k/part.json"); done
+          python3 -m tools.check_parts --parts "$PARTS" "${files[@]}"
+      - name: No skipped test outside the allow list
+        if: needs.pick-tests.outputs.docs_only != 'true'
+        env:
+          # The live smoke test needs a real model and a flag. One "node id: reason" per skip, matched exactly.
+          ALLOWED_SKIPS: |
+            tests/test_live_smoke.py::test_live_start_gate_done: set MOSHPIT_LIVE=1 to run
+        run: |
+          files=()
+          for k in $(seq "$PARTS"); do files+=("reports/pytest-part-$k/skips.json"); done
+          printf '%s\n' "$ALLOWED_SKIPS" > "$RUNNER_TEMP/allowed-skips.txt"
+          python3 tools/check_skips.py --skips "${files[@]}" --allowed "$RUNNER_TEMP/allowed-skips.txt"
+      - name: Say which tests this was
+        if: needs.pick-tests.outputs.docs_only != 'true'
+        env:
+          PICKED: ${{ needs.pick-tests.outputs.picked }}
+        run: echo "${PICKED:-all tests}" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  save-caches:
+    # Only a run on main writes caches that pull requests and the merge queue can read. When the test jobs are skipped,
+    # this job fills them, with the steps of pytest-part. The git 2.43 runs on main save their own.
+    name: save caches
+    needs: [queue-run]
+    if: needs.queue-run.outputs.green == 'true'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          version: "0.11.17"
+      - name: Install Python from pyproject
+        run: uv python install
+      - name: Install dependencies
+        run: uv sync --locked
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - name: Download the UI packages
+        working-directory: ui
+        run: npm ci
+      - name: Cache the Playwright browser (keyed on the locked dependencies, which pin the Playwright version)
+        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('uv.lock') }}
+      - name: Download Chromium
+        run: uv run playwright install chromium
 
   release-tag:
     # After a green push to main, tag the tested commit with the next patch version (README, "Versions"). It needs every
     # job that runs on a push, so a red job means no tag. It never runs for a pull request or a fork: the write token
     # exists only here, and the job runs no pull request code. It pushes no branch.
-    needs: [pytest, git-matrix]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [queue-run, pytest-part, pytest, git-matrix-part, git-matrix, save-caches]
+    # Each need by name. Either the suite succeeded here, or the merge queue passed this commit: then every test job was
+    # skipped and the cache job succeeded. Anything red or cancelled means no tag. git 2.43 never runs on a push, so a tag
+    # says nothing about it.
+    if: >-
+      !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+      && ((needs.pytest-part.result == 'success' && needs.pytest.result == 'success'
+      && needs.git-matrix-part.result == 'skipped' && needs.git-matrix.result == 'success')
+      || (needs.queue-run.outputs.green == 'true'
+      && needs.pytest-part.result == 'skipped' && needs.pytest.result == 'skipped'
+      && needs.git-matrix-part.result == 'skipped' && needs.git-matrix.result == 'skipped'
+      && needs.save-caches.result == 'success'))
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:
@@ -118,12 +384,14 @@ jobs:
           REPO: ${{ github.repository }}
         run: python3 tools/release_tag.py
 
-  git-matrix:
-    # The supported git range (README): the whole suite on the oldest git we support — the apt git 2.43 of
-    # Ubuntu 24.04 — and on the latest stable from the git-core PPA. The pytest job above runs the suite on the
-    # runner's own git; this job pins the range. A skipped test would hide a git difference, so the job fails on
-    # any skipped test that ALLOWED_SKIPS does not list exactly (one "node id: reason" entry per skip).
-    name: git matrix (${{ matrix.git }})
+  git-matrix-part:
+    # The whole suite on the oldest git we support, the apt git 2.43 of Ubuntu 24.04, as root. It runs on main every
+    # three hours when main has moved (or by hand), never for a pull request or the merge queue. The newer end of the
+    # supported range is the runner's git in pytest-part. A skipped test would hide a git difference, so the
+    # `git matrix (2.43)` job fails on any skipped test that ALLOWED_SKIPS does not list exactly.
+    name: git matrix part
+    needs: [main-moved]
+    if: ${{ !cancelled() && needs.main-moved.outputs.run == 'true' }}
     # The job runs in an ubuntu:24.04 container: the runner image's own PATH git is newer than 2.43.
     runs-on: ubuntu-24.04
     container:
@@ -135,39 +403,32 @@ jobs:
     defaults:
       run:
         shell: bash  # the container's default shell is sh, which has no pipefail
-    timeout-minutes: 30
+    timeout-minutes: 45
+    env:
+      PARTS: "3"
     strategy:
       fail-fast: false
       matrix:
-        git: ["2.43", "latest"]
+        part: [1, 2, 3]
     steps:
-      - name: Install git (apt 2.43, or the latest from the git-core PPA)
+      - name: Install git 2.43 (apt)
         env:
-          LEG: ${{ matrix.git }}
           DEBIAN_FRONTEND: noninteractive
         run: |
           apt-get update
-          apt-get install -y git ca-certificates curl software-properties-common libatomic1 bubblewrap jq openssh-server socat  # libatomic1: Playwright's node; jq: the agent-review workflow tests; openssh-server: the sshd tests; socat: the sandbox tests
+          apt-get install -y git ca-certificates curl libatomic1 bubblewrap jq openssh-server socat git-lfs  # libatomic1: Playwright's node; jq: the agent-review workflow tests; openssh-server: the sshd tests; socat: the sandbox tests; git-lfs: the LFS tests
+          # The host blocks a sandbox inside a sandbox, which the sandbox tests need.
+          echo 0 > /proc/sys/kernel/apparmor_restrict_unprivileged_userns
+          # This job runs as root: CAP_SETFCAP is kept, as the CLI keeps it, to map root in the inner sandbox.
+          bwrap --new-session --die-with-parent --unshare-user --unshare-net --unshare-pid --cap-drop ALL --cap-add CAP_SETFCAP --ro-bind / / --dev /dev --proc /proc -- unshare --user --map-root-user --mount --pid --fork true
           mkdir -p /run/sshd  # sshd does not start without it, and a container has no init that makes it
-          if [ "$LEG" = "latest" ]; then
-            add-apt-repository -y ppa:git-core/ppa
-            apt-get update
-            apt-get install -y git
-          fi
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
       - name: The git under test
-        env:
-          LEG: ${{ matrix.git }}
         run: |
           git --version
-          if [ "$LEG" = "2.43" ]; then
-            git --version | grep -q 'version 2\.43\.'  # Ubuntu 24.04's apt git; fail loudly if the image drifts
-          else
-            # the PPA git must be newer than the oldest leg, or both legs test the same git
-            dpkg --compare-versions "$(git --version | awk '{print $3}')" gt 2.43.99
-          fi
+          git --version | grep -q 'version 2\.43\.'  # Ubuntu 24.04's apt git; fail loudly if the image drifts
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
         with:
           version: "0.11.17"
@@ -211,28 +472,103 @@ jobs:
           git config --global user.name "moshpit ci"
           git config --global user.email "ci@example.invalid"
           git config --global init.defaultBranch main
-      - name: Run the whole suite
+      - name: Run this part of the suite
         env:
           TEST_SH_WORKERS: "4"
-          LEG: ${{ matrix.git }}
+          TEST_SH_TIMEOUT: "2400"  # above test.sh's own 30 minutes, below the job's 45
+          PART: ${{ matrix.part }}
           # So that -p tests.skip_report below finds the plugin: `uv run pytest` does not put the checkout on sys.path.
           PYTHONPATH: ${{ github.workspace }}
         run: |
-          set -o pipefail
           start=$SECONDS
           status=0
-          scripts/test.sh -rs -p no:cacheprovider -p tests.skip_report --skip-report="$RUNNER_TEMP/skips.json" 2>&1 | tee "$RUNNER_TEMP/pytest.log" || status=$?
-          echo "git $LEG suite time: $((SECONDS - start)) s (exit $status)"
+          scripts/test.sh -rfEs --force-short-summary -p tests.failure_annotations -p no:cacheprovider -p tests.skip_report --skip-report="$RUNNER_TEMP/report/skips.json" \
+            -p tests.ci_part --ci-part="$PART/$PARTS" --ci-part-report="$RUNNER_TEMP/report/part.json" || status=$?
+          echo "git 2.43 part $PART time: $((SECONDS - start)) s (exit $status)"
           exit "$status"
+      - name: Keep this part's reports for the git matrix job
+        if: ${{ !cancelled() }}  # a red part too: the issue of a red run takes the failing tests from here
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: git-2.43-part-${{ matrix.part }}
+          path: ${{ runner.temp }}/report
+          if-no-files-found: error
+          retention-days: 7  # a re-run of one red part, days later, still needs the others' reports
+          overwrite: true  # a re-run of this part replaces it
+
+  git-matrix:
+    # The required checks. Only `git matrix (2.43)` of a scheduled or manual run stands for a suite: every part succeeded,
+    # the parts ran the whole suite once, and nothing was skipped outside the allow list. Everywhere else the two checks
+    # pass without a test and their summaries say where the suite runs.
+    name: >-
+      ${{ github.event_name == 'pull_request' && github.base_ref != 'main'
+      && format('git matrix not run off main ({0})', matrix.git) || format('git matrix ({0})', matrix.git) }}
+    needs: [main-moved, pick-tests, git-matrix-part, queue-run]
+    # a scheduled run that runs no part skips this job, so that it does not count as a tested run (tools/git_runs.py)
+    if: >-
+      always() && (github.event_name != 'pull_request' || github.base_ref == 'main')
+      && needs.queue-run.outputs.green != 'true'
+      && (github.event_name != 'schedule' && github.event_name != 'workflow_dispatch'
+      || needs.main-moved.outputs.run == 'true')
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    env:
+      SUITE_HERE: >-
+        ${{ matrix.git == '2.43' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # a scheduled or manual run has the 2.43 leg alone: a red `latest` leg would be reported as a red 2.43 suite
+        git: >-
+          ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+          && '["2.43"]' || '["2.43", "latest"]') }}
+    steps:
+      - name: "Not run: only docs changed"
+        if: needs.pick-tests.outputs.docs_only == 'true'
+        run: echo "No test ran, only files under docs/ changed." | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: git 2.43 did not run here
+        if: matrix.git == '2.43' && env.SUITE_HERE != 'true' && needs.pick-tests.outputs.docs_only != 'true'
+        run: >-
+          echo "git 2.43: the suite was not run here. It runs on main every 3 hours when main has moved
+          (the scheduled runs of the tests workflow); a red run opens an issue." | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: env.SUITE_HERE == 'true' || matrix.git == 'latest' && needs.pick-tests.outputs.docs_only != 'true'
+        with:
+          persist-credentials: false
+      - name: The latest git has no run of its own
+        if: matrix.git == 'latest' && needs.pick-tests.outputs.docs_only != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -m tools.git_runs latest
+      - name: Every part succeeded
+        if: env.SUITE_HERE == 'true'
+        env:
+          RESULT: ${{ needs.git-matrix-part.result }}
+        run: |
+          echo "parts: $RESULT"
+          test "$RESULT" = success
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: env.SUITE_HERE == 'true'
+        with:
+          pattern: git-2.43-part-*
+          path: reports
+      - name: The parts ran every collected test
+        if: env.SUITE_HERE == 'true'
+        run: |
+          files=()
+          for k in $(seq "$PARTS"); do files+=("reports/git-2.43-part-$k/part.json"); done
+          python3 -m tools.check_parts --parts "$PARTS" "${files[@]}"
       - name: No skipped test outside the allow list
+        if: env.SUITE_HERE == 'true'
         env:
           # Only the allow list may skip. Root: the job runs as root in the container, where permission tests
           # cannot fail. The live smoke test needs a real model and a flag; the pytest job skips it too.
           # One entry per skipped test, as "node id: reason" (path::test_name, plus the parameter id of a
-          # parametrized test). The run above loads tests/skip_report.py, which writes skips.json with pytest's
+          # parametrized test). Each part loads tests/skip_report.py, which writes skips.json with pytest's
           # own node id and reason of each skipped test; tools/check_skips.py matches both exactly against
           # these entries, so line numbers play no part and an edit above a skip cannot break the job. A new skip, or a changed reason, fails the job until it is listed.
           ALLOWED_SKIPS: |
+            tests/test_acceptance_earlier.py::test_a_scratch_tree_that_cannot_be_cleaned_is_a_failed_check_not_a_pass: root ignores directory permissions
             tests/test_autonomy_flip.py::test_a_write_failure_leaves_the_file_old_and_the_next_sync_says_so: root ignores directory permissions
             tests/test_cover.py::test_an_unreadable_decisions_file_means_not_covered: root reads any file
             tests/test_flow.py::test_step2_decide_leaves_nothing_behind_when_the_design_dir_is_read_only: root can write to a read-only directory
@@ -245,10 +581,42 @@ jobs:
             tests/test_readonly.py::test_an_unreadable_programs_file_is_refused: root reads any file
             tests/test_safe_read.py::test_an_unreadable_file_is_an_error_without_the_path: root can read any file
         run: |
-          grep '^SKIPPED' "$RUNNER_TEMP/pytest.log" || true
+          files=()
+          for k in $(seq "$PARTS"); do files+=("reports/git-2.43-part-$k/skips.json"); done
           allowed="$RUNNER_TEMP/allowed-skips.txt"
           printf '%s\n' "$ALLOWED_SKIPS" > "$allowed"
-          # Node id plus reason, never the line: the skip report of the run above is the only data source.
-          # A missing or malformed report, a run that saw no test, or a malformed or repeated entry here
-          # fails the job (exit 2). Entries no skip matched are printed as stale, not failed.
-          uv run python tools/check_skips.py --skips "$RUNNER_TEMP/skips.json" --allowed "$allowed"
+          # Node id plus reason, never the line: the skip reports of the parts are the only data source.
+          # A missing or malformed report, a part that saw no test, or a malformed or repeated entry here
+          # fails the job (exit 2). Entries no part matched are printed as stale, not failed.
+          python3 tools/check_skips.py --skips "${files[@]}" --allowed "$allowed"
+
+  git-oldest-report:
+    # A red git 2.43 run of main: one open issue with the failing tests and the commits since the last green run.
+    name: report a red git 2.43 run
+    needs: [main-moved, git-matrix]
+    if: >-
+      ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.main-moved.outputs.run == 'true'
+      && needs.git-matrix.result == 'failure' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: git-2.43-part-*
+          path: reports
+      - name: Open the issue, or bring the open one up to date
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.sha }}
+          SINCE: ${{ needs.main-moved.outputs.since }}
+          REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          shopt -s nullglob
+          python3 -m tools.git_runs report reports/git-2.43-part-*/part.json

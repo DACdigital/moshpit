@@ -6,12 +6,12 @@ import pytest
 from fastapi.testclient import TestClient
 
 from moshpit.api import create_app
-from moshpit.gates import tasks as gate_tasks
 from moshpit.runs.manager import _env_cap
 from moshpit.sync import sync_project
 from moshpit.template import write_template
 from tests.conftest import run_git
 from tests.run_env import Env
+from tests.task_helpers import create_task
 from tests.test_runs import hang_behavior, run
 
 
@@ -34,7 +34,7 @@ def add_project(env, tmp_path, pid="other"):
 
 
 def task(env, pid):
-    tid = gate_tasks.create_task(env.conn, pid, "work", actor_id="t")
+    tid = create_task(env.conn, pid, "work", actor_id="t")
     env.conn.execute("UPDATE task SET status='ready', description='tiny' WHERE project_id=? AND id=?", (pid, tid))
     env.conn.commit()
     return tid
@@ -199,8 +199,8 @@ def git_out(path, *args):
 def test_create_repo_on_missing_folder(client, tmp_path):
     sent = []
 
-    async def fake_message(pid, text, to=None):
-        sent.append((pid, text))
+    async def fake_message(pid, text, to=None, person=False):
+        sent.append((pid, text, person))
         return {"started": ["analyst", "architect"], "run_ids": {}}
 
     client.app.state.flow.discovery_message = fake_message
@@ -209,7 +209,7 @@ def test_create_repo_on_missing_folder(client, tmp_path):
                                           "project_type": "llm", "share": 2.5, "first_message": "A tiny shop"})
     assert r.status_code == 201, r.text
     body = r.json()
-    assert sent == [(body["id"], "A tiny shop")] and body["share"] == 2.5
+    assert sent == [(body["id"], "A tiny shop", True)] and body["share"] == 2.5
     assert body["discovery"]["started"] == ["analyst", "architect"]
     assert (path / ".git").exists() and (path / ".moshpit" / "project.yaml").exists()
     yaml_text = (path / ".moshpit" / "project.yaml").read_text()

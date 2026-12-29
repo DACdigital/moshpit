@@ -15,7 +15,7 @@ from pathlib import Path
 
 from moshpit.safe_read import read_text_safe
 
-SCHEMA_VERSION = 31
+SCHEMA_VERSION = 50
 _ULID_CHARS = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
 
@@ -141,6 +141,15 @@ def init_db(path: Path | str) -> None:
             migrate_project_types(conn)
             if current < 30:
                 migrate_command_proposals(conn)
+            if current < 32:
+                migrate_repo_commands(conn)
+            if current < 33:
+                migrate_settings(conn)
+            if current < 36:
+                migrate_run_tasks(conn)
+            if current < 38:
+                from moshpit.flow.order import number_all
+                number_all(conn)
             _widen_checks(conn, schema)
             conn.executescript(schema)  # indexes and triggers of rebuilt tables
             conn.execute("INSERT INTO schema_version (version) VALUES (?)", (SCHEMA_VERSION,))
@@ -162,7 +171,26 @@ def _add_columns(conn: sqlite3.Connection) -> None:
     v28 adds start_stop (a new table only).
     v29 adds the command store tables (new tables only) and turns old commands into proposals (see migrate_command_proposals).
     v30 adds proposals for commands synced before sync proposed them (data only: that migration runs again).
-    v31 adds stop_work, stop_lift, held_step and builder_note (new tables only)."""
+    v31 adds stop_work, stop_lift, held_step and builder_note (new tables only).
+    v32 adds repo_command (a new table) and fills it (see migrate_repo_commands).
+    v33 adds proposals for sandbox_hosts and seat_owner (data only, see migrate_settings).
+    v34 adds review.rework.
+    v35 adds team_finding (a new table only).
+    v36 adds run.task_id (see migrate_run_tasks).
+    v37 adds run_time (a new table only).
+    v38 adds task.place and numbers the open tasks (see flow.order.number_all).
+    v39 adds project.order_version: how often a person moved a task.
+    v40 adds task.merges_on_github.
+    v41 adds appraisal and appraisal_proposal (new tables only).
+    v42 adds chat_message (a new table only).
+    v43 adds server_gap (a new table only).
+    v44 adds chat_message.run_id, asks and numbers.
+    v45 adds milestone.goal and features.
+    v46 adds feedback_note (a new table only).
+    v47 adds task.covers and roadmap_item.criteria_names.
+    v48 adds phone, phone_code and phone_address (new tables only).
+    v49 adds scenario_change (a new table only).
+    v50 adds attach (a new table only)."""
     cols = lambda t: {r["name"] for r in conn.execute(f"PRAGMA table_info({t})")}  # noqa: E731
     for table, column, decl in (("project", "test_command", "TEXT"), ("role", "eval_command", "TEXT"),
                                 ("task", "role_id", "TEXT"), ("project", "share", "REAL NOT NULL DEFAULT 1"),
@@ -188,7 +216,18 @@ def _add_columns(conn: sqlite3.Connection) -> None:
                                 ("task", "pr_url", "TEXT"), ("task", "forge_state", "TEXT"),
                                 ("task", "forge_error", "TEXT"), ("task", "forge_claimed_at", "TEXT"),
                                 ("discovery", "lead_silent", "INTEGER NOT NULL DEFAULT 0"),
-                                ("approval", "lead_at", "TEXT")):  # v27
+                                ("approval", "lead_at", "TEXT"),  # v27
+                                ("review", "rework", "INTEGER NOT NULL DEFAULT 0"),  # v34
+                                ("run", "task_id", "TEXT"),  # v36
+                                ("task", "place", "INTEGER"),  # v38
+                                ("project", "order_version", "INTEGER NOT NULL DEFAULT 0"),  # v39
+                                ("task", "merges_on_github", "INTEGER NOT NULL DEFAULT 0"),  # v40
+                                ("chat_message", "run_id", "TEXT"),  # v44
+                                ("chat_message", "asks", "INTEGER NOT NULL DEFAULT 0"),
+                                ("chat_message", "numbers", "TEXT"),
+                                ("milestone", "goal", "TEXT"),  # v45
+                                ("milestone", "features", "TEXT"),
+                                ("task", "covers", "TEXT"), ("roadmap_item", "criteria_names", "TEXT")):  # v47
         if column not in cols(table):
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
             if column == "audited":  # rows written before the column existed were audited when they were posted
@@ -221,16 +260,30 @@ def migrate_project_types(conn: sqlite3.Connection) -> None:
         conn.execute("UPDATE discovery SET project_type = ? WHERE project_id = ?", (dump_stored(parse_stored(value)), pid))
 
 
+def migrate_run_tasks(conn: sqlite3.Connection) -> None:
+    """v36: link older runs to their task where the reviews and approvals that name the run agree on one task. A lead
+    run stays unlinked: the lead asks about tasks it does not work on."""
+    have = {r["name"] for r in conn.execute("PRAGMA table_info(project)")}  # a very old project table lacks it
+    lead = "p.lead_role" if "lead_role" in have else "NULL"
+    conn.execute(
+        "UPDATE run SET task_id = (SELECT MIN(task_id) FROM ("
+        "   SELECT project_id, run_id, task_id FROM review UNION SELECT project_id, run_id, task_id FROM approval) x"
+        "  WHERE x.project_id = run.project_id AND x.run_id = run.id HAVING COUNT(DISTINCT x.task_id) = 1)"
+        " WHERE task_id IS NULL AND NOT EXISTS (SELECT 1 FROM agent a JOIN project p ON p.id = a.project_id"
+        f"  WHERE a.project_id = run.project_id AND a.id = run.agent_id AND a.role_id = {lead})")
+
+
 MIGRATED_REASON = "migrated: not approved"
 
 
-def migrate_command_proposals(conn: sqlite3.Connection) -> None:
-    """v29 and v30: project.setup_command, project.test_command and role.eval_command become proposals, never store
-    rows. An agent merge may have written them, and the database does not say who did, so the operator adopts each one.
-    The old columns stay. A text that was ever proposed for its command (pending, adopted or superseded) is skipped, so
-    a second run adds nothing; so is a text that splits to the stored argv (propose).
-    A value that cannot be a command (empty, too long, a NUL, a bad role id) is logged and skipped."""
-    from moshpit import commands
+# Still in the tables, but nothing writes them since v32 (sandbox_hosts: v33) and only the migrations read them.
+OLD_COMMAND_COLUMNS = ("setup_command", "test_command", "eval_command", "sandbox_hosts")
+
+
+def _old_commands(conn: sqlite3.Connection) -> list[tuple[str, str, str, str, str | None]]:
+    """The values in the command columns that sync wrote before schema 32: project.setup_command, project.test_command
+    and role.eval_command, as (project, name, text, file, synced commit). Only the migrations read them; blank ones
+    are left out."""
     have = {r["name"] for r in conn.execute("PRAGMA table_info(project)")}  # a very old project table lacks some
     cols = ", ".join(c if c in have else f"NULL AS {c}" for c in ("setup_command", "test_command", "synced_commit"))
     found: list[tuple[str, str, str, str, str | None]] = []
@@ -243,9 +296,17 @@ def migrate_command_proposals(conn: sqlite3.Connection) -> None:
         if r["project_id"] in synced:
             found.append((r["project_id"], f"eval:{r['id']}", r["eval_command"], f".moshpit/roles/{r['id']}.md",
                           synced[r["project_id"]]))
-    for pid, name, text, source, commit in found:
-        if text is None or not text.strip():
-            continue
+    return [f for f in found if f[2] is not None and f[2].strip()]
+
+
+def migrate_command_proposals(conn: sqlite3.Connection) -> None:
+    """v29 and v30: the old command columns become proposals, never store rows. An agent merge may have written them,
+    and the database does not say who did, so the operator adopts each one.
+    The old columns stay. A text that was ever proposed for its command (pending, adopted or superseded) is skipped, so
+    a second run adds nothing; so is a text that splits to the stored argv (propose).
+    A value that cannot be a command (empty, too long, a NUL, a bad role id) is logged and skipped."""
+    from moshpit import commands
+    for pid, name, text, source, commit in _old_commands(conn):
         try:
             if conn.execute("SELECT 1 FROM command_proposal WHERE project_id = ? AND name = ? AND sha256 = ?",
                             (pid, name, commands.text_sha256(text))).fetchone():
@@ -256,35 +317,72 @@ def migrate_command_proposals(conn: sqlite3.Connection) -> None:
             log.warning("not migrated: %s of project %s (%s)", name, pid, e.code)
 
 
-def skipped_commands(conn: sqlite3.Connection, project_id: str) -> list[dict[str, str]]:
-    """Old setup, test and eval values that cannot be a command, so they never became a proposal: name, text, and why.
-    A name that has a proposal or a stored command since is left out."""
+def migrate_repo_commands(conn: sqlite3.Connection) -> None:
+    """v32: fill repo_command as the last sync would have. Setup, test and eval come from the old columns. Acceptance
+    has no column: its newest proposal that is not superseded stands in until the next sync."""
     from moshpit import commands
-    old = conn.execute("SELECT setup_command, test_command FROM project WHERE id = ?", (project_id,)).fetchone()
-    found = [("setup", old["setup_command"]), ("test", old["test_command"])]
-    found += [(f"eval:{r['id']}", r["eval_command"]) for r in
-              conn.execute("SELECT id, eval_command FROM role WHERE project_id = ? ORDER BY id", (project_id,))]
-    handled = {r["name"] for r in conn.execute(
-        "SELECT name FROM command_proposal WHERE project_id = ? UNION SELECT name FROM project_command"
-        " WHERE project_id = ?", (project_id, project_id))}
-    out = []
-    for name, text in found:
-        if name in handled or text is None or not text.strip():
-            continue
+    found = _old_commands(conn) + [tuple(r) for r in conn.execute(
+        "SELECT project_id, name, text, source_file, source_commit FROM command_proposal WHERE id IN (SELECT MAX(id)"
+        " FROM command_proposal WHERE name = 'acceptance' AND state != 'superseded' GROUP BY project_id)")]
+    for pid, name, text, source, commit in found:
+        error = None
         try:
             commands.check_name(name)
             commands.offer(text)
         except commands.CommandError as e:
-            out.append({"name": name, "text": text, "code": e.code, "reason": e.message})
-    return out
+            error = e
+        commands.note_repo(conn, pid, name, text, source, commit, error)
+
+
+def _old_seat_owner(repo_path: str) -> str | None:
+    """`seat_owner` in the project.yaml of a repository, as it was read before v33; None when there is none or the file
+    cannot be read. Only the migration uses it, to make the proposal: the database never held the value."""
+    from moshpit import safe_yaml
+    try:
+        data = safe_yaml.load(read_text_safe(Path(repo_path) / ".moshpit" / "project.yaml"))
+        value = data.get("seat_owner")
+    except Exception as e:  # noqa: BLE001 - what a YAML text can raise is open (see safe_yaml); one project must not stop the upgrade
+        log.warning("seat_owner not read for the upgrade: %s", type(e).__name__)
+        return None
+    return value.strip() or None if isinstance(value, str) else None
+
+
+def migrate_settings(conn: sqlite3.Connection) -> None:
+    """v33: sandbox_hosts and seat_owner become proposals, as the commands did in v29. One exception, so that the upgrade
+    never opens a host to an agent: until a person decides, the old hosts that are on the built-in list stay in force,
+    also when none is left (no network). A setting the store knows already is skipped, so a second run adds nothing."""
+    from moshpit import commands
+    source = ".moshpit/project.yaml"
+    have = {r["name"] for r in conn.execute("PRAGMA table_info(project)")}  # a very old project table lacks it
+    commit = "synced_commit" if "synced_commit" in have else "NULL AS synced_commit"
+    for r in conn.execute(f"SELECT id, repo_path, sandbox_hosts, {commit} FROM project ORDER BY id").fetchall():
+        pid, owner = r["id"], _old_seat_owner(r["repo_path"])
+        for name, text in (("sandbox_hosts", r["sandbox_hosts"]), ("seat_owner", owner and json.dumps(owner))):
+            if text is None or conn.execute(
+                    "SELECT 1 FROM repo_command WHERE project_id = :p AND name = :n UNION SELECT 1 FROM project_setting"
+                    " WHERE project_id = :p AND key = :n UNION SELECT 1 FROM command_proposal WHERE project_id = :p"
+                    " AND name = :n", {"p": pid, "n": name}).fetchone():
+                continue
+            if name == "sandbox_hosts":
+                from moshpit.workers.claude import SANDBOX_DOMAINS
+                commands.keep_hosts(conn, pid, [h for h in json.loads(text) if h in SANDBOX_DOMAINS])
+            error = None
+            try:
+                commands.propose(conn, pid, name, text, source_file=source, source_commit=r["synced_commit"],
+                                 reason=MIGRATED_REASON, actor_id="migration")
+            except commands.CommandError as e:
+                error = e
+            commands.note_repo(conn, pid, name, text, source, r["synced_commit"], error)
 
 
 def _widen_checks(conn: sqlite3.Connection, schema: str) -> None:
     """SQLite cannot change a CHECK, so a table is rebuilt from schema.sql when its CHECK lacks a marker. Rows are kept.
     v4 added the gate types question and proposal (approval, gate_rule). v5 adds the decider and actor type `mcp`
     (approval, audit_event). v8 adds the gate type dependency (D-29). v16 adds the approval status withdrawn.
-    v21 adds the advisor trigger kind phase. The audit triggers are created again by the caller (schema.sql)."""
-    wanted = {"approval": ("'question'", "'mcp'", "'dependency'", "'withdrawn'"), "gate_rule": ("'question'", "'dependency'"),
+    v21 adds the advisor trigger kind phase. v49 adds the gate type scenario_change. The audit triggers are created again
+    by the caller (schema.sql)."""
+    wanted = {"approval": ("'question'", "'mcp'", "'dependency'", "'withdrawn'", "'scenario_change'"),
+              "gate_rule": ("'question'", "'dependency'", "'scenario_change'"),
               "audit_event": ("'mcp'",), "scenario_set": ("'waived'",), "advisor_trigger": ("'phase'",)}
     for table, markers in wanted.items():
         sql = conn.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)).fetchone()[0]

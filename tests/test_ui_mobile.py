@@ -2,45 +2,36 @@
 
 Skipped when playwright, a browser or ui/dist is missing."""
 
+import contextlib
 import shutil
-import socket
-import threading
 from itertools import pairwise
 from pathlib import Path
 
 import pytest
 
 from tests.ui_demo import DEMO_ID, seed_demo
-from tests.waiting import until
+from tests.ui_server import serve
+from tests.waiting import WAIT_S
 
 DIST = Path(__file__).resolve().parents[1] / "ui" / "dist"
 PHONE = {"width": 390, "height": 844}
 TABLET = {"width": 820, "height": 1180}
 PAGES = ["", "/new", f"/p/{DEMO_ID}", f"/p/{DEMO_ID}/approvals", f"/p/{DEMO_ID}/inbox", f"/p/{DEMO_ID}/discovery",
-         f"/p/{DEMO_ID}/design", f"/p/{DEMO_ID}/crew", f"/p/{DEMO_ID}/compare", f"/p/{DEMO_ID}/runs",
-         f"/p/{DEMO_ID}/gates", f"/p/{DEMO_ID}/audit", f"/p/{DEMO_ID}/outcomes", f"/p/{DEMO_ID}/roadmap"]
+         f"/p/{DEMO_ID}/design", f"/p/{DEMO_ID}/crew", f"/p/{DEMO_ID}/compare", f"/p/{DEMO_ID}/time", f"/p/{DEMO_ID}/runs",
+         f"/p/{DEMO_ID}/gates", f"/p/{DEMO_ID}/audit", f"/p/{DEMO_ID}/outcomes", f"/p/{DEMO_ID}/roadmap",
+         "/notes", f"/p/{DEMO_ID}/notes", f"/p/{DEMO_ID}/reviews"]
 
 
 @pytest.fixture(scope="module")
 def base_url(tmp_path_factory):
     if not (DIST / "index.html").exists():
         pytest.skip("ui/dist is not built (cd ui && npm run build)")
-    import uvicorn
-
     from moshpit.api import create_app
 
     tmp = tmp_path_factory.mktemp("mobile")
     seed_demo(tmp / "m.db", tmp / "repo")
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
-    server = uvicorn.Server(uvicorn.Config(create_app(tmp / "m.db", ui_dist=DIST), host="127.0.0.1", port=port, log_level="warning"))
-    t = threading.Thread(target=server.run, daemon=True)
-    t.start()
-    until(lambda: server.started, "the test server started", observe=lambda: f"started={server.started}")
-    yield f"http://127.0.0.1:{port}"
-    server.should_exit = True
-    t.join(timeout=5)
+    with serve(create_app(tmp / "m.db", ui_dist=DIST)) as base:
+        yield base
 
 
 @pytest.fixture(scope="module")
@@ -63,11 +54,18 @@ def browser():
 
 def open_page(browser, base_url, path, viewport):
     ctx = browser.new_context(viewport=viewport, is_mobile=True, has_touch=True)
-    page = ctx.new_page()
-    page.goto(f"{base_url}/#{path}")
-    page.wait_for_selector("main.content *")
-    page.wait_for_function("!document.querySelector('main.content .spin')")
-    page.wait_for_timeout(400)
+    try:
+        page = ctx.new_page()
+        page.goto(f"{base_url}/#{path}")
+        page.wait_for_selector("main.content *")
+        page.wait_for_function("!document.querySelector('main.content .spin')")
+        page.locator(".side .ver").wait_for(state="attached")  # the sidebar's data too: it can come after the page's
+        page.wait_for_function("document.fonts.status === 'loaded'")  # the fonts are in, so the measured layout is final
+    except BaseException:  # a page left open keeps its connection to the server, and a server that cannot stop
+        # fails whoever owns it: close the context, then let the original error (a slow goto, a failed wait) through
+        with contextlib.suppress(Exception):
+            ctx.close()
+        raise
     return ctx, page
 
 
@@ -77,7 +75,8 @@ def test_no_sideways_scroll(browser, base_url, path, viewport):
     ctx, page = open_page(browser, base_url, path, viewport)
     try:
         w = page.evaluate("[document.scrollingElement.scrollWidth, innerWidth]")
-        assert w[0] <= w[1], f"{path or '/'} scrolls sideways: {w[0]} > {w[1]}"
+        # a phone widens its layout viewport to fit wide content, so innerWidth is no limit
+        assert w[0] <= viewport["width"] and w[1] == viewport["width"], f"{path or '/'} scrolls sideways: {w}"
     finally:
         ctx.close()
 
@@ -111,9 +110,9 @@ def test_menu_and_bottom_bar_work_on_phone(browser, base_url):
         bar = page.get_by_role("navigation", name="Quick links")
         assert bar.is_visible()
         page.wait_for_function("getComputedStyle(document.getElementById('side')).visibility === 'hidden'")  # drawer is closed
-        page.get_by_role("button", name="Menu").click()
+        page.get_by_role("button", name="More").click()
         page.wait_for_function("getComputedStyle(document.getElementById('side')).visibility === 'visible'")
-        page.wait_for_timeout(250)  # the slide-in
+        page.wait_for_function("getComputedStyle(document.getElementById('side')).transform === 'none'")  # the slide-in is done
         audit = page.get_by_role("link", name="Audit")
         assert 0 <= audit.bounding_box()["x"] < 390
         audit.click()
@@ -123,14 +122,14 @@ def test_menu_and_bottom_bar_work_on_phone(browser, base_url):
         page.wait_for_url("**/approvals")
         # closed drawer links are out of the tab order; Escape closes it and focus goes back to the button
         assert page.evaluate("getComputedStyle(document.getElementById('side')).visibility") == "hidden"
-        menu = page.get_by_role("button", name="Menu")
+        menu = page.get_by_role("button", name="More")
         menu.click()
         page.wait_for_function("getComputedStyle(document.getElementById('side')).visibility === 'visible'")
         assert menu.get_attribute("aria-expanded") == "true"
         assert page.evaluate("document.getElementById('side').contains(document.activeElement)")
         page.keyboard.press("Escape")
         page.wait_for_function("getComputedStyle(document.getElementById('side')).visibility === 'hidden'")
-        assert page.evaluate("document.activeElement.getAttribute('aria-label')") == "Menu"
+        assert page.evaluate("document.activeElement.textContent.trim()") == "More"
         # tapping the link of the page you are on also closes it
         menu.click()
         page.wait_for_function("getComputedStyle(document.getElementById('side')).visibility === 'visible'")
@@ -148,7 +147,7 @@ def test_desktop_keeps_the_sidebar(browser, base_url):
         page.wait_for_selector("main.content *")
         assert page.get_by_role("link", name="Audit").first.bounding_box()["x"] >= 0
         assert not page.get_by_role("navigation", name="Quick links").is_visible()
-        assert not page.get_by_role("button", name="Menu").is_visible()
+        assert not page.get_by_role("button", name="More").is_visible()
     finally:
         ctx.close()
 
@@ -158,22 +157,12 @@ def long_path_url(tmp_path_factory):
     """A server whose demo project sits in a folder with a very long name, whatever the temp dir is."""
     if not (DIST / "index.html").exists():
         pytest.skip("ui/dist is not built (cd ui && npm run build)")
-    import uvicorn
-
     from moshpit.api import create_app
 
     tmp = tmp_path_factory.mktemp("mobile-long")
     seed_demo(tmp / "m.db", tmp / ("longfolder" * 12) / "repo")
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
-    server = uvicorn.Server(uvicorn.Config(create_app(tmp / "m.db", ui_dist=DIST), host="127.0.0.1", port=port, log_level="warning"))
-    t = threading.Thread(target=server.run, daemon=True)
-    t.start()
-    until(lambda: server.started, "the test server started", observe=lambda: f"started={server.started}")
-    yield f"http://127.0.0.1:{port}"
-    server.should_exit = True
-    t.join(timeout=5)
+    with serve(create_app(tmp / "m.db", ui_dist=DIST)) as base:
+        yield base
 
 
 def test_long_project_path_does_not_widen_the_phone_page(browser, long_path_url):
@@ -182,16 +171,16 @@ def test_long_project_path_does_not_widen_the_phone_page(browser, long_path_url)
         page.wait_for_selector(".page-h .sub")  # the path row shows up only when the project detail has loaded
         assert page.evaluate("document.querySelector('.page-h .sub').textContent.length") > 100  # the path is on screen
         assert page.evaluate("innerWidth") == PHONE["width"], "a long path made the phone page wider than the screen"
-        page.get_by_role("button", name="Menu").click()
+        page.get_by_role("button", name="More").click()
         page.wait_for_function("getComputedStyle(document.getElementById('side')).visibility === 'visible'")
         page.wait_for_function("getComputedStyle(document.getElementById('side')).transform === 'none'",
-                               timeout=5000)  # the slide-in is done
+                               timeout=WAIT_S * 1000)  # the slide-in is done; the usual wait (tests/waiting.py)
         links = page.locator("#side nav a")
         boxes = [links.nth(i).bounding_box() for i in range(links.count())]
         assert len(boxes) >= 10
         for a, b in pairwise(boxes):
             assert a["y"] + a["height"] <= b["y"] + 0.5, "two menu links overlap"
         links.last.click()
-        page.wait_for_url("**/audit")
+        page.wait_for_url("**/phones")
     finally:
         ctx.close()

@@ -20,7 +20,7 @@ CREATE TABLE IF NOT EXISTS project (
   worktree_dir TEXT NOT NULL DEFAULT '.worktrees',
   setup_command TEXT,
   test_command TEXT,
-  sandbox_hosts TEXT,  -- JSON list of hosts agent Bash may reach; NULL: moshpit default (schema 8)
+  sandbox_hosts TEXT,  -- not used since schema 33: the accepted value is in project_setting
   default_gate_mode TEXT NOT NULL DEFAULT 'human' CHECK (default_gate_mode IN ('human','reviewer','auto')),
   current_phase TEXT,
   max_parallel_agents INTEGER NOT NULL DEFAULT 30,
@@ -32,7 +32,8 @@ CREATE TABLE IF NOT EXISTS project (
   budget_cap TEXT,
   synced_commit TEXT,
   gates_uncommitted INTEGER NOT NULL DEFAULT 0,
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  order_version INTEGER NOT NULL DEFAULT 0  -- moves of a task in the one order; a move names the one it read (schema 39)
 );
 
 CREATE TABLE IF NOT EXISTS counter (
@@ -97,7 +98,7 @@ CREATE TABLE IF NOT EXISTS rule_set (
 CREATE TABLE IF NOT EXISTS gate_rule (
   project_id TEXT NOT NULL REFERENCES project(id),
   uid TEXT NOT NULL UNIQUE,
-  gate TEXT NOT NULL CHECK (gate IN ('phase','spec','risky','merge','budget','stuck','role','question','proposal','dependency')),
+  gate TEXT NOT NULL CHECK (gate IN ('phase','spec','risky','merge','budget','stuck','role','question','proposal','dependency','scenario_change')),
   role_id TEXT,
   action_pattern TEXT,
   mode TEXT NOT NULL CHECK (mode IN ('human','lead','reviewer','auto','deny')),
@@ -153,11 +154,14 @@ CREATE TABLE IF NOT EXISTS task (
   created_by TEXT NOT NULL,
   created_at TEXT NOT NULL,
   owns TEXT,  -- JSON list of the files and folders the task changes
+  covers TEXT,  -- JSON list of the acceptance criteria numbers the task builds; NULL: not known (schema 46)
   pr_number INTEGER,  -- the forge flow: pull request number and link, last good step, last failed step, merge claim time
   pr_url TEXT,
   forge_state TEXT,
   forge_error TEXT,
   forge_claimed_at TEXT,
+  place INTEGER,  -- where an open task stands in the one order, 1 at the top; NULL: last (schema 38)
+  merges_on_github INTEGER NOT NULL DEFAULT 0,  -- set at a build start; such a task is never merged locally
   PRIMARY KEY (project_id, id)
 );
 
@@ -166,6 +170,7 @@ CREATE TABLE IF NOT EXISTS run (
   id TEXT NOT NULL,
   uid TEXT NOT NULL UNIQUE,
   agent_id TEXT NOT NULL,
+  task_id TEXT,  -- the task the run was started for (schema 36); NULL: a run without a task, or not known
   mode TEXT NOT NULL CHECK (mode IN ('plan','build')),
   status TEXT NOT NULL DEFAULT 'running' CHECK (status IN ('running','finished','failed','interrupted')),
   session_id TEXT,
@@ -209,7 +214,7 @@ CREATE TABLE IF NOT EXISTS approval (
   project_id TEXT NOT NULL REFERENCES project(id),
   id TEXT NOT NULL,
   uid TEXT NOT NULL UNIQUE,
-  gate TEXT NOT NULL CHECK (gate IN ('phase','spec','risky','merge','budget','stuck','role','question','proposal','dependency')),
+  gate TEXT NOT NULL CHECK (gate IN ('phase','spec','risky','merge','budget','stuck','role','question','proposal','dependency','scenario_change')),
   title TEXT NOT NULL,
   task_id TEXT,
   agent_id TEXT,
@@ -326,6 +331,8 @@ CREATE TABLE IF NOT EXISTS milestone (
   name TEXT NOT NULL,
   position INTEGER NOT NULL,
   after_items TEXT,  -- JSON list of item ids that must be done before any task of this milestone starts (schema 7)
+  goal TEXT,  -- set on a milestone a person kept for later, with features, a JSON list (schema 45)
+  features TEXT,
   PRIMARY KEY (project_id, id)
 );
 
@@ -338,6 +345,7 @@ CREATE TABLE IF NOT EXISTS roadmap_item (
   spec_path TEXT NOT NULL,
   after_items TEXT,  -- JSON list of item ids that must be done before any task of this item starts (schema 7)
   human_done INTEGER NOT NULL DEFAULT 0,  -- 1: done only when a human marks it (item_mark), not when its tasks are
+  criteria_names TEXT,  -- JSON object: criterion number to the planner's short name (schema 46)
   PRIMARY KEY (project_id, id)
 );
 
@@ -368,7 +376,8 @@ CREATE TABLE IF NOT EXISTS review (
   verdict TEXT NOT NULL CHECK (verdict IN ('approve','changes')),
   summary TEXT NOT NULL DEFAULT '',
   findings TEXT NOT NULL DEFAULT '[]',
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  rework INTEGER NOT NULL DEFAULT 0  -- 1: the reviewer says the approach must be redone
 );
 
 -- A review round posted on a pull request: the host's review id and the comment id of each finding.
@@ -513,6 +522,28 @@ CREATE TABLE IF NOT EXISTS scenario_set (
   PRIMARY KEY (project_id, item_id)
 );
 
+-- A wanted change of scenarios of an earlier item (schema 49, flow/scenario_change.py).
+CREATE TABLE IF NOT EXISTS scenario_change (
+  project_id TEXT NOT NULL REFERENCES project(id),
+  id TEXT NOT NULL,
+  code_task TEXT NOT NULL,
+  item_id TEXT NOT NULL,
+  scenarios TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  source TEXT,
+  quote TEXT,
+  question TEXT,  -- the question, or the section of the brief, the quote answers
+  said TEXT,  -- the person's whole words there
+  decider TEXT,
+  test_task TEXT,  -- the task that writes its new tests
+  handed INTEGER,  -- the last audit row when the test task got it: only a later review counts
+  failed_before INTEGER NOT NULL DEFAULT 0,  -- failed test runs of the code task when it was ordered
+  status TEXT NOT NULL CHECK (status IN ('proposed','approved','rejected','withdrawn','merged')),
+  approval_id TEXT,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (project_id, id)
+);
+
 -- Operator command store (schema 29). Only the operator writes it (commands.py); agent text from the repo becomes a
 -- command_proposal and is never run. Names: setup, test, acceptance, mobile_start, eval:<role>.
 CREATE TABLE IF NOT EXISTS project_command (
@@ -541,7 +572,22 @@ CREATE TABLE IF NOT EXISTS command_proposal (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS command_proposal_one_pending ON command_proposal (project_id, name) WHERE state = 'pending';
 
--- Operator policy settings such as sandbox_hosts and seat_owner (schema 29), written only by the operator.
+-- The commands the repository offers, as the last sync read them (schema 32), replaced by each sync. It says which
+-- commands the operator still has to accept and which accepted ones the repository dropped. Nothing runs from it.
+CREATE TABLE IF NOT EXISTS repo_command (
+  project_id TEXT NOT NULL REFERENCES project(id),
+  name TEXT NOT NULL,
+  text TEXT NOT NULL,
+  source_file TEXT,
+  source_commit TEXT,
+  code TEXT,  -- set when the text cannot be a command, with the reason
+  reason TEXT,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (project_id, name)
+);
+
+-- Operator policy settings sandbox_hosts and seat_owner (schema 29, used since 33), written only by commands.py: the
+-- operator accepts a proposal. The upgrade to 33 may keep a narrower list of hosts in force (set_by "migration").
 CREATE TABLE IF NOT EXISTS project_setting (
   project_id TEXT NOT NULL REFERENCES project(id),
   key TEXT NOT NULL,
@@ -550,4 +596,151 @@ CREATE TABLE IF NOT EXISTS project_setting (
   set_at TEXT NOT NULL,
   created_at TEXT NOT NULL,
   PRIMARY KEY (project_id, key)
+);
+
+-- Team findings (schema 35): facts a builder reported for later builders. Agent text: data, never a rule.
+-- base_commit is the merge commit, NULL until the task merges. Rows are never deleted.
+CREATE TABLE IF NOT EXISTS team_finding (
+  project_id TEXT NOT NULL REFERENCES project(id),
+  id TEXT NOT NULL,
+  task_id TEXT NOT NULL,
+  run_id TEXT NOT NULL,
+  agent_id TEXT NOT NULL,
+  fact TEXT NOT NULL,
+  checked TEXT NOT NULL,
+  files TEXT NOT NULL,  -- JSON list of repo-relative files
+  created_at TEXT NOT NULL,
+  base_commit TEXT,
+  state TEXT NOT NULL DEFAULT 'active' CHECK (state IN ('active','dropped','merged','replaced')),
+  state_by TEXT,
+  state_reason TEXT,
+  merged_into TEXT,
+  PRIMARY KEY (project_id, id)
+);
+
+-- Time statistics (schema 37): how each ended run split its time, as whole seconds since 1970. Only times and kinds.
+CREATE TABLE IF NOT EXISTS run_time (
+  project_id TEXT NOT NULL REFERENCES project(id),
+  run_id TEXT NOT NULL,
+  started INTEGER NOT NULL,
+  ended INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  PRIMARY KEY (project_id, run_id, started)
+);
+
+-- Reviews of the crew (schema 41). numbers, report and evidence are JSON snapshots, so an old review stays readable.
+-- since and until are seconds since 1970; no since: everything. report: the writer's checked report without its
+-- proposals, which are rows below. evidence: the cleaned excerpts the writer saw, and the agents it could name.
+CREATE TABLE IF NOT EXISTS appraisal (
+  project_id TEXT NOT NULL REFERENCES project(id),
+  id TEXT NOT NULL,
+  uid TEXT NOT NULL UNIQUE,
+  subject TEXT NOT NULL,  -- 'crew' or an agent id
+  period TEXT NOT NULL,
+  since INTEGER,
+  until INTEGER NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('running','done','too_few','failed')),
+  run_id TEXT,  -- NULL: no run started
+  started_by TEXT NOT NULL,
+  numbers TEXT NOT NULL,
+  report TEXT,
+  evidence TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  ended_at TEXT,
+  PRIMARY KEY (project_id, id)
+);
+
+CREATE TABLE IF NOT EXISTS appraisal_proposal (
+  project_id TEXT NOT NULL REFERENCES project(id),
+  appraisal_id TEXT NOT NULL,
+  section TEXT NOT NULL CHECK (section IN ('problems','great')),
+  item INTEGER NOT NULL,  -- its place in that list of the report
+  agent TEXT NOT NULL,  -- whom the change is for
+  kind TEXT NOT NULL,
+  text TEXT,  -- the lines to add, or the model
+  line TEXT,  -- the line of the present text that `text` replaces; not used yet
+  reason TEXT NOT NULL,
+  target TEXT,  -- the number the change is to move, and its value at the review
+  target_value REAL,
+  state TEXT NOT NULL DEFAULT 'open' CHECK (state IN ('open','accepted','rejected')),
+  approval_id TEXT,
+  decided_by TEXT,
+  applied_at TEXT,
+  PRIMARY KEY (project_id, appraisal_id, section, item)
+);
+
+-- The chat between the person and the lead (schema 42, flow/lead_chat.py). Not tied to a run. Only a message of
+-- the person has a delivery state; reply_to is the message an answer belongs to.
+CREATE TABLE IF NOT EXISTS chat_message (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES project(id),
+  who TEXT NOT NULL CHECK (who IN ('person','lead')),
+  text TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  reply_to TEXT REFERENCES chat_message(id),
+  state TEXT CHECK (state IN ('saved','with_lead','answered')),
+  run_id TEXT,  -- the lead run that has it (schema 44)
+  asks INTEGER NOT NULL DEFAULT 0,  -- turns of that run that ended with it and no answer
+  numbers TEXT  -- under an answer of the lead: the state moshpit counted then, as JSON
+);
+CREATE INDEX IF NOT EXISTS chat_message_project ON chat_message (project_id);
+
+-- Time statistics (schema 43): when the server did not run although it was started (the computer slept).
+CREATE TABLE IF NOT EXISTS server_gap (
+  started TEXT NOT NULL,
+  ended TEXT NOT NULL
+);
+
+-- The person's feedback notes (schema 46). Deleting keeps the row; taken_* say which planner start got the words.
+CREATE TABLE IF NOT EXISTS feedback_note (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES project(id),
+  text TEXT NOT NULL,
+  page TEXT NOT NULL,  -- the UI path the note was written on
+  author TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  taken_at TEXT,
+  taken_run TEXT,
+  deleted_at TEXT
+);
+CREATE INDEX IF NOT EXISTS feedback_note_project ON feedback_note (project_id);
+
+-- Phone sign-in (schema 48, phones.py). Times are seconds since 1970. No secret is here, only its SHA-256.
+-- phone_code and phone_address have at most one row. The row of a phone that ended is deleted.
+CREATE TABLE IF NOT EXISTS phone_code (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  code_hash TEXT NOT NULL,
+  ends_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS phone (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  cookie_hash TEXT NOT NULL UNIQUE,
+  key_hash TEXT NOT NULL,
+  signed_in_at INTEGER NOT NULL,
+  last_used_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS phone_address (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  origin TEXT NOT NULL
+);
+
+-- An existing project that is looked at before a yes (schema 50, attach_routes.py). It is not a project yet: no other
+-- table and no run knows it, so nothing writes into its folder.
+CREATE TABLE IF NOT EXISTS attach (
+  id TEXT PRIMARY KEY,  -- the id the project gets
+  name TEXT NOT NULL,
+  repo_path TEXT NOT NULL UNIQUE,
+  state TEXT NOT NULL CHECK (state IN ('looking','reading','to_sign','signed','skipped')),
+  branch TEXT NOT NULL,  -- the main branch a yes commits on
+  commit_sha TEXT NOT NULL,
+  project_type TEXT,  -- a JSON list, the person's choice; with max_agents and share, for .moshpit/ at the yes
+  max_agents INTEGER,
+  share REAL,
+  note TEXT,  -- what the person wrote while waiting
+  fetched_at TEXT,
+  fetch_problem TEXT,
+  created_at TEXT NOT NULL
 );

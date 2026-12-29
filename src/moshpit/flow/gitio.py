@@ -3,11 +3,14 @@
 import logging
 import subprocess
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 from moshpit.gates.errors import GateError
-from moshpit.privacy import agent_text, cut_file_quotes, git_env, git_identity_args, safe_text, scrub_paths
-from moshpit.safe_read import FileMissing, ReadError, read_bytes_under, unlink_under, write_bytes_under
+from moshpit.gitsafe import check_add, host_env, run_host
+from moshpit.privacy import DIFF_LIKE, PLAIN_DIFF, agent_text, cut_file_quotes, git_identity_args, safe_text, scrub_paths
+from moshpit.safe_read import FileMissing, NotARegularFile, ReadError, read_bytes_under, unlink_under, write_bytes_under
 
 
 log = logging.getLogger(__name__)
@@ -16,11 +19,33 @@ log = logging.getLogger(__name__)
 REPO_LOCK = threading.RLock()
 
 
-def git(repo: Path | str, *args: str, check: bool = True) -> subprocess.CompletedProcess:
-    r = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, env=git_env())
+def _plain(args: tuple[str, ...]) -> tuple[str, ...]:
+    """A diff-like subcommand with PLAIN_DIFF, also for `--quiet`: `diff.trustExitCode` starts the program there too."""
+    if args[0] in ("status", "diff"):  # no second git in a submodule; `add`, `commit` and `merge` have no such option
+        args = (args[0], "--ignore-submodules=dirty", *args[1:])
+    return (args[0], *PLAIN_DIFF, *args[1:]) if args[0] in DIFF_LIKE else args
+
+
+def _command(args: tuple[str, ...]) -> str:
+    """The git command of `args`, for an error text: the first word after any `-c key=value` settings."""
+    while args[0] == "-c":
+        args = args[2:]
+    return args[0]
+
+
+def git(repo: Path | str, *args: str, check: bool = True, timeout: float | None = None) -> subprocess.CompletedProcess:
+    try:
+        r = run_host(repo, *_plain(args), text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise GateError(409, "GIT_FAILED", f"git {_command(args)} timed out") from None
     if check and r.returncode != 0:
-        raise GateError(409, "GIT_FAILED", f"git {args[0]} failed: {(r.stderr or r.stdout).strip()}")
+        raise GateError(409, "GIT_FAILED", f"git {_command(args)} failed: {(r.stderr or r.stdout).strip()}")
     return r
+
+
+def git_bytes(repo: Path | str, *args: str) -> subprocess.CompletedProcess[bytes]:
+    """`git` with the output as bytes, for `-z` lists: a file name need not be UTF-8. The caller checks returncode."""
+    return run_host(repo, *_plain(args))
 
 
 def head(repo: Path | str, ref: str = "HEAD") -> str | None:
@@ -28,16 +53,16 @@ def head(repo: Path | str, ref: str = "HEAD") -> str | None:
     return r.stdout.strip() if r.returncode == 0 else None
 
 
-def branch_sha(repo: Path | str, branch: str) -> str:
+def branch_sha(repo: Path | str, branch: str, *, timeout: float | None = None) -> str:
     """The commit a local branch points at, as a full id. A bare name is never handed to git for a gate decision: git
     resolves `main` to refs/tags/main before refs/heads/main, and an agent can create a tag. `show-ref --verify`
     reads exactly `refs/heads/<name>`: the branch or an error. `rev-parse` would also try the tag
     refs/tags/refs/heads/<name> when the branch is gone."""
     if not branch or branch.startswith("-"):
         raise GateError(409, "GIT_FAILED", f"'{branch[:60]}' is not a branch name")
-    sha = git(repo, "show-ref", "--verify", "--hash", f"refs/heads/{branch}").stdout.strip()
+    sha = git(repo, "show-ref", "--verify", "--hash", f"refs/heads/{branch}", timeout=timeout).stdout.strip()
     # A ref can hold a tag or a tree id: only a commit id is a branch head.
-    if git(repo, "rev-parse", "--verify", f"{sha}^{{commit}}", check=False).stdout.strip() != sha:
+    if git(repo, "rev-parse", "--verify", f"{sha}^{{commit}}", check=False, timeout=timeout).stdout.strip() != sha:
         raise GateError(409, "GIT_FAILED", f"'{branch[:60]}' does not point at a commit")
     return sha
 
@@ -51,10 +76,11 @@ def identity_args(repo: Path | str) -> list[str]:
 
 def commit_paths(repo: Path | str, paths: list[str], message: str, *, force: bool = False) -> str | None:
     """Stage and commit only `paths` (relative to the repo). Returns the commit id, or None if nothing changed.
-    git_env() makes every path literal: a name with a glob character in it (`a*`) is that one file.
+    `host_env` makes every path literal: a name with a glob character in it (`a*`) is that one file.
     `force` also stages a path the project's .gitignore covers: for a file the human chose to add."""
     with REPO_LOCK:
         try:
+            check_add(repo, host_env(repo), paths)
             git(repo, "add", *(["-f"] if force else []), "--", *paths)
             if git(repo, "diff", "--cached", "--quiet", "--", *paths, check=False).returncode == 0:
                 return None
@@ -131,7 +157,7 @@ def head_blob(repo: Path | str, rel: str) -> bytes | None:
     Raises GitReadError when git itself fails: the answer is then unknown."""
     def run(*args: str) -> subprocess.CompletedProcess:
         try:
-            return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, env=git_env())
+            return run_host(repo, *args)
         except OSError as e:
             raise GitReadError(type(e).__name__) from None
 
@@ -193,3 +219,39 @@ def restore_file(repo: Path | str, rel: str, old: bytes | None) -> bool:
     except Exception:
         log.exception("could not put %s back", rel)
         return True
+
+
+@contextmanager
+def restoring(repo: Path | str, rels: list[str]) -> Iterator[dict[str, bytes]]:
+    """Write several repo files and commit them as one step under the repo lock. The block notes in the yielded dict
+    what it wrote. When it fails before its commit, a file that still holds that comes back as it was; one that somebody
+    changed since, or that cannot be read or put back, is logged by name. The first error stays the one raised.
+    A caller takes the database write lock before this, never inside the block (lock order)."""
+    with REPO_LOCK:
+        start = head(repo)
+        old: dict[str, bytes | None] = {}
+        wrote: dict[str, bytes] = {}
+        for rel in rels:
+            try:
+                old[rel] = snapshot(repo, rel)
+            except NotARegularFile:  # a link at the name: the write replaces it, and a link is never put back
+                old[rel] = None
+            except ReadError:  # no permission, or a linked folder above it (then the write refuses in its own words)
+                log.error("could not read %s; it cannot be put back after a failure", rel)
+        try:
+            yield wrote
+        except Exception:
+            for rel in old.keys() & wrote.keys():
+                try:
+                    now, before = snapshot(repo, rel), old[rel]
+                    if now != wrote[rel]:
+                        log.error("%s changed since it was written; it is left as it is", rel)
+                    elif head(repo) == start or head_blob(repo, rel) != now:  # else the commit worked
+                        parts, name = _split(rel)
+                        if before is None:
+                            unlink_under(repo, parts, name)
+                        else:
+                            write_bytes_under(repo, parts, name, before)
+                except Exception:
+                    log.exception("could not put %s back", rel)
+            raise

@@ -5,9 +5,11 @@ import sqlite3
 import pytest
 from fastapi.testclient import TestClient
 
+from moshpit import db
 from moshpit.api import create_app
 from moshpit.runs import manager as manager_mod
 from moshpit.runs.manager import RunManager
+from tests.command_store import set_setting
 from tests.fakes import FakeSDK
 from tests.run_env import FakeGate, OkAdapter
 
@@ -42,9 +44,9 @@ def set_agent_seat(api, agent, uid):
 
 
 def set_owner(api, uid):
-    path = api.repo / ".moshpit" / "project.yaml"
-    path.write_text(path.read_text() + f"seat_owner: {uid}\n")
-    assert api.post("/v1/projects/demo/sync").status_code == 200
+    conn = db.connect(api.db)
+    set_setting(conn, "seat_owner", uid)
+    conn.close()
 
 
 def test_header_data_names_the_seat_owner(api):

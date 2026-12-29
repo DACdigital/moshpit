@@ -28,7 +28,7 @@ export default function Gates() {
         </button>
         <button className="opt" aria-pressed={detail.autonomy === 'autonomous'} disabled={act.busy} onClick={() => set('autonomous')}>
           <b><Icon name="flame" /> Let it rip</b><span className="plain">Autonomous</span>
-          <span>The lead agent decides most gates for you and escalates the ones it is unsure about. You still see every decision in Approvals and can take one over or reverse it.</span>
+          <span>The lead agent decides most gates for you and escalates the ones it is unsure about. You still see every decision in Approvals and can take one over or reverse it. Task branches are pushed to your git server once the push is set up.</span>
         </button>
       </div>
       {act.error && <div style={{ marginTop: 10 }}><ErrorBox error={act.error} /></div>}
@@ -45,7 +45,8 @@ export default function Gates() {
                 const g = GATE_INFO[r.gate]
                 return (
                   <tr key={r.uid ?? `${r.gate}-${r.role_id}-${r.action_pattern}-${r.level}`}>
-                    <td><b>{g?.plain ?? r.gate}</b> <span className="plain">{g?.fun}</span></td>
+                    <td><b>{g?.plain ?? r.gate}</b> <span className="plain">{g?.fun}</span>
+                      {r.gate === 'role' && <div>Prompt changes too. Automatic also applies the lead's prompt changes for other agents, and new and changed roles that get no more tools or budget, with nobody looking first.</div>}</td>
                     <td>{r.role_id || r.action_pattern ? <>{r.role_id && <>role {r.role_id} </>}{r.action_pattern && <code>{r.action_pattern}</code>}</> : 'everything'}</td>
                     <td>{MODE[r.mode] ?? r.mode}{r.reviewer_role ? ` (${r.reviewer_role})` : ''}</td>
                     <td className="num">{r.level}</td>

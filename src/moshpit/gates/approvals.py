@@ -5,27 +5,33 @@ the bus (after commit), so the UI and waiting workers can react.
 """
 
 import asyncio
+import contextlib
 import json
 import logging
+import os
 import sqlite3
 import subprocess
 from dataclasses import dataclass
 from datetime import datetime, UTC
 from typing import Any, Callable
 
-from moshpit import audit, db
+from moshpit import audit, db, gitsafe, prompt_edit, role_edit, stops
+from moshpit.flow import autopilot
 from moshpit.digest import cut_words
 from moshpit.gates import phases, tasks
 from moshpit.gates.engine import Decision, decide_mode, load_policy
 from moshpit.gates.errors import GateError
-from moshpit.gates.routing import classify, is_crew_question, known_kind, settle_question
-from moshpit.privacy import git_env
+from moshpit.gates.proposals import why_for_the_human
+from moshpit.gates.routing import (classify, is_crew_question, known_kind, settle_prompt, settle_proposal,
+                                    settle_question)
+from moshpit.gitsafe import host_env, no_programs
 from moshpit.safe_read import write_bytes_under
 
 log = logging.getLogger(__name__)
 
-GATES = ("phase", "spec", "risky", "merge", "budget", "stuck", "role", "question", "proposal", "dependency")
+GATES = ("phase", "spec", "risky", "merge", "budget", "stuck", "role", "question", "proposal", "dependency", "scenario_change")
 ANSWERABLE = ("stuck", "question")
+UNPARKED_VIA = "answered"  # on the transition that takes a parked task back
 OUTCOMES = {"approve": "approved", "reject": "rejected", "answer": "answered", "withdraw": "withdrawn"}
 
 
@@ -47,41 +53,118 @@ def _approval(row: sqlite3.Row) -> dict:
 STEP_FAILED = "decision step failed"  # the audit action of a step after a decision that failed and was cleaned up
 
 
-def step_warnings(conn: sqlite3.Connection, project_id: str, approval_id: str | None = None) -> dict[str, str]:
-    """Approval id -> a short warning, for the approvals that were decided but whose note, cover or exception entry
-    (or accepted design file) was not saved. Derived from the failure audit rows, so it holds after a reload, in
-    another tab and for another human. A reverse of the approval starts it over: the warning is gone until a step
-    fails again. The text has no path."""
+MERGE_STEP = "merge"  # the step of an approved merge that was refused or failed
+# The refusals a person can clear without a new commit, so that the same approval can still merge.
+# While one of these holds, moshpit runs no git in the project, so no commit can be read.
+UNREAD_CODES = ("GIT_CONDITIONAL_INCLUDE", "GIT_CONFIG_REFUSED", "GIT_COMMONDIR")
+MERGE_RETRY_CODES = ("MERGE_BLOCKED", "REPO_DIRTY", "WRONG_BRANCH", "MERGE_CHECK_ERROR", "MERGE_SCAN_FAILED",
+                     "CHECKS_REQUIRED", "GIT_FAILED", "TAKEOVER_REFUSED",
+                     *UNREAD_CODES)
+
+
+@dataclass
+class StepFailures:
+    warning: str
+    merge_retry: bool  # the approved merge did not happen, and asking for it again can work
+
+
+def branch_commit(repo: str, branch: str | None) -> str | None:
+    """The commit a task branch is at, None when git cannot say: the branch is gone, or a `.git/commondir` file makes
+    git read the branches of another folder."""
+    if os.path.lexists(os.path.join(repo, ".git", "commondir")):
+        return None
+    try:
+        return gitsafe.branch_sha(repo, branch or "")
+    except (GateError, OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def step_failures(conn: sqlite3.Connection, project_id: str, approval_id: str | None = None) -> dict[str, StepFailures]:
+    """Approval id -> what failed after the decision: its note, cover or exception entry (or accepted design file) was
+    not saved, or its merge did not happen. A merge counts until the task is done or its branch has another commit. Derived from the failure audit
+    rows, so it holds after a reload, in another tab and for another human. A reverse of the approval starts it over:
+    the warning is gone until a step fails again. The text has no path."""
     sql = "SELECT object_id, action, detail FROM audit_event WHERE project_id = ? AND object_type = 'approval' AND action IN (?, ?)"
     args: list = [project_id, STEP_FAILED, "reversed approval"]
     if approval_id:
         sql, args = sql + " AND object_id = ?", [*args, approval_id]
-    steps: dict[str, dict[str, str]] = {}
+    steps: dict[str, dict[str, dict]] = {}
     for r in conn.execute(sql + " ORDER BY id", args):
         if r["action"] != STEP_FAILED:
             steps.pop(r["object_id"], None)
             continue
         d = json.loads(r["detail"] or "{}")
         if d.get("message"):
-            steps.setdefault(r["object_id"], {})[d.get("step", "")] = d["message"]
-    return {aid: "; ".join(by_step.values()) for aid, by_step in steps.items()}
+            steps.setdefault(r["object_id"], {})[d.get("step", "")] = d
+    retry = set()
+    for aid in [k for k, by_step in steps.items() if MERGE_STEP in by_step]:
+        r = conn.execute("SELECT t.status, t.branch, p.repo_path, NOT EXISTS (SELECT 1 FROM approval b WHERE"
+                         " b.project_id = a.project_id AND b.task_id = a.task_id AND b.gate = 'merge' AND"
+                         " b.rowid > a.rowid) AS current FROM approval a JOIN task t ON t.project_id = a.project_id"
+                         " AND t.id = a.task_id JOIN project p ON p.id = a.project_id"
+                         " WHERE a.project_id = ? AND a.id = ?", (project_id, aid)).fetchone()
+        if not r:
+            continue
+        why = steps[aid][MERGE_STEP]
+        commit = None if r["status"] == "done" else branch_commit(r["repo_path"], r["branch"])
+        # While git is not run in the repo, no commit can be read: that says nothing about the branch having moved.
+        unread = why.get("code") in UNREAD_CODES and None in (commit, why.get("commit"))
+        if r["status"] == "done" or (commit != why.get("commit") and not unread):
+            del steps[aid][MERGE_STEP]
+        elif (commit or unread) and why.get("code") in MERGE_RETRY_CODES and r["status"] == "review" and r["current"]:
+            retry.add(aid)
+    return {aid: StepFailures("; ".join(d["message"] for d in by_step.values()), aid in retry) for aid, by_step in steps.items() if by_step}
 
 
-def _with_warning(a: dict, warnings: dict[str, str]) -> dict:
-    a["decision_warning"] = warnings.get(a["id"])
+def _with_failures(a: dict, failures: dict[str, StepFailures]) -> dict:
+    f = failures.get(a["id"])
+    a["decision_warning"], a["merge_retry"] = (f.warning, f.merge_retry) if f else (None, False)
     return a
 
 
 def list_approvals(conn: sqlite3.Connection, project_id: str, status: str | None = None,
-                   inbox: bool | None = None) -> list[dict]:
-    """Newest first. inbox=False leaves out PO questions and proposals, inbox=True gives only those."""
+                   inbox: bool | None = None, waiting: bool = False) -> list[dict]:
+    """Newest first. inbox=False leaves out PO questions and proposals, inbox=True gives only those. waiting=True gives
+    only what waits for a person: the open ones and the approved merges to retry."""
     sql, args = "SELECT * FROM approval WHERE project_id = ?", [project_id]
     if status:
         sql, args = sql + " AND status = ?", [*args, status]
     if inbox is not None:
         sql += (" AND gate IN ('question','proposal')" if inbox else " AND gate NOT IN ('question','proposal')")
-    warnings = step_warnings(conn, project_id)
-    return [_with_warning(_approval(r), warnings) for r in conn.execute(sql + " ORDER BY rowid DESC", args)]
+    failures = step_failures(conn, project_id)
+    if waiting:
+        retry = [aid for aid, f in failures.items() if f.merge_retry]
+        sql, args = sql + f" AND (status = 'open' OR id IN ({','.join('?' * len(retry))}))", [*args, *retry]
+    return mark_gone(conn, project_id,
+                     [_with_failures(_approval(r), failures) for r in conn.execute(sql + " ORDER BY rowid DESC", args)])
+
+
+def mark_gone(conn: sqlite3.Connection, project_id: str, items: list[dict]) -> list[dict]:
+    """Set `asker_gone` on each open question whose asking runs have all ended: nobody waits for its answer. A
+    question no run asked is left as it is."""
+    for a in items:
+        if a["status"] != "open" or a["gate"] not in ANSWERABLE:
+            continue
+        runs = [r for r in (a["run_id"], *(a["payload"] or {}).get("folded_runs", [])) if r]
+        marks = ",".join("?" * len(runs))
+        if runs and not conn.execute(f"SELECT 1 FROM run WHERE project_id = ? AND id IN ({marks}) AND ended_at IS NULL",
+                                     (project_id, *runs)).fetchone():
+            a["asker_gone"] = True
+    return items
+
+
+def waiting_for_person(conn: sqlite3.Connection, project_id: str) -> dict[str, int]:
+    """What waits for a person, split as the screens list it: passes on Approvals; agent questions on Open questions
+    together with PO inbox questions; PO inbox proposals."""
+    out = dict.fromkeys(("approvals", "questions", "proposals"), 0)
+    for a in list_approvals(conn, project_id, waiting=True):
+        if a["merge_retry"]:  # approved, and Approvals still lists it under "Waiting for you"
+            out["approvals"] += 1
+        elif a["status"] == "open" and a["mode"] == "human":
+            asked = a["gate"] == "stuck" and bool(a["payload"].get("question") or a["payload"].get("questions"))
+            kind = "proposals" if a["gate"] == "proposal" else "questions" if asked or a["gate"] == "question" else "approvals"
+            out[kind] += 1
+    return out
 
 
 def crew_answered(conn: sqlite3.Connection, project_id: str) -> int:
@@ -107,7 +190,7 @@ def get(conn: sqlite3.Connection, project_id: str, approval_id: str) -> dict:
                        (project_id, approval_id)).fetchone()
     if not row:
         raise GateError(404, "APPROVAL_NOT_FOUND", f"approval '{approval_id}' not found")
-    return _with_warning(_approval(row), step_warnings(conn, project_id, approval_id))
+    return _with_failures(_approval(row), step_failures(conn, project_id, approval_id))
 
 
 def _publish(bus, event: str, a: dict) -> None:
@@ -138,6 +221,18 @@ def _update(conn, project_id: str, approval_id: str, **fields) -> None:
                  (*fields.values(), project_id, approval_id))
 
 
+def _update_if(conn: sqlite3.Connection, project_id: str, approval_id: str, was: dict[str, str], **fields: Any) -> bool:
+    """Write only while the row still has the values `was`: another decision may have landed since the caller read it.
+    False when it did, and nothing is written."""
+    cols, still = ", ".join(f"{k} = ?" for k in fields), "".join(f" AND {k} = ?" for k in was)
+    return conn.execute(f"UPDATE approval SET {cols} WHERE project_id = ? AND id = ?{still}",
+                        (*fields.values(), project_id, approval_id, *was.values())).rowcount == 1
+
+
+def _too_late(approval_id: str) -> GateError:
+    return GateError(409, "APPROVAL_NOT_OPEN", f"approval {approval_id} was decided or taken over meanwhile")
+
+
 def show_verdict(conn, project_id: str, approval_id: str, verdict: dict | None, override: str | None) -> None:
     """Show the Discovery verdict of this moment on the sign gate, in the caller's transaction. Without a ready
     verdict the gate is an override, with an audit row: only the human decides it."""
@@ -147,6 +242,31 @@ def show_verdict(conn, project_id: str, approval_id: str, verdict: dict | None, 
     if override:
         audit.record(conn, project_id, "marked override sign gate", "approval", approval_id, {"reason": override},
                      actor_type="moshpit", actor_id="moshpit")
+
+
+# how each kind of signer reads the documents and gets their fingerprint
+HOW_TO_READ = {"human": "read the brief, the architecture and the estimate on the Discovery page, and approve there",
+               "lead": "call moshpit_approval_read({aid}), read it to the end, then decide again",
+               "mcp": "call get_approval, read its documents, and pass its `seen` to decide"}
+
+
+def _check_read_text(conn, project_id: str, approval_id: str, decider_kind: str, seen: dict[str, str] | None) -> None:
+    """A signature covers only the text its signer read."""
+    from moshpit.flow import discovery  # lazy: the flow imports this module
+    from moshpit.safe_read import ReadError
+
+    how = HOW_TO_READ[decider_kind].format(aid=approval_id)
+    if seen is None:
+        raise GateError(409, "NOT_READ", f"Sign what you have read: {how}.")
+    repo = conn.execute("SELECT repo_path FROM project WHERE id = ?", (project_id,)).fetchone()[0]
+    try:
+        changed = discovery.changed_since(repo, seen)
+    except (OSError, ReadError, GateError):
+        raise GateError(422, "DOCS_UNREADABLE", "the brief, the architecture or the estimate cannot be read") from None
+    if changed:
+        again = "" if decider_kind == "human" else f" To sign: {how}."  # a person sees the page it came from
+        raise GateError(409, "TEXT_CHANGED", "The text changed since you opened it. Read it again. "
+                        f"Changed: {', '.join(changed)}.{again}")
 
 
 def _verdict_gap(conn, project_id: str) -> tuple[str, str | None]:
@@ -180,43 +300,122 @@ def withdraw_open_for_task(conn, project_id: str, task_id: str, gate: str, *, ra
     return closed
 
 
-# ---- raise ----
+def github_main_open(conn, project_id: str) -> list:
+    """The open card of GitHub's main: its row, or none."""
+    return conn.execute(
+        "SELECT id FROM approval WHERE project_id = ? AND task_id IS NULL AND gate = 'merge' AND status = 'open'"
+        " AND json_extract(payload, '$.github_main') IS NOT NULL ORDER BY rowid", (project_id,)).fetchall()
 
-def refuse_duplicate_open(conn: sqlite3.Connection, project_id: str, task_id: str, gate: str) -> None:
-    """409 when the task already has an open gate of this kind; the message names it."""
-    row = conn.execute("SELECT id FROM approval WHERE project_id = ? AND task_id = ? AND gate = ?"
-                       " AND status = 'open' ORDER BY rowid LIMIT 1", (project_id, task_id, gate)).fetchone()
-    if row:
-        raise GateError(409, "DUPLICATE_GATE",
-                        f"task {task_id} already has an open {gate} gate: {row['id']}; decide it instead of raising another")
+
+def withdraw_github_main(conn, project_id: str, *, note: str) -> list[dict]:
+    """Close the open card of GitHub's main, as `withdraw_merge_gates` does."""
+    return _withdraw(conn, project_id, github_main_open(conn, project_id), note)
+
+
+def withdraw_merge_gates(conn, project_id: str, task_id: str, *, note: str) -> list[dict]:
+    """Close every merge gate of the task that is open or approved, whoever raised or decided it, inside the caller's
+    transaction (no commit). Returns the gates it closed; the caller publishes them after its commit."""
+    return _withdraw(conn, project_id, conn.execute(
+        "SELECT id FROM approval WHERE project_id = ? AND task_id = ? AND gate = 'merge'"
+        " AND status IN ('open', 'approved') ORDER BY rowid", (project_id, task_id)).fetchall(), note)
+
+
+def withdraw_gates_with_tests(conn, project_id: str, test_task: str, *, note: str) -> list[dict]:
+    """Close the open merge gates that were checked with the tests of this test task, as `withdraw_merge_gates` does."""
+    return _withdraw(conn, project_id, conn.execute(
+        "SELECT id FROM approval WHERE project_id = ? AND gate = 'merge' AND status = 'open'"
+        " AND json_extract(payload, '$.tests_with.task') = ? ORDER BY rowid", (project_id, test_task)).fetchall(), note)
+
+
+def withdraw_change_gate(conn, project_id: str, approval_id: str, *, note: str) -> list[dict]:
+    """Close the open card of an ordered scenario change, as `withdraw_merge_gates` does."""
+    return _withdraw(conn, project_id, conn.execute(
+        "SELECT id FROM approval WHERE project_id = ? AND id = ? AND status = 'open'", (project_id, approval_id)).fetchall(),
+        note)
+
+
+def _withdraw(conn, project_id: str, rows: list, note: str) -> list[dict]:
+    for r in rows:
+        _update(conn, project_id, r["id"], status="withdrawn", decided_by="moshpit", decision_note=note,
+                decided_at=db.now())
+        audit.record(conn, project_id, "withdrawn approval", "approval", r["id"], {"note": note},
+                     actor_type="moshpit", actor_id="moshpit")
+    return [get(conn, project_id, r["id"]) for r in rows]
+
+
+# ---- raise ----
 
 def raise_gate(conn: sqlite3.Connection, bus, project_id: str, gate: str, title: str, *,
                role: str | None = None, action: str | None = None, task_id: str | None = None,
                agent_id: str | None = None, run_id: str | None = None, request_id: str | None = None,
-               payload: dict | None = None, expires_at: str | None = None,
-               defer: list | None = None) -> GateResult:
+               payload: dict | None = None, expires_at: str | None = None, prompt: dict | None = None,
+               new_role: dict | None = None, defer: list | None = None,
+               effects: Callable[[dict], None] | None = None) -> GateResult:
     """A gate fires. The engine picks who decides; deny creates no approval, auto approves at once.
 
     `defer` is a list: the caller owns the transaction. Nothing is committed or published here; the events
-    are appended to the list as (event, approval) for the caller to publish after its own commit."""
+    are appended to the list as (event, approval) for the caller to publish after its own commit.
+    `effects(approval)` runs for a gate approved at once, before "decided", as in `decide`; not with `defer`.
+    `prompt` is a checked prompt change (prompt_edit.proposal) and `new_role` a checked role (role_edit.proposal); a
+    payload cannot carry either of its own."""
     if gate not in GATES:
         raise GateError(422, "UNKNOWN_GATE", f"unknown gate '{gate}'")
     payload = dict(payload or {})
     payload.pop("human_reason", None)  # only moshpit says why the human is needed: never a caller
+    payload.pop("prompt", None)
+    payload.pop("new_role", None)
+    payload.pop("lead_rounds", None)  # moshpit's count, see lead_rejects
+    payload.pop("lead_note", None)
+    payload.pop("round", None)
+    payload.pop("for_person", None)  # set when the lead's acceptance was passed to the human
     crew_question = is_crew_question(gate, payload)
     if crew_question:  # every crew question is classified: no kind, or one we do not know, is "not classified"
         payload["kind"] = known_kind(payload.get("kind"))
     role = role or _agent_role(conn, project_id, agent_id)
     policy, autonomy = load_policy(conn, project_id)
+    # someone looks at these files, at a gate raised again, at a mobile check, at files that steer the test run, at
+    # waived or changed scenarios, or at changes no reviewer read: no auto, no cover
+    outside = gate == "merge" and ("human" if any(payload.get(k) for k in ("outside_owns", "reopened", "waived", *LEAD_WHEN_AUTONOMOUS))
+                                   else "lead" if payload.get("since_review") else None)
     decision = decide_mode(policy, gate, role=role, action=action, autonomy=autonomy,
-                           amount=payload.get("requested") if gate == "budget" else None)
-    if human_only(gate, payload):
+                           amount=payload.get("requested") if gate == "budget" else None, no_auto=outside or None)
+    if gate == "merge" and decision.refused:  # the lead's own task: denied, nobody at all could merge it
+        decision = Decision(decision.configured_mode, "human", decision.level, reason="the lead cannot decide its own")
+        outside = "human"  # and no recorded decision answers it as the lead
+    phase = payload.get("phase_id") if gate == "phase" else None
+    if (autopilot.AUTOPILOT and phase in ("design", "discovery")
+            # an auto or deny rule stays as written, and so does a lead rule of a supervised project
+            and (decision.mode == "human" or decision.mode == "lead" and autonomy == "autonomous")):
+        count, note = lead_rejects(conn, project_id, phase)
+        limit, what = ((LEAD_REJECTIONS, "the design") if phase == "design"
+                       else (autopilot.DISCOVERY_REJECTS, "Discovery"))
+        if phase == "design":
+            payload["round"] = count + 1
+        if count >= limit:
+            payload.update(lead_rounds=count, lead_note=note, human_reason=f"the lead rejected {what} {count} times")
+    if new_role is not None:  # before human_only: more rights than the proposer has need a person
+        payload["new_role"] = new_role
+    autonomous = autonomy == "autonomous"
+    if human_only(gate, payload, autonomous):
         decision = Decision(decision.configured_mode, "human", decision.level, reason="always the PO")
+    if gate == "proposal":
+        decision, why = settle_proposal(conn, project_id, decision, role=role, lead_role=policy.lead_role,
+                                        autonomy=autonomy)
+        if why:
+            payload["human_reason"] = why
     if crew_question:
         decision, why = settle_question(conn, project_id, decision, kind=payload["kind"], role=role,
                                         lead_role=policy.lead_role, autonomy=autonomy)
         if why:
             payload["human_reason"] = why
+    if prompt is not None:
+        leads_own = policy.lead_role in (prompt["id"] if prompt["kind"] == "role" else None,
+                                         _agent_role(conn, project_id, prompt["id"]))
+        by_lead = role == policy.lead_role
+        has_lead = conn.execute("SELECT 1 FROM agent WHERE project_id = ? AND role_id = ? AND def_status = 'active'",
+                                (project_id, policy.lead_role)).fetchone() is not None
+        decision = settle_prompt(decision, leads_own=leads_own, by_lead=by_lead, has_lead=has_lead)
+        payload["prompt"] = {**prompt, "human": decision.mode == "human" and (leads_own or by_lead)}
     if task_id:
         tasks.get(conn, project_id, task_id)
     who = {"actor_type": "agent", "actor_id": agent_id} if agent_id else {"actor_type": "moshpit", "actor_id": "moshpit"}
@@ -232,7 +431,7 @@ def raise_gate(conn: sqlite3.Connection, bus, project_id: str, gate: str, title:
         phase_id = phases.prepare_exit(conn, project_id, payload)
         payload["phase_id"] = phase_id
     covered = None
-    if decision.mode in ("human", "lead") and not human_only(gate, payload):
+    if decision.mode in ("human", "lead") and not human_only(gate, payload, autonomous) and not outside:
         covered = _covered(conn, project_id, gate, action, task_id, payload)
         if covered:
             payload["covered_by"] = covered[0]["id"]
@@ -263,7 +462,8 @@ def raise_gate(conn: sqlite3.Connection, bus, project_id: str, gate: str, title:
         audit.record(conn, project_id, "approved approval", "approval", aid,
                      {"decider_kind": kind, **({"covered_by": covered[0]["id"]} if covered else {})},
                      actor_type="moshpit", actor_id="moshpit")
-        _side_effects_approved(conn, bus, a, "moshpit", "moshpit")
+        with audit.approved(*audit.decider_of(a)):
+            _side_effects_approved(conn, bus, a, "moshpit", "moshpit")
     if defer is not None:
         defer.append(("created", a))
         if auto:
@@ -272,7 +472,7 @@ def raise_gate(conn: sqlite3.Connection, bus, project_id: str, gate: str, title:
     conn.commit()
     _publish(bus, "created", a)
     if auto:
-        _publish(bus, "decided", get(conn, project_id, aid))
+        _announce_decided(conn, bus, get(conn, project_id, aid), effects)
     return GateResult("approved" if auto else "pending", get(conn, project_id, aid), decision)
 
 
@@ -305,6 +505,12 @@ def _covered(conn, project_id: str, gate: str, action: str | None, task_id: str 
 def _side_effects_approved(conn, bus, a: dict, actor_type: str, actor_id: str) -> None:
     if a["gate"] == "phase":
         phases.on_approved(conn, a, actor_type, actor_id)
+    elif is_prompt_change(a):  # a failure refuses the decision: the caller rolls back and the gate stays open
+        prompt_edit.apply_proposal(conn, a, actor_type=actor_type, actor_id=actor_id)
+    elif is_role_change(a):
+        role_edit.apply(conn, {**a, "payload": _payload(a)}, actor_type=actor_type, actor_id=actor_id)
+    elif a["gate"] == "spec" and _sent_back_in_pass(conn, a) is not None:
+        pass  # the lead sent this spec back in this pass: its other approvals release nothing
     elif a["gate"] == "spec" and _payload(a).get("changed"):  # a replan changed the spec
         p = _payload(a)
         for tid in p.get("held_tasks") or []:
@@ -323,6 +529,19 @@ def _side_effects_approved(conn, bus, a: dict, actor_type: str, actor_id: str) -
                 _approve_spec(conn, a["project_id"], t["item_id"])
 
 
+def is_prompt_change(a: dict) -> bool:
+    return a["gate"] == "role" and "prompt" in _payload(a)
+
+
+def is_role_change(a: dict) -> bool:
+    return a["gate"] == "role" and "new_role" in _payload(a)
+
+
+def saves_a_file(a: dict) -> bool:
+    """An approval of this writes to the project repo, so only the moshpit UI, the lead or the gate rules give one."""
+    return is_prompt_change(a) or is_role_change(a)
+
+
 def _payload(a: dict) -> dict:
     p = a.get("payload")
     return json.loads(p) if isinstance(p, str) else (p or {})
@@ -335,8 +554,8 @@ def _approve_spec(conn, pid: str, item: str) -> None:
 
 
 def _head(repo: str) -> str | None:
-    r = subprocess.run(["git", "-C", repo, "rev-parse", "--verify", "HEAD"], capture_output=True, text=True,
-                       env=git_env())
+    r = subprocess.run(["git", "-C", repo, *no_programs(repo), "rev-parse", "--verify", "HEAD"], capture_output=True, text=True,
+                       env=host_env(repo))
     return r.stdout.strip() if r.returncode == 0 else None
 
 
@@ -393,17 +612,50 @@ def _side_effects_withdrawn(conn, bus, a: dict, actor_type: str, actor_id: str) 
     return after
 
 
-def _side_effects_rejected(conn, a: dict, actor_type: str, actor_id: str) -> None:
+def _side_effects_rejected(conn, bus, a: dict, actor_type: str, actor_id: str) -> None:
     if a["gate"] == "phase":
         phases.on_rejected(conn, a, actor_type, actor_id)
+    elif a["gate"] == "spec":
+        _take_back(conn, bus, a, actor_type, actor_id)
 
 
 # ---- decide ----
 
-def human_only(gate: str, payload: dict) -> bool:
-    """Proposals, new dependencies (D-29), blocking PO questions and a merge that went through the mobile check always
-    go to the human (the PO), whatever the rules and the autonomy mode say. Only the human can decide them. (A mobile
-    check pass comes from code the agent wrote and can be forged, so it is never the final approval.)
+# What a merge gate can carry that only a person may decide
+MERGE_HUMAN_KEYS = ("dependency_files", "gates_changed", "config_changed", "mobile_checked", "test_setup", "github_main",
+                    "waived", "scenario_changes")
+LEAD_WHEN_AUTONOMOUS = ("mobile_checked", "test_setup", "scenario_changes")  # the lead's in an autonomous project, never automatic
+LEAD_REJECTIONS = 2  # design gates the lead may reject before the next one is the person's
+
+
+def lead_rejects(conn, pid: str, phase: str) -> tuple[int, str | None]:
+    """How many gates of `phase` the lead rejected since a person last decided one, asked for design changes or sent
+    Discovery back, and the note of the newest of them. A person's own reject is never counted."""
+    rows = conn.execute(
+        "SELECT e.action, e.actor_type, e.detail FROM audit_event e LEFT JOIN approval a ON e.object_type = 'approval'"
+        " AND a.project_id = e.project_id AND a.id = e.object_id WHERE e.project_id = ?1 AND"
+        " (e.action = CASE ?2 WHEN 'design' THEN 'requested design changes' WHEN 'discovery' THEN 'sent back discovery'"
+        " END OR (a.gate = 'phase' AND json_extract(a.payload, '$.phase_id') = ?2 AND e.action IN"
+        " ('approved approval', 'rejected approval', 'withdrawn approval', 'reversed approval')))"
+        " ORDER BY e.id DESC", (pid, phase))
+    notes: list[str | None] = []
+    for r in rows:
+        if r["actor_type"] == "human":
+            break
+        detail = json.loads(r["detail"] or "{}")
+        if r["action"] == "rejected approval" and detail.get("decider_kind") == "lead":
+            notes.append(detail.get("note"))
+    return len(notes), notes[0] if notes else None
+
+
+def human_only(gate: str, payload: dict, autonomous: bool = False) -> bool:
+    """A card of the chat, a proposal the lead passed on, new dependencies (D-29), blocking PO questions, a design or
+    Discovery gate after the lead's rejections, a merge with scenarios a person waived and a merge that changes the
+    project's own setup (merge_guard.config_changes) always go to the
+    human (the PO), whatever the rules and the autonomy mode say. Only the human can decide them. A merge that went
+    through the mobile check, changes files that steer the test run or changes scenarios of an earlier item, is the
+    human's too, unless `autonomous` (the
+    project is autonomous and the lead or moshpit asks): then it is the lead's.
 
     A question or stuck gate whose payload has a `kind` key follows its kind (gates/routing.py), with or without a
     question text: only how, what and why may go to an agent seat, a blocking one included ("blocking" means the asker
@@ -411,10 +663,13 @@ def human_only(gate: str, payload: dict) -> bool:
     no `kind` key keeps the old rule."""
     if gate in ANSWERABLE and "kind" in payload:
         return classify(payload["kind"]).to_human
-    return (gate in ("proposal", "dependency") or (gate == "question" and bool(payload.get("blocking")))
-            or (gate == "phase" and bool(payload.get("override")))
-            or (gate == "merge" and bool(payload.get("dependency_files") or payload.get("gates_changed")
-                                         or payload.get("reopened") or payload.get("mobile_checked"))))
+    if gate == "role":  # a prompt change the lead may not decide (routing.settle_prompt), or a role that needs a person
+        return bool((payload.get("prompt") or {}).get("human") or (payload.get("new_role") or {}).get("why_person"))
+    return (gate in ("dependency", "scenario_change") or (gate == "proposal" and bool(payload.get("for_person") or payload.get("card"))) or (gate == "question" and bool(payload.get("blocking")))
+            or (gate == "phase" and bool(payload.get("override") or payload.get("lead_rounds")))
+            or (gate == "merge" and (any(payload.get(k) for k in MERGE_HUMAN_KEYS
+                                         if not (autonomous and k in LEAD_WHEN_AUTONOMOUS))
+                                     or bool(payload.get("reopened")) and payload.get("lead_may") is not True)))
 
 
 def _check_open(conn, bus, a: dict) -> None:
@@ -430,7 +685,9 @@ def _check_lead(conn, a: dict, lead_agent_id: str) -> None:
     policy, _ = load_policy(conn, pid)
     if _agent_role(conn, pid, lead_agent_id) != policy.lead_role:
         raise GateError(403, "NOT_LEAD", f"agent '{lead_agent_id}' is not the lead agent")
-    if a["agent_id"] == lead_agent_id or _agent_role(conn, pid, a["agent_id"]) == policy.lead_role:
+    task_role = conn.execute("SELECT role_id FROM task WHERE project_id = ? AND id = ?", (pid, a["task_id"])).fetchone()
+    if (a["agent_id"] == lead_agent_id or _agent_role(conn, pid, a["agent_id"]) == policy.lead_role
+            or a["gate"] == "merge" and task_role and task_role[0] == policy.lead_role):  # moshpit asks for a merge
         raise GateError(403, "SELF_APPROVAL", "the lead agent cannot decide its own request")
     if a["mode"] != "lead":
         why = _payload(a).get("human_reason")
@@ -439,10 +696,26 @@ def _check_lead(conn, a: dict, lead_agent_id: str) -> None:
                         f"approval {a['id']} is not set to be decided by the lead agent{escalated}")
 
 
+def _announce_decided(conn, bus, a: dict, effects: Callable[[dict], None] | None) -> None:
+    """Run what the decision does, then publish "decided" with the approval as it is now (a failed step shows)."""
+    try:
+        if effects:
+            effects(a)
+    finally:  # the decision is committed: it is announced also when an effect fails
+        with contextlib.suppress(sqlite3.Error, GateError):  # not readable now: the earlier read goes out
+            a = get(conn, a["project_id"], a["id"])
+        _publish(bus, "decided", a)
+
+
 def decide(conn: sqlite3.Connection, bus, project_id: str, approval_id: str, outcome: str, *,
            decider_kind: str, decider_id: str, note: str | None = None, answer=None,
-           reason: str | None = None) -> dict:
-    """outcome: approve, reject, answer or withdraw (a gate raised by mistake; no flow effects). decider_kind: human, lead (a reviewer counts as human in v0) or mcp
+           reason: str | None = None, effects: Callable[[dict], None] | None = None,
+           inside_scope: bool | None = None, to_person: bool = False, seen: dict[str, str] | None = None) -> dict:
+    """`seen` is the fingerprint of the brief, the architecture and the estimate the signer read
+    (discovery.fingerprint); an approval of the Discovery gate needs it.
+
+    `effects(approval)` is what the caller does with the decision. It runs before "decided" is published, so who
+    reloads on that event reads the result, for example the recorded decisions. outcome: approve, reject, answer or withdraw (a gate raised by mistake; no flow effects). decider_kind: human, lead (a reviewer counts as human in v0) or mcp
     (an outside agent through the control MCP; the caller checks `mcp_can_decide`; `reason` is required)."""
     if outcome not in OUTCOMES:
         raise GateError(422, "UNKNOWN_OUTCOME", f"outcome must be one of {', '.join(OUTCOMES)}")
@@ -454,17 +727,20 @@ def decide(conn: sqlite3.Connection, bus, project_id: str, approval_id: str, out
     _check_open(conn, bus, a)
     if outcome == "answer" and a["gate"] not in ANSWERABLE:
         raise GateError(422, "NOT_A_QUESTION", "only questions (stuck and question gates) can be answered")
-    if outcome != "answer" and a["gate"] == "question" and outcome == "approve":
-        raise GateError(422, "ANSWER_OR_REJECT", "a PO question is answered or rejected, not approved")
     if outcome == "answer" and answer is None:
         raise GateError(422, "ANSWER_REQUIRED", "an answer is required")
     if outcome == "withdraw" and decider_kind == "lead":
         raise GateError(403, "LEAD_CANNOT_WITHDRAW", "the lead agent rejects or escalates; only a human withdraws a gate")
     if outcome == "withdraw":
         _check_withdraw_safe(a)
-    if decider_kind in ("lead", "mcp") and outcome != "withdraw" and human_only(a["gate"], a["payload"]):
+    lead_in_autonomy = decider_kind == "lead" and load_policy(conn, project_id)[1] == "autonomous"
+    if decider_kind in ("lead", "mcp") and outcome != "withdraw" and human_only(a["gate"], a["payload"], lead_in_autonomy):
         raise GateError(403, "HUMAN_ONLY", f"approval {approval_id} is always the human's call; "
                         "only a human can decide it")
+    if decider_kind == "mcp" and outcome != "withdraw" and a["gate"] == "proposal":
+        raise GateError(403, "HUMAN_ONLY", "a proposal is decided in the moshpit UI or by the lead agent")
+    if decider_kind == "mcp" and outcome != "withdraw" and saves_a_file(a):
+        raise GateError(403, "HUMAN_ONLY", "a prompt or role change is decided in the moshpit UI or by the lead agent")
     if decider_kind == "lead":
         _check_lead(conn, a, decider_id)
         if not (note or "").strip():
@@ -474,34 +750,214 @@ def decide(conn: sqlite3.Connection, bus, project_id: str, approval_id: str, out
             over = decide_mode(policy, "budget", amount=a["payload"].get("requested"), autonomy="supervised")
             if over.configured_mode == "lead" and over.mode == "human":
                 raise GateError(403, "OVER_CAP", "the raise is above the budget cap; a human must decide")
+    # after the checks on who may decide: only one who may is told to answer instead
+    if outcome == "approve" and is_crew_question(a["gate"], a["payload"]):
+        raise GateError(422, "ANSWER_OR_REJECT", "This is a question. Answer it with moshpit_answer."
+                        if decider_kind == "lead" else "This is a question: answer it or reject it.")
+    if decider_kind == "lead" and outcome == "approve" and a["gate"] == "proposal":
+        if inside_scope is None:
+            raise GateError(422, "SCOPE_REQUIRED", "say inside_scope: true if this stays inside the agreed scope and "
+                            "cost and changes no earlier decision of the person, else false")
+        why = why_for_the_human(a["payload"], inside_scope=inside_scope)
+        if why and not to_person:  # the lead chooses knowingly: a harmless word must not call a person by chance
+            raise GateError(409, "GOES_TO_A_PERSON", f"This would go to a person, because {why}. Turn it down with a "
+                            "reason, or send it again with to_person true.")
+        if why or to_person:
+            return escalate(conn, bus, project_id, approval_id, decider_id=decider_id, for_person=why,
+                            note=f"The lead would accept it (inside_scope {str(inside_scope).lower()}): {note}")
     if outcome == "approve" and a["gate"] == "phase" and a["payload"].get("phase_id") == "discovery":
+        db.begin_write(conn)  # no write of a document lands between the check and the signature
         stage, gap = _verdict_gap(conn, project_id)
         # before Discovery starts there is no verdict to wait for: an agent's decision is not refused there
         if gap and decider_kind != "human" and stage != "not_started":
             raise GateError(403, "NOT_READY", "Discovery has no ready verdict; only a human can sign it")
+        _check_read_text(conn, project_id, approval_id, decider_kind, seen)
         if gap and decider_kind == "human" and not a["payload"].get("override"):  # a gate left from before
             show_verdict(conn, project_id, approval_id, a["payload"].get("verdict"), gap)
+    if outcome == "approve" and a["gate"] == "phase" and a["payload"].get("phase_id") == "design":
+        _check_design_screens(conn, project_id, a["payload"].get("version"))
     status = OUTCOMES[outcome]
-    _update(conn, project_id, approval_id, status=status, decided_by=decider_id, decider_kind=decider_kind,
-            decision_note=note, answer=db.dumps(answer) if outcome == "answer" else None, decided_at=db.now())
+    was = {"status": "open", "mode": "lead"} if decider_kind == "lead" else {"status": "open"}
+    if not _update_if(conn, project_id, approval_id, was, status=status, decided_by=decider_id, decider_kind=decider_kind,
+                      decision_note=note, answer=db.dumps(answer) if outcome == "answer" else None, decided_at=db.now()):
+        raise _too_late(approval_id)
     actor = _actor(decider_kind, decider_id)
     audit.record(conn, project_id, f"{status} approval", "approval", approval_id,
                  {"decider_kind": decider_kind, "note": note,
+                  **({"inside_scope": inside_scope} if a["gate"] == "proposal" and inside_scope is not None else {}),
                   **({"reason": reason} if decider_kind == "mcp" else {})}, **actor)
     a = get(conn, project_id, approval_id)
-    if status == "approved":
-        _side_effects_approved(conn, bus, a, **actor)
-    elif status == "rejected":
-        _side_effects_rejected(conn, a, **actor)
-    after = _side_effects_withdrawn(conn, bus, a, **actor) if status == "withdrawn" else None
+    unparked = _unpark(conn, a, **actor)  # first: what the decision does expects the task where it was
+    with audit.approved(decider_kind, decider_id):
+        if status == "approved":
+            _side_effects_approved(conn, bus, a, **actor)
+        elif status == "rejected":
+            _side_effects_rejected(conn, bus, a, **actor)
+        after = _side_effects_withdrawn(conn, bus, a, **actor) if status == "withdrawn" else None
     conn.commit()
+    if unparked:
+        tasks.publish_task(bus, project_id, unparked)
     if after:
         after()
-    _publish(bus, "decided", a)
+    _announce_decided(conn, bus, a, effects)
     return a
 
 
+def _unpark(conn, a: dict, actor_type: str, actor_id: str) -> dict | None:
+    """The question of a task that an escalation parked is decided: the task goes back to what it was. It stays stuck
+    while another escalated question of it is open, and while its work is stopped. No commit; returns the task when it
+    moved."""
+    pid, tid = a["project_id"], a["task_id"]
+    if not tid or not answered_but_parked(conn, pid, tid) or stops.work_stopped_at(conn, pid, tid):
+        return None
+    before = tasks.get(conn, pid, tid)["status_before_stuck"]
+    for to in ("building", "review") if before == "review" else ("building",):
+        out = tasks.apply_transition(conn, pid, tid, to, actor_type=actor_type, actor_id=actor_id,
+                                     note=f"answered {a['id']}", via=UNPARKED_VIA)
+    return out
+
+
+def answered_but_parked(conn, pid: str, tid: str) -> bool:
+    """An escalation parked the task and no escalated question of it is open any more."""
+    return parked_by_escalation(conn, pid, tid) and not conn.execute(
+        "SELECT 1 FROM approval WHERE project_id = ? AND task_id = ? AND status = 'open' AND escalated = 1",
+        (pid, tid)).fetchone()
+
+
+def parked_by_escalation(conn, pid: str, tid: str) -> bool:
+    """The task is stuck because the lead's escalation parked it."""
+    if tasks.get(conn, pid, tid)["status"] != "stuck":
+        return False
+    for r in conn.execute("SELECT detail FROM audit_event WHERE project_id = ? AND object_type = 'task' AND"
+                          " object_id = ? AND action = 'changed task status' ORDER BY id DESC", (pid, tid)):
+        d = json.loads(r["detail"] or "{}")
+        if d.get("to") == "stuck":
+            return d.get("via") == "gate"  # only an escalation makes a task stuck through a gate
+    return False
+
+
+def _check_design_screens(conn, pid: str, version: int | None) -> None:
+    """A gate outlives a change of its files: what is approved must still have screens."""
+    from moshpit.flow import design  # not at import time: it imports the gates
+
+    repo = conn.execute("SELECT repo_path FROM project WHERE id = ?", (pid,)).fetchone()[0]
+    v = version or design.current_version(conn, pid) or 0
+    if not design.read_screens(repo, v):
+        raise GateError(409, "NO_DESIGN", f"design v{v} has no screens now: nothing to approve. Reject or withdraw it.")
+
+
 # ---- reverse, take over, escalate, expire ----
+
+def _lead_passes(conn, pid: str, *, hold: bool = False):
+    """What the lead decided about each spec since a person decided a spec or started the planner; with `hold`, only a
+    person's decision on that same spec ends it. Builder plans have no item and are left out. Returns (passes with a
+    reject before the latest one, note of the latest pass if it has a reject, spec of the newest reject when that is
+    the first of its pass, approvals of the latest pass)."""
+    rows = conn.execute(
+        "SELECT e.id, e.object_id, e.action, e.actor_type, e.detail, json_extract(a.payload, '$.item_id') AS item,"
+        " (SELECT MIN(r.id) FROM audit_event r WHERE r.project_id = e.project_id AND r.object_type = 'approval' AND"
+        " r.object_id = a.id AND r.action = 'raised approval') AS raised"
+        " FROM audit_event e LEFT JOIN approval a ON e.object_type = 'approval' AND a.project_id = e.project_id"
+        " AND a.id = e.object_id WHERE e.project_id = ? AND (e.action = 'started planning'"
+        " OR (a.gate = 'spec' AND json_extract(a.payload, '$.item_id') IS NOT NULL AND"
+        " json_extract(a.payload, '$.kind') IS NOT 'scenarios' AND e.action IN"
+        " ('approved approval', 'rejected approval', 'withdrawn approval', 'reversed approval')))"
+        " ORDER BY e.id DESC", (pid,))
+    since = []  # what the lead decided, newest first
+    decided = set()  # specs that a person decided, going back
+    for r in rows:
+        if r["actor_type"] != "human":
+            if r["item"] not in decided:
+                since.append(r)
+        elif hold:
+            decided.add(r["item"])
+        else:
+            break
+    before: dict[str, int] = {}  # passes with a reject before the spec's latest pass
+    began: dict[str, int] = {}  # the first decision of the spec's latest pass
+    notes: dict[str, str | None] = {}  # of the latest pass, if it has a reject; the spec rejected last at the end
+    made: dict[str, list[str]] = {}  # the approvals decided in the spec's latest pass
+    new = None  # the spec of the newest reject, when that reject is the first one of its pass
+    for r in reversed(since):
+        item, detail = r["item"], json.loads(r["detail"] or "{}")
+        rejected = r["action"] == "rejected approval" and detail.get("decider_kind") == "lead"
+        if not rejected and r["action"] != "approved approval":
+            continue
+        if (r["raised"] or 0) > began.get(item, -1):
+            before[item] = before[item] + 1 if item in notes else 0
+            began[item] = r["id"]
+            notes.pop(item, None)
+            made[item] = []
+        made[item].append(r["object_id"])
+        if rejected:
+            new = None if item in notes else item
+            notes.pop(item, None)
+            notes[item] = detail.get("note")
+    return before, notes, new, made
+
+
+def _sent_back_in_pass(conn, a: dict) -> list[str] | None:
+    """The approvals of the lead's latest pass over this spec, if it has a reject, else None."""
+    item = _payload(a).get("item_id")
+    _, notes, _, made = _lead_passes(conn, a["project_id"], hold=True)
+    return made[item] if item in notes else None
+
+
+def _take_back(conn, bus, a: dict, actor_type: str, actor_id: str) -> None:
+    """The lead sent a spec back after another approval of the same pass released tasks: they wait again. A task that
+    a builder has started goes on, and an audit row says so."""
+    pid, released = a["project_id"], _sent_back_in_pass(conn, a) or []
+    for other in (get(conn, pid, aid) for aid in released):
+        for tid in _payload(other).get("held_tasks") or [other["task_id"]]:
+            status = tasks.get(conn, pid, tid)["status"] if tid else None
+            if status in ("building", "review", "stuck"):  # it goes on; the person finds it in the record
+                audit.record(conn, pid, "spec sent back after its build started", "task", tid,
+                             {"approval": a["id"]}, actor_type=actor_type, actor_id=actor_id)
+            if status == "ready":
+                conn.execute("UPDATE task SET status = 'spec' WHERE project_id = ? AND id = ?", (pid, tid))
+                audit.record(conn, pid, "changed task status", "task", tid,
+                             {"from": "ready", "to": "spec", "note": f"spec sent back in {a['id']}", "via": "gate"},
+                             actor_type=actor_type, actor_id=actor_id)
+                tasks.publish_task(bus, pid, tasks.get(conn, pid, tid))
+    if released:
+        conn.execute("UPDATE spec SET status = 'draft', approved_commit = NULL WHERE project_id = ? AND item_id = ?",
+                     (pid, _payload(a)["item_id"]))
+
+
+def lead_spec_rounds(conn, pid: str) -> tuple[int, int, str | None, str | None]:
+    """In how many passes the lead sent the same spec back since a person decided a spec or started the planner: the
+    most passes of one spec. A spec has an approval for each task, so a new pass
+    begins only with an approval that was raised after the first decision of the pass before, and it counts once if
+    anything in it was rejected. A pass without a reject sets the spec to zero. Also how many specs have that many when
+    the newest reject made it so, else 0, and the spec and note of the newest reject of such a spec. A set of
+    acceptance scenarios is not a spec."""
+    before, notes, new, _ = _lead_passes(conn, pid)
+    if not notes:
+        return 0, 0, None, None
+    passes = {item: before[item] + 1 for item in notes}
+    most = max(passes.values())
+    at_most = list(passes.values()).count(most) if new and passes.get(new) == most else 0
+    spec = next(i for i in reversed(notes) if passes[i] == most)
+    return most, at_most, spec, notes[spec]
+
+
+def specs_sent_back(conn, pid: str) -> list[str]:
+    """The roadmap items with a spec that is not approved and whose newest spec gate was rejected."""
+    return [item for item, _ in sent_back_notes(conn, pid)]
+
+
+def sent_back_notes(conn, pid: str) -> list[tuple[str, str]]:
+    """Each spec that is sent back, with the note of the reject."""
+    _, held, _, _ = _lead_passes(conn, pid, hold=True)  # sent back in the latest pass, and no newer writing waits
+    newest = {r["item"]: r for r in conn.execute(
+        "SELECT json_extract(payload, '$.item_id') AS item, status, decision_note FROM approval WHERE project_id = ?"
+        " AND gate = 'spec' AND json_extract(payload, '$.kind') IS NOT 'scenarios' ORDER BY rowid", (pid,))}
+    return [(r[0], held.get(r[0]) or newest[r[0]]["decision_note"] or "No note given.") for r in conn.execute(
+        "SELECT i.id FROM roadmap_item i LEFT JOIN spec s ON s.project_id = i.project_id AND s.item_id = i.id"
+        " WHERE i.project_id = ? AND s.status IS NOT 'approved' ORDER BY i.rowid", (pid,))
+        if r[0] in newest and (newest[r[0]]["status"] == "rejected"
+                               or r[0] in held and newest[r[0]]["status"] == "approved")]
+
 
 def reverse(conn, bus, project_id: str, approval_id: str, *, decider_id: str, note: str | None = None) -> dict:
     """A human overturns a lead, reviewer or auto decision. The original decider stays on the record."""
@@ -509,13 +965,18 @@ def reverse(conn, bus, project_id: str, approval_id: str, *, decider_id: str, no
     if a["status"] not in ("approved", "rejected") or a["decider_kind"] not in ("lead", "reviewer", "auto", "mcp"):
         raise GateError(409, "NOT_REVERSIBLE",
                         "only approved or rejected lead, reviewer, auto or mcp decisions can be reversed")
-    _update(conn, project_id, approval_id, status="reversed")
+    if a["status"] == "approved" and is_role_change(a):
+        raise GateError(409, "NOT_REVERSIBLE", "the role file is saved: change it in the project repo")
+    if not _update_if(conn, project_id, approval_id, {"status": a["status"]}, status="reversed"):
+        raise GateError(409, "NOT_REVERSIBLE", f"approval {approval_id} was reversed meanwhile")
     audit.record(conn, project_id, "reversed approval", "approval", approval_id,
                  {"previous_status": a["status"], "decider_kind": a["decider_kind"],
                   "decided_by": a["decided_by"], "note": note}, actor_type="human", actor_id=decider_id)
     new = get(conn, project_id, approval_id)
     if a["status"] == "approved":
-        if a["gate"] == "phase":
+        if is_prompt_change(a):
+            prompt_edit.undo_proposal(conn, a, actor_id=decider_id)
+        elif a["gate"] == "phase":
             phases.on_reversed(conn, a, "human", decider_id)
         elif a["gate"] == "spec" and a["task_id"]:
             t = tasks.get(conn, project_id, a["task_id"])
@@ -539,7 +1000,8 @@ def take_over(conn, bus, project_id: str, approval_id: str, *, decider_id: str) 
     _check_open(conn, bus, a)
     if a["mode"] != "lead":
         raise GateError(409, "NOT_LEAD_MODE", f"approval {approval_id} is not waiting for the lead agent")
-    _update(conn, project_id, approval_id, mode="human")
+    if not _update_if(conn, project_id, approval_id, {"status": "open", "mode": "lead"}, mode="human"):
+        raise _too_late(approval_id)
     audit.record(conn, project_id, "took over approval", "approval", approval_id, {},
                  actor_type="human", actor_id=decider_id)
     conn.commit()
@@ -548,15 +1010,24 @@ def take_over(conn, bus, project_id: str, approval_id: str, *, decider_id: str) 
     return new
 
 
-def escalate(conn, bus, project_id: str, approval_id: str, *, decider_id: str, note: str) -> dict:
-    """The lead agent declines to decide. In autonomous mode the task is parked as stuck."""
+def escalate(conn, bus, project_id: str, approval_id: str, *, decider_id: str, note: str,
+             for_person: str | None = None) -> dict:
+    """The lead agent declines to decide. In autonomous mode the task is parked as stuck. `for_person` is moshpit's
+    own reason that only the human may decide it from now on."""
     a = get(conn, project_id, approval_id)
     _check_open(conn, bus, a)
     _check_lead(conn, a, decider_id)
     if not (note or "").strip():
         raise GateError(422, "NOTE_REQUIRED", "an escalation needs the lead's recommendation")
-    _update(conn, project_id, approval_id, mode="human", escalated=1, decision_note=note)
-    audit.record(conn, project_id, "escalated approval", "approval", approval_id, {"note": note},
+    if a["gate"] == "proposal":  # once the lead passed it on, a change of the mode does not give it back
+        for_person = for_person or "the lead passed it on"
+    if not _update_if(conn, project_id, approval_id, {"status": "open", "mode": "lead"}, mode="human", escalated=1,
+                      decision_note=note,
+                      **({"payload": db.dumps({**a["payload"], "for_person": True, "human_reason": for_person})}
+                         if for_person else {})):
+        raise _too_late(approval_id)
+    audit.record(conn, project_id, "escalated approval", "approval", approval_id,
+                 {"note": note, **({"reason": for_person} if for_person else {})},
                  actor_type="agent", actor_id=decider_id)
     _, autonomy = load_policy(conn, project_id)
     parked = None
@@ -585,6 +1056,8 @@ def escalate_unanswered(conn, bus, project_id: str, approval_id: str, reason: st
     twice. Returns the row, or None when it was left alone. This function owns the transaction: it commits on
     success and rolls back when there was nothing to write."""
     a = get(conn, project_id, approval_id)
+    if a["gate"] == "proposal":  # the page says who did not answer
+        reason = reason.replace("the lead did", "the lead agent did").replace(" min", " minutes")
     payload = {**_payload(a), "human_reason": reason}  # only moshpit says why the human is needed
     cur = conn.execute("UPDATE approval SET mode = 'human', escalated = 1, payload = ?"
                        " WHERE project_id = ? AND id = ? AND status = 'open' AND mode = 'lead' AND escalated = 0",
@@ -604,12 +1077,14 @@ def expire_due(conn, bus, project_id: str) -> list[str]:
     """Expire open approvals past `expires_at`. The waiting agent gets a refusal."""
     rows = conn.execute("SELECT id FROM approval WHERE project_id = ? AND status = 'open'"
                         " AND expires_at IS NOT NULL AND expires_at <= ?", (project_id, db.now())).fetchall()
-    ids = [r["id"] for r in rows]
-    for aid in ids:
-        _update(conn, project_id, aid, status="expired", decided_at=db.now(), decided_by="moshpit")
+    ids = []
+    for aid in [r["id"] for r in rows]:
+        if not _update_if(conn, project_id, aid, {"status": "open"}, status="expired", decided_at=db.now(), decided_by="moshpit"):
+            continue
+        ids.append(aid)
         audit.record(conn, project_id, "expired approval", "approval", aid, {},
                      actor_type="moshpit", actor_id="moshpit")
-        _side_effects_rejected(conn, get(conn, project_id, aid), "moshpit", "moshpit")
+        _side_effects_rejected(conn, bus, get(conn, project_id, aid), "moshpit", "moshpit")
     conn.commit()
     for aid in ids:
         _publish(bus, "expired", get(conn, project_id, aid))

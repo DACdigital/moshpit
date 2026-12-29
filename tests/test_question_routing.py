@@ -13,7 +13,7 @@ from tests.test_approvals import LEAD, DEV, set_rules
 
 AGENT_KINDS = ("how", "what", "why")
 RESERVED = ("outward", "budget_limits", "goal_change", "security_exception", "legal", "irreversible")
-NOT_CLASSIFIED = "not classified"
+NOT_CLASSIFIED = "the agent did not say what kind of question this is"
 QUESTION_GATES = ("stuck", "question")
 
 
@@ -86,7 +86,7 @@ def test_a_question_without_a_kind_key_goes_to_the_human(conn, pid):
 @pytest.mark.parametrize("extra", [{}, {"blocking": True}], ids=["plain", "blocking"])
 @pytest.mark.parametrize("kind", [*AGENT_KINDS, *RESERVED, NOT_CLASSIFIED, "HOW", "", None, 7, ["how"]])
 def test_a_kind_alone_decides_who_may_decide_even_without_a_question_text(conn, pid, gate, extra, kind):
-    """A gate raised straight through POST /approvals can carry a kind and no question key."""
+    """A gate raised with its caller's own payload can carry a kind and no question key."""
     set_rules(conn, pid, (gate, "lead", None, None), autonomy="supervised")
     agent_may = kind in AGENT_KINDS
     for decider_kind, decider_id, more in (("lead", LEAD, {}), ("mcp", "ext", {"reason": "r"})):
@@ -138,16 +138,14 @@ def test_every_kind_has_a_route_and_every_human_route_has_a_reason():
 
     for kind in AGENT_KINDS:
         assert routing.classify(kind) == routing.Route(to_human=False, reason=None)
-        assert routing.human_reason(kind) is None
     reasons = set()
     for kind in RESERVED:
         r = routing.classify(kind)
-        assert r.to_human and r.reason and r.reason == routing.human_reason(kind) and r.reason != NOT_CLASSIFIED
+        assert r.to_human and r.reason and r.reason != NOT_CLASSIFIED
         reasons.add(r.reason)
     assert len(reasons) == len(RESERVED)  # each reserved kind says its own reason
     for kind in ("", "HOW", "nonsense", None, 7, ["how"]):
         assert routing.classify(kind) == routing.Route(to_human=True, reason=NOT_CLASSIFIED)
-        assert routing.human_reason(kind) == NOT_CLASSIFIED
 
 
 @pytest.mark.parametrize("payload,asks", [

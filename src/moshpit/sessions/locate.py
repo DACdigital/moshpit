@@ -1,15 +1,17 @@
-"""Where the session files of a repo live: the encoded store folder of the repo and of each of its worktrees."""
+"""Where the session files of a repo live: the encoded store folder of the repo, its worktrees and task folders."""
 
 import json
 import os
 import re
 import time
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 from moshpit import gitsafe
-from moshpit.safe_read import ReadError, open_safe, plain_files_under
+from moshpit.gates.errors import GateError
+from moshpit.safe_read import ReadError, open_safe, plain_files_under, read_text_safe
 from moshpit.sessions import SESSION_MAX_BYTES
 
 HEAD_BYTES = 64 * 1024  # the front of a session file the metadata is read from
@@ -46,32 +48,56 @@ def _resolved(path: Path) -> Path:
         return path
 
 
-def repo_cwds(repo: Path) -> list[str]:
-    """The repo path plus every worktree path git lists for it, repo first, no duplicates. Duplicates are
-    decided by resolved path, so a symlinked repo path is not listed again as its real worktree.
-    A git failure (not a repo, no git) gives just the repo path."""
+def repo_cwds(repo: Path, task_folders: Sequence[str] = ()) -> list[str]:
+    """The repo path, every worktree path git lists for it that is one of this repo (`_is_worktree`), then
+    `task_folders` (a folder with its own `.git` is not a worktree, so the caller takes them from the task table): repo
+    first, no duplicates. Duplicates are decided by resolved path, so a symlinked repo path is not listed again as its
+    real worktree."""
     cwds = [str(repo)]
-    try:
-        r = gitsafe.run(repo, "worktree", "list", "--porcelain", "-z")
-    except (ValueError, OSError, RuntimeError):
-        # RuntimeError: resolve() of a symlink-loop repo path raises inside gitsafe, naming the path; it is
-        # not ours to catch there, so a loop counts as a git failure here and no path-carrying error escapes
-        return cwds
-    if r.returncode != 0:
-        return cwds
     seen = {_resolved(repo)}
-    for field in r.stdout.split("\0"):  # `-z` NUL-terminates fields: paths keep spaces and newlines
-        if field.startswith("worktree "):
-            p = field[len("worktree "):]
-            real = _resolved(Path(p))
-            if real not in seen:
-                seen.add(real)
-                cwds.append(p)
+    for p in (*(p for p in _worktree_paths(repo) if _is_worktree(repo, Path(p))), *task_folders):
+        real = _resolved(Path(p))
+        if real not in seen:
+            seen.add(real)
+            cwds.append(p)
     return cwds
 
 
-def list_sessions(repo: Path, store: Path | None = None, now: float | None = None) -> list[SessionInfo]:
-    """The session files of `repo` and its worktrees under the store (default: the user's Claude projects
+def _is_worktree(repo: Path, folder: Path) -> bool:
+    """The list of `git worktree list` is a record inside the repo, which can be written by hand or be out of date, so
+    the folder has to say the same: its `.git` is a plain file that names a folder directly under
+    `<repo>/.git/worktrees`. A removed folder counts only inside the repo, where no other project can be."""
+    root = _resolved(repo)
+    if not os.path.lexists(folder):
+        return _resolved(folder).is_relative_to(root)
+    try:
+        said = read_text_safe(folder / ".git", max_bytes=HEAD_BYTES)
+    except ReadError:  # none, a folder, a link or unreadable
+        return False
+    named = said.strip().removeprefix("gitdir: ")
+    try:
+        return said.startswith("gitdir: ") and _resolved(folder / named).parent == root / ".git" / "worktrees"
+    except ValueError:  # a NUL: no such folder can exist
+        return False
+
+
+def _worktree_paths(repo: Path) -> list[str]:
+    """The paths `git worktree list` gives; a git failure (not a repo, no git) gives none."""
+    try:
+        r = gitsafe.run(repo, "worktree", "list", "--porcelain", "-z")
+    except (ValueError, OSError, RuntimeError, GateError):
+        # RuntimeError: resolve() of a symlink-loop repo path raises inside gitsafe, naming the path; it is
+        # not ours to catch there, so a loop counts as a git failure here and no path-carrying error escapes
+        return []
+    if r.returncode != 0:
+        return []
+    # `-z` NUL-terminates fields: paths keep spaces and newlines
+    return [f[len("worktree "):] for f in r.stdout.split("\0") if f.startswith("worktree ")]
+
+
+def list_sessions(repo: Path, store: Path | None = None, now: float | None = None,
+                  task_folders: Sequence[str] = ()) -> list[SessionInfo]:
+    """The session files of `repo`, its worktrees and `task_folders` under the store (default: the user's Claude projects
     dir), newest `ended` first and files without an `ended` last, newest file mtime first among themselves.
     A missing store or folder is an empty list, not an error. `now` is the clock `live` is measured against
     (default: the real time)."""
@@ -80,7 +106,7 @@ def list_sessions(repo: Path, store: Path | None = None, now: float | None = Non
     out: list[tuple[SessionInfo, float]] = []  # (record, mtime): the mtime orders records with an unknown ended
     seen: set[str] = set()
     entries = [(cwd, "<repo>" if i == 0 else f"<worktree:{Path(cwd).name}>")
-               for i, cwd in enumerate(repo_cwds(repo))]
+               for i, cwd in enumerate(repo_cwds(repo, task_folders))]
     # a symlinked repo: repo_cwds dedupe drops its real path, so scan both folders, each once
     real = _resolved(repo)
     entries.append((str(real), "<repo>"))  # a plain repo repeats it here; the folder dedupe below lists it once
@@ -102,6 +128,18 @@ def list_sessions(repo: Path, store: Path | None = None, now: float | None = Non
     # stable: newest ended first; the ties — all the unknown ended ones — keep the mtime order from above
     out.sort(key=lambda item: item[0].ended or "", reverse=True)
     return [info for info, _ in out]
+
+
+def session_files(repo: Path, store: Path, sid: str) -> list[Path]:
+    """The files of one listed session id under the store folders of `repo` and its worktrees."""
+    found = []
+    for folder in dict.fromkeys(encode_cwd(cwd) for cwd in (*repo_cwds(repo), str(_resolved(repo)))):
+        try:
+            if f"{sid}.jsonl" in plain_files_under(store, [folder]):
+                found.append(store / folder / f"{sid}.jsonl")
+        except ReadError:
+            continue
+    return found
 
 
 def _session_info(path: Path, rel: str, when: float) -> tuple[SessionInfo, float] | None:
@@ -133,7 +171,8 @@ def _metadata(head: bytes, tail: bytes, drop_tail_first: bool) -> tuple[str | No
                                                                         str | None]:
     """(started, ended, branch, title) from the complete lines of the two chunks: `timestamp` first seen is
     started and last seen is ended, branch is the last `gitBranch`, title the last string `customTitle` of a
-    `custom-title` object cut to TITLE_MAX_CHARS. Other lines are skipped: invalid JSON, invalid UTF-8, not an
+    `custom-title` object, else the last string `aiTitle` of an `ai-title` object; branch and title are cut to
+    TITLE_MAX_CHARS. Other lines are skipped: invalid JSON, invalid UTF-8, not an
     object, nested too deep to parse. `drop_tail_first` drops the first line of a tail chunk that starts
     mid-file (a partial line). When the tail window holds no complete line (the file's last line is longer
     than TAIL_BYTES), the last-seen values stay None rather than the stale head values."""
@@ -141,6 +180,7 @@ def _metadata(head: bytes, tail: bytes, drop_tail_first: bool) -> tuple[str | No
     ended: str | None = None
     branch: str | None = None
     title: str | None = None
+    ai_title: str | None = None
     head_lines = _complete_lines(head, False)
     tail_lines = _complete_lines(tail, drop_tail_first)
     for lines in (head_lines, tail_lines):
@@ -160,13 +200,16 @@ def _metadata(head: bytes, tail: bytes, drop_tail_first: bool) -> tuple[str | No
                 branch = gb
             if obj.get("type") == "custom-title" and isinstance(obj.get("customTitle"), str):
                 title = obj["customTitle"]
+            if obj.get("type") == "ai-title" and isinstance(obj.get("aiTitle"), str):
+                ai_title = obj["aiTitle"]
     if tail and drop_tail_first and not tail_lines:
         # the file's last line is longer than the whole tail window: the last-seen values are unknown,
         # head values would be stale
         ended = None
         branch = None
-        title = None
-    return started, ended, branch, title[:TITLE_MAX_CHARS] if title is not None else None
+        title = ai_title = None
+    return (started, ended, None if branch is None else branch[:TITLE_MAX_CHARS],
+            (title or ai_title or "")[:TITLE_MAX_CHARS] or None)
 
 
 def _complete_lines(chunk: bytes, drop_first: bool) -> list[bytes]:

@@ -8,15 +8,12 @@ src/moshpit/api.py :: raise ApiError(409, "REPO_INIT_FAILED", f"cannot create th
 src/moshpit/api.py :: raise ApiError(409, "PROJECT_CONFLICT", str(e)) :: response
 src/moshpit/api.py :: problem = str(e) :: stored field
 src/moshpit/api.py :: raise ApiError(409, "WORKTREE_FAILED", str(e)) :: response
+src/moshpit/attach_routes.py :: raise GateError(409, "ATTACH_REFUSED", str(e)) from None :: response; a TemplateError, moshpit's own sentence about the branch of the person's repository
 src/moshpit/handoff.py :: raise ConfigError(str(e)) from None :: response
-src/moshpit/handoff.py :: raise ConfigError(f"{FILE} cannot be read: {type(e).__name__}: {e}") from e :: response
 src/moshpit/lead.py :: if self._once(project_id, f"model:{err}"): :: comparison
-src/moshpit/loader.py :: raise LoadError([f"{name}: invalid YAML: {e}"]) from e :: response
 src/moshpit/loader.py :: raise LoadError([str(e)]) from None :: response
 src/moshpit/loader.py :: raise LoadError([f"{path.parent.name}/{e}"]) from None :: response
-src/moshpit/loader.py :: raise LoadError([f"{path.parent.name}/{path.name}: invalid YAML in front matter: {e}"]) from e :: response
 src/moshpit/loader.py :: problems.append(f"rules/{e}") :: response
-src/moshpit/seat.py :: return str(e) # the run is refused and the dispatcher waits, with this reason shown :: response
 src/moshpit/flow/design.py :: raise GateError(422, "ACCEPTED_UNREADABLE", str(e)) from None :: response
 src/moshpit/flow/discovery.py :: raise GateError(422, "ESTIMATE_UNREADABLE", str(e)) from None :: response
 src/moshpit/flow/discovery.py :: raise GateError(422, "BANK_UNREADABLE", str(e)) from None :: response
@@ -24,22 +21,23 @@ src/moshpit/flow/forge_flow.py :: raise ValueError(f"forge_error {error!r} is no
 src/moshpit/flow/merge.py :: branches = {"local": "failed", "error": short_reason(f"{type(e).__name__}: {e}")} :: response; scrubbed by short_reason
 src/moshpit/flow/merge.py :: branches["error"] = short_reason(f"{type(e).__name__}: {e}") :: response; scrubbed by short_reason
 src/moshpit/flow/mobilecheck.py :: return lambda e: errors.append(str(e)[:200]) :: stored field
+src/moshpit/flow/unittest_runner.py :: traceback.print_exc() :: stored field; runs as the project's test program, its stderr is that run's test log
 src/moshpit/flow/mobilecheck.py :: findings.append(_load_failure(url, f"{type(e).__name__}: {str(e).splitlines()[0] if str(e) else ''}")) :: stored field
 src/moshpit/flow/mobilecheck.py :: res = {"viewport": a.viewport, "findings": [_load_failure(a.urls[0], f"{type(e).__name__}: {e}")]} :: stored field
 src/moshpit/flow/mobilecheck.py :: return {"status": "fail", "message": str(e), "findings": [], "start_failed": True} :: response
 src/moshpit/flow/service.py :: {"error": short_reason(f"{type(e).__name__}: {e}")}, :: event; scrubbed by short_reason
-src/moshpit/flow/service.py :: raise GateError(422, "ROADMAP_UNREADABLE", str(e)) from None :: response
-src/moshpit/flow/plan.py :: return GateError(409, code, f"{name} could not be written: {e}. Make that a real file or folder, not a link, " :: response; a ReadError names the failing part only, never a path
+src/moshpit/flow/service.py :: raise GateError(422, "ROADMAP_UNREADABLE", f"roadmap.yaml cannot be used: {e}") from None :: response; a ReadError names the failing part only, never a path
+src/moshpit/flow/plan.py :: return GateError(409, code, f"{name} could not be written: {e}. {fix}, then try again.") :: response; a ReadError names the failing part only, never a path
 src/moshpit/flow/sources.py :: raise GateError(422, "BAD_SOURCE_KINDS", str(e)) from None :: response
-src/moshpit/flow/sources.py :: raise GateError(422, "BAD_SOURCE_KINDS", f"sources.yaml does not parse: {e}") :: response
 src/moshpit/flow/sources.py :: raise GateError(422, "BAD_SOURCE_KINDS", str(e)) :: response
 src/moshpit/flow/sources.py :: raise GateError(422, "SOURCE_UNREADABLE", str(e)) from None :: response
 src/moshpit/gates/routes.py :: raise GateError(422, "COVERS_TOO_WIDE", str(e)) :: response
 src/moshpit/gates/tasks.py :: raise GateError(422, "INVALID_OWNS", str(e)) :: response
 src/moshpit/integrations/config.py :: raise ConfigError(str(e)) from None :: response
 src/moshpit/integrations/forge.py :: raise ForgeError(f"gh {argv[0]} gave no JSON: {e}") :: response
-src/moshpit/integrations/forge.py :: reason = f"token file refused: {e}" :: stored field
+src/moshpit/integrations/forge.py :: reason = f"{TOKEN_REFUSED}{e}" :: stored field
 src/moshpit/integrations/forge.py :: reason = safe_reason(str(e) if isinstance(e, ForgeError) else f"{type(e).__name__}: {e}", token) :: stored field
+src/moshpit/integrations/forge.py :: if _NOT_OPEN.search(str(e)): :: comparison
 src/moshpit/integrations/forge_config.py :: return None, False, f"{where}.token: {e}" :: response
 src/moshpit/integrations/forge_config.py :: return ForgeMode(False, "invalid", str(e)) :: response
 src/moshpit/integrations/gitlab.py :: raise ForgeError(f"glab api gave no JSON: {e}") :: response
@@ -48,24 +46,27 @@ src/moshpit/integrations/plane.py :: if self._config_audited.get(pid) != str(e):
 src/moshpit/integrations/plane.py :: self._config_audited[pid] = str(e) :: stored field
 src/moshpit/integrations/plane.py :: self._audit(pid, "plane sync failed", {"error": str(e)[:200], "attempts": 0}) :: event
 src/moshpit/integrations/plane.py :: return {"status": "failed", "error": str(e)[:200]} :: response
-src/moshpit/integrations/push.py :: raise config.ConfigError(f"push.branches entry {e!r}: use an exact branch name or a pattern ending in '/*'") :: response; a config value, not an exception
 src/moshpit/integrations/push.py :: return f"{type(e).__name__}: {e}" if isinstance(e, config.ConfigError) else type(e).__name__ :: response
 src/moshpit/integrations/push.py :: return refuse(str(e)) :: response
 src/moshpit/integrations/push.py :: return refuse(str(e)) :: response; PushRefused holds a fixed sentence of moshpit's own, no path
 src/moshpit/integrations/push.py :: problem = str(e) :: response; PushRefused holds a fixed sentence of moshpit's own, no path
-src/moshpit/integrations/push.py :: return "refused", str(e) :: response; PushRefused holds a fixed sentence of moshpit's own, no path
 src/moshpit/integrations/push.py :: or branch in [e for e in (cfg.get("branches") or []) if not str(e).endswith("/*")]): :: comparison; a branch name, not an exception
-src/moshpit/integrations/push.py :: return "refused", f"push.branches is invalid: {e}" :: response
+src/moshpit/integrations/task_push.py :: return _Stop("failed", "PUSH_CONFIG", str(e)) :: response; a ConfigError is moshpit's own text
 src/moshpit/integrations/review_post.py :: return forge.safe_reason(agent_text(f"{type(e).__name__}: {e}")) :: stored field; scrubbed by agent_text and safe_reason
 src/moshpit/runs/manager.py :: problem = str(e) :: stored field
 src/moshpit/runs/manager.py :: msg = f"{err}. Fix {config.FILE} and start again." :: response
 src/moshpit/runs/manager.py :: return f"{err}. Fix {config.FILE} and start again." :: response
 src/moshpit/runs/manager.py :: raise RunError(409, "WORKTREE_FAILED", str(e)) :: response
+src/moshpit/runs/manager.py :: raise RunError(409, "WORKTREE_FAILED", _short_reason(str(e))) from None :: response; scrubbed by short_reason
 src/moshpit/runs/manager.py :: return why + (f" (last poll: {err})" if err else "") + " (MOSHPIT_METER_STALE_S=0 turns this check off)" :: response
-src/moshpit/runs/manager.py :: raise RunError(409, "SEAT_CONFIG", str(e)) from None :: response
 src/moshpit/runs/manager.py :: if "locked" not in str(ex) and "busy" not in str(ex): :: comparison
 src/moshpit/privacy.py :: return agent_text((isinstance(e, OSError) and e.strerror) or str(e)) :: response; this is the scrubber itself
 src/moshpit/runs/manager.py :: self._event(live, None, "error", {"kind": "handoff", "message": _short_reason(str(err))}) :: event; scrubbed by short_reason
 src/moshpit/runs/manager.py :: return _short_reason(e.message if isinstance(e, RunError) else f"{type(e).__name__}: {e}") :: stored field; scrubbed by short_reason
+src/moshpit/runs/manager.py :: raise RunError(409, "READ_PATHS", str(ex)) from None :: response; a ConfigError is moshpit's own text
 src/moshpit/runs/routes.py :: problem = e.problems[0] if isinstance(e, LoadError) else str(e) :: response
 src/moshpit/workers/claude.py :: self._emit(sess, "error", kind="crashed", message=short_reason(f"{type(e).__name__}: {e}")) :: event; scrubbed by short_reason
+src/moshpit/worktree.py :: raise WorktreeError(f"could not make the worktree folder: {e}") from None :: response; a ReadError names the failing part only, never a path
+src/moshpit/worktree.py :: raise WorktreeError(f"could not add the worktree folder to .git/info/exclude: {e}") from None :: response; a ReadError names the file only, never a path
+src/moshpit/worktree.py :: raise WorktreeError(f"{e}\nand the task folder and its branch {branch} could not be removed") from e :: response, moshpit's own setup error with one line added; agent text cuts the setup output
+src/moshpit/flow/github_merge.py :: _release(run, claim, "refused", forge.safe_reason(str(e), run.host.token)) :: stored field; GitHub's refusal for the audit row, scrubbed by safe_reason

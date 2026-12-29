@@ -621,9 +621,10 @@ def test_next_start_then_answer_then_sign_then_wait(flow):
     assert n["progress"] == {"done": 0, "total": 12, "label": "0 of 12 brief and architecture sections"}
 
     # two open analyst questions -> answer, with the count
+    tasks = []  # hold the task references: an unreferenced task can be collected before it finishes (RUF006)
     async def asker(client, text, tools):
-        asyncio.create_task(tools.ask("Who decides?", [], None))
-        asyncio.create_task(tools.ask("Which phase first?", ["A", "B"], "A"))
+        tasks.append(asyncio.create_task(tools.ask("Who decides?", [], None, "legal")))
+        tasks.append(asyncio.create_task(tools.ask("Which phase first?", ["A", "B"], "A", "legal")))
 
     f.script.on["analyst"] = asker
     f.script.on["architect"] = lambda *a: asyncio.sleep(0)
@@ -648,11 +649,11 @@ def test_next_sign_when_the_phase_gate_is_open_and_wait_when_agents_run(flow):
     f.ok(f.post("/discovery/messages", {"text": "go"}), 202)
     f.until(lambda: stage(f) == "ready", "ready")
     n = f.until(lambda: (x := next_of(f))["action"]["kind"] == "sign" and x, "sign card before the gate")
-    assert n["action"]["title"] == "Sign the brief and architecture" and n["progress"]["done"] == 12
+    assert n["action"]["title"] == "Sign the brief, architecture and estimate" and n["progress"]["done"] == 12
     f.ok(f.post("/discovery/sign"), 201)
     n = next_of(f)
     assert n["action"]["kind"] == "sign" and n["action"]["count"] == 1 and n["action"]["screen"] == "discovery"
-    assert n["action"]["title"] == "Sign the brief and architecture" and n["waiting_on"] == "you"
+    assert n["action"]["title"] == "Sign the brief, architecture and estimate" and n["waiting_on"] == "you"
 
 
 def test_next_wait_while_agents_work(tmp_path, repo, monkeypatch):
@@ -720,7 +721,7 @@ def test_question_bank_prompt_follows_the_project_type(tmp_path, repo, monkeypat
         f.until(lambda: len(f.script.calls) == 2, "both prompts")
         by = dict(f.script.calls)
         assert "frozen test set" in by["analyst"] and "labelled" in by["architect"] and "project type 'ai'" in by["analyst"]
-    types = discovery.project_types()
+    types = discovery.read_bank()
     assert [t["id"] for t in types] == ["generic", "ai", "llm", "integration", "mobile", "small"]
 
 
@@ -773,7 +774,7 @@ def test_answered_question_becomes_a_decision_and_reaches_the_other_role(flow):
     async def asker(client, text, tools):
         if text.startswith("FYI"):
             return
-        await tools.ask("Who signs off releases?", [], None)
+        await tools.ask("Who signs off releases?", [], None, "legal")
 
     release = threading.Event()
 

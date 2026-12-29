@@ -191,6 +191,18 @@ def _via_run_dot_git(w, p):
     return r.limit == "unavailable" and r.reason == sandbox.BIND_REFUSED, [s for a in w.ran for s in a]
 
 
+def _via_dot_claude(w, p):
+    """The `.claude` folder of a task, kept read-only over the worktree for the app of a builder's browser."""
+    if p == w.normal:
+        (w.wt / ".claude").mkdir()
+    else:
+        (w.wt / ".claude").symlink_to(os.readlink(p))
+    try:
+        return False, build(cwd=w.wt, kind="mobile", keep_ro=(".claude",))
+    except sandbox.BindRefused:
+        return True, []
+
+
 def _via_path_dir(w, p):
     """A PATH dir is the operator's: a symlink is judged by where it leads, and that is what is bound (by fd)."""
     w.mp.setenv("PATH", f"{p}:{os.environ['PATH']}")
@@ -222,7 +234,8 @@ CALLERS = {"rw": ("rw", _via_rw), "ro": ("ro", _via_ro), "cwd": ("cwd", _via_cwd
            "git file": ("git common dir", _via_git_file), ".git link relative": (".git", _via_dot_git_relative),
            ".git link absolute": (".git", _via_dot_git_absolute),
            "run_project_command .git link": (".git", _via_run_dot_git),
-           "PATH dir": ("PATH dir", _via_path_dir), "toolchain": ("toolchain", _via_toolchain)}
+           "PATH dir": ("PATH dir", _via_path_dir), "toolchain": ("toolchain", _via_toolchain),
+           ".claude link": (".claude", _via_dot_claude)}
 # A symlink anywhere in a source path is refused with an error. The operator's own dirs (PATH, uv's pythons) are
 # followed on purpose and then checked and bound by fd: a link to HOME or a secret is skipped, not bound.
 FOLLOWED = {"PATH dir", "toolchain"}
@@ -257,12 +270,13 @@ def test_no_bind_source_is_a_symlink_to_home_or_a_secret(world, monkeypatch, cal
 
 
 BIND_FLAGS = {"--bind", "--ro-bind", "--bind-try", "--ro-bind-try", "--dev-bind", "--dev-bind-try"}
-# The only functions that may write a path bind: the fixed system dirs, and the probe that binds /.
-PATH_BIND_FUNCS = {"_bind_system", "available"}
+# The only functions that may write a path bind: the fixed system dirs, the two probes that bind / to run `true`, and
+# the network of run_beside, which binds / on / for moshpit's own launcher.
+PATH_BIND_FUNCS = {"_bind_system", "available", "nested_available", "_own_network"}
 
 
 def test_no_path_bind_outside_the_fixed_system_dirs():
-    """Every source an agent can write is bound by fd: a path-bind flag appears nowhere in src/ but in the two
+    """Every source an agent can write is bound by fd: a path-bind flag appears nowhere in src/ but in the
     functions above. Every fd bind in build_bwrap names its source, and the names are sandbox.BIND_SOURCES."""
     import ast
     found, labels = set(), set()
@@ -454,7 +468,7 @@ def test_a_source_swapped_for_a_symlink_after_the_check_still_binds_the_original
     kw = {"rw": [tree]} if which == "rw" else {"ro": [tree]} if which == "ro" else {}
     kind = "render" if which == "ro" else "test"
     cmd = f"cat orig.txt '{tree}/orig.txt'; cat id '{tree}/id' '{home}/.ssh/id'; true"
-    r = sandbox.run_project_command(cmd, kind=kind, cwd=wt, timeout=60, **kw)
+    r = sandbox.run_project_command(["sh", "-c", cmd], kind=kind, cwd=wt, timeout=60, **kw)
     assert r.limit is None, (r.limit, r.reason, r.output)
     assert f"ORIGINAL-{victim.name}" in r.stdout and SECRET not in r.output, r.output
 

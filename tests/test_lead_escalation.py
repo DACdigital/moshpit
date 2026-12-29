@@ -122,6 +122,11 @@ class World:
         found = self.conn.execute("SELECT action, detail FROM audit_event ORDER BY id")
         return [(r["action"], r["detail"]) for r in found]
 
+    async def passing(self, seconds: float) -> None:
+        """The ticker's sleep, with the server awake: the clock moves by what was slept, without the wait."""
+        self.at += seconds
+        await asyncio.sleep(0.001)
+
     def close(self) -> None:
         self.conn.close()
 
@@ -316,7 +321,7 @@ def test_the_escalation_is_published_so_the_ui_hears_it(world):
     async def go():
         q = world.bus.subscribe()
         world.lead.escalate_unanswered()
-        await asyncio.sleep(0.01)
+        await until_async(lambda: q.qsize(), what="the escalation event")
         return [q.get_nowait() for _ in range(q.qsize())]
 
     evs = asyncio.run(go())
@@ -336,16 +341,26 @@ def test_a_question_on_the_po_gate_goes_to_the_human_too(world):
 # gates that are not questions ------------------------------------------------------------------
 
 @pytest.mark.parametrize("gate", ["merge", "spec", "risky", "role", "budget"])
-def test_a_gate_that_is_not_a_question_stays_with_the_lead(world, gate):
-    """The timeout is for questions the lead has to answer. A merge, spec, risky or role gate the lead has not decided
-    is not a question: the scan leaves it with the lead, however long it waits, and does not tell the human the lead
-    did not answer. Dropping the gate filter from the scan hands all of these to the human."""
+def test_a_gate_that_is_not_a_question_stays_with_the_lead_of_a_supervised_project(world, gate):
+    """There the timeout is for questions only: it does not hand the other gates to the human, however long they
+    wait."""
     a = world.gate(gate)
     assert (a["mode"], a["status"]) == ("lead", "open")  # the control: the row really waits for the lead
+    world.conn.execute("UPDATE project SET autonomy = 'supervised'")
+    world.conn.commit()
     world.minutes_after(DEFAULT_ANSWER_TIMEOUT_MIN * 3)
     assert world.lead.escalate_unanswered() == []
     row = world.row(a["id"])
     assert row["mode"] == "lead" and not row["escalated"] and not row["payload"].get("human_reason")
+
+
+@pytest.mark.parametrize("gate", ["merge", "spec", "risky", "role", "budget"])
+def test_every_gate_of_an_autonomous_project_has_the_timeout(world, gate):
+    a = world.gate(gate)
+    assert (a["mode"], a["status"]) == ("lead", "open")
+    world.minutes_after(DEFAULT_ANSWER_TIMEOUT_MIN)
+    assert world.lead.escalate_unanswered() == [a["id"]]
+    assert world.row(a["id"])["status"] == "open"  # nothing is decided for anyone
 
 
 # the restart ----------------------------------------------------------------------------------
@@ -442,14 +457,14 @@ def test_a_setting_that_is_fixed_and_goes_bad_again_is_audited_again(world):
 def test_the_ticker_gives_an_overdue_question_to_the_human(world):
     """The scan is not only at start-up: the ticker runs it, so a question that goes overdue while moshpit runs
     reaches the human without a restart."""
-    lead = LeadAgent(lambda: None, world.db_path, world.bus, clock=world.clock, tick_s=0.01)
+    lead = LeadAgent(lambda: None, world.db_path, world.bus, clock=world.clock, sleep=world.passing)
     a = world.ask()
 
     async def go():
         await lead.start()  # the start-up scan sees a fresh question and leaves it with the lead
         try:
-            world.minutes_after(DEFAULT_ANSWER_TIMEOUT_MIN)
             await until_async(lambda: world.row(a["id"])["escalated"], "the ticker to give it to the human")
+            assert world.clock() - RAISED_AT >= DEFAULT_ANSWER_TIMEOUT_MIN * 60  # after the timeout, not before
             return world.row(a["id"])["mode"]
         finally:
             await lead.stop()
@@ -462,16 +477,16 @@ def test_a_lead_run_that_ends_without_answering_still_gives_the_question_to_the_
     is live while the lead holds the question, then it ends without answering, and the human still gets the question
     after the timeout with its text intact."""
     runs = Runs([("demo", "A-01.1")])
-    lead = LeadAgent(lambda: runs, world.db_path, world.bus, clock=world.clock, tick_s=0.01)
+    lead = LeadAgent(lambda: runs, world.db_path, world.bus, clock=world.clock, sleep=world.passing)
     a = world.ask()
 
     async def go():
         await lead.start()  # the start-up scan sees a fresh question and leaves it with the lead
         try:
             runs.live.clear()  # the lead's run ends without answering it
-            world.minutes_after(DEFAULT_ANSWER_TIMEOUT_MIN + 1)
             await until_async(lambda: world.row(a["id"])["mode"] == "human",
                               "the human to get the question its lead run never answered")
+            assert world.clock() - RAISED_AT >= DEFAULT_ANSWER_TIMEOUT_MIN * 60  # after the timeout, not before
             return world.row(a["id"])["mode"]
         finally:
             await lead.stop()

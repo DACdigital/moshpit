@@ -1,11 +1,14 @@
 """Mobile by default. The findings logic runs in a real browser (skipped when there is none); the flow tests
 fake the browser check."""
 
+import contextlib
 import functools
 import http.server
 import json
+import sys
 import threading
-from urllib.parse import quote, unquote
+from types import SimpleNamespace
+from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 import pytest
 import yaml
@@ -13,6 +16,7 @@ import yaml
 from moshpit import audit
 from moshpit.flow import mobilecheck, po
 from moshpit.flow.render import find_chrome
+from tests import command_store
 from tests.conftest import run_git
 from tests.flow_env import GOOD_ADD, builder
 from tests.test_flow import build_flow, flow  # noqa: F401  (fixtures)
@@ -369,6 +373,9 @@ def settings(f, **cfg):
     p.write_text(yaml.safe_dump(data))
     run_git(f.repo, "add", ".moshpit")
     run_git(f.repo, "commit", "-q", "-m", "settings")
+    f.ok(f.post("/sync"))
+    with f.c.app.state.flow.conn() as c:
+        command_store.accept(c)
 
 
 CONFIG = {"mobile_check": {"start_command": "true", "url": "http://127.0.0.1:{port}/", "paths": ["/"]}}
@@ -402,16 +409,18 @@ def test_a_failing_mobile_check_fails_the_merge_check_of_a_frontend_task(build_f
 
 
 def test_a_passing_mobile_check_is_never_the_final_approval(build_flow, fake):
-    """The pass can still be forged from inside the sandbox, so a merge that went through it is the human's call."""
+    """The pass can still be forged from inside the sandbox, so a merge that went through it is never automatic:
+    a person decides it, or the lead in an autonomous project (tests/test_lead_mobile_merge.py)."""
     from moshpit.gates import approvals
     f, (calls, _) = build_flow, fake
     settings(f, **CONFIG)
-    f.ok(f.c.put(f.p + "/autonomy", json={"autonomy": "autonomous"}))  # even here a person decides it
+    f.ok(f.c.put(f.p + "/autonomy", json={"autonomy": "autonomous"}))
     tid = to_review(f, "frontend-dev")
     gate = f.ok(f.post(f"/tasks/{tid}/merge-request"), 201)["approval"]
     assert calls and gate["payload"]["mobile_checked"] is True
-    assert gate["mode"] == "human"
+    assert gate["mode"] == "lead" and gate["status"] == "open"
     assert approvals.human_only("merge", gate["payload"])
+    assert not approvals.human_only("merge", gate["payload"], autonomous=True)
     assert not approvals.human_only("merge", {"merged_with_main": "tests pass"})
 
 
@@ -518,6 +527,76 @@ def test_stop_kills_a_server_that_ignores_sigterm(monkeypatch, tmp_path):
     until(group_gone, "the process group is gone")
 
 
+class SleepyClock:
+    """The clock boundary of a computer that sleeps: wall time jumps over a night, the monotonic clock counts only
+    the awake time. The night is spent inside the first sleep of a wait (the start wait or the stop grace): wall moves
+    by the night, the monotonic clock by that sleep only. Wall time starts far from the monotonic one, so a wait that
+    mixes the two clocks fails."""
+
+    def __init__(self):
+        self.wall, self.mono = 1.7e9, 0.0
+        self.night_s = 8 * 3600
+
+    def time(self) -> float:  # what an older version of the wait read: it jumped over every sleep
+        return self.wall
+
+    def monotonic(self) -> float:  # what the wait reads now: no sleep is in it
+        return self.mono
+
+    def sleep(self, seconds: float) -> None:  # one retry sleep of the wait, with a night inside the first one
+        night, self.night_s = self.night_s, 0.0
+        self.mono += seconds
+        self.wall += seconds + night
+
+
+def test_the_start_wait_still_has_its_seconds_after_the_computer_slept(monkeypatch):
+    """The computer slept in the middle of the wait for the app to come up: after the wake the seconds are still
+    there, and an app that answers late is not called dead."""
+    clock = SleepyClock()
+    monkeypatch.setattr(mobilecheck, "time", clock)
+    asked = []
+
+    def urlopen(url, timeout=None):
+        asked.append(url)
+        if len(asked) < 5:
+            raise ConnectionRefusedError("the app is not up yet")
+        return SimpleNamespace(close=lambda: None)
+
+    monkeypatch.setattr(mobilecheck.urllib.request, "urlopen", urlopen)
+    proc = SimpleNamespace(poll=lambda: None)
+    assert mobilecheck._wait_for("http://127.0.0.1:9/", proc, mobilecheck.START_WAIT_S) is True
+
+
+def test_the_start_wait_gives_up_only_after_its_seconds_of_awake_time(monkeypatch):
+    """A night inside the wait does not make it wait for ever either: with no answer the wait ends after the whole
+    budget of awake time, not after one retry."""
+    clock = SleepyClock()
+    monkeypatch.setattr(mobilecheck, "time", clock)
+
+    def refused(url, timeout=None):
+        raise ConnectionRefusedError("the app never comes up")
+
+    monkeypatch.setattr(mobilecheck.urllib.request, "urlopen", refused)
+    proc = SimpleNamespace(poll=lambda: None)
+    assert mobilecheck._wait_for("http://127.0.0.1:9/", proc, mobilecheck.START_WAIT_S) is False
+    assert clock.mono >= mobilecheck.START_WAIT_S  # the budget was spent in full: one retry after a night is not it
+
+
+def test_the_stop_grace_still_has_its_seconds_after_the_computer_slept(monkeypatch, tmp_path):
+    """The computer slept in the middle of the grace after the SIGTERM: after the wake the app still has its whole
+    grace of awake time to end itself before the SIGKILL."""
+    import subprocess
+    clock = SleepyClock()
+    monkeypatch.setattr(mobilecheck, "time", clock)
+    ready = tmp_path / "ignoring-sigterm"
+    code = f"import signal,time,pathlib;signal.signal(signal.SIGTERM, signal.SIG_IGN);pathlib.Path('{ready}').touch();time.sleep(60)"
+    proc = subprocess.Popen(f"python3 -c \"{code}\"", shell=True, start_new_session=True)
+    until(ready.exists, "the server ignores SIGTERM")
+    mobilecheck._stop(proc)
+    # the grace was spent in full (a night inside it is not awake time), and it ended
+    assert mobilecheck.STOP_GRACE_S <= clock.mono < mobilecheck.STOP_GRACE_S + 1
+
+
 def test_an_app_that_does_not_start_fails_the_merge_check(build_flow, monkeypatch, real_home):
     f = build_flow
     monkeypatch.setattr(mobilecheck, "find_chrome", lambda: "/bin/true")
@@ -533,9 +612,9 @@ def test_an_app_that_does_not_start_fails_the_merge_check(build_flow, monkeypatc
 def test_a_runner_failure_keeps_its_own_hint(monkeypatch, tmp_path, real_home):
     from moshpit.sandbox import RunResult
     monkeypatch.setattr(mobilecheck, "find_chrome", lambda: "/bin/true")
-    monkeypatch.setattr(mobilecheck.sandbox, "run_project_command",
-                        lambda cmd, **kw: RunResult(0, "", limit="output", reason="the output limit"))
-    r = mobilecheck.run_project({"config": {"start_command": "true", "url": "http://127.0.0.1:{port}/"},
+    monkeypatch.setattr(mobilecheck.sandbox, "run_beside",
+                        lambda *a, **kw: RunResult(0, "", limit="output", reason="the output limit"))
+    r = mobilecheck.run_project({"start": ["true"], "config": {"url": "http://127.0.0.1:{port}/"},
                                  "viewports": ["phone"]}, tmp_path)
     assert r["status"] == "fail" and r["start_failed"] and "the output limit" in r["message"]
     from moshpit.flow.service import merge_check_message
@@ -548,15 +627,15 @@ def test_the_timeout_budget_is_one_overall_timeout_across_viewports(tmp_path, mo
     from moshpit.sandbox import RunResult
     seen = []
 
-    def fake_run(cmd, **kw):
+    def fake_run(*a, **kw):
         seen.append(kw["timeout"])
-        return RunResult(0, '{"status": "pass", "message": "", "findings": []}')
+        return RunResult(0, "")
 
-    monkeypatch.setattr(mobilecheck.sandbox, "run_project_command", fake_run)
+    monkeypatch.setattr(mobilecheck.sandbox, "run_beside", fake_run)
     monkeypatch.setattr(mobilecheck, "find_chrome", lambda: "/bin/true")
-    cfg = {"start_command": "true", "url": "http://127.0.0.1:{port}/", "paths": ["/"]}
+    cfg = {"url": "http://127.0.0.1:{port}/", "paths": ["/"]}
     for vps in (["phone"], ["phone", "tablet", "desktop"]):
-        mobilecheck.run_project({"config": cfg, "viewports": vps}, tmp_path, timeout=10)
+        mobilecheck.run_project({"start": ["true"], "config": cfg, "viewports": vps}, tmp_path, timeout=10)
     assert seen == [mobilecheck.START_WAIT_S + 10 + mobilecheck.STOP_GRACE_S + 10] * 2
 
 
@@ -575,7 +654,7 @@ def test_only_loopback_urls_and_relative_paths(monkeypatch, tmp_path):
                 {"url": "http://127.0.0.1:{port}/", "paths": ["\n/other.host/x"]},
                 {"url": "http://127.0.0.1:{port}/", "paths": [" //x.test/"]},
                 {"url": "http://127.0.0.1:{port}/", "paths": [" //x.test@127.0.0.1/x"]}):
-        r = mobilecheck.run_project({"config": {"start_command": "true", **cfg}, "viewports": ["phone"]}, tmp_path)
+        r = mobilecheck.run_project({"start": ["true"], "config": cfg, "viewports": ["phone"]}, tmp_path)
         assert r["status"] == "fail" and "mobile_check" in r["message"]
 
 
@@ -593,3 +672,218 @@ def test_the_opt_out_decision_must_say_so_in_words(tmp_path, conn):
     assert decide("Mobile first?", "Yes, mobile first.") is False                   # mentions mobile, no opt-out
     assert decide("Mobile support?", "Not required, desktop only.") is True
     assert decide("Mobile?", "We opt-out of mobile.") is True
+
+
+@pytest.fixture
+def slow_moves():
+    """url(how, host, wait): a page on 127.0.0.1 that moves on by itself (`how`) to a page on `host` that answers
+    after `wait` seconds (None: not before the test ends) and has one small button. `more` adds to the query of that
+    page: status=500 is its status; onload=1 makes it add the button only once a late image has loaded. `to` names
+    another target."""
+    over = threading.Event()
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a, **k):
+            pass
+
+        def do_GET(self):
+            q = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items()}
+            head, extra, body, status = "", {}, GOOD, 200
+            if to := q.get("to"):
+                if q["how"] == "meta-refresh":
+                    head = f'<meta http-equiv="refresh" content="0; url={to}">'
+                elif q["how"] == "script-after-load":
+                    head = f"<script>onload = () => location.replace('{to}')</script>"
+                else:
+                    extra = {"Refresh": f"0; url={to}"}
+            else:  # the answer is late on purpose: the check must not look before it is there
+                over.wait(None if q.get("wait") == "None" else float(q.get("wait", 0)))
+                status = int(q.get("status", 200))
+                button = '<a href="#" style="display:inline-block;width:4px;height:4px">.</a>'
+                if "onload" in q:  # the image is late on purpose: a look before the load sees no button
+                    button = f"<img src='/late?wait=2'><script>onload = () => document.body.innerHTML += `{button}`</script>"
+                body = GOOD.replace("<p>Hello there</p>", button)
+            raw = body.replace("</head>", head + "</head>").encode()
+            with contextlib.suppress(OSError):
+                self.send_response(status)
+                for key, value in {"Content-Type": "text/html; charset=utf-8", **extra}.items():
+                    self.send_header(key, value)
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+    servers = [http.server.ThreadingHTTPServer((host, 0), Handler) for host in ("127.0.0.1", "127.0.0.2")]
+    for srv in servers:
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+    at = {host: f"http://{host}:{srv.server_address[1]}" for host, srv in zip(("127.0.0.1", "127.0.0.2"), servers, strict=True)}
+
+    def url(how: str, host: str = "127.0.0.1", wait: float | None = 0, more: str = "", to: str = "") -> str:
+        to = to or f"{at[host]}/dest?wait={wait}{more}"
+        return f"{at['127.0.0.1']}/start?how={how}&to={quote(to, safe='')}"
+
+    yield url
+    over.set()
+    for srv in servers:
+        srv.shutdown()
+
+
+MOVES = ["meta-refresh", "refresh-header", "script-after-load"]
+
+
+@pytest.mark.parametrize("how", MOVES)
+def test_a_move_to_another_host_that_answers_late_is_a_redirect_finding(slow_moves, how):
+    if not find_chrome():
+        pytest.skip("no browser")
+    res = mobilecheck.check_pages([slow_moves(how, "127.0.0.2", 7)], "phone")
+    assert [f["kind"] for f in res["findings"]] == ["offsite-redirect"] and "127.0.0.2" in res["findings"][0]["detail"], res
+
+
+@pytest.mark.parametrize("how", MOVES)
+def test_a_page_that_moves_on_to_a_late_page_is_checked_there(slow_moves, how):
+    if not find_chrome():
+        pytest.skip("no browser")
+    res = mobilecheck.check_pages([slow_moves(how, "127.0.0.1", 7)], "phone")
+    assert kinds(res) == {"small-touch-target"}, res
+
+
+@pytest.mark.parametrize("host, kind", [("127.0.0.2", "offsite-redirect"), ("127.0.0.1", "page-load-failed")])
+def test_a_move_that_never_lands_is_a_finding(slow_moves, monkeypatch, host, kind):
+    if not find_chrome():
+        pytest.skip("no browser")
+    monkeypatch.setattr(mobilecheck, "MOVE_WAIT_MS", 2000)
+    res = mobilecheck.check_pages([slow_moves("meta-refresh", host, None)], "phone")
+    assert [f["kind"] for f in res["findings"]] == [kind], res
+    if kind == "page-load-failed":
+        assert "keeps moving on or does not answer" in res["findings"][0]["detail"], res
+
+
+def test_a_redirect_to_another_host_that_fails_at_once_is_a_redirect_finding(redirect_sites):
+    if not find_chrome():
+        pytest.skip("no browser")
+    first, _ = redirect_sites
+    res = mobilecheck.check_pages([f"{first}/go/{quote('http://127.0.0.2:1/', safe='')}"], "phone")
+    assert [f["kind"] for f in res["findings"]] == ["offsite-redirect"] and "127.0.0.2:1" in res["findings"][0]["detail"], res
+
+
+@pytest.mark.parametrize("to", ["mailto:a@b.example", "tel:123", "myapp://open"])
+def test_a_link_to_an_app_that_the_page_opens_is_no_redirect(slow_moves, to):
+    if not find_chrome():
+        pytest.skip("no browser")
+    assert mobilecheck.check_pages([slow_moves("script-after-load", to=to)], "phone")["findings"] == []
+
+
+@pytest.mark.parametrize("wait", [0, 7])
+def test_the_status_of_the_page_it_moved_on_to_counts(slow_moves, wait):
+    if not find_chrome():
+        pytest.skip("no browser")
+    res = mobilecheck.check_pages([slow_moves("script-after-load", wait=wait, more="&status=500")], "phone")
+    assert [f["kind"] for f in res["findings"]] == ["page-load-failed"] and "HTTP 500" in res["findings"][0]["detail"], res
+
+
+def test_the_page_it_moved_on_to_is_looked_at_once_it_has_loaded(slow_moves):
+    if not find_chrome():
+        pytest.skip("no browser")
+    res = mobilecheck.check_pages([slow_moves("meta-refresh", wait=7, more="&onload=1")], "phone")
+    assert kinds(res) == {"small-touch-target"}, res
+
+
+# The app of a check in its sandbox. "The other host" is 127.0.0.2 in the same private network.
+MOVING_APP = """
+import http.server, sys, threading, time
+SMALL = '<a href="#" style="display:inline-block;width:4px;height:4px">.</a>'
+HEAD = '<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1">'
+other = http.server.ThreadingHTTPServer(("127.0.0.2", 0), None)
+
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):
+        path, extra, body, status = self.path, {}, "<p>hi</p>", 200
+        away = f"http://127.0.0.2:{other.server_port}/late"
+        if path == "/meta-away": body = f'<meta http-equiv="refresh" content="0; url={away}">'
+        if path == "/header-away": extra = {"Refresh": f"0; url={away}"}
+        if path == "/script-away": body = f"<script>onload = () => location.replace('{away}')</script>"
+        if path == "/meta-local": body = '<meta http-equiv="refresh" content="0; url=/small-late">'
+        if path == "/meta-500": body = '<meta http-equiv="refresh" content="0; url=/500">'
+        if path == "/meta-never": body = '<meta http-equiv="refresh" content="0; url=/never">'
+        if path == "/mail": body = "<script>onload = () => location.href = 'mailto:a@b.example'</script><p>hi</p>"
+        if path == "/never": time.sleep(600)
+        if path in ("/late", "/small-late"): time.sleep(7)  # later than the check's idle wait
+        if path.startswith("/small"): body = SMALL
+        if path == "/500": status = 500
+        raw = (HEAD + body).encode()
+        self.send_response(status)
+        for key, value in {"Content-Type": "text/html", "Content-Length": str(len(raw)), **extra}.items():
+            self.send_header(key, value)
+        self.end_headers()
+        self.wfile.write(raw)
+
+other.RequestHandlerClass = H
+threading.Thread(target=other.serve_forever, daemon=True).start()
+http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+"""
+
+
+def _moving_check(tmp_path, paths, viewports, timeout):
+    if not find_chrome():
+        pytest.skip("no browser")
+    wt = tmp_path / "wt"
+    wt.mkdir()
+    (wt / "app.py").write_text(MOVING_APP)
+    spec = {"start": ["python3", "app.py", "{port}"], "viewports": viewports,
+            "config": {"url": "http://127.0.0.1:{port}/", "paths": paths}}
+    return mobilecheck.run_project(spec, wt, timeout=timeout)
+
+
+def test_pages_that_move_on_are_judged_the_same_in_the_sandbox(tmp_path, real_home):
+    paths = ["/meta-away", "/header-away", "/script-away", "/meta-local", "/meta-500", "/mail", "/meta-never"]
+    r = _moving_check(tmp_path, paths, ["phone"], 200)
+    found = {(f["url"].rsplit("/", 1)[1], f["kind"]) for f in r["findings"]}
+    assert r["status"] == "fail" and "timed out" not in r["message"], r
+    assert found == {("meta-away", "offsite-redirect"), ("header-away", "offsite-redirect"),
+                     ("script-away", "offsite-redirect"), ("meta-local", "small-touch-target"),
+                     ("meta-500", "page-load-failed"), ("meta-never", "page-load-failed")}, r
+
+
+def test_a_check_out_of_time_names_what_it_finished_and_does_not_pass(tmp_path, real_home):
+    r = _moving_check(tmp_path, ["/small", "/meta-never"], ["phone", "desktop"], 20)  # the move wait alone is 30 s
+    assert r["status"] == "fail" and r["message"] == "the mobile check timed out after 20s; 1 of 4 page checks finished", r
+    assert [(f["url"].rsplit("/", 1)[1], f["kind"], f["viewport"]) for f in r["findings"]] == [
+        ("small", "small-touch-target", "phone")], r
+
+
+def test_a_check_out_of_time_after_clean_pages_does_not_pass(tmp_path, real_home):
+    r = _moving_check(tmp_path, ["/", "/meta-never"], ["phone"], 20)
+    assert r["status"] == "fail" and "1 of 2 page checks finished" in r["message"] and r["findings"] == [], r
+
+
+def test_the_task_message_of_a_check_out_of_time_says_so_with_findings():
+    from moshpit.flow import service
+    f = {"url": "u", "kind": "k", "where": "w", "detail": "d", "viewport": "phone"}
+    m = {"reason": "mobile_fail", "message": "the mobile check timed out after 20s; 1 of 4 page checks finished", "findings": [f]}
+    text = service.merge_check_message(m, "main")
+    assert "1 of 4 page checks finished" in text and "u k w: d" in text
+
+
+def test_a_long_element_name_is_cut_and_the_findings_are_kept(tmp_path, real_home, monkeypatch):
+    monkeypatch.setattr(sys.modules[__name__], "MOVING_APP", MOVING_APP.replace("SMALL = '<a ", "SMALL = '<a id=\"' + 'A' * 70000 + '\" "))
+    r = _moving_check(tmp_path, ["/small"], ["phone"], 60)
+    assert {f["kind"] for f in r["findings"]} == {"small-touch-target"}, r["message"]
+    assert all(len(f["where"]) <= 300 for f in r["findings"])
+
+
+def test_each_finding_of_a_check_out_of_time_is_named_once(tmp_path, real_home):
+    r = _moving_check(tmp_path, ["/small", "/small2", "/meta-never"], ["phone"], 25)
+    assert "2 of 3 page checks" in r["message"], r
+    assert [f["url"].rsplit("/", 1)[1] for f in r["findings"]] == ["small", "small2"], r
+
+
+def test_a_page_with_very_many_long_findings_is_still_reported_when_time_runs_out(tmp_path, real_home, monkeypatch):
+    """Many script errors of non-ASCII text: its report is far longer than a pipe holds."""
+    errors = "SMALL = \"<script>for (let i = 0; i < 150; i++) setTimeout(() => { throw new Error('a\\\\n' + '\\\\u00e9'.repeat(200)) })</script>\" + "
+    monkeypatch.setattr(sys.modules[__name__], "MOVING_APP", MOVING_APP.replace("SMALL = ", errors))
+    r = _moving_check(tmp_path, ["/small", "/meta-never"], ["phone"], 25)
+    assert "1 of 2 page checks" in r["message"], r["message"]
+    assert len(r["findings"]) == mobilecheck.MAX_FINDINGS_PER_PAGE
+    assert all(len(f["detail"]) <= 300 and "\n" not in f["detail"] for f in r["findings"])

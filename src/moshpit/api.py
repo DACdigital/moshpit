@@ -18,38 +18,49 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from pydantic import BaseModel, Field
 
 import moshpit
-from moshpit import agent_view, audit, db, models, seat, seats, startup, stops
+from moshpit import agent_counts, agent_view, audit, commands, db, gitsafe, models, neutral, no_ui, seat, seats, startup, stops
 from moshpit import sandbox as project_sandbox
 from moshpit.command_routes import router as command_router
+from moshpit.appraisals import install as install_appraisal_routes
+from moshpit.attach_routes import router as attach_router
 from moshpit.compare import install as install_compare_routes
 from moshpit.events import EventBus, event_stream
-from moshpit.flow import next_action
+from moshpit.flow import discovery, next_action
+from moshpit.finding_routes import router as finding_router
+from moshpit.note_routes import router as note_router
 from moshpit.fs_routes import install as install_fs_routes
+from moshpit.host_guard import HostOriginGuard
 from moshpit.pathguard import FsError, check_dir
+from moshpit.phone_gate import PhoneGate
+from moshpit.phone_routes import install as install_phone_routes
 from moshpit.safe_read import ReadError, unlink_under, write_new_under
 from moshpit.flow import sources as sources_mod
-from moshpit.flow.gitio import clean_error, commit_paths
+from moshpit.flow.gitio import clean_error, commit_paths, restore_file, snapshot
 from moshpit.flow.roadmap_view import router as roadmap_view_router
 from moshpit.flow.routes import install as install_flow_routes
 from moshpit.privacy import neutral_actor, scrub_paths
+from moshpit.prompt_edit import router as prompt_router
 from moshpit.gates import approvals, tasks
 from moshpit.gates.errors import GateError
 from moshpit.gates.client import EngineGate
 from moshpit.gates.routes import install as install_gate_routes
 from moshpit.loader import LoadError
-from moshpit.runs.manager import RunError
+from moshpit.runs.manager import RunError, RunManager
 from moshpit.runs.routes import install as install_run_routes
 from moshpit.sync import ProjectExists, gates_note, sync_project
 from moshpit.integrations import config as integrations_config
+from moshpit.lead import give_up_line
 from moshpit.integrations import push as push_mod
 from moshpit.integrations.config import ConfigError
 from moshpit.integrations import review_post
 from moshpit.integrations.plane import PlaneSync
 from moshpit.project_types import PROJECT_TYPE_IDS, PROJECT_TYPES, as_list
-from moshpit.template import TemplateError, ensure_identity, git_init, slugify, write_template
+from moshpit.template import (CommitFailed, TemplateError, check_committed, check_not_removed, ensure_identity,
+                              git_init, give_identity, not_committed, register_branch, slugify, write_template)
+from moshpit.time_api import install as install_time_routes
 from moshpit.worktree import WorktreeError, WorktreeManager
 from moshpit.workers import readonly
-from moshpit.workers.claude import forge_mode_refusal, sandbox_status, stage_wrapper
+from moshpit.workers.claude import sandbox_status, stage_wrapper
 
 log = logging.getLogger(__name__)
 
@@ -121,7 +132,7 @@ def _load(value):
 
 
 def _row(row: sqlite3.Row, json_cols: tuple[str, ...] = ()) -> dict:
-    d = dict(row)
+    d = {k: v for k, v in dict(row).items() if k not in db.OLD_COMMAND_COLUMNS}
     for c in json_cols:
         if c in d and d[c] is not None:
             d[c] = _load(d[c])
@@ -155,8 +166,35 @@ def _push_note(project: dict, data_dir: Path | str | None, pid: str) -> str | No
     return push_mod.PUSH_NOTE if has_push and push_mod.mirror_source(project) is None else None
 
 
-def project_detail(conn: sqlite3.Connection, pid: str, data_dir: Path | str | None) -> dict:
-    """`data_dir` is the run manager's data dir: the one folder integrations.yaml is read from."""
+def _model_note(data_dir: Path | str | None, pid: str) -> str | None:
+    """The local model endpoints with a wrong setting, for the project page. None for a broken integrations.yaml:
+    `config_error` shows that."""
+    try:
+        problems = [e.problem for e in models.endpoints(data_dir, pid).values() if e.problem]
+    except ConfigError:
+        return None
+    if not problems:
+        return None
+    text = "; ".join(problems)
+    return f"{text[0].upper()}{text[1:]}. Fix integrations.yaml; other endpoints work."
+
+
+LFS_NOTE = "This project uses git-lfs, and moshpit does not push such a project: push it yourself."
+
+
+def _lfs_note(project: dict) -> str | None:
+    """The note of a project that moshpit does not push for its git-lfs; none when it cannot be told (a push that did
+    not happen has its own reason on the page)."""
+    try:
+        return LFS_NOTE if gitsafe.uses_lfs(project["repo_path"], project["main_branch"]) else None
+    except (OSError, ValueError, subprocess.CalledProcessError, GateError):
+        return None
+
+
+def project_detail(conn: sqlite3.Connection, pid: str, data_dir: Path | str | None,
+                   runs: RunManager | None = None) -> dict:
+    """`data_dir` is the run manager's data dir: the one folder integrations.yaml is read from. With `runs`, an agent
+    whose run has no process behind it shows as stale."""
     p = _row(_project(conn, pid), ("budget_cap",))
     q = lambda t, order: conn.execute(  # noqa: E731
         f"SELECT * FROM {t} WHERE project_id = ? ORDER BY {order}", (pid,)).fetchall()
@@ -166,25 +204,33 @@ def project_detail(conn: sqlite3.Connection, pid: str, data_dir: Path | str | No
     for r in p["roles"]:
         del r["prompt"]
     p["seat_owner"] = seat.owner(conn, pid)
+    p["seat_waiting"] = seat.waiting(conn, pid)
     p["review_note"] = review_post.review_note(conn, pid, data_dir)  # read only: last audit row, and no note without a forge section
     p["gates_uncommitted"] = gates_note(conn, pid, p.pop("gates_uncommitted", 0) or 0)
     p["push_note"] = _push_note(p, data_dir, pid)
+    p["lfs_note"] = _lfs_note(p)
+    p["model_note"] = _model_note(data_dir, pid)
     p["seats"] = seats.view(conn, data_dir, pid)  # the four project seats, always present
     p["agents"] = [_with_model(_row(r, ("setup", "avatar")), p["roles"]) for r in q("agent", "id")]
+    for a in p["agents"]:  # the card shows the step: it leaves through the same cleaner as the dialog's
+        a["step"] = agent_view._clean(a["step"]) if a["step"] else None
+    if runs is not None:
+        stale = runs.stale_agents(conn, pid)
+        for a in p["agents"]:
+            if a["id"] in stale and a["status"] in ("starting", "running", "waiting"):
+                a["status"] = "stale"
+        silent = dict(runs.silent_runs(pid).values())
+        for a in p["agents"]:
+            if a["id"] in silent:
+                a["silent"] = silent[a["id"]]
     p["rule_sets"] = [{k: r[k] for k in r.keys() if k != "body"} for r in q("rule_set", "id")]  # prompt text
     p["gate_rules"] = [dict(r) for r in q("gate_rule", "level, gate")]
-    p["blocking_warnings"] = blocking_warnings()
-    p["stopped"] = stops.line(conn, pid)
+    p["stopped"] = stops.line(conn, pid) or give_up_line(conn, pid, runs)
     return p
 
 
-def blocking_warnings() -> list[str]:
-    """Warnings every project shows and that stop forge mode: the Bash sandbox switch is off."""
-    why = forge_mode_refusal()
-    return [why] if why else []
-
-
-async def create_project_from(app: FastAPI, conn: sqlite3.Connection, body: CreateProject) -> dict:
+async def create_project_from(app: FastAPI, conn: sqlite3.Connection, body: CreateProject,
+                              person: bool = False) -> dict:
     """The wizard: register (and maybe create) the repo, add the sources, start Discovery. Shared by REST and MCP."""
     try:
         typed = str(Path(body.repo_path).expanduser())
@@ -223,13 +269,27 @@ async def create_project_from(app: FastAPI, conn: sqlite3.Connection, body: Crea
         except (OSError, subprocess.CalledProcessError) as e:
             raise ApiError(409, "REPO_INIT_FAILED", f"cannot create the repository: {e}")
     try:
-        ensure_identity(repo, pid)
+        # a refused registration leaves the repository's git config as it was: the checks come before the identity
+        if (repo / ".moshpit").is_symlink() and not (repo / ".moshpit").exists():
+            raise TemplateError(".moshpit is a link that leads nowhere; remove it, then try again")
         if not (repo / ".moshpit").exists():
+            branch = register_branch(repo)
+            check_not_removed(repo)
+            ensure_identity(repo, pid)
+            owner = discovery.decision_owner(app.state.runs.data_dir, pid, app.state.actor)
             write_template(repo, body.name, pid, project_type=types, share=body.share,
-                           max_agents=body.max_parallel_agents)
-        sync_project(conn, repo, actor_id=app.state.actor)
+                           max_agents=body.max_parallel_agents, main_branch=branch,
+                           brief=discovery.brief_with_owner(owner))
+            pid = sync_project(conn, repo, actor_id=app.state.actor)
+        else:
+            # the definition's own id, which the typed name need not give
+            pid = sync_project(conn, repo, actor_id=app.state.actor, check=check_committed)
+            give_identity(repo, pid)  # the project is saved: a locked config is logged, each run start sets it again
+        discovery.note_decision_owner(conn, pid, repo)
     except LoadError as e:
         raise ApiError(422, "INVALID_DEFINITION", "the .moshpit files are invalid", e.problems)
+    except CommitFailed as e:
+        raise ApiError(409, "COMMIT_FAILED", not_committed(e.gitignore))
     except (TemplateError, ProjectExists) as e:
         raise ApiError(409, "PROJECT_CONFLICT", str(e))
     added, failed = [], []
@@ -239,13 +299,13 @@ async def create_project_from(app: FastAPI, conn: sqlite3.Connection, body: Crea
                                                    src.text if src.kind == "text" else None)["id"])
         except GateError as e:
             failed.append({"ref": src.ref[:200], "code": e.code, "message": clean_error(e, repo)})
-    detail = project_detail(conn, pid, app.state.runs.data_dir)
+    detail = project_detail(conn, pid, app.state.runs.data_dir, app.state.runs)
     if body.sources:
         detail["sources"] = {"added": added, "failed": failed}
     if body.first_message and body.first_message.strip():
         # The wizard's "what do you want to build?" starts Discovery right away.
         try:
-            detail["discovery"] = await app.state.flow.start_discovery(pid, body.first_message.strip())
+            detail["discovery"] = await app.state.flow.start_discovery(pid, body.first_message.strip(), person)
         except (GateError, RunError) as e:
             detail["first_message_error"] = {"code": e.code, "message": clean_error(e, repo)}
     return detail
@@ -261,13 +321,15 @@ def overview_data(app: FastAPI, conn: sqlite3.Connection) -> dict:
                                " AND mode = 'human'", (p["id"],)).fetchone()[0]
         total = conn.execute("SELECT COUNT(*) FROM agent WHERE project_id = ? AND def_status = 'active'",
                              (p["id"],)).fetchone()[0]
+        agents = agent_counts.count(conn, p["id"], mgr.stale_agents(conn, p["id"]))
         out.append({"id": p["id"], "name": p["name"], "autonomy": p["autonomy"], "phase": nxt["phase"],
                     "phases": nxt["phases"], "progress": nxt["progress"], "pending_approvals": pending,
-                    "agents_running": sum(1 for (pid, _) in mgr.live if pid == p["id"]),
+                    **{f"waiting_{kind}": n for kind, n in approvals.waiting_for_person(conn, p["id"]).items()},
+                    **{f"agents_{kind}": n for kind, n in agents.items()},
                     "agents_total": total, "next": nxt["action"], "waiting_on": nxt.get("waiting_on"),
-                    "blocking_warnings": blocking_warnings(), "stopped": mgr.stopped_line(p["id"])})
+                    "stopped": mgr.stopped_line(p["id"]) or give_up_line(conn, p["id"], mgr)})
     q = mgr.overview_queue()
-    return {"projects": out, "meter": mgr.meter(), "queue": {"cap": q["cap"], "running": q["running"],
+    return {"projects": out, "settings_problem": mgr.keys_problem(), "meter": mgr.meter(), "queue": {"cap": q["cap"], "running": q["running"],
                                                             "queued": len(q["queued"]), "split": q["split"]},
             "sandbox": sandbox_status(), "disk": mgr.disk_status(), "version": moshpit.__version__}
 
@@ -277,6 +339,20 @@ def list_project_rows(conn: sqlite3.Connection) -> list[dict]:
     return [dict(r) for r in rows]
 
 
+# What a server with its own database kept in ~/.moshpit while run files did not follow the database.
+RUN_FILES = ("integrations.yaml", "read-programs.json", "handoff", "evidence", "tests")
+
+
+def _say_unread_files(data_dir: Path | None) -> None:
+    """One line at start when ~/.moshpit holds run files this server does not read. They stay where they are."""
+    old = Path.home() / ".moshpit"
+    if data_dir and data_dir != old.resolve() and any((old / name).exists() for name in RUN_FILES):
+        found = ", ".join(name for name in RUN_FILES if (old / name).exists())
+        log.warning("%s in %s are no longer read by this server: it uses %s, the folder of its database. Copy them there"
+                    " to keep using their settings (seats, endpoints, `auth`, added read programs), handoff notes, "
+                    "evidence and test logs. This line stays while the old files are in place.", found, old, data_dir)
+
+
 def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
                meter_poll_s: float | None = None, ui_dist: Path | str | None = None,
                dispatch_auto: bool = False) -> FastAPI:
@@ -284,29 +360,46 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
     startup.warn_credential_env()
     path = Path(db_path) if db_path else db.default_db_path()
     db.init_db(path)
-    stage_wrapper(path.parent)  # a wrapper that cannot be staged or checked stops the server, not a run
+    neutral.use(path.parent)
+    # A wrapper that cannot be staged or checked stops the server, not a run. The read-only shell goes beside
+    # ~/.moshpit, like the run folders: the database's parent folder may be read-only.
+    stage_wrapper(path.parent, Path.home() / ".moshpit")
     conn0 = db.connect(path)  # the first point where the projects are known, before any agent or project command
     try:
         startup.refuse_github_token_env(conn0)
+        data_dir = integrations_config.data_dir_of(conn0)  # one folder for run files and settings, as for push
     finally:
         conn0.close()
     app = FastAPI(title="moshpit", version=moshpit.__version__)
+    app.add_middleware(PhoneGate, db_path=str(path))  # behind the guard below: the last one added stands first
+    app.add_middleware(HostOriginGuard)  # every route and mount, the ones added later too
     app.state.bus = EventBus()
     # the human actor's label in records and repo files: never the OS user name
     app.state.actor = neutral_actor(os.environ.get("MOSHPIT_ACTOR"))
     app.state.db_path = path
     project_sandbox.protect(path.parent, db_path=path)  # database, tokens and keys: no project command may see this dir
+    project_sandbox.protect(Path.home() / ".moshpit")  # also with a database elsewhere
+    _say_unread_files(data_dir)
     sandbox = sandbox_status()
     if not sandbox["ok"]:  # say it at start, not at the first run
         log.warning("%s", sandbox["message"])
     install_gate_routes(app)
     app.state.gate_client = EngineGate(path, app.state.bus)  # workers ask the real gate engine
-    install_run_routes(app, lead_auto=lead_auto, meter_poll_s=meter_poll_s)
+    # Run scratch and uv caches stay under home: the database's parent folder may be read-only or its path too long.
+    install_run_routes(app, data_dir=data_dir, run_dir=Path.home() / ".moshpit", lead_auto=lead_auto,
+                       meter_poll_s=meter_poll_s)
     install_flow_routes(app, dispatch_auto=dispatch_auto)
     app.include_router(roadmap_view_router)
     app.include_router(command_router)
+    app.include_router(prompt_router)
+    app.include_router(finding_router)
+    app.include_router(note_router)
+    app.include_router(attach_router)
     install_compare_routes(app)
+    install_time_routes(app)
+    install_appraisal_routes(app)
     install_fs_routes(app)
+    install_phone_routes(app)
     app.state.plane = PlaneSync(path, app.state.bus)  # one-way Plane sync; off unless integrations.yaml asks
     app.router.on_startup.append(app.state.plane.start)
     app.router.on_shutdown.append(app.state.plane.stop)
@@ -354,7 +447,7 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
     @app.post("/v1/projects", status_code=201)
     async def create_project(body: CreateProject, conn: sqlite3.Connection = Conn):
         with stops.by_person():  # a first message starts the analyst
-            return await create_project_from(app, conn, body)
+            return await create_project_from(app, conn, body, person=True)
 
     @app.get("/v1/source-kinds")
     def source_kinds():
@@ -376,8 +469,9 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
 
     @app.get("/v1/projects/{pid}")
     def get_project(pid: str, conn: sqlite3.Connection = Conn):
-        p = project_detail(conn, pid, app.state.runs.data_dir)
+        p = project_detail(conn, pid, app.state.runs.data_dir, app.state.runs)
         p["config_error"] = app.state.runs.config_error(conn, pid)  # a standing problem with integrations.yaml, or None
+        p["remote_token"] = gitsafe.remote_token(p["repo_path"])  # never the address itself
         return p
 
     @app.post("/v1/projects/{pid}/sync")
@@ -388,9 +482,10 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
         except LoadError as e:
             raise ApiError(422, "INVALID_DEFINITION", "the .moshpit files are invalid", e.problems)
         flow = getattr(app.state, "flow", None)
-        if flow:  # a sync can add or activate agents: a start that waited for one can go now
-            flow.kick_start_queue()
-        return project_detail(conn, pid, app.state.runs.data_dir)
+        if flow:  # a sync can add or activate agents, or drop an unaccepted seat owner: what waited can go now
+            flow.dispatch_resumed()
+            flow.release_command_waiting(pid)  # it may have dropped what merge requests waited for
+        return project_detail(conn, pid, app.state.runs.data_dir, app.state.runs)
 
     @app.get("/v1/projects/{pid}/agents")
     def list_agents(pid: str, conn: sqlite3.Connection = Conn):
@@ -447,18 +542,31 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
                 number += 1
             except ReadError:  # a link or a file in place of a folder
                 raise ApiError(422, "AGENT_NOT_SAVED", "agents is a link or cannot be written") from None
+        rel = f".moshpit/agents/{aid}.md"
         try:
             sync_project(conn, repo, actor_id=app.state.actor)
+            commit = commit_paths(repo, [rel], f"Add agent {aid} ({stage})")
         except LoadError as e:
             unlink_under(repo, (".moshpit", "agents"), f"{aid}.md")
             raise ApiError(422, "INVALID_DEFINITION", "the .moshpit files are invalid", e.problems)
-        commit = commit_paths(repo, [f".moshpit/agents/{aid}.md"], f"Add agent {aid} ({stage})")
+        except Exception:  # no agent without its committed file: take the file away, then the row the sync made
+            try:
+                if conn.execute("SELECT 1 FROM task WHERE project_id = ? AND agent_id = ? UNION ALL "
+                                "SELECT 1 FROM run WHERE project_id = ? AND agent_id = ?", (pid, aid) * 2).fetchone():
+                    log.warning("agent %s was not committed but already has work: it is kept", aid)
+                else:
+                    if snapshot(repo, rel) == text.encode():  # what somebody else put there meanwhile stays
+                        restore_file(repo, rel, None)
+                    sync_project(conn, repo, actor_id=app.state.actor)
+            except Exception:  # the first error is the one to tell
+                log.exception("agent %s was not committed and could not be taken back", aid)
+            raise
         audit.record(conn, pid, "created agent", "agent", aid,
                      {"stage_name": stage, "role": body.role, "commit": commit}, actor_id=app.state.actor)
         conn.commit()
         flow = getattr(app.state, "flow", None)
-        if flow:  # a start that waited for an agent of this role can go now
-            flow.kick_start_queue()
+        if flow:  # a start that waited for an agent of this role, or for a seat owner this sync dropped, can go now
+            flow.dispatch_resumed()
         row = conn.execute("SELECT * FROM agent WHERE project_id = ? AND id = ?", (pid, aid)).fetchone()
         return _row(row, ("setup", "avatar"))
 
@@ -502,7 +610,11 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
         p = _project(conn, pid)
         if not conn.execute("SELECT 1 FROM task WHERE project_id = ? AND id = ?", (pid, tid)).fetchone():
             raise ApiError(404, "TASK_NOT_FOUND", f"task '{tid}' not found")
-        mgr = WorktreeManager(p["repo_path"], p["worktree_dir"], p["main_branch"], p["setup_command"])
+        try:
+            setup = commands.runnable(conn, pid, "setup")
+        except commands.CommandError as e:
+            raise ApiError(409, e.code, e.message)
+        mgr = WorktreeManager(p["repo_path"], p["worktree_dir"], p["main_branch"], setup)
         try:
             wt = mgr.create(tid)
         except WorktreeError as e:
@@ -515,11 +627,12 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
         return {"task_id": tid, "path": str(wt.path), "branch": wt.branch, "base_commit": wt.head}
 
     @app.get("/v1/projects/{pid}/approvals")
-    def list_approvals(pid: str, status: str | None = None, inbox: bool | None = None,
+    def list_approvals(pid: str, status: str | None = None, inbox: bool | None = None, waiting: bool = False,
                        conn: sqlite3.Connection = Conn):
-        """inbox=false leaves out PO questions and proposals (the PO inbox shows them), inbox=true gives only those."""
+        """inbox=false leaves out PO questions and proposals (the PO inbox shows them), inbox=true gives only those.
+        waiting=true gives only the open ones and the approved merges to retry."""
         _project(conn, pid)
-        return {"items": approvals.list_approvals(conn, pid, status, inbox),
+        return {"items": approvals.list_approvals(conn, pid, status, inbox, waiting),
                 "crew_answered": approvals.crew_answered(conn, pid)}
 
     @app.get("/v1/projects/{pid}/audit")
@@ -541,7 +654,12 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
     control_mcp.install(app)  # /mcp, before the UI catch-all below
 
     dist = Path(ui_dist) if ui_dist else default_ui_dist()
-    if (dist / "index.html").is_file():  # the built UI, mounted last so it never shadows /v1
+    def mount_ui() -> None:  # the built UI, mounted last so it never shadows /v1
         app.mount("/", SpaFiles(directory=dist, html=True), name="ui")
+
+    if (dist / "index.html").is_file():
+        mount_ui()
+    else:
+        no_ui.install(app, dist, mount_ui, own_folder=not ui_dist and bool(os.environ.get("MOSHPIT_UI_DIST")))
 
     return app

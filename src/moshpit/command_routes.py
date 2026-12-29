@@ -1,24 +1,38 @@
-"""The operator's routes to review and adopt command proposals. No agent tool or MCP tool offers them."""
+"""The operator's routes to review and adopt proposals of commands and settings, and to remove accepted ones. No agent tool or MCP
+tool offers them."""
 
 import contextlib
 import sqlite3
+from collections.abc import Callable
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from moshpit import commands, db
-from moshpit.fs_routes import refuse_unless_operator_ui, sandbox_off_message
+from moshpit.flow import testline
+from moshpit.flow.discovery import publish
+from moshpit.fs_routes import refuse_unless_operator_ui
 
 router = APIRouter(prefix="/v1/projects/{pid}/commands")
 
-# status of a refused adoption; any other code is a bad request body
-_STATUS = {"NO_PROPOSAL": 404, "PROPOSAL_CHANGED": 409, "PROPOSAL_ADOPTED": 409}
+# status of a refused change; any other code is a bad request body
+_STATUS = {"NO_PROPOSAL": 404, "NOT_ACCEPTED": 404, "PROPOSAL_CHANGED": 409, "PROPOSAL_ADOPTED": 409}
+
+
+class Remove(BaseModel):
+    name: str
 
 
 class Adopt(BaseModel):
     name: str
     sha256: str = Field(pattern=r"^[0-9a-fA-F]{64}$")  # of the proposal text the operator was shown
+    unasked: bool = False  # the page said that builders then run the command without asking
+    line: str | None = None
+
+
+class Unasked(BaseModel):
+    line: str  # the command the operator was shown
 
 
 def _error(status: int, code: str, message: str, hint: str = "") -> JSONResponse:
@@ -34,19 +48,21 @@ def _missing(conn: sqlite3.Connection, pid: str) -> JSONResponse | None:
 
 @router.get("", response_model=None)
 def list_commands(pid: str, request: Request) -> dict | JSONResponse:
-    """`proposals` wait for the operator; `skipped` are old values that cannot be a command; `blocked` says why
-    nothing can be adopted now, or is null."""
-    refused = refuse_unless_operator_ui(request, writes_commands=False)
+    """`proposals` wait for the operator; `accepted` are in force (`dropped`: the repository no longer has it);
+    `skipped` are repository texts that cannot be a command."""
+    refused = refuse_unless_operator_ui(request)
     if refused:
         return refused
     with contextlib.closing(db.connect(request.app.state.db_path)) as conn:
         return _missing(conn, pid) or {"proposals": commands.pending(conn, pid),
-                                       "skipped": db.skipped_commands(conn, pid), "blocked": sandbox_off_message()}
+                                       "accepted": commands.accepted(conn, pid),
+                                       "skipped": commands.skipped(conn, pid)}
 
 
-@router.post("/adopt", response_model=None)
-def adopt(pid: str, body: Adopt, request: Request) -> dict | JSONResponse:
-    refused = refuse_unless_operator_ui(request, writes_commands=True)
+def _change(pid: str, name: str, request: Request,
+            change: Callable[[sqlite3.Connection], dict]) -> dict | JSONResponse:
+    """Guard, change, commit, and tell the open screens and the dispatcher."""
+    refused = refuse_unless_operator_ui(request)
     if refused:
         return refused
     with contextlib.closing(db.connect(request.app.state.db_path)) as conn:
@@ -54,8 +70,69 @@ def adopt(pid: str, body: Adopt, request: Request) -> dict | JSONResponse:
         if missing:
             return missing
         try:
-            argv = commands.adopt(conn, pid, body.name, body.sha256, by=request.app.state.actor)
+            out = change(conn)
         except commands.CommandError as e:
             return _error(_STATUS.get(e.code, 422), e.code, e.message, e.hint)
         conn.commit()
-    return {"name": body.name, "argv": argv}
+    publish(request.app.state.bus, pid, "commands", name=name)
+    if name == "seat_owner":  # runs may have waited for it
+        request.app.state.flow.dispatch_resumed()
+    return out
+
+
+@router.post("/adopt", response_model=None)
+def adopt(pid: str, body: Adopt, request: Request) -> dict | JSONResponse:
+    """Accept the waiting proposal. `line` is what the person typed in place of the architect's command."""
+    flow = request.app.state.flow
+
+    def change(conn: sqlite3.Connection) -> dict:
+        by = request.app.state.actor
+        sha256 = body.sha256
+        if body.name in testline.NAMES and testline.named(conn, pid, body.name, sha256) is not None:  # on main first
+            sha256 = testline.commit_it(conn, flow.project(conn, pid), body.name, sha256, body.line, by)
+        value = commands.adopt(conn, pid, body.name, sha256, by=by, unasked=body.unasked)
+        return {"name": body.name, "value" if body.name in commands.SETTINGS else "argv": value}
+
+    out = _change(pid, body.name, request, change)
+    if not isinstance(out, JSONResponse):
+        if body.name in ("test", "setup"):  # a retry that setup held back is as much waiting for this yes
+            flow.test_command_accepted(pid)
+        if body.name in ("acceptance", "test"):
+            flow.release_command_waiting(pid)
+    return out
+
+
+@router.post("/unasked", response_model=None)
+def unasked(pid: str, body: Unasked, request: Request) -> dict | JSONResponse:
+    """Let builders run the accepted test command without asking."""
+    def change(conn: sqlite3.Connection) -> dict:
+        commands.allow_unasked(conn, pid, body.line, by=request.app.state.actor)
+        return {"name": "test"}
+    return _change(pid, "test", request, change)
+
+
+@router.post("/asking", response_model=None)
+def asking(pid: str, body: Unasked, request: Request) -> dict | JSONResponse:
+    """Go on asking before a builder runs the accepted test command: it is not offered again."""
+    def change(conn: sqlite3.Connection) -> dict:
+        commands.keep_asking(conn, pid, body.line, by=request.app.state.actor)
+        return {"name": "test"}
+    return _change(pid, "test", request, change)
+
+
+@router.post("/ask-each-time", response_model=None)
+def ask_each_time(pid: str, request: Request) -> dict | JSONResponse:
+    """Take back that builders run the accepted test command without asking. It stays accepted."""
+    def change(conn: sqlite3.Connection) -> dict:
+        commands.ask_each_time(conn, pid, by=request.app.state.actor)
+        return {"name": "test"}
+    return _change(pid, "test", request, change)
+
+
+@router.post("/remove", response_model=None)
+def remove(pid: str, body: Remove, request: Request) -> dict | JSONResponse:
+    """Take an accepted command back. One that the repository still has waits for the operator again."""
+    def change(conn: sqlite3.Connection) -> dict:
+        commands.remove(conn, pid, body.name, by=request.app.state.actor)
+        return {"name": body.name}
+    return _change(pid, body.name, request, change)

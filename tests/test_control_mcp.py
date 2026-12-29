@@ -11,9 +11,12 @@ from pathlib import Path
 
 import pytest
 
-from moshpit import control_mcp
+from moshpit import control_mcp, db, digest
+from moshpit.events import append_run_event
+from moshpit.marks import PERSON_MARK
 from moshpit.safe_read import ReadError
 from tests.flow_env import MOCKUP, make_api
+from tests.raised_gates import open_gate
 
 HOST = {"Host": "127.0.0.1:8765"}  # the transport only accepts local host names
 
@@ -66,9 +69,13 @@ def audit_of(f, actor_type=None):
     return [e for e in items if actor_type in (None, e["actor_type"])]
 
 
+def tool_rows(items):
+    """The one row each changing tool call writes about itself; the call's other rows are the caller's too."""
+    return [e for e in items if e["action"].startswith("mcp ")]
+
+
 def raise_human_gate(f, gate="merge", payload=None):
-    r = f.post("/approvals", {"gate": gate, "title": "Please decide", "payload": payload or {}})
-    return f.ok(r, 201)
+    return open_gate(f.c.app, gate, "Please decide", payload=payload or {})
 
 
 # token -------------------------------------------------------------------------------------------
@@ -673,13 +680,26 @@ def test_status_shows_phase_and_next_step(mc):
 
 # writes ------------------------------------------------------------------------------------------
 
+def test_what_a_program_posts_to_discovery_gets_no_persons_mark(mc, tmp_path):
+    f, m = mc
+    m.ok("create_project", name="Second", repo_path=str(tmp_path / "other"), create_repo=True,
+         first_message="The PO wants a web page.")
+    m.ok("discovery_post", project_id="demo", text="The PO wants a web page.")
+
+    for pid in ("demo", "second"):
+        with f.c.app.state.flow.conn() as c:
+            lines = digest.build_digest(c, pid).splitlines()
+        assert any(x.startswith('- (sender not confirmed) "The PO wants a web page." (at ') for x in lines)
+        assert not any(PERSON_MARK in line for line in lines)
+
+
 def test_create_project_through_mcp(mc, tmp_path):
     f, m = mc
     repo = tmp_path / "newrepo"
     p = m.ok("create_project", name="Second", repo_path=str(repo), create_repo=True, project_type=None)
     assert p["id"] == "second" and (repo / ".moshpit").is_dir()
     assert {x["id"] for x in m.ok("list_projects")["items"]} == {"demo", "second"}
-    e = [x for x in f.c.get("/v1/projects/second/audit").json()["items"] if x["actor_type"] == "mcp"]
+    e = tool_rows(f.c.get("/v1/projects/second/audit").json()["items"])
     assert [x["action"] for x in e] == ["mcp create_project"]
     assert e[0]["actor_id"] == "orchestrator" and e[0]["detail"]["args"]["name"] == "Second"
     err, text = m.call("create_project", name="Second", repo_path=str(repo))
@@ -693,9 +713,21 @@ def test_discovery_post_starts_the_analyst_and_is_audited(mc):
     f.until(lambda: any(role == "analyst" for role, _ in f.script.calls), "analyst got the message")
     chat = m.ok("discovery_chat", project_id="demo")
     assert any(i.get("text") == "A tiny add function." for i in chat["items"])
-    e = audit_of(f, "mcp")
+    e = tool_rows(audit_of(f, "mcp"))
     assert [x["action"] for x in e] == ["mcp discovery_post"]
     assert e[0]["actor_id"] == "orchestrator" and e[0]["detail"]["args"] == {"text": "A tiny add function.", "to": "analyst"}
+
+
+def test_add_sources_whose_fetcher_cannot_start_keeps_links_and_texts(mc, tmp_path):
+    f, m = mc
+    conn = db.connect(tmp_path / "db" / "api.db")
+    conn.execute("UPDATE agent SET def_status = 'retired' WHERE role_id = 'fetcher'")
+    conn.commit()
+    conn.close()
+    out = m.ok("add_sources", project_id="demo", links_text="https://example.com/a", text_sources=["a note"])
+    assert out["links"]["fetch"] is None and "no active agent with role 'fetcher'" in out["links"]["fetch_error"]
+    assert len(out["texts"]) == 1
+    assert [e["action"] for e in tool_rows(audit_of(f, "mcp"))] == ["mcp add_sources"]
 
 
 def test_add_sources_text_and_links_without_fetch(mc):
@@ -707,13 +739,13 @@ def test_add_sources_text_and_links_without_fetch(mc):
     assert len(f.get("/discovery/sources").json()["items"]) == 3
     err, _ = m.call("add_sources", project_id="demo")
     assert err
-    assert [e["action"] for e in audit_of(f, "mcp")] == ["mcp add_sources"]
+    assert [e["action"] for e in tool_rows(audit_of(f, "mcp"))] == ["mcp add_sources"]
 
 
 def test_long_text_is_cut_in_the_audit(mc):
     f, m = mc
     m.ok("add_sources", project_id="demo", text_sources=["x" * 5000])
-    args = audit_of(f, "mcp")[0]["detail"]["args"]
+    args = tool_rows(audit_of(f, "mcp"))[0]["detail"]["args"]
     assert len(args["text_sources"][0]) < 400 and "5000 chars" in args["text_sources"][0]
 
 
@@ -723,7 +755,7 @@ def test_caller_name_default_and_limit(mc):
     m.ok("add_sources", project_id="demo", text_sources=["one"])
     m.caller = "n" * 200
     m.ok("add_sources", project_id="demo", text_sources=["two"])
-    ids = [e["actor_id"] for e in audit_of(f, "mcp")]
+    ids = [e["actor_id"] for e in tool_rows(audit_of(f, "mcp"))]
     assert ids == ["n" * 80, "mcp"]
 
 
@@ -733,7 +765,7 @@ def test_decide_is_refused_by_default_on_human_gates_and_po_questions(mc):
     f, m = mc
     merge = raise_human_gate(f)
     q = raise_human_gate(f, "question", {"blocking": True, "question": "Which colour?"})
-    lead = f.ok(f.post("/approvals", {"gate": "spec", "title": "A spec", "action": "x"}), 201)
+    lead = open_gate(f.c.app, gate="spec", title="A spec", action="x")
     for a, outcome in ((merge, "approve"), (q, "answer"), (lead, "approve")):
         err, text = m.call("decide", project_id="demo", approval_id=a["id"], outcome=outcome, reason="looks fine",
                            answer="Blue" if outcome == "answer" else None)
@@ -850,6 +882,22 @@ def test_runs_log_stop_and_kill(mc):
     assert {r["project_id"] for r in rows} >= {None} and {r["actor_id"] for r in rows} == {"orchestrator"}
     err, text = m.call("stop_run", project_id="demo", run_id="R-999")
     assert err and "RUN_NOT_ACTIVE" in text
+
+
+def test_run_log_leaves_out_the_call_records_before_it_cuts_to_the_limit(mc):
+    f, m = mc
+    m.ok("discovery_post", project_id="demo", text="go", to="analyst")
+    f.until(lambda: f.get("/runs").json()["items"], "a run")
+    rid = f.get("/runs").json()["items"][0]["id"]
+    m.ok("kill_the_amps")
+    f.until(lambda: f.get(f"/runs/{rid}").json()["status"] != "running", "the run ended")
+    seen = m.ok("run_log", project_id="demo", run_id=rid, limit=1000)["next_after_seq"]
+    with f.c.app.state.flow.conn() as c:
+        for event in ("call_usage", "call_usage", "status"):
+            append_run_event(c, None, "demo", rid, "system", {"event": event})
+    log = m.ok("run_log", project_id="demo", run_id=rid, after_seq=seen, limit=1)
+    assert [e["payload"]["event"] for e in log["events"]] == ["status"]
+    assert log["next_after_seq"] == log["events"][0]["seq"]
 
 
 def test_audit_tool_reads_the_log(mc):

@@ -6,26 +6,14 @@ from typing import Iterator, Literal
 
 from fastapi import APIRouter, Depends, FastAPI, Query, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 from moshpit import db
+from moshpit.fs_routes import refuse_unless_operator_ui
 from moshpit.gates import approvals, tasks
 from moshpit.gates.autonomy import set_autonomy, set_mcp_can_decide
 from moshpit.gates.engine import load_policy, preview
 from moshpit.gates.errors import GateError, StepFailed
-
-
-class RaiseGate(BaseModel):
-    gate: str
-    title: str = Field(min_length=1)
-    role: str | None = None
-    action: str | None = None
-    task_id: str | None = None
-    agent_id: str | None = None
-    run_id: str | None = None
-    request_id: str | None = None
-    payload: dict = {}
-    expires_at: str | None = None
 
 
 class Decide(BaseModel):
@@ -34,6 +22,7 @@ class Decide(BaseModel):
     note: str | None = None
     answer: dict | str | list | None = None
     covers: str | None = None  # on approve, remember it as a decision covering matching gates
+    seen: dict[str, str] | None = None  # to sign Discovery: the fingerprint of the documents the person read
 
 
 def check_covers(outcome: str, covers: str | None) -> str | None:
@@ -86,17 +75,13 @@ def _check_project(conn, pid: str) -> None:
         raise GateError(404, "PROJECT_NOT_FOUND", f"project '{pid}' not found")
 
 
-@router.post("/approvals", status_code=201)
-def raise_gate(pid: str, body: RaiseGate, request: Request, conn: sqlite3.Connection = Conn):
-    """Raise a gate. The body is the approval, exactly as GET returns it. A denied gate has no approval: 403."""
-    _check_project(conn, pid)
-    if body.task_id and body.gate in approvals.GATES:
-        db.begin_write(conn)  # check and insert are one step: a second caller waits here and then sees the gate
-        approvals.refuse_duplicate_open(conn, pid, body.task_id, body.gate)
-    res = approvals.raise_gate(conn, request.app.state.bus, pid, **body.model_dump())
-    if res.approval is None:
-        raise GateError(403, "GATE_DENIED", res.decision.reason or f"the {body.gate} gate was denied by a rule")
-    return res.approval
+def _refuse_prompt_change(conn, pid: str, aid: str, request: Request) -> JSONResponse | None:
+    """A decision that writes a prompt or a role comes from the UI only, like a save in the prompt editor. So does the
+    yes to a change of a signed scenario, like its order."""
+    a = approvals.get(conn, pid, aid)
+    if approvals.saves_a_file(a) or a["gate"] == "scenario_change":
+        return refuse_unless_operator_ui(request)
+    return None
 
 
 @router.get("/approvals/{aid}")
@@ -112,15 +97,24 @@ def decide(pid: str, aid: str, body: Decide, request: Request, conn: sqlite3.Con
         raise GateError(403, "LEAD_SESSION_ONLY", "the HTTP API decides as the human; the lead agent decides "
                         "through moshpit_decide in its own session")
     covers = check_covers(body.outcome, body.covers)
-    a = approvals.decide(conn, request.app.state.bus, pid, aid, body.outcome, decider_kind="human",
-                         decider_id=request.app.state.actor, note=body.note, answer=body.answer)
+    if body.outcome == "approve" and (refused := _refuse_prompt_change(conn, pid, aid, request)):
+        return refused
     flow = getattr(request.app.state, "flow", None)
-    fx = flow.after_decision(conn, a) if flow else {}  # project flow: accept design, write vision, merge
-    if covers and flow:
-        try:
-            fx = {**(fx or {}), "decision": flow.record_cover(conn, a, covers, by="human")}
-        except StepFailed as e:  # the gate is decided; say the cover was not saved instead of a 500
-            fx = {**(fx or {}), "decision_error": e.message}  # already cleaned up, short, no path
+    fx: dict = {}
+
+    def effects(a: dict) -> None:
+        if not flow:
+            return
+        fx.update(flow.after_decision(conn, a) or {})  # project flow: accept design, write vision, merge
+        if covers:
+            try:
+                fx["decision"] = flow.record_cover(conn, a, covers, by="human")
+            except StepFailed as e:  # the gate is decided; say the cover was not saved instead of a 500
+                fx["decision_error"] = e.message  # already cleaned up, short, no path
+
+    a = approvals.decide(conn, request.app.state.bus, pid, aid, body.outcome, decider_kind="human",
+                         decider_id=request.app.state.actor, note=body.note, answer=body.answer, effects=effects,
+                         seen=body.seen)
     mgr = getattr(request.app.state, "runs", None)
     stopped = None
     with contextlib.suppress(sqlite3.Error):  # the decision is made: a read that fails here must not say otherwise
@@ -133,8 +127,14 @@ def decide(pid: str, aid: str, body: Decide, request: Request, conn: sqlite3.Con
 @router.post("/approvals/{aid}/reverse")
 def reverse(pid: str, aid: str, body: Note, request: Request, conn: sqlite3.Connection = Conn):
     _check_project(conn, pid)
-    return approvals.reverse(conn, request.app.state.bus, pid, aid, decider_id=request.app.state.actor,
-                             note=body.note)
+    if refused := _refuse_prompt_change(conn, pid, aid, request):
+        return refused
+    a = approvals.reverse(conn, request.app.state.bus, pid, aid, decider_id=request.app.state.actor,
+                          note=body.note)
+    flow = getattr(request.app.state, "flow", None)
+    if flow and a["gate"] == "phase" and a["payload"].get("phase_id") == "design":
+        flow.design_reversed(pid)
+    return a
 
 
 @router.post("/approvals/{aid}/take-over")
@@ -174,7 +174,11 @@ def get_autonomy(pid: str, conn: sqlite3.Connection = Conn):
 
 @router.put("/autonomy")
 def put_autonomy(pid: str, body: SetAutonomy, request: Request, conn: sqlite3.Connection = Conn):
-    return set_autonomy(conn, request.app.state.bus, pid, body.autonomy, actor_id=request.app.state.actor)
+    res = set_autonomy(conn, request.app.state.bus, pid, body.autonomy, actor_id=request.app.state.actor)
+    flow = getattr(request.app.state, "flow", None)
+    if flow and res["changed"] and body.autonomy == "autonomous":
+        flow.autonomy_switched(pid)
+    return res
 
 
 @router.get("/mcp-can-decide")

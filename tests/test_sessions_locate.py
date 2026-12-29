@@ -6,6 +6,7 @@ Everything is synthetic: a fake store under tmp_path, fake UUIDs, fixed timestam
 import json
 import os
 import shutil
+import subprocess
 from pathlib import Path
 
 from moshpit.sessions import locate
@@ -78,18 +79,48 @@ def test_repo_cwds_on_a_symlinked_repo_does_not_list_the_real_path(repo, tmp_pat
     assert repo_cwds(link) == [str(link), str(wt)]
 
 
-def test_repo_cwds_on_git_failure_is_just_the_repo(tmp_path):
+def test_repo_cwds_on_git_failure_is_just_the_repo(repo, tmp_path):
     plain = tmp_path / "not-a-repo"
     plain.mkdir()
     assert repo_cwds(plain) == [str(plain)]
+    run_git(repo, "worktree", "add", "-b", "wt-one", str(tmp_path / "wt"), "main")
+    run_git(repo, "config", "includeif.onbranch:x.path", "other.cfg")  # moshpit refuses to run git in such a repo
+    assert repo_cwds(repo) == [str(repo)]
 
 
-def test_repo_cwds_keeps_a_worktree_path_that_is_a_symlink_loop(repo, tmp_path):
+def test_repo_cwds_takes_no_path_from_a_git_that_failed(repo, monkeypatch):
+    half = subprocess.CompletedProcess([], 128, stdout="worktree /half/listed\0", stderr="")
+    monkeypatch.setattr(locate.gitsafe, "run", lambda *args, **kwargs: half)
+    assert repo_cwds(repo) == [str(repo)]
+
+
+def test_repo_cwds_adds_the_task_folders_it_is_given(repo, tmp_path):
+    wt = tmp_path / "wt-one"
+    run_git(repo, "worktree", "add", "-b", "wt-one", str(wt), "main")
+    own = repo / ".worktrees" / "T-1"  # a folder with its own `.git`: git does not list it
+    assert repo_cwds(repo, [str(wt), str(own), str(repo)]) == [str(repo), str(wt), str(own)]
+
+
+def test_repo_cwds_keeps_the_task_folders_on_git_failure(tmp_path):
+    plain = tmp_path / "not-a-repo"
+    plain.mkdir()
+    assert repo_cwds(plain, [str(plain / "T-1")]) == [str(plain), str(plain / "T-1")]
+
+
+def test_list_sessions_finds_the_sessions_of_a_task_folder(repo, tmp_path):
+    store = make_store(tmp_path)
+    own = repo / ".worktrees" / "T-1"
+    one_session(store, str(own))
+    found = list_sessions(repo, store, NOW, [str(own)])
+    assert [(s.id, s.cwd_rel) for s in found] == [(ID_A, "<worktree:T-1>")]
+
+
+def test_repo_cwds_leaves_out_a_worktree_path_that_is_a_symlink_loop(repo, tmp_path):
     wt = tmp_path / "wt-loop"
     run_git(repo, "worktree", "add", "-b", "wt-loop", str(wt), "main")
     shutil.rmtree(wt)        # git keeps the worktree metadata; the path itself becomes the loop below
     os.symlink(str(wt), wt)  # a self-referencing symlink: resolve() raises RuntimeError naming this path
-    assert repo_cwds(repo) == [str(repo), str(wt)]  # the unresolved path is kept, the listing survives
+    assert repo_cwds(repo) == [str(repo)]  # nothing there says it is a worktree, and the listing survives
 
 
 # --- list_sessions: the store and its folders
@@ -264,6 +295,29 @@ def test_title_is_the_last_custom_title_cut_to_120(repo, tmp_path):
     assert titles[ID_B] is None
 
 
+def test_a_session_the_person_did_not_name_takes_the_title_claude_gave_it(repo, tmp_path):
+    store = make_store(tmp_path)
+    folder = session_folder(store, str(repo))
+    write_session(folder / f"{ID_A}.jsonl", [
+        json.dumps({"type": "ai-title", "aiTitle": "first"}),
+        json.dumps({"type": "ai-title", "aiTitle": "z" * 200}),
+    ])
+    write_session(folder / f"{ID_B}.jsonl", [
+        json.dumps({"type": "custom-title", "customTitle": "mine"}),
+        json.dumps({"type": "ai-title", "aiTitle": "later, but not the person's"}),
+    ])
+    write_session(folder / f"{ID_C}.jsonl", [json.dumps({"type": "ai-title", "aiTitle": 42})])
+    titles = {s.id: s.title for s in list_sessions(repo, store=store, now=NOW)}
+    assert titles == {ID_A: "z" * 120, ID_B: "mine", ID_C: None}
+
+
+def test_a_long_branch_is_cut_to_120(repo, tmp_path):
+    store = make_store(tmp_path)
+    folder = session_folder(store, str(repo))
+    write_session(folder / f"{ID_A}.jsonl", [json.dumps({"gitBranch": "b" * 3000})])
+    assert [s.branch for s in list_sessions(repo, store=store, now=NOW)] == ["b" * 120]
+
+
 def test_branch_is_the_last_git_branch(repo, tmp_path):
     store = make_store(tmp_path)
     folder = session_folder(store, str(repo))
@@ -327,6 +381,7 @@ def test_a_last_line_longer_than_the_tail_leaves_the_last_seen_values_none(repo,
     p.write_bytes(
         json.dumps({"timestamp": "2026-01-01T10:00:00Z", "gitBranch": "main"}).encode() + b"\n"
         + json.dumps({"type": "custom-title", "customTitle": "old"}).encode() + b"\n"
+        + json.dumps({"type": "ai-title", "aiTitle": "old too"}).encode() + b"\n"
         + long_line
     )
     out = list_sessions(repo, store=store, now=NOW)

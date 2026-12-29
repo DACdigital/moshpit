@@ -66,7 +66,7 @@ def test_an_exception_in_the_merge_check_sticks_the_task_without_the_raw_text(re
 def test_a_gate_error_of_the_request_sticks_the_task(ready, monkeypatch):
     f, flow, tid = ready
 
-    def refuse(c, pid, tid):
+    def refuse(c, pid, tid, **kw):
         raise GateError(409, "CHECKS_REQUIRED", f"task {tid}: the tests have not run on this commit")
 
     monkeypatch.setattr(flow, "request_merge", refuse)
@@ -78,12 +78,12 @@ def test_a_gate_error_of_the_request_sticks_the_task(ready, monkeypatch):
 def test_a_known_fix_code_sticks_at_once_with_its_fix(ready, monkeypatch):
     f, flow, tid = ready
 
-    def refuse(c, pid, tid):
+    def refuse(c, pid, tid, **kw):
         raise GateError(409, "NO_WORKTREE", "the worktree is gone")
 
     monkeypatch.setattr(flow, "request_merge", refuse)
     _ask(f, flow, tid)
-    assert "Start the task again" in _stuck_cause(f, tid)
+    assert "Bring the worktree folder back, then retry the review" in _stuck_cause(f, tid)
 
 
 def test_a_second_failure_does_not_tell_the_lead_twice(ready, monkeypatch):
@@ -113,7 +113,8 @@ EXITS = [  # (what the request does, the status of the task after, a lead notice
     ("MERGE_HYGIENE", "building", False),
     ("MERGE_CHECK_ERROR", "stuck", True),
     ("CHECKS_REQUIRED", "stuck", True),
-    ("REVIEW_CHANGES", "stuck", True),
+    ("REVIEW_CHANGES", "review", False),  # the review itself sends the task back
+    ("REVIEW_REQUIRED", "review", False),  # the approval of this round asks again
     ("SOMETHING_NEW", "stuck", True),  # a code nobody listed is not silent either
     ("RAISES", "stuck", True),
 ]
@@ -123,7 +124,7 @@ EXITS = [  # (what the request does, the status of the task after, a lead notice
 def test_no_exit_of_the_merge_request_leaves_the_task_without_a_next_step(ready, monkeypatch, code, status, notice):
     f, flow, tid = ready
 
-    def request(c, pid, tid):
+    def request(c, pid, tid, **kw):
         if code == "RAISES":
             raise OSError("disk gone")
         raise GateError(409, code, f"{code} text")

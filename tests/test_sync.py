@@ -101,7 +101,9 @@ def refusals(conn):
 def test_sync_proposes_every_repository_command_and_stores_none(conn, repo):
     write_template(repo, "Demo")
     write_commands(repo, "setup_command: uv sync\ntest_command: pytest -q | tee out\n"
-                         "acceptance_command: run {item} {results}\n", role="scripts/eval.sh")
+                         "acceptance_command: run {item} {results}\n"
+                         "mobile_check: {start_command: 'serve {port}', url: 'http://127.0.0.1:{port}/'}\n",
+                   role="scripts/eval.sh")
     run_git(repo, "commit", "-qam", "commands")
     sync_project(conn, repo)
     head = head_commit(repo)
@@ -109,12 +111,12 @@ def test_sync_proposes_every_repository_command_and_stores_none(conn, repo):
         "setup": ("uv sync", ".moshpit/project.yaml", head),
         "test": ("pytest -q | tee out", ".moshpit/project.yaml", head),
         "acceptance": ("run {item} {results}", ".moshpit/project.yaml", head),
+        "mobile_start": ("serve {port}", ".moshpit/project.yaml", head),
         "eval:agentic-engineer": ("scripts/eval.sh", ".moshpit/roles/agentic-engineer.md", head),
     }
-    assert [commands.get(conn, "demo", n) for n in offered(conn)] == [None] * 4
-    # the code that runs commands still reads these until it is switched to the store
+    assert [commands.get(conn, "demo", n) for n in offered(conn)] == [None] * 5
     p = conn.execute("SELECT setup_command, test_command FROM project").fetchone()
-    assert (p["setup_command"], p["test_command"]) == ("uv sync", "pytest -q | tee out")
+    assert (p["setup_command"], p["test_command"]) == (None, None)  # the old columns are not written
 
 
 def test_resync_proposes_only_what_differs_from_the_operators_command(conn, repo):
@@ -141,7 +143,7 @@ def test_a_command_removed_from_the_repository_withdraws_its_proposal(conn, repo
     conn.commit()
     write_commands(repo, gone)
     sync_project(conn, repo)
-    assert list(offered(conn)) == ["mobile_start"]  # sync does not own this one
+    assert offered(conn) == {}
     assert refusals(conn) == []  # a blank value is no command, not a bad one
     with pytest.raises(commands.CommandError):
         commands.adopt(conn, "demo", "setup", commands.text_sha256("make setup"), by="local")
@@ -185,6 +187,48 @@ def test_each_of_two_bad_commands_is_audited_once_per_text(conn, repo):
     sync_project(conn, repo)
     sync_project(conn, repo)
     assert [r["name"] for r in refusals(conn)] == ["setup", "test", "test"]
+
+
+@pytest.mark.parametrize("key", ["setup_command", "test_command", "eval_command"])
+def test_a_command_with_a_lone_surrogate_does_not_break_sync_and_is_shown(conn, repo, key):
+    write_template(repo, "Demo")
+    bad = '"a\\ud800"'
+    write_commands(repo, "" if key == "eval_command" else f"{key}: {bad}\n", role=bad if key == "eval_command" else None)
+    sync_project(conn, repo)
+    [s] = commands.skipped(conn, "demo")
+    assert (s["text"], s["code"]) == ("a\\ud800", "BAD_CHARACTER")
+
+
+def test_sync_remembers_what_the_repository_offers_now(conn, repo):
+    write_template(repo, "Demo")
+    write_commands(repo, "setup_command: make setup\ntest_command: make test\n")
+    sync_project(conn, repo)
+    for name in ("setup", "test"):
+        commands.adopt(conn, "demo", name, commands.text_sha256(f"make {name}"), by="local")
+    conn.commit()
+    write_commands(repo, "test_command: make test\n")
+    sync_project(conn, repo)
+    assert {a["name"]: a["dropped"] for a in commands.accepted(conn, "demo")} == {"setup": True, "test": False}
+    write_commands(repo, "test_command: run {nope}\n")
+    sync_project(conn, repo)
+    commands.remove(conn, "demo", "test", by="local")
+    assert "cannot be used" in commands.waiting(conn, "demo", "test")
+    write_commands(repo)
+    sync_project(conn, repo)
+    assert commands.waiting(conn, "demo", "test") is None and commands.skipped(conn, "demo") == []
+
+
+def test_a_failed_sync_gives_its_lock_back_and_keeps_the_callers_transaction(conn, repo):
+    write_template(repo, "Demo")
+    sync_project(conn, repo)
+    (repo / ".moshpit" / "project.yaml").write_text("[")
+    with pytest.raises(LoadError):
+        sync_project(conn, repo)
+    assert not conn.in_transaction
+    conn.execute("UPDATE agent SET step = 'busy' WHERE id = 'A-05'")
+    with pytest.raises(LoadError):
+        sync_project(conn, repo)
+    assert conn.in_transaction and conn.execute("SELECT step FROM agent WHERE id = 'A-05'").fetchone()[0] == "busy"
 
 
 def test_the_commit_is_checked_against_the_text_that_was_loaded(conn, repo):

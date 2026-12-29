@@ -2,14 +2,14 @@
 and a task branch.
 
 The clone's main is only a claim: it lands in `refs/moshpit/holding/main`, never in the mirror's main. A later step
-compares it with the forge's main, or a human confirms it. While the holding ref is set nothing rewrites it, so the
-sha a human is shown stays the one they confirm.
+compares it with the forge's main, or a human confirms it. The import never rewrites a set holding ref. Only `setup`
+drops it, while the mirror has no main, and a confirm takes only the sha held at that moment.
 
 A task branch is a claim too, but it goes straight to `refs/heads/task/<id>`: only forward from what the mirror
 holds, and only with history in common with the mirror's main.
 
 The clone is read twice, both times inside the project-command sandbox: the sha (`gitsafe.run_agent`), then the
-objects (`gitsafe.fetch_import`). Both mirror locks are held for the whole import. A refusal is an `ImportRefused`
+objects (`gitsafe.fetch_import`). The mirror's lock is held for the whole import. A refusal is an `ImportRefused`
 with a fixed category and a fixed text, never a path or git's output. The caller writes the audit row.
 """
 
@@ -18,10 +18,11 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-from moshpit import gitsafe, mirror, sandbox
+from moshpit import branchname, gitsafe, mirror, sandbox
 from moshpit.safe_read import unlink_under
 
 HOLDING = "refs/moshpit/holding/main"
+COMPARED = "refs/moshpit/compared/main"  # written by `mirror_setup`
 INCOMING = "refs/moshpit/incoming"  # + `/main` or `/<task id>`
 TIMEOUT_S = 300  # the fetch; the runner kills git and the sandbox when it is over
 
@@ -38,8 +39,9 @@ def _value(m: Path, ref: str) -> str:
     return gitsafe.run_mirror(m, "rev-parse", "--verify", "--quiet", refs=[ref]).stdout.strip()
 
 
-def _claimed_head(repo: Path | str, branch: str, data_dir: Path | str, missing: str) -> str:
-    r = gitsafe.run_agent(repo, "rev-parse", "--verify", "--quiet", operation="read_head",
+def _claimed_head(repo: Path | str, branch: str, data_dir: Path | str, missing: str,
+                  borrowed_from: Path | str | None = None) -> str:
+    r = gitsafe.run_agent(repo, "rev-parse", "--verify", "--quiet", operation="read_head", borrowed_from=borrowed_from,
                           refs=[f"refs/heads/{branch}^{{commit}}"], data_dir=data_dir)
     sha = r.stdout.strip()
     if r.returncode != 0 or not _SHA.match(sha):
@@ -48,24 +50,32 @@ def _claimed_head(repo: Path | str, branch: str, data_dir: Path | str, missing: 
 
 
 @contextmanager
-def _clone_refusals() -> Iterator[None]:
+def _clone_refusals(data_dir: Path | str) -> Iterator[None]:
     """The runner's refusals of the clone, as import categories."""
     try:
         yield
     except gitsafe.SandboxUnavailable:  # also how the runner reports a repo the sandbox will not bind
+        try:
+            sandbox.secret_paths(Path(data_dir))
+        except sandbox.SecretsUnknown as e:
+            raise ImportRefused("push_keys", e.message) from None
         raise ImportRefused("agent_repo" if sandbox.available()[0] else "no_sandbox") from None
     except gitsafe.AgentRepoRefused:
         raise ImportRefused("agent_repo") from None
+    except gitsafe.PackTooLarge:
+        raise ImportRefused("too_large") from None
 
 
-# What a fetch that was killed leaves in the mirror: partial packs and objects, a pack's keep file, a ref's lock.
+# What a killed git leaves in the mirror: partial packs and objects, a pack's keep file, a lock on a ref moshpit writes.
 _LEFTOVERS = ("objects/pack/tmp_*", "objects/??/tmp_obj_*", "objects/pack/*.keep", f"{INCOMING}/*.lock",
-              "refs/heads/task/*.lock")
+              "refs/heads/task/*.lock", f"{HOLDING}.lock", "refs/moshpit/forge/main.lock", f"{COMPARED}.lock",
+              "refs/moshpit/seen/*/main.lock", "refs/moshpit/pushed/*/task/*.lock",
+              "refs/moshpit/plan/*.lock", "refs/moshpit/pushed/*/plan/*.lock", "HEAD.lock")
 
 
-def _drop_leftovers(m: Path) -> None:
-    """Only under the mirror locks: no other git writes in the mirror then."""
-    for pattern in _LEFTOVERS:
+def drop_leftovers(m: Path, main_branch: str | None = None) -> None:
+    """Only under the mirror locks: no other git writes in the mirror then. With `main_branch`, main's lock too."""
+    for pattern in (*_LEFTOVERS, *([f"refs/heads/{main_branch}.lock"] if main_branch else [])):
         for p in m.glob(pattern):
             unlink_under(m, p.relative_to(m).parts[:-1], p.name)
 
@@ -77,7 +87,7 @@ def _fetched(m: Path, repo: Path | str, sha: str, name: str, data_dir: Path | st
     incoming = f"{INCOMING}/{name}"
 
     def drop() -> None:
-        _drop_leftovers(m)  # a crash can leave the ref's lock, which also stops the delete below
+        drop_leftovers(m)  # a crash can leave the ref's lock, which also stops the delete below
         gitsafe.run_mirror(m, "update-ref", "-d", incoming)
 
     drop()  # a ref left by a crash would refuse the fetch as a non-fast-forward
@@ -104,7 +114,7 @@ def import_main(data_dir: Path | str, pid: str, main_branch: str, *, repo_path: 
         held = _value(m, HOLDING)
         if held:
             return held
-        with _clone_refusals():
+        with _clone_refusals(data_dir):
             sha = _claimed_head(repo_path, main_branch, data_dir, "no_branch")
             with _fetched(m, repo_path, sha, "main", data_dir, timeout):
                 if gitsafe.run_mirror(m, "update-ref", HOLDING, sha, _NONE).returncode != 0:
@@ -124,15 +134,27 @@ def _check_descends(m: Path, old: str, main: str, sha: str) -> None:
 
 
 @mirror.refusals(ImportRefused)
+def task_head(data_dir: Path | str, task_id: str, *, repo_path: Path | str) -> str:
+    """The commit of the clone's `task/<task_id>` now. Takes no lock and does not touch the mirror."""
+    if not isinstance(task_id, str) or not _TASK_ID.match(task_id):
+        raise ImportRefused("bad_task_id")
+    with _clone_refusals(data_dir):
+        return _claimed_head(repo_path, f"task/{task_id}", data_dir, "no_task_branch")
+
+
+@mirror.refusals(ImportRefused)
 def import_task(data_dir: Path | str, pid: str, task_id: str, main_branch: str, *, repo_path: Path | str,
-                timeout: float = TIMEOUT_S) -> str:
-    """Bring the commit of the clone's `task/<task_id>` into the mirror's `refs/heads/task/<task_id>`, and return its
+                sha: str | None = None, timeout: float = TIMEOUT_S) -> str:
+    """Bring the commit of the clone's `task/<task_id>`, or the older one `sha` of it, into the mirror's `refs/heads/task/<task_id>`, and return its
     sha. Never forced: a commit that does not contain the mirror's current one is refused, as is one with no history in
-    common with the mirror's main, and any task while the mirror has no main. A refusal leaves the ref as it was."""
+    common with the mirror's main, and any task while the mirror has no main. A refusal leaves the ref as it was. So does a `sha` that the
+    mirror's current commit contains: it is there already, and the clone is not read."""
     if not isinstance(task_id, str) or not _TASK_ID.match(task_id):
         raise ImportRefused("bad_task_id")
     if not mirror._time_limit_ok(timeout):
         raise ImportRefused("bad_timeout")
+    if sha is not None and not _SHA.match(sha):
+        raise ImportRefused("import_failed")
     branch = f"task/{task_id}"
     ref = f"refs/heads/{branch}"
     with mirror.opened(data_dir, pid, main_branch) as m:
@@ -140,10 +162,39 @@ def import_task(data_dir: Path | str, pid: str, task_id: str, main_branch: str, 
         if not main:
             raise ImportRefused("no_main")
         old = _value(m, ref)
-        with _clone_refusals():
-            sha = _claimed_head(repo_path, branch, data_dir, "no_task_branch")
+        if sha and old and gitsafe.run_mirror(m, "merge-base", "--is-ancestor", sha, old).returncode == 0:
+            return sha
+        with _clone_refusals(data_dir):
+            sha = sha or _claimed_head(repo_path, branch, data_dir, "no_task_branch")
             with _fetched(m, repo_path, sha, task_id, data_dir, timeout):
                 _check_descends(m, old, main, sha)
                 if gitsafe.run_mirror(m, "update-ref", ref, sha, old or _NONE).returncode != 0:
                     raise ImportRefused("import_failed")
     return sha
+
+
+PLAN_HELD = "refs/moshpit/"  # + `plan/<number>`: keeps the commit of a plan branch in the mirror
+
+
+@mirror.refusals(ImportRefused)
+def import_plan(data_dir: Path | str, pid: str, number: int, main_branch: str, *, repo_path: Path | str, sha: str,
+                timeout: float = TIMEOUT_S) -> None:
+    """Bring the commit `sha` of the clone into the mirror as `refs/moshpit/plan/<number>`. It must share history with
+    the mirror's main. A later call with another `sha` moves the ref: what may reach the server is the push's rule."""
+    name = branchname.plan_branch(number)
+    if name is None:
+        raise ImportRefused("bad_ref")
+    if not mirror._time_limit_ok(timeout):
+        raise ImportRefused("bad_timeout")
+    if not _SHA.match(sha):
+        raise ImportRefused("import_failed")
+    ref = f"{PLAN_HELD}{name}"
+    with mirror.opened(data_dir, pid, main_branch) as m:
+        main = _value(m, f"refs/heads/{main_branch}")
+        if not main:
+            raise ImportRefused("no_main")
+        old = _value(m, ref)
+        with _clone_refusals(data_dir), _fetched(m, repo_path, sha, f"plan-{number}", data_dir, timeout):
+            _check_descends(m, "", main, sha)
+            if gitsafe.run_mirror(m, "update-ref", ref, sha, old or _NONE).returncode != 0:
+                raise ImportRefused("import_failed")

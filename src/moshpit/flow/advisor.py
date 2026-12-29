@@ -20,7 +20,8 @@ import yaml
 
 from moshpit import db
 from moshpit.flow import discovery, po
-from moshpit.safe_read import ReadError, read_text_safe
+from moshpit.flow.gitio import snapshot
+from moshpit.safe_read import ReadError
 
 KINDS = ("change", "add", "cut", "pivot")
 CONFIDENCE = ("low", "medium", "high")
@@ -31,14 +32,14 @@ CHECKLIST = {"value": "business value vs cost", "users": "what users will actual
              "cut": "what to cut", "missing": "what is missing", "pivot": "a pivot option"}
 # What the advisor must read before it answers; its report says what it took from each.
 SOURCES = {"brief": "the brief", "architecture": "the architecture", "challenge": "the challenge round",
-           "verdict": "the verdict", "decisions": "the PO decisions", "progress": "progress (phases and tasks)",
+           "verdict": "the verdict", "decisions": "the recorded decisions", "progress": "progress (phases and tasks)",
            "tests": "test and review results"}
 MIN_REASON = 30  # with no proposals, each checklist item needs a real reason, not "ok"
 FAILS = 3
 COST_OVER = 1.2
 COST_STEP = 0.25
 SCOPE_STEP = 3
-NOT_BUILD = ("lead", "planner", "analyst", "architect", "designer", "fetcher", "advisor", "reviewer")
+NOT_BUILD = ("lead", "planner", "analyst", "architect", "designer", "fetcher", "advisor", "reviewer", "appraiser")
 MAX_FIELD = 2000
 
 
@@ -54,12 +55,10 @@ def record(conn: sqlite3.Connection, pid: str, triggers: list[dict], run_id: str
 
 
 def _roadmap(repo: Path | str) -> list[dict]:
-    f = Path(repo) / ".moshpit" / "roadmap.yaml"
-    if not f.is_file():
-        return []
+    """The milestones of roadmap.yaml. No link below the repo is followed; a file that cannot be read counts as empty."""
     try:
-        doc = yaml.safe_load(read_text_safe(f)) or {}
-    except (ReadError, yaml.YAMLError):
+        doc = yaml.safe_load((snapshot(repo, ".moshpit/roadmap.yaml") or b"").decode()) or {}
+    except (ReadError, UnicodeDecodeError, yaml.YAMLError):
         return []
     return [m for m in doc.get("milestones") or [] if isinstance(m, dict)]
 
@@ -147,7 +146,8 @@ def check(conn, project: dict) -> list[dict]:
 
 
 def check_proposal(kind: str, title: str, why: str, effects: tuple[str, str, str], changes: str,
-                   confidence: str) -> dict:
+                   confidence: str, cost_change: object = None, touches: object = None) -> dict:
+    """`cost_change` and `touches` are kept as given: a missing or unknown value sends the proposal to a person."""
     if kind not in KINDS:
         raise ValueError(f"kind is one of {', '.join(KINDS)}")
     if confidence not in CONFIDENCE:
@@ -159,7 +159,9 @@ def check_proposal(kind: str, title: str, why: str, effects: tuple[str, str, str
     if not (why or "").strip() or not goal or not cost or not risk or not (changes or "").strip():
         raise ValueError("why, effect_goal, effect_cost, effect_risk and changes are all required")
     return {"kind": kind, "title": title, "why": why.strip()[:MAX_FIELD], "effect_goal": goal, "effect_cost": cost,
-            "effect_risk": risk, "changes": changes.strip()[:MAX_FIELD], "confidence": confidence}
+            "effect_risk": risk, "changes": changes.strip()[:MAX_FIELD], "confidence": confidence,
+            "cost_change": cost_change[:20] if isinstance(cost_change, str) else None,
+            "touches": [str(t)[:40] for t in touches[:10]] if isinstance(touches, list) else None}
 
 
 def check_report(read: dict, checklist: dict, summary: str, proposals: int) -> dict:
@@ -244,8 +246,8 @@ def prompt(conn, project: dict, triggers: list[dict], note: str | None = None) -
     out.append("- reviews: " + (", ".join(f"{n} {k}" for k, n in sorted(reviews.items())) or "none yet"))
     out += [f"- failures on {k}: {v}" for k, v in sorted(failures(conn, pid).items())]
     decisions = [d for d in po.list_decisions(repo) if d["kind"] != "reorder"]  # roadmap moves are not for agents
-    out += ["", "## PO decisions and earlier proposals"]
-    out += [f"- {d['id']} ({d['kind']}): {d['question']} -> {d['answer']}" for d in decisions[:80]] or ["(none yet)"]
+    out += ["", "## Recorded decisions and earlier proposals"]
+    out += [po.prompt_line(d) for d in decisions[:80]] or ["(none yet)"]
     open_ = [r["title"] for r in conn.execute("SELECT title FROM approval WHERE project_id = ? AND gate = 'proposal'"
                                              " AND status = 'open'", (pid,))]
     if open_:

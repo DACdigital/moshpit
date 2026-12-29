@@ -1,13 +1,15 @@
 """Neutral demo data for the UI tests and screenshots: one project with tasks, approvals and a run."""
 
 import subprocess
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from moshpit import db
 from moshpit.events import EventBus
-from moshpit.gates import approvals, tasks
+from moshpit.gates import approvals
 from moshpit.sync import sync_project
 from moshpit.template import write_template
+from tests.task_helpers import create_task
 
 DEMO_ID = "demo-shop"
 
@@ -32,7 +34,7 @@ def seed_demo(db_path: Path, repo: Path) -> str:
         bus = EventBus()
         for i, title in enumerate(["Checkout page with a long title that must wrap on a narrow phone screen",
                                    "Cart totals", "Product search", "Order confirmation email"]):
-            tid = tasks.create_task(conn, DEMO_ID, title, actor_id="A-01")
+            tid = create_task(conn, DEMO_ID, title, actor_id="A-01")
             status = ["building", "review", "done", "backlog"][i]
             conn.execute("UPDATE task SET status=? WHERE project_id=? AND id=?", (status, DEMO_ID, tid))
         conn.commit()
@@ -56,3 +58,11 @@ def seed_demo(db_path: Path, repo: Path) -> str:
     finally:
         conn.close()
     return DEMO_ID
+
+
+def add_events(c, rid: str, start: datetime, end: datetime) -> None:
+    """An event every 20 minutes, as a working run has them: a long run with none counts as not known."""
+    for n in range(1 + int((end - start).total_seconds() // 1200)):
+        ts = (start + timedelta(minutes=20 * n)).isoformat()
+        c.execute("INSERT INTO run_event (project_id, run_id, seq, uid, ts, kind, payload, created_at)"
+                  " VALUES (?, ?, ?, ?, ?, 'assistant', '{}', ?)", (DEMO_ID, rid, n, f"{rid}-ev{n}", ts, ts))

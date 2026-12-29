@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { Link } from 'react-router-dom'
 import { errText, isMissing, type PhaseInfo } from './api'
 import { Icon } from './lib/avatar'
 import { formatStamp } from './lib/time'
@@ -17,11 +16,11 @@ export function Empty({ icon = 'disc', title, children, action }: { icon?: strin
   )
 }
 
-export function ErrorBox({ error, what }: { error: unknown; what?: string }) {
+export function ErrorBox({ error, what, action }: { error: unknown; what?: string; action?: ReactNode }) {
   return (
     <div className="errbox" role="alert">
       <Icon name="alert" />
-      <div>{what ? <b>{what} </b> : null}{errText(error)}</div>
+      <div>{what ? <b>{what} </b> : null}{errText(error)}{action && <div style={{ marginTop: 8 }}>{action}</div>}</div>
     </div>
   )
 }
@@ -33,6 +32,21 @@ export function NotBuilt({ what, error }: { what: string; error?: unknown }) {
       {what} is part of the M4 API and the running moshpit does not serve it. Update and restart the backend, then reload.
       {error ? <span className="plain" style={{ display: 'block', marginTop: 6 }}>{errText(error)}</span> : null}
     </Empty>
+  )
+}
+
+/** A unified diff, as git gives it. The header of a file, up to its first @@, gets no colour. A new file can come
+ *  as + lines alone, with no header. */
+export function Diff({ text }: { text: string }) {
+  let body = !/^(diff |--- )/.test(text)
+  return (
+    <pre className="diff">
+      {text.split('\n').map((l, i) => {
+        if (l.startsWith('@@')) body = true
+        else if (l.startsWith('diff ')) body = false
+        return <span key={i} className={body && l.startsWith('+') ? 'add' : body && l.startsWith('-') ? 'del' : ''}>{l}{'\n'}</span>
+      })}
+    </pre>
   )
 }
 
@@ -81,8 +95,8 @@ export function Confirm({ title, text, ok, danger, onOk, onCancel }: { title: st
 }
 
 /** Dialog with a note field (reject with a reason, request changes). */
-export function NoteDialog({ title, text, ok, required, onOk, onCancel }: { title: string; text?: ReactNode; ok: string; required?: boolean; onOk: (note: string) => void; onCancel: () => void }) {
-  const [note, setNote] = useState('')
+export function NoteDialog({ title, text, ok, required, initial = '', onOk, onCancel }: { title: string; text?: ReactNode; ok: string; required?: boolean; initial?: string; onOk: (note: string) => void; onCancel: () => void }) {
+  const [note, setNote] = useState(initial)
   return (
     <Modal title={title} onClose={onCancel}>
       {text && <p>{text}</p>}
@@ -142,8 +156,10 @@ export function Time({ ts, className }: { ts?: string | null; className?: string
   return <time className={className} dateTime={new Date(ms).toISOString()} title={ago(ts)}>{formatStamp(ts)}</time>
 }
 
-export function Toast({ text, kind = 'ok', onDone }: { text: string; kind?: 'ok' | 'err'; onDone: () => void }) {
-  useEffect(() => { const t = setTimeout(onDone, kind === 'err' ? 8000 : 3500); return () => clearTimeout(t) }, [text, kind, onDone])
+export function Toast({ text, kind = 'ok', n, onDone }: { text: string; kind?: 'ok' | 'err'; n?: number; onDone: () => void }) {
+  const done = useRef(onDone)
+  done.current = onDone // Shell hands a new closure every render: the timer calls the newest one, but re-renders from live events do not restart it
+  useEffect(() => { const t = setTimeout(() => done.current(), kind === 'err' ? 8000 : 3500); return () => clearTimeout(t) }, [text, kind, n]) // n is Shell's number for the message: a new message, the same words included, gets a new timer; the text restarts the boxes that carry no number
   return <div className="toast" role="status">{kind === 'err' ? <div className="errbox"><Icon name="alert" /><div>{text}</div></div> : <div className="note" style={{ background: 'var(--card)', color: 'var(--card-text)' }}>{text}</div>}</div>
 }
 
@@ -161,8 +177,6 @@ export function useAction() {
 export function PageHead({ title, sub, children }: { title: string; sub?: string; children?: ReactNode }) {
   return <div className="page-h"><h1>{title}</h1>{sub && <span className="sub">{sub}</span>}<span className="grow" />{children}</div>
 }
-
-export function ToScreen({ pid, screen }: { pid: string; screen: string }) { return <Link to={screenPath(pid, screen)}>{screen}</Link> }
 
 /** Map action.screen of /next to a route. */
 export function screenPath(pid: string, screen: string): string {

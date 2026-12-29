@@ -1,5 +1,6 @@
 """Autonomy switch: supervised or autonomous, audited, written to gates.yaml and committed."""
 
+import json
 import os
 import re
 import stat
@@ -11,16 +12,16 @@ from moshpit import audit, db
 from moshpit.gates import approvals
 from moshpit.flow.gitio import REPO_LOCK, identity_args
 from moshpit.gates.errors import GateError
+from moshpit.gitsafe import host_env, no_programs
 from moshpit.loader import LoadError
-from moshpit.privacy import git_env
 from moshpit.sync import committed_gates
 
 MODES = ("supervised", "autonomous")
 
 
 def _run(repo: Path, *args: str, env: dict | None = None, stdin: str | None = None) -> str:
-    return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True,
-                          input=stdin, env=env or git_env()).stdout.strip()
+    return subprocess.run(["git", "-C", str(repo), *no_programs(repo), *args], check=True, capture_output=True, text=True,
+                          input=stdin, env=env or host_env(repo)).stdout.strip()
 
 
 MAX_GATES_BYTES = 1 << 20
@@ -35,8 +36,8 @@ def _follow_in_working_tree(repo: Path, rel: str, old_blob: str, new: str) -> No
     tmp_name = f".{path.name}.{os.getpid()}.tmp"
     dir_fd = None
     try:
-        r = subprocess.run(["git", "-C", str(repo), "cat-file", "blob", old_blob], capture_output=True,
-                           env=git_env())
+        r = subprocess.run(["git", "-C", str(repo), *no_programs(repo), "cat-file", "blob", old_blob], capture_output=True,
+                           env=host_env(repo))
         if r.returncode != 0:
             return
         dir_fd = os.open(repo / path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -94,7 +95,7 @@ def _commit_gates_file(repo: Path, main_branch: str, autonomy: str) -> str | Non
                 new = f"autonomy: {autonomy}\n{text}"
             blob = _run(repo, "hash-object", "-w", "--stdin", stdin=new)
             with tempfile.TemporaryDirectory() as tmp:
-                env = git_env() | {"GIT_INDEX_FILE": str(Path(tmp) / "index")}
+                env = host_env(repo) | {"GIT_INDEX_FILE": str(Path(tmp) / "index")}
                 _run(repo, "read-tree", parent, env=env)
                 _run(repo, "update-index", "--add", "--cacheinfo", f"100644,{blob},{rel}", env=env)
                 tree = _run(repo, "write-tree", env=env)
@@ -106,8 +107,8 @@ def _commit_gates_file(repo: Path, main_branch: str, autonomy: str) -> str | Non
             except subprocess.CalledProcessError:
                 on_main = False
             if on_main:
-                old = subprocess.run(["git", "-C", str(repo), "rev-parse", "-q", "--verify", f"{parent}:{rel}"],
-                                     capture_output=True, text=True, env=git_env()).stdout.strip()
+                old = subprocess.run(["git", "-C", str(repo), *no_programs(repo), "rev-parse", "-q", "--verify", f"{parent}:{rel}"],
+                                     capture_output=True, text=True, env=host_env(repo)).stdout.strip()
                 staged = _run(repo, "ls-files", "-s", "--", rel).split()
                 if (staged[1] if staged else "") == old:  # not staged by anyone else
                     _run(repo, "update-index", "--add", "--cacheinfo", f"100644,{blob},{rel}")
@@ -139,9 +140,11 @@ def set_autonomy(conn, bus, project_id: str, autonomy: str, *, actor_id: str) ->
     returned: list[str] = []
     if autonomy == "supervised":
         # Open decisions that only went to the lead because of autonomy go back to the human inbox.
-        rows = conn.execute("SELECT id FROM approval WHERE project_id = ? AND status = 'open' AND mode = 'lead'"
-                            " AND configured_mode != 'lead'", (project_id,)).fetchall()
-        returned = [r["id"] for r in rows]
+        rows = conn.execute("SELECT id, gate, configured_mode, payload FROM approval WHERE project_id = ? AND status ="
+                            " 'open' AND mode = 'lead'", (project_id,)).fetchall()
+        keys = ("lead_may", *approvals.LEAD_WHEN_AUTONOMOUS)  # a merge with one of these is the lead's by autonomy only
+        returned = [r["id"] for r in rows if r["configured_mode"] != "lead" or r["gate"] == "merge"
+                    and any(json.loads(r["payload"] or "{}").get(k) for k in keys)]
         for aid in returned:
             conn.execute("UPDATE approval SET mode = 'human' WHERE project_id = ? AND id = ?", (project_id, aid))
             audit.record(conn, project_id, "returned approval to human", "approval", aid,
@@ -154,9 +157,11 @@ def set_autonomy(conn, bus, project_id: str, autonomy: str, *, actor_id: str) ->
         rows = conn.execute(
             "SELECT a.id FROM approval a LEFT JOIN agent g ON g.project_id = a.project_id AND g.id = a.agent_id"
             " WHERE a.project_id = ? AND a.status = 'open' AND a.mode = 'human'"
-            " AND (g.role_id IS NULL OR g.role_id != ?)", (project_id, lead_role)).fetchall()
+            " AND (g.role_id IS NULL OR g.role_id != ?) AND NOT (a.gate = 'merge' AND EXISTS (SELECT 1 FROM task t"
+            " WHERE t.project_id = a.project_id AND t.id = a.task_id AND t.role_id = ?))",
+            (project_id, lead_role, lead_role)).fetchall()
         moved = [r["id"] for r in rows
-                 if not approvals.human_only(*_gate_payload(conn, project_id, r["id"]))]
+                 if not approvals.human_only(*_gate_payload(conn, project_id, r["id"]), autonomous=True)]
         for aid in moved:
             # The wait for the lead's answer starts now, the row is not escalated already, and the reason the human was
             # needed is dropped: a question that went to the human and comes back to the lead is the lead's again, it can

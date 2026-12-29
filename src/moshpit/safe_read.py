@@ -30,6 +30,7 @@ import functools
 import io
 import os
 import secrets
+import shutil
 import stat
 from collections.abc import Iterator, Sequence
 from pathlib import Path
@@ -332,6 +333,63 @@ def unlink_under(root: Path | str, parts: Sequence[str], name: str) -> None:
             raise ReadError(f"{name} cannot be removed: {_reason(e)}") from None
     finally:
         os.close(dfd)
+
+
+def rename_under(root: Path | str, parts: Sequence[str], name: str, to_parts: Sequence[str]) -> None:
+    """Move `root/parts.../name` into the folder `root/to_parts...`, under the same name, through descriptors of both
+    folders: no link below `root` is followed. A link or a missing folder raises ReadError; a failed rename is the
+    OSError."""
+    _single(name)
+    src = _walk(root, parts)
+    try:
+        dst = _walk(root, to_parts)
+        try:
+            os.rename(name, name, src_dir_fd=src, dst_dir_fd=dst)
+        finally:
+            os.close(dst)
+    finally:
+        os.close(src)
+
+
+def make_dirs_under(root: Path | str, parts: Sequence[str]) -> None:
+    """Make the folder `root/parts...` and what is missing on the way to it. A folder that is there is fine; a link or
+    a file anywhere below `root` raises ReadError (the name of the failing part only), and nothing is made behind it."""
+    os.close(_walk(root, parts, create=True))
+
+
+def rmtree_under(root: Path | str, parts: Sequence[str], name: str) -> None:
+    """Remove the folder `root/parts.../name` and all in it, as far as that works: what cannot be removed stays, and
+    a missing folder is fine. No link is followed: one in the folder chain raises ReadError, one at `name` stays, and
+    one inside the folder is removed as a name."""
+    _single(name)
+    dfd = _walk(root, parts)
+    try:
+        shutil.rmtree(name, ignore_errors=True, dir_fd=dfd)
+        if hasattr(os, "O_PATH"):  # Linux, where commands run that may leave folders without rights
+            with contextlib.suppress(OSError, RecursionError):
+                _open_up(name, dfd)
+                shutil.rmtree(name, ignore_errors=True, dir_fd=dfd)
+    finally:
+        os.close(dfd)
+
+
+def _open_up(name: str, dfd: int) -> None:
+    """Give the owner all rights on the folder `name` under `dfd` and on every folder below it. No link is followed:
+    each folder is held by a descriptor before its rights are changed."""
+    held = os.open(name, os.O_PATH | os.O_NOFOLLOW | os.O_DIRECTORY, dir_fd=dfd)  # fails for a link and a file
+    try:
+        os.chmod(f"/proc/self/fd/{held}", stat.S_IRWXU)
+        fd = os.open(".", os.O_RDONLY | os.O_DIRECTORY, dir_fd=held)
+    finally:
+        os.close(held)
+    try:
+        with os.scandir(fd) as entries:
+            below = [e.name for e in entries if e.is_dir(follow_symlinks=False)]
+        for sub in below:
+            with contextlib.suppress(OSError):
+                _open_up(sub, fd)
+    finally:
+        os.close(fd)
 
 
 def read_bytes_safe(path: Any, *, default: Any = _UNSET, max_bytes: int | None = None,

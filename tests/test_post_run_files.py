@@ -65,7 +65,7 @@ def render_shot_fifo(tmp_path, monkeypatch, victim):
 def _acceptance(tmp_path, cmd: str) -> tuple[dict, Path]:
     wt, data = tmp_path / "wt", tmp_path / "data"
     wt.mkdir(exist_ok=True)
-    spec = {"item": "it", "command": cmd, "pid": "demo", "scenarios": [{"id": "S1"}]}
+    spec = {"item": "it", "command": ["sh", "-c", cmd], "pid": "demo", "scenarios": [{"id": "S1"}]}
     return acceptance.run({}, spec, wt, data, task_id="T-1", commit=None, timeout=30), data
 
 

@@ -4,7 +4,7 @@ from fastapi import APIRouter, FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from moshpit import folder_dialog, pathguard
-from moshpit.workers.claude import sandbox_enabled
+from moshpit.phone_gate import on_computer, signed_in
 
 router = APIRouter(prefix="/v1/fs")
 
@@ -43,39 +43,45 @@ def _from_own_ui(request: Request) -> bool:
     return bool(host) and origin == f"{request.url.scheme}://{host}"
 
 
-SANDBOX_OFF_MESSAGE = ("Agents run without the sandbox, so commands cannot be accepted. "
-                       "Start moshpit with the sandbox on.")
-
-
-def sandbox_off_message() -> str | None:
-    """Why no command can be adopted or set now, or None. Without the sandbox an agent's Bash is another program of
-    this user on this machine, so it could send the headers the UI sends."""
-    return None if sandbox_enabled() else SANDBOX_OFF_MESSAGE
+def refuse_unless_moshpit_page(request: Request) -> JSONResponse | None:
+    """The 403 for a request that is not from moshpit's own page, else None. Unlike the operator guard it also takes the
+    address a phone on the home network uses."""
+    if not _from_own_ui(request):
+        return _forbidden("FOREIGN_ORIGIN", "this request must come from the moshpit UI")
+    return None
 
 
 def _forbidden(code: str, message: str) -> JSONResponse:
     return JSONResponse({"error": {"code": code, "message": message, "details": []}}, status_code=403)
 
 
-def refuse_unless_operator_ui(request: Request, *, writes_commands: bool) -> JSONResponse | None:
-    """The one guard of routes meant for the operator: the 403 to answer with, or None to go on. A route that adopts
-    or sets a command passes `writes_commands`."""
+def refuse_unless_operator_ui(request: Request) -> JSONResponse | None:
+    """The one guard of routes meant for the operator: the 403 to answer with, or None to go on. A signed-in phone is
+    the operator: the phone gate has checked its cookie, and for a write its key and Origin."""
+    if signed_in(request):
+        return None
     if _foreign_host(request):
         return _forbidden("FOREIGN_HOST", "moshpit answers on its loopback address only")
     if not _from_own_ui(request):
         return _forbidden("FOREIGN_ORIGIN", "this request must come from the moshpit UI")
-    off = sandbox_off_message() if writes_commands else None
-    return _forbidden("SANDBOX_OFF", off) if off else None
+    return None
+
+
+def refuse_unless_computer(request: Request) -> JSONResponse | None:
+    """The guard of routes for the operator at the computer: a signed-in phone is refused too."""
+    if not on_computer(request.scope):
+        return _forbidden("COMPUTER_ONLY", "this works only on the computer that runs moshpit")
+    return refuse_unless_operator_ui(request)
 
 
 @router.post("/choose-folder")
 def choose_folder(request: Request):
     """Open the OS folder dialog on the server's desktop. The chosen path gets the same check as a typed one.
 
-    Returns `{cancelled, path}`. Errors: FOREIGN_HOST, FOREIGN_ORIGIN, FS_ROOTS_INVALID, NO_DESKTOP, FOLDER_DIALOG_BUSY (409),
+    Returns `{cancelled, path}`. Errors: COMPUTER_ONLY, FOREIGN_HOST, FOREIGN_ORIGIN, FS_ROOTS_INVALID, NO_DESKTOP, FOLDER_DIALOG_BUSY (409),
     FOLDER_DIALOG_TIMEOUT (504), FOLDER_DIALOG_BAD_OUTPUT (502), PATH_*.
     """
-    refused = refuse_unless_operator_ui(request, writes_commands=False)
+    refused = refuse_unless_computer(request)
     if refused:
         return refused
     try:

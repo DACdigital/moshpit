@@ -111,16 +111,17 @@ def _run_script(tmp_path, monkeypatch, *args, scope_works=True, extra_env=None):
 def test_test_sh_runs_pytest_with_timeout_and_durations_and_passes_extra_args(tmp_path, monkeypatch):
     proc, log = _run_script(tmp_path, monkeypatch, "tests/test_x.py", "-k", "y")
     assert proc.returncode == 0, proc.stderr
-    assert "uv run pytest --timeout=120 --durations=25 -n 0 tests/test_x.py -k y" in log
+    assert "uv run pytest --timeout=120 --durations=25 -n 0 --basetemp=" in log
+    assert log.splitlines()[-1].endswith("/pt tests/test_x.py -k y")
 
 
 def test_test_sh_runs_one_process_unless_workers_are_asked_for(tmp_path, monkeypatch):
     _, log = _run_script(tmp_path, monkeypatch, "-k", "y")
-    assert log.splitlines()[-1].endswith("--durations=25 -n 0 -k y")
+    assert "--durations=25 -n 0 --basetemp=" in log.splitlines()[-1]
     other = tmp_path / "w"
     other.mkdir()
     _, log = _run_script(other, monkeypatch, extra_env={"TEST_SH_WORKERS": "4"})
-    assert log.splitlines()[-1].endswith("--durations=25 -n 4")
+    assert "--durations=25 -n 4 --basetemp=" in log.splitlines()[-1]
 
 
 def test_a_worker_count_from_the_caller_wins_over_the_default(tmp_path, monkeypatch):

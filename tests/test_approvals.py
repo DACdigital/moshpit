@@ -1,14 +1,18 @@
 import asyncio
+import contextlib
 import json
 
 import pytest
 
+from moshpit.flow import discovery
 from moshpit import db
 from moshpit.events import EventBus
-from moshpit.gates import approvals, phases, tasks
+from moshpit.gates import approvals, phases
 from moshpit.gates.errors import GateError
 from moshpit.sync import sync_project
 from moshpit.template import write_template
+from tests import task_helpers as tasks
+from tests.waiting import WAIT_S, until_async
 
 LEAD = "A-01"  # template: the lead agent
 DEV = "A-05"
@@ -239,7 +243,7 @@ def test_events_published(conn, bus, pid):
         q = bus.subscribe()
         a = raise_(conn, bus, pid).approval["id"]
         approvals.decide(conn, bus, pid, a, "approve", decider_kind="human", decider_id="m")
-        await asyncio.sleep(0.01)
+        await until_async(lambda: q.qsize() >= 2, what="the created and decided events")
         return [q.get_nowait() for _ in range(q.qsize())]
 
     evs = asyncio.run(run())
@@ -253,7 +257,8 @@ def test_wait_for_decision(conn, bus, pid, tmp_path):
     path = conn.execute("PRAGMA database_list").fetchone()["file"]
 
     async def run():
-        waiter = asyncio.create_task(approvals.wait_for_decision(bus, lambda: db.connect(path), pid, a, timeout=5))
+        # the usual wait (tests/waiting.py)
+        waiter = asyncio.create_task(approvals.wait_for_decision(bus, lambda: db.connect(path), pid, a, timeout=WAIT_S))
         await asyncio.sleep(0.05)
         assert not waiter.done()
         approvals.decide(conn, bus, pid, a, "reject", decider_kind="human", decider_id="m", note="no")
@@ -263,7 +268,8 @@ def test_wait_for_decision(conn, bus, pid, tmp_path):
     assert out["status"] == "rejected"
 
     async def already():  # already decided: returns at once
-        return await approvals.wait_for_decision(bus, lambda: db.connect(path), pid, a, timeout=1)
+        # the usual wait (tests/waiting.py)
+        return await approvals.wait_for_decision(bus, lambda: db.connect(path), pid, a, timeout=WAIT_S)
 
     assert asyncio.run(already())["status"] == "rejected"
 
@@ -376,6 +382,11 @@ def phase_status(conn, pid):
     return {r["id"]: r["status"] for r in conn.execute("SELECT id, status FROM phase WHERE project_id=?", (pid,))}
 
 
+def read_documents(conn, pid):
+    """The fingerprint a signer of the Discovery gate sends: here of what the project holds."""
+    return discovery.fingerprint(conn.execute("SELECT repo_path FROM project WHERE id = ?", (pid,)).fetchone()[0])
+
+
 def test_phase_exit_on_approval(conn, bus, pid):
     set_rules(conn, pid, ("phase", "human", None, None))
     res = raise_(conn, bus, pid, "phase", title="Approve the brief")
@@ -384,7 +395,8 @@ def test_phase_exit_on_approval(conn, bus, pid):
     assert phase_status(conn, pid) == {"discovery": "at_gate", "design": "pending", "build": "pending"}
     row = conn.execute("SELECT exit_approval_id FROM phase WHERE id='discovery'").fetchone()
     assert row[0] == a["id"]
-    approvals.decide(conn, bus, pid, a["id"], "approve", decider_kind="human", decider_id="m")
+    approvals.decide(conn, bus, pid, a["id"], "approve", decider_kind="human", decider_id="m",
+                     seen=read_documents(conn, pid))
     assert phase_status(conn, pid) == {"discovery": "done", "design": "active", "build": "pending"}
     p = conn.execute("SELECT current_phase FROM project WHERE id=?", (pid,)).fetchone()
     assert p[0] == "design"
@@ -413,7 +425,8 @@ def test_phase_lead_decides_in_autonomous(conn, bus, pid):
     set_rules(conn, pid, ("phase", "human", None, None), autonomy="autonomous")
     a = raise_(conn, bus, pid, "phase", agent_id=agent_for_role(conn, pid, "analyst")).approval
     assert a["mode"] == "lead"
-    approvals.decide(conn, bus, pid, a["id"], "approve", decider_kind="lead", decider_id=LEAD, note="brief ok")
+    approvals.decide(conn, bus, pid, a["id"], "approve", decider_kind="lead", decider_id=LEAD, note="brief ok",
+                     seen=read_documents(conn, pid))
     assert phase_status(conn, pid)["design"] == "active"
 
 
@@ -526,6 +539,8 @@ def _plan_with(spec):
 def _replan(conn, bus, pid, repo, spec):
     from moshpit.flow import plan
     project = {"id": pid, "repo_path": str(repo)}
+    conn.execute("UPDATE project SET current_phase = 'build' WHERE id = ?", (pid,))  # a plan is written only in Build
+    conn.commit()
     return plan.write_plan(conn, bus, project, _plan_with(spec), agent_id=None, actor_id="planner")
 
 
@@ -610,3 +625,74 @@ def test_withdraw_refused_for_a_scenarios_gate(conn, bus, pid):
         approvals.decide(conn, bus, pid, gate, "withdraw", decider_kind="human", decider_id="m")
     assert e.value.status == 409 and e.value.code == "WITHDRAW_NOT_SAFE" and "waive" in e.value.message
     assert approvals.get(conn, pid, gate)["status"] == "open"
+
+
+# a write that comes too late -------------------------------------------------------------
+
+def just_before_the_write(conn, other):
+    """Run `other(second connection)` once, after the next call on `conn` has read and before it writes."""
+    ran = []
+
+    def on_statement(sql):
+        if sql.startswith("BEGIN") and not ran:
+            ran.append(sql)
+            with contextlib.closing(db.connect(conn.execute("PRAGMA database_list").fetchone()["file"])) as c:
+                other(c)
+                c.commit()
+    conn.set_trace_callback(on_statement)
+    return ran
+
+
+def by_human(outcome):
+    return lambda c, a: approvals.decide(c, EventBus(), "demo", a, outcome, decider_kind="human", decider_id="po", note="mine")
+
+
+def by_lead(outcome):
+    return lambda c, a: approvals.decide(c, EventBus(), "demo", a, outcome, decider_kind="lead", decider_id=LEAD, note="late")
+
+
+def take(c, a):
+    return approvals.take_over(c, EventBus(), "demo", a, decider_id="po")
+
+
+def undo(c, a):
+    return approvals.reverse(c, EventBus(), "demo", a, decider_id="po")
+
+
+def approve_in_time(c, a):
+    c.execute("UPDATE approval SET expires_at = NULL WHERE id = ?", (a,))
+    by_human("approve")(c, a)
+
+
+@pytest.mark.parametrize("first, late", [
+    (take, by_lead("approve")), (take, by_lead("reject")),
+    (by_human("approve"), by_lead("reject")),
+    (by_human("approve"), lambda c, a: approvals.escalate(c, EventBus(), "demo", a, decider_id=LEAD, note="late")),
+    (take, lambda c, a: approvals.escalate(c, EventBus(), "demo", a, decider_id=LEAD, note="late")),
+    (by_lead("approve"), take), (take, take),
+    (undo, undo),
+    (approve_in_time, lambda c, a: approvals.expire_due(c, EventBus(), "demo")),
+], ids=["take over, lead approves", "take over, lead rejects", "decided, lead rejects", "decided, lead escalates",
+        "take over, lead escalates", "lead decided, take over", "taken over twice", "reversed twice", "decided, expires"])
+def test_a_write_that_comes_too_late_changes_nothing(conn, bus, pid, first, late):
+    set_rules(conn, pid, ("spec", "lead", None, None))
+    aid = raise_(conn, bus, pid, agent_id=DEV).approval["id"]
+    if first is undo:
+        by_lead("approve")(conn, aid)
+    if first is approve_in_time:
+        conn.execute("UPDATE approval SET expires_at = '2020-01-01T00:00:00Z' WHERE id = ?", (aid,))
+        conn.commit()
+    after_first = []
+
+    def other(c):
+        first(c, aid)
+        after_first.extend([approvals.get(c, pid, aid), audit_actions(c)])
+    ran = just_before_the_write(conn, other)
+    if first is approve_in_time:
+        assert late(conn, aid) == []
+    else:
+        with pytest.raises(GateError) as e:
+            late(conn, aid)
+        assert e.value.status == 409
+    assert ran and after_first
+    assert [approvals.get(conn, pid, aid), audit_actions(conn)] == after_first

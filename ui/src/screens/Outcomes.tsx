@@ -1,9 +1,11 @@
 import { Link, Navigate, useParams, useSearchParams } from 'react-router-dom'
-import { api, type AcceptanceItem, type ScenarioView } from '../api'
+import { api, type AcceptanceItem, type ScenarioView, type TaskEvidence } from '../api'
 import { useAsync } from '../hooks'
 import { Icon } from '../lib/avatar'
 import { useProject } from '../Shell'
-import { Empty, Guard, PageHead } from '../ui'
+import { Empty, Guard, PageHead, Time, useAction } from '../ui'
+import { TaskTime } from './TaskTime'
+import { WaiveAcceptance } from '../lib/waive'
 
 /** Outcomes, not code. Each roadmap item's acceptance scenarios with pass or fail and the evidence
  * (screenshot, video, trace). The same page works as the demo for the customer. Built for a phone first. */
@@ -27,12 +29,13 @@ function AllItems({ pid, tick }: { pid: string; tick: number }) {
       <Guard loading={q.loading} error={q.error} what="outcomes">
         {q.data && !q.data.enabled && <div className="note">Acceptance scenarios are off for this project (acceptance: false).</div>}
         {items.length === 0
-          ? <Empty icon="play" title="No scenarios yet">When a spec is approved, the PO agent writes scenarios for it. You approve them, the test agent turns them into tests, and every build shows its result here.</Empty>
+          ? (q.data && !q.data.enabled ? null
+            : <Empty icon="play" title="No scenarios yet">When a spec is approved, the PO agent writes scenarios for it. You approve them, the test agent turns them into tests, and every build shows its result here.</Empty>)
           : <div className="stack">{items.map((it) => (
             <Link key={it.item_id} to={`/p/${pid}/outcomes/${encodeURIComponent(it.item_id)}`} className="card outcome-row">
               <span className="t">{it.item_id}</span>
               <Totals it={it} />
-              <span className="detail">{statusText(it)}</span>
+              <span className="detail">{it.warning?.replace(" Press Try again.", "") || statusText(it)}</span>
             </Link>
           ))}</div>}
       </Guard>
@@ -56,10 +59,12 @@ function TaskOutcome({ pid, tid, tick }: { pid: string; tid: string; tick: numbe
   return (
     <>
       <PageHead title={`Outcome of ${tid}`} sub={d?.task.title ?? ''}><Link to={`/p/${pid}/outcomes`} className="btn btn-line btn-sm"><Icon name="list" />All items</Link></PageHead>
+      <TaskTime pid={pid} tid={tid} tick={tick} />
       <Guard loading={q.loading} error={q.error} what="the task outcome">
         {d && (
           <>
             {d.done_summary && <div className="card"><div className="t">What changed</div><p className="detail">{d.done_summary}</p></div>}
+            {d.evidence && <EvidenceCard e={d.evidence} />}
             <ItemBody pid={pid} it={d} />
           </>
         )}
@@ -68,14 +73,41 @@ function TaskOutcome({ pid, tid, tick }: { pid: string; tid: string; tick: numbe
   )
 }
 
+function EvidenceCard({ e }: { e: TaskEvidence }) {
+  return (
+    <section className="card" aria-label="What the builder ran">
+      <div className="t">What the builder ran</div>
+      <p className="detail">The builder's own report, compared with the run log. moshpit does not check that a scenario tests the goal.</p>
+      {e.error && <p className="note warn-note">{e.error}</p>}
+      {e.summary && <p className="detail ran-summary">{e.summary}</p>}
+      {e.no_runtime_change !== undefined && <p className="detail">No runtime change: {e.no_runtime_change}</p>}
+      {(e.scenarios ?? []).map((s, i) => (
+        <article key={i} className="ran">
+          <p><b>{s.title || s.command}</b> <span className="detail">says: {s.result || 'no result'}</span></p>
+          {s.marks.map((m) => <span key={m} className="verdict open">{m}</span>)}
+          {s.note && !s.marks.some((m) => m.includes(s.note)) && <p className="detail">Note: {s.note}</p>}
+          {s.command && <pre>{s.command}</pre>}
+          {s.output && <pre>{s.output}</pre>}
+        </article>
+      ))}
+      {e.no_pictures && <p className="detail">No pictures yet.</p>}
+    </section>
+  )
+}
+
 function ItemBody({ pid, it }: { pid: string; it: AcceptanceItem }) {
   const sc = it.scenarios ?? []
+  const act = useAction()
   return (
     <div className="stack">
       <div className="row wrap"><Totals it={it} /><span className="detail" style={{ margin: 0 }}>{statusText(it)}</span></div>
+      {it.warning && <div className="note warn-note">{it.warning}</div>}
+      {it.warning && it.status === 'writing' && <div className="row"><button className="btn btn-go" disabled={act.busy} onClick={() => act.run(() => api.retryScenarios(pid, it.item_id))}><Icon name="play" />Try again</button></div>}
+      {act.error && <div className="errbox" role="alert"><Icon name="alert" /><div>{act.error}</div></div>}
       {it.uncovered.length > 0 && <div className="note warn-note">No scenario covers criteria {it.uncovered.join(', ')} of the spec.</div>}
       {it.no_criteria && <div className="note warn-note">The spec has no acceptance criteria, so there are no scenarios. {it.note}</div>}
       {it.approval_id && it.status === 'review' && <Link className="btn btn-go" to={`/p/${pid}/approvals`}><Icon name="ticket" />Review the scenarios ({it.approval_id})</Link>}
+      {it.merge_waits && <WaiveAcceptance key={it.item_id} pid={pid} item={it.item_id} onDone={() => {}} />}
       {sc.map((s) => <ScenarioCard key={s.id} s={s} />)}
     </div>
   )
@@ -84,7 +116,7 @@ function ItemBody({ pid, it }: { pid: string; it: AcceptanceItem }) {
 function ScenarioCard({ s }: { s: ScenarioView }) {
   const shot = s.evidence.screenshot[s.evidence.screenshot.length - 1]
   return (
-    <article className={`card scenario ${s.status}`} aria-label={`${s.id}: ${s.title}, ${s.status}`}>
+    <article className={`card scenario s-${s.status}`} aria-label={`${s.id}: ${s.title}, ${s.status}`}>
       <div className="row wrap">
         <span className={`verdict ${s.status === 'pass' ? 'approved' : s.status === 'fail' ? 'rejected' : 'open'}`}>
           <Icon name={s.status === 'pass' ? 'check' : s.status === 'fail' ? 'x' : 'clock'} />{s.status === 'not-run' ? 'not run' : s.status}
@@ -98,6 +130,10 @@ function ScenarioCard({ s }: { s: ScenarioView }) {
       </dl>
       {s.covers.length > 0 && <p className="detail">Covers criteria {s.covers.join(', ')}.</p>}
       {s.message && s.status === 'fail' && <pre className="fail-msg">{s.message}</pre>}
+      {s.message && s.status === 'not-run' && <p className="detail">Not run: {s.message}.</p>}
+      {s.evidence.screenshot.length + s.evidence.video.length > 0 && (  // evidence holds every file, by_viewport only groups them
+        <p className="detail">From the project's tests: agents write those tests, so a picture or video here can show anything.</p>
+      )}
       {Object.keys(s.by_viewport ?? {}).length > 0
         ? Object.entries(s.by_viewport ?? {}).map(([vp, ev]) => (
             <div key={vp}>
@@ -112,7 +148,7 @@ function ScenarioCard({ s }: { s: ScenarioView }) {
           </>}
       <div className="row wrap">
         {s.evidence.trace.map((t) => <a key={t} className="btn btn-line btn-sm" href={t} download><Icon name="folder" />Trace</a>)}
-        {s.ran_at && <span className="detail" style={{ margin: 0 }}>Ran {s.ran_at.replace('T', ' ').slice(0, 16)}{s.task_id ? ` for ${s.task_id}` : ''}</span>}
+        {s.ran_at && <span className="detail" style={{ margin: 0 }}>Ran <Time ts={s.ran_at} />{s.task_id ? ` for ${s.task_id}` : ''}</span>}
       </div>
     </article>
   )
@@ -129,9 +165,9 @@ function Totals({ it }: { it: AcceptanceItem }) {
 
 function statusText(it: AcceptanceItem): string {
   switch (it.status) {
-    case 'writing': return 'The PO agent is writing the scenarios.'
+    case 'writing': return it.warning ? 'The scenarios are not written yet.' : 'The PO agent is writing the scenarios.'
     case 'review': return 'The scenarios wait for your approval.'
-    case 'approved': return it.test_task_status === 'done' ? 'Tests written; each build runs them.' : `Approved; the test agent writes the tests${it.test_task_id ? ` (${it.test_task_id})` : ''}.`
+    case 'approved': return it.test_task_status === 'done' ? (it.warning ? 'Tests written.' : 'Tests written; each build runs them.') : `Approved; the test agent writes the tests${it.test_task_id ? ` (${it.test_task_id})` : ''}.`
     case 'skipped': return 'Skipped: this project has no PO agent or test agent.'
     default: return 'No scenarios yet.'
   }

@@ -3,8 +3,6 @@
 Skipped when playwright, a browser or ui/dist is missing (CI builds the UI and installs chromium)."""
 
 import shutil
-import socket
-import threading
 from pathlib import Path
 
 import pytest
@@ -12,7 +10,7 @@ import pytest
 from moshpit import db
 from moshpit.flow import discovery
 from tests.ui_demo import DEMO_ID, seed_demo
-from tests.waiting import until
+from tests.ui_server import serve
 
 DIST = Path(__file__).resolve().parents[1] / "ui" / "dist"
 LINE = "[aria-label='Who acts next']"
@@ -23,29 +21,19 @@ def app_url(tmp_path):
     """(base_url, set_state): set_state(**fields) changes the Discovery state of the demo project in the database."""
     if not (DIST / "index.html").exists():
         pytest.skip("ui/dist is not built (cd ui && npm run build)")
-    import uvicorn
-
     from moshpit.api import create_app
 
     path = tmp_path / "m.db"
     seed_demo(path, tmp_path / "repo")
     app = create_app(path, ui_dist=DIST)
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
-    t = threading.Thread(target=server.run, daemon=True)
-    t.start()
-    until(lambda: server.started, "the test server started", observe=lambda: f"started={server.started}")
-    conn = db.connect(path)
+    with serve(app) as base:
+        conn = db.connect(path)
 
-    def set_state(**fields):
-        project = dict(conn.execute("SELECT * FROM project WHERE id = ?", (DEMO_ID,)).fetchone())
-        discovery.set_state(conn, project, app.state.bus, **fields)
+        def set_state(**fields):
+            project = dict(conn.execute("SELECT * FROM project WHERE id = ?", (DEMO_ID,)).fetchone())
+            discovery.set_state(conn, project, app.state.bus, **fields)
 
-    yield f"http://127.0.0.1:{port}", set_state
-    server.should_exit = True
-    t.join(timeout=5)
+        yield base, set_state
     conn.close()
 
 
@@ -93,7 +81,7 @@ def test_a_project_past_discovery_shows_the_signed_state_and_no_buttons_that_wou
 
     base_url, _ = app_url
     conn = db.connect(tmp_path / "m.db")
-    gate = approvals.raise_gate(conn, EventBus(), DEMO_ID, "phase", "Sign the brief and architecture",
+    gate = approvals.raise_gate(conn, EventBus(), DEMO_ID, "phase", "Sign the brief, architecture and estimate",
                                 payload={"phase_id": "discovery"}).approval
     conn.execute("UPDATE approval SET status = 'approved', decided_by = 'Pat Owner', decider_kind = 'human',"
                  " decided_at = '2026-12-01T10:30:00+00:00' WHERE project_id = ? AND id = ?", (DEMO_ID, gate["id"]))

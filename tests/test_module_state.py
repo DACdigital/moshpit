@@ -30,18 +30,21 @@ SRC = Path(__file__).resolve().parents[1] / "src"
 
 # (file relative to src, module-level name): the one-line reason this state is allowed to exist.
 ALLOWED = {
+    ("moshpit/worktree.py", "_review_locks"): "one lock per project and reviewer's folder, so two starts do not remake it at once",
     ("moshpit/db.py", "_live"): "connections of this process, so a write can find the one a thread owns",
     ("moshpit/db.py", "_stamp"): "counter stamped on each connection's last use, to order them by recency",
     ("moshpit/flow/checks.py", "_repo_locks"): "one lock per repo path, for the git commands that change its worktree list",
+    ("moshpit/flow/earlier.py", "_on_main"): "passing runs of main, keyed by repo, main commit and command; at most MAX_KEPT",
     ("moshpit/flow/roadmap_view.py", "_locks"): "project -> [lock, users]; removed when the last user leaves",
     ("moshpit/gates/engine.py", "_SEGMENT_SEARCHES"): "cumulative str.find count; a test reads it to prove a bound and resets it first",
     ("moshpit/gitsafe.py", "_version_ok"): "the host git version is checked once per process",
     ("moshpit/mirror.py", "_open"): "the lock files this thread holds, so a second open in one thread is refused, not a hang",
+    ("moshpit/neutral.py", "_data_dir"): "the data dir of this process, set where it is chosen; cleared between tests by conftest",
     ("moshpit/privacy.py", "_warned"): "log each problem once; cleared between tests by conftest",
     ("moshpit/runs/routes.py", "_load_warned"): "log each problem once; cleared between tests by conftest",
-    ("moshpit/sandbox.py", "_protected"): "moshpit data dirs: appended once at start by protect(), read at each sandbox call",
+    ("moshpit/sandbox.py", "_protected"): "moshpit data dirs: appended once at start by protect(), read at each sandbox call; what a test adds is dropped by conftest",
     ("moshpit/sandbox.py", "_probe"): "the bwrap probe result per executable, cached for the process lifetime",
-    ("moshpit/sandbox.py", "_seat_dbs"): "moshpit database paths: appended at start, read at each call for the seats' config dirs",
+    ("moshpit/sandbox.py", "_seat_dbs"): "moshpit database paths: appended at start, read at each call for the seats' config dirs; what a test adds is dropped by conftest",
     ("moshpit/workers/claude.py", "_cli_path"): "the found claude CLI path, cached once per process",
     ("moshpit/workers/claude.py", "_staged"): '{"path", "sha256"} of the staged CLI copy, set by stage_wrapper',
     ("moshpit/workers/readonly.py", "WORK"): "the read-only guard's work counter; tests read it to prove a bound, nothing else does",

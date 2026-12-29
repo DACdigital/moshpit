@@ -31,7 +31,6 @@ def sx(env, tmp_path, monkeypatch):  # noqa: F811
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setattr(gitsafe, "SSH", str(fake))
     run_git(env.repo, "remote", "set-url", "origin", REMOTE)
-    run_git(env.repo, "branch", "task/T-1")
 
     def calls():
         if not log.exists():
@@ -46,15 +45,11 @@ def main_push(sx):
     return sx.run(sx.commit())
 
 
-def task_push(sx):
-    return push.push_task_branch(sx.conn, sx.project, "T-1")
-
-
 def delete(sx):
     return push.delete_remote_branch(sx.conn, sx.project, "task/T-1", actor_type="human", actor_id="m")
 
 
-NETWORK = {"main-push": main_push, "task-push": task_push, "branch-delete": delete}
+NETWORK = {"main-push": main_push, "branch-delete": delete}
 
 
 def options(words):

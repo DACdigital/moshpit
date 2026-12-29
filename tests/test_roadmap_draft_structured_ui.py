@@ -5,8 +5,6 @@ the Markdown draft, and a phone layout whose graph scrolls inside its own box.
 Skipped when playwright, a browser or ui/dist is missing (CI builds the UI and installs chromium)."""
 
 import json
-import socket
-import threading
 
 import pytest
 
@@ -15,11 +13,15 @@ from tests.test_roadmap_draft_ui import ARCH
 from tests.test_ui_mobile import DIST, browser  # noqa: F401  (the browser fixture)
 from tests.ui_demo import DEMO_ID, seed_demo
 from tests.ui_routes import close_page
-from tests.waiting import until
+from tests.ui_server import serve
 
 IMG = '<img src=x onerror="window.hacked=1">'
 LINK = "[x](javascript:window.hacked=1)"
 HOSTILE = f"{IMG} {LINK}"
+
+
+# every link of the page but its own two view tabs: text of a draft must never add one
+DRAFT_LINKS = "main.content a:not(nav.views a)"
 
 
 def item(i, title=None, **kw):
@@ -53,22 +55,11 @@ def big_draft():
 def app(tmp_path):
     if not (DIST / "index.html").exists():
         pytest.skip("ui/dist is not built (cd ui && npm run build)")
-    import uvicorn
-
     from moshpit.api import create_app
 
     seed_demo(tmp_path / "m.db", tmp_path / "repo")
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
-    server = uvicorn.Server(uvicorn.Config(create_app(tmp_path / "m.db", ui_dist=DIST), host="127.0.0.1", port=port,
-                                           log_level="warning"))
-    t = threading.Thread(target=server.run, daemon=True)
-    t.start()
-    until(lambda: server.started, "the test server started", observe=lambda: f"started={server.started}")
-    yield f"http://127.0.0.1:{port}", tmp_path / "repo"
-    server.should_exit = True
-    t.join(timeout=5)
+    with serve(create_app(tmp_path / "m.db", ui_dist=DIST)) as base:
+        yield base, tmp_path / "repo"
 
 
 def store(repo, obj):
@@ -244,7 +235,7 @@ def test_hostile_text_in_every_field_stays_text(app, browser):  # noqa: F811
     page.get_by_role("button", name="List", exact=True).click()
     assert "<script>window.hacked=1</script>" in page.locator(".dg-list").inner_text()
     assert page.evaluate("window.hacked") is None
-    assert page.locator("main.content img, main.content script, main.content a").count() == 0
+    assert page.locator(f"main.content img, main.content script, {DRAFT_LINKS}").count() == 0
     assert page.locator("svg a, svg script, svg foreignObject").count() == 0
     page.close()
 
@@ -264,7 +255,7 @@ def test_an_epics_value_is_never_a_link(app, browser, value):  # noqa: F811
     page.goto(f"{base}/#/p/{DEMO_ID}/roadmap")
     page.locator(".dg-node[data-draft-id='I2']").click()
     assert value in page.locator(".dg-detail").inner_text()
-    assert page.locator("main.content a").count() == 0
+    assert page.locator(DRAFT_LINKS).count() == 0
     assert page.evaluate("window.hacked") is None
     close_page(page)
 

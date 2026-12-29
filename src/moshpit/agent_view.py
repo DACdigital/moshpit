@@ -11,6 +11,7 @@ from typing import Any
 from moshpit import models
 from moshpit.integrations.config import ConfigError
 from moshpit.privacy import TEXT_CAP, safe_text
+from moshpit.runs import merge_commands
 from moshpit.runs.manager import resolve_setup, rule_bodies, system_append
 
 TEXT_MAX = TEXT_CAP  # of one text field; a role or rule file has no size limit of its own
@@ -69,11 +70,16 @@ def detail(conn: sqlite3.Connection, data_dir: Path | str | None, project: sqlit
         "id": agent_id,
         "stage_name": _clean(agent["stage_name"]),
         "status": agent["def_status"],
+        # the live step, as the crew card shows it: the card cuts it to two lines, the dialog shows all of it
+        "step": _clean(agent["step"]) if agent["step"] else None,
         "role": {"id": role["id"], "name": _clean(role["name"]), "purpose": _clean(role["purpose"])},
         "model": _clean(setup["model"]),
         "seat": _seat(data_dir, pid, setup["model"]),
         "mode": setup["mode"],
-        "tools": {k: [_clean(t) for t in setup["tools"].get(k, [])] for k in ("allow", "deny")},
+        "tools": {**{k: [_clean(t) for t in setup["tools"].get(k, [])] for k in ("allow", "deny")},
+                  # what the run of a task gets on top, from moshpit and not from the role file
+                  "added": [_clean(t) for t in merge_commands.added(conn, pid, role["id"], setup["mode"],
+                                                                    setup["tools"], project["main_branch"])]},
         "mcp_servers": [_clean(s) for s in setup["mcp_servers"]],
         "limits": {k: limits[k] for k in LIMIT_KEYS if limits.get(k) is not None},
         "worktree": _worktree(conn, pid, project["repo_path"], agent["task_id"]),

@@ -19,7 +19,7 @@ import pytest
 
 from tests.waiting import until
 
-from moshpit.safe_read import FileMissing, FileTooLarge, NotARegularFile, ReadError, copyfile_under, open_safe, plain_files_under, read_bytes_safe, read_bytes_under, read_text_safe, unlink_under, write_bytes_under, write_new_under  # noqa: E501
+from moshpit.safe_read import FileMissing, FileTooLarge, NotARegularFile, ReadError, copyfile_under, make_dirs_under, open_safe, plain_files_under, read_bytes_safe, read_bytes_under, read_text_safe, rename_under, rmtree_under, unlink_under, write_bytes_under, write_new_under  # noqa: E501
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -122,6 +122,11 @@ def _child(conn, fn, args, kw):
         os._exit(0)  # no pytest teardown, no atexit hooks, in the forked copy
 
 
+# The limit for a call that must answer: it only has to end a hang, and a loaded runner can stall a quick call for
+# more than a second.
+HANG_S = 10
+
+
 def _call_within(seconds, fn, *args, **kw):
     """Run fn in a forked child process with its own memory limit. Returns ("ok", value) or ("err", exception).
     A call still running after `seconds` is KILLED (a thread cannot be stopped, and a runaway read in one would go on
@@ -178,7 +183,7 @@ IDS = ["read_text_safe", "read_bytes_safe", "open_safe"]
 
 @pytest.mark.parametrize("reader", READERS, ids=IDS)
 def test_a_fifo_is_refused_at_once(reader, fifo):
-    kind, val = _call_within(1, reader, fifo)
+    kind, val = _call_within(HANG_S, reader, fifo)
     assert kind == "err" and isinstance(val, ReadError)
     assert str(val) == "report.md cannot be read: NotARegularFile: not a regular file"
 
@@ -187,8 +192,8 @@ def test_a_fifo_is_refused_at_once(reader, fifo):
 def test_a_fifo_is_refused_even_with_a_default_and_a_writer_attached(reader, fifo):
     fd = os.open(fifo, os.O_RDWR)  # a writer that never writes: a blocking read would wait for ever
     try:
-        kind, val = _call_within(1, reader, fifo) if reader is not read_text_safe else _call_within(
-            1, read_text_safe, fifo, default="")
+        kind, val = _call_within(HANG_S, reader, fifo) if reader is not read_text_safe else _call_within(
+            HANG_S, read_text_safe, fifo, default="")
     finally:
         os.close(fd)
     assert kind == "err" and type(val) is NotARegularFile
@@ -200,7 +205,7 @@ def test_a_symlink_is_refused(reader, tmp_path):
     real.write_text("secret")
     link = tmp_path / "link.txt"
     link.symlink_to(real)
-    kind, val = _call_within(1, reader, link)
+    kind, val = _call_within(HANG_S, reader, link)
     assert kind == "err" and type(val) is NotARegularFile
     assert "secret" not in str(val) and str(tmp_path) not in str(val)
 
@@ -209,7 +214,7 @@ def test_a_symlink_is_refused(reader, tmp_path):
 def test_a_symlink_to_a_fifo_is_refused_at_once(reader, fifo, tmp_path):
     link = tmp_path / "link.md"
     link.symlink_to(fifo)
-    kind, val = _call_within(1, reader, link)
+    kind, val = _call_within(HANG_S, reader, link)
     assert kind == "err" and type(val) is NotARegularFile
 
 
@@ -219,7 +224,7 @@ def test_a_socket_is_refused(reader, tmp_path):
     s = socket.socket(socket.AF_UNIX)
     try:
         s.bind(str(p))
-        kind, val = _call_within(1, reader, p)
+        kind, val = _call_within(HANG_S, reader, p)
     finally:
         s.close()
     assert kind == "err" and type(val) is NotARegularFile
@@ -230,7 +235,7 @@ def test_a_socket_is_refused(reader, tmp_path):
 def test_a_device_node_is_refused(reader, dev):
     if not os.path.exists(dev):
         pytest.skip(f"{dev} is missing")
-    kind, val = _call_within(1, reader, Path(dev))
+    kind, val = _call_within(HANG_S, reader, Path(dev))
     assert kind == "err" and type(val) is NotARegularFile  # not FileTooLarge: the type check must be what stops it
 
 
@@ -238,7 +243,7 @@ def test_a_device_node_is_refused(reader, dev):
 def test_a_regular_file_still_reads(reader, tmp_path):
     f = tmp_path / "a.txt"
     f.write_bytes(b"hello\nworld\n")
-    kind, val = _call_within(1, reader, f)
+    kind, val = _call_within(HANG_S, reader, f)
     assert kind == "ok"
     assert val in ("hello\nworld\n", b"hello\nworld\n")
 
@@ -273,7 +278,7 @@ def test_follow_symlinks_reads_the_target_of_a_link(reader, tmp_path):
     real.write_text("hi")
     link = tmp_path / "link.txt"
     link.symlink_to(real)
-    kind, val = _call_within(1, lambda: reader(link, follow_symlinks=True) if reader is not _read_bytes else
+    kind, val = _call_within(HANG_S, lambda: reader(link, follow_symlinks=True) if reader is not _read_bytes else
                              open_safe(link, follow_symlinks=True).read())
     assert kind == "ok" and val in ("hi", b"hi")
 
@@ -288,7 +293,7 @@ def test_follow_symlinks_still_refuses_a_link_to_a_fifo_or_a_device(reader, targ
         pytest.skip(f"{target} is missing")
     link = tmp_path / "link.md"
     link.symlink_to(target)
-    kind, val = _call_within(1, lambda: reader(link, follow_symlinks=True))
+    kind, val = _call_within(HANG_S, lambda: reader(link, follow_symlinks=True))
     assert kind == "err" and type(val) is NotARegularFile
 
 
@@ -297,7 +302,7 @@ def test_follow_symlinks_keeps_the_cap_on_the_target(tmp_path):
     real.write_bytes(b"x" * 200)
     link = tmp_path / "link.txt"
     link.symlink_to(real)
-    kind, val = _call_within(1, lambda: read_bytes_safe(link, follow_symlinks=True, max_bytes=100))
+    kind, val = _call_within(HANG_S, lambda: read_bytes_safe(link, follow_symlinks=True, max_bytes=100))
     assert kind == "err" and type(val) is FileTooLarge
 
 
@@ -306,9 +311,9 @@ def test_a_link_loop_is_an_error_even_when_following(tmp_path):
     a.symlink_to(b)
     b.symlink_to(a)
     for follow in (False, True):
-        kind, val = _call_within(1, lambda: read_text_safe(a, follow_symlinks=follow))
+        kind, val = _call_within(HANG_S, lambda: read_text_safe(a, follow_symlinks=follow))
         assert kind == "err" and isinstance(val, ReadError)
-    kind, val = _call_within(1, lambda: read_text_safe(a, follow_symlinks=True))
+    kind, val = _call_within(HANG_S, lambda: read_text_safe(a, follow_symlinks=True))
     assert type(val) is not NotARegularFile  # a loop is not a link to a special file
 
 
@@ -427,7 +432,7 @@ def test_a_fifo_with_a_writer_that_never_stops_is_refused_without_reading_it(rea
             until(lambda: _unread_bytes(probe) > 0, "the writer has put data in the pipe")
         finally:
             os.close(probe)
-        kind, val = _call_within(1, reader, fifo)
+        kind, val = _call_within(HANG_S, reader, fifo)
     finally:
         writer.kill()
         writer.join(5)
@@ -440,7 +445,7 @@ def test_a_symlink_to_dev_zero_is_refused(reader, tmp_path):
         pytest.skip("/dev/zero is missing")
     link = tmp_path / "zero.md"
     link.symlink_to("/dev/zero")
-    kind, val = _call_within(1, reader, link)
+    kind, val = _call_within(HANG_S, reader, link)
     assert kind == "err" and type(val) is NotARegularFile
 
 
@@ -448,9 +453,9 @@ def test_a_regular_file_over_the_cap_is_refused_by_every_reader(tmp_path):
     f = tmp_path / "big.txt"
     f.write_bytes(b"x" * 200)
     for reader in (read_text_safe, read_bytes_safe):
-        kind, val = _call_within(1, reader, f, max_bytes=100)
+        kind, val = _call_within(HANG_S, reader, f, max_bytes=100)
         assert kind == "err" and isinstance(val, FileTooLarge)
-    kind, val = _call_within(1, lambda: open_safe(f, max_bytes=100).read())
+    kind, val = _call_within(HANG_S, lambda: open_safe(f, max_bytes=100).read())
     assert kind == "err" and isinstance(val, FileTooLarge)
 
 
@@ -460,10 +465,10 @@ def test_the_default_cap_applies_when_the_caller_gives_none(tmp_path, monkeypatc
     f = tmp_path / "big.txt"
     f.write_bytes(b"x" * 101)
     for reader in (read_text_safe, read_bytes_safe):
-        kind, val = _call_within(1, reader, f)
+        kind, val = _call_within(HANG_S, reader, f)
         assert kind == "err" and isinstance(val, FileTooLarge)
     f.write_bytes(b"x" * 100)
-    assert _call_within(1, read_bytes_safe, f)[1] == b"x" * 100
+    assert _call_within(HANG_S, read_bytes_safe, f)[1] == b"x" * 100
 
 
 def test_a_file_that_grows_after_the_size_check_is_still_capped(tmp_path, monkeypatch):
@@ -479,7 +484,7 @@ def test_a_file_that_grows_after_the_size_check_is_still_capped(tmp_path, monkey
 
     monkeypatch.setattr(os, "fstat", small)
     f.write_bytes(b"x" * 500)
-    kind, val = _call_within(1, read_bytes_safe, f, max_bytes=100)
+    kind, val = _call_within(HANG_S, read_bytes_safe, f, max_bytes=100)
     assert kind == "err" and isinstance(val, FileTooLarge)
 
 
@@ -497,7 +502,7 @@ def test_the_cap_alone_stops_a_device_even_when_the_type_check_is_bypassed(dev, 
 
     monkeypatch.setattr(os, "fstat", lie)
     for reader in (read_bytes_safe, read_text_safe):
-        kind, val = _call_within(2, reader, Path(dev), max_bytes=4096)
+        kind, val = _call_within(HANG_S, reader, Path(dev), max_bytes=4096)
         assert kind == "err" and isinstance(val, FileTooLarge)
 
 
@@ -528,11 +533,11 @@ def test_a_slow_starting_child_still_returns_its_result(monkeypatch):
     real_child = _child
 
     def slow_child(conn, fn, args, kw):
-        select.select([], [], [], 2)  # a bounded wait in the child: it stands in for a slow start-up
+        select.select([], [], [], 4)  # a bounded wait in the child: it stands in for a slow start-up
         real_child(conn, fn, args, kw)
 
     monkeypatch.setattr(sys.modules[__name__], "_child", slow_child)
-    assert _call_within(0.5, lambda: "slow-but-fine") == ("ok", "slow-but-fine")
+    assert _call_within(3, lambda: "slow-but-fine") == ("ok", "slow-but-fine")
 
 
 def test_a_child_that_never_reports_ready_is_killed(monkeypatch):
@@ -573,8 +578,8 @@ def test_a_child_that_goes_over_its_memory_limit_fails_instead_of_growing():
 
 
 def test_the_helper_returns_the_result_and_the_exception_of_the_call():
-    assert _call_within(2, lambda: "x") == ("ok", "x")
-    kind, val = _call_within(2, read_text_safe, Path("/nonexistent/none.txt"))
+    assert _call_within(HANG_S, lambda: "x") == ("ok", "x")
+    kind, val = _call_within(HANG_S, read_text_safe, Path("/nonexistent/none.txt"))
     assert kind == "err" and isinstance(val, ReadError)
 
 
@@ -673,8 +678,8 @@ def test_write_rule_flags_each_forbidden_call(tmp_path, call):
     r = _check(_wtree(tmp_path, {"sub/a.py": f"import os, shutil\n\n\ndef save(p, a, b):\n    {call}\n"}))
     assert r.returncode == 1
     assert "src/moshpit/sub/a.py:5: save:" in r.stdout
-    assert ("unsafe write in src/: use write_bytes_under, write_new_under, copyfile_under or unlink_under from "
-            "moshpit.safe_read, or add the site to scripts/safe-writes-allowlist.txt with a reason") in r.stdout
+    assert ("unsafe write in src/: use write_bytes_under, write_new_under, copyfile_under, unlink_under, "
+            "make_dirs_under or rmtree_under from moshpit.safe_read, or add the site to scripts/safe-writes-allowlist.txt with a reason") in r.stdout
 
 
 @pytest.mark.parametrize("call", [
@@ -1101,12 +1106,6 @@ def test_a_broken_mcp_token_file_raises_a_clean_error(tmp_path, monkeypatch):
     _clean([str(e.value)], tmp_path)
 
 
-def test_the_converted_log_tail_is_still_empty_for_an_unreadable_path(tmp_path):
-    """A regression guard for the converted `_tail`, not a bug fix: the old OSError catch gave "" here too."""
-    from moshpit.flow import mobilecheck
-    assert mobilecheck._tail(tmp_path) == ""
-
-
 def test_crlf_and_lone_cr_are_read_as_newlines(tmp_path):
     f = tmp_path / "a.txt"
     f.write_bytes(b"a\r\nb\rc\n")
@@ -1131,12 +1130,11 @@ def test_a_prompt_context_file_that_cannot_be_read_falls_back(tmp_path):
 
 
 def test_the_worktree_exclude_file_that_cannot_be_read_raises_a_clean_error(repo):
-    from moshpit.worktree import WorktreeManager
+    from moshpit.worktree import WorktreeError, WorktreeManager
     (repo / ".git" / "info").mkdir(exist_ok=True)
     (repo / ".git" / "info" / "exclude").write_bytes(BAD)
-    mgr = WorktreeManager(repo, ".wt")
-    with pytest.raises(ReadError) as e:
-        mgr._exclude_root()
+    with pytest.raises(WorktreeError) as e:
+        WorktreeManager(repo, ".wt").create("T-1")
     _clean([str(e.value)], repo)
 
 
@@ -1249,12 +1247,41 @@ def test_unlink_under_removes_the_name_and_not_what_a_link_points_at(tmp_path):
     assert outside_state(out) == before
 
 
+def test_make_dirs_under_makes_what_is_missing_and_refuses_a_link_or_a_file(tmp_path):
+    root, out = under_tree(tmp_path)
+    make_dirs_under(root, ("d", "n", "m"))
+    make_dirs_under(root, ("d", "n", "m"))  # there already: fine
+    assert (root / "d" / "n" / "m").is_dir()
+    before = sorted(out.rglob("*"))
+    for parts in (("d", "linkdir", "n"), ("linkd",), ("d", "link.txt"), ("d", "e", "f.txt", "n")):
+        with pytest.raises(ReadError) as err:
+            make_dirs_under(root, parts)
+        assert str(tmp_path) not in str(err.value)
+    assert sorted(out.rglob("*")) == before
+
+
+def test_rmtree_under_removes_a_folder_and_nothing_behind_a_link(tmp_path):
+    root, out = under_tree(tmp_path)
+    before = outside_state(out)
+    (root / "d" / "e" / "in").symlink_to(out)  # a link inside the folder is removed as a name
+    rmtree_under(root, ("d",), "e")
+    rmtree_under(root, ("d",), "e")  # missing: fine
+    assert not (root / "d" / "e").exists()
+    rmtree_under(root, ("d",), "linkdir")  # a link at the name stays, and so does what it points at
+    assert (root / "d" / "linkdir").is_symlink()
+    (out / "sub").mkdir()
+    with pytest.raises(ReadError) as err:
+        rmtree_under(root, ("d", "linkdir"), "sub")
+    assert str(tmp_path) not in str(err.value) and (out / "sub").is_dir() and outside_state(out) == before
+
+
 BAD_COMPONENTS = ["..", ".", "", "a/b", "/abs", "../x", "x/..", "a\0b"]
 
 
 @pytest.mark.parametrize("bad", BAD_COMPONENTS)
 @pytest.mark.parametrize("helper", ["read name", "read part", "write name", "write part", "unlink name",
-                                    "unlink part", "list part"])
+                                    "unlink part", "list part", "dirs part", "rmtree name", "rmtree part",
+                                    "rename name", "rename part", "rename to"])
 def test_every_under_helper_refuses_what_is_not_a_single_path_component(tmp_path, helper, bad):
     """`..`, `.`, an empty name, a slash and a NUL in a folder part or in the file name are refused with a
     ReadError, and nothing is read, written or removed outside the root."""
@@ -1268,11 +1295,17 @@ def test_every_under_helper_refuses_what_is_not_a_single_path_component(tmp_path
     calls = {
         "read name": lambda: read_bytes_under(root, ["d"], bad),
         "read part": lambda: read_bytes_under(root, ["d", bad], "f"),
+        "rename name": lambda: rename_under(root, ["d"], bad, []),
+        "rename part": lambda: rename_under(root, ["d", bad], "f", []),
+        "rename to": lambda: rename_under(root, ["d"], "f", [bad]),
         "write name": lambda: write_bytes_under(root, ["d"], bad, b"NEW"),
         "write part": lambda: write_bytes_under(root, ["d", bad], "f", b"NEW"),
         "unlink name": lambda: unlink_under(root, ["d"], bad),
         "unlink part": lambda: unlink_under(root, ["d", bad], "f"),
         "list part": lambda: plain_files_under(root, ["d", bad]),
+        "dirs part": lambda: make_dirs_under(root, ["new", bad]),
+        "rmtree name": lambda: rmtree_under(root, ["d"], bad),
+        "rmtree part": lambda: rmtree_under(root, ["d", bad], "f"),
     }
     with pytest.raises(ReadError) as err:
         calls[helper]()

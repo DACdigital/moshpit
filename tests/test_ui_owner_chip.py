@@ -3,15 +3,13 @@
 Skipped when playwright, a browser or ui/dist is missing (CI builds the UI and installs chromium)."""
 
 import shutil
-import socket
-import threading
 from pathlib import Path
 
 import pytest
 
 from moshpit import seats
 from tests.ui_demo import DEMO_ID, seed_demo
-from tests.waiting import until
+from tests.ui_server import serve
 
 DIST = Path(__file__).resolve().parents[1] / "ui" / "dist"
 
@@ -20,23 +18,13 @@ DIST = Path(__file__).resolve().parents[1] / "ui" / "dist"
 def base_url(tmp_path_factory):
     if not (DIST / "index.html").exists():
         pytest.skip("ui/dist is not built (cd ui && npm run build)")
-    import uvicorn
-
     from moshpit.api import create_app
 
     tmp = tmp_path_factory.mktemp("owner-chip")
     path = tmp / "m.db"
     seed_demo(path, tmp / "repo")  # the demo project has no seats configured, so the chip shows
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
-    server = uvicorn.Server(uvicorn.Config(create_app(path, ui_dist=DIST), host="127.0.0.1", port=port, log_level="warning"))
-    t = threading.Thread(target=server.run, daemon=True)
-    t.start()
-    until(lambda: server.started, "the test server started", observe=lambda: f"started={server.started}")
-    yield f"http://127.0.0.1:{port}"
-    server.should_exit = True
-    t.join(timeout=5)
+    with serve(create_app(path, ui_dist=DIST)) as base:
+        yield base
 
 
 @pytest.fixture(scope="module")
@@ -57,7 +45,7 @@ def browser():
         b.close()
 
 
-@pytest.mark.parametrize("width", [360, 1280])
+@pytest.mark.parametrize("width", [901, 1280])  # a phone says it in its panel: test_ui_phone_strip.py
 def test_the_owner_chip_is_neutral_and_names_the_seat_and_file(browser, base_url, width):
     ctx = browser.new_context(viewport={"width": width, "height": 800})
     page = ctx.new_page()

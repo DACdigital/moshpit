@@ -9,6 +9,7 @@ Covers must be narrow (PO, 2026-12-13): one command or one spec, never a wildcar
 import re
 
 from moshpit.gates.engine import match_every_command
+from moshpit.netguard import NETWORK_TOOL
 from moshpit.shellwords import INTERPRETERS
 
 # Gates a decision may cover, and what selects the gate. Human-only gates (proposal, dependency, blocking
@@ -30,6 +31,8 @@ def check_pattern(pattern: str) -> str:
     m = re.fullmatch(r"([A-Za-z_][A-Za-z0-9_]*)\((.+)\)", p)
     if not m:
         raise CoverError(f"'{p}' must look like Tool(command ...), e.g. Bash(npm install*)")
+    if m.group(1) == NETWORK_TOOL:
+        raise CoverError(f"'{p}': a yes for a network host is for one run; it cannot be covered")
     inner = m.group(2)
     if "*" in inner.rstrip("*") or inner.count("*") > 1:
         raise CoverError(f"'{p}': only one * at the end is allowed")

@@ -131,8 +131,6 @@ def test_key_value_is_in_no_log_database_row_or_repr(tmp_path, repo, monkeypatch
         assert extra["ANTHROPIC_API_KEY"] == KEY  # the code path really read the key
         s = spec(tmp_path, env=extra, seat=Seat("u1", None, "api_key"))
         seen += [repr(extra), str(mode), repr(s), repr(s.env), str(s.seat)]
-        env = start_options(tmp_path, env=extra, seat=Seat("u1", None, "api_key"))
-        assert env["ANTHROPIC_API_KEY"] == KEY
         write(tmp_path, {"demo": {"auth": {"mode": "api_key", "key_env": "MOSHPIT_OTHER"}}})
         with pytest.raises(ConfigError) as e:  # error path
             models.auth(tmp_path, "demo")
@@ -142,6 +140,9 @@ def test_key_value_is_in_no_log_database_row_or_repr(tmp_path, repo, monkeypatch
             models.auth(tmp_path, "demo")
         seen.append(str(e.value))
         seen.append(c.get("/v1/projects/demo").text)
+    write(tmp_path, {"demo": {"auth": {"mode": "api_key", "key_env": "MOSHPIT_PRODUCT_KEY"}}})
+    env = start_options(tmp_path, env=extra, seat=Seat("u1", None, "api_key"))  # its own loop: after the client
+    assert env["ANTHROPIC_API_KEY"] == KEY
     db = sqlite3.connect(tmp_path / "db" / "api.db")  # every table, the audit log included
     seen.append("\n".join(db.iterdump()))
     db.close()

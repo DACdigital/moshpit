@@ -23,6 +23,7 @@ import stat
 from pathlib import Path
 from typing import Any
 
+import anyio
 from fastapi import FastAPI
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
@@ -34,7 +35,8 @@ from starlette.routing import Route
 from moshpit import audit, db
 from moshpit.api import (ApiError, CreateProject, WizardSource, create_project_from, list_project_rows,
                          overview_data, project_detail)
-from moshpit.flow import next_action, plan, po
+from moshpit.digest import signing_print
+from moshpit.flow import discovery, next_action, plan, po
 from moshpit.gates import approvals
 from moshpit.gates.routes import check_covers
 from moshpit.gates.errors import GateError, StepFailed
@@ -117,7 +119,8 @@ def token_ok(header: str | None, token: str) -> bool:
 
 
 class _BearerGuard:
-    """ASGI wrapper: 401 unless the request has the token, then the MCP app."""
+    """ASGI wrapper: 401 unless the request has the token, then the MCP app. Everything a request does is marked as
+    the caller's (`audit.outside`): no tool can forget it."""
 
     def __init__(self, inner, token: str):
         self.inner, self.token = inner, token
@@ -129,13 +132,18 @@ class _BearerGuard:
                 res = JSONResponse({"error": {"code": "UNAUTHORIZED", "message": "a valid bearer token is required"}},
                                    status_code=401, headers={"WWW-Authenticate": "Bearer"})
                 return await res(scope, receive, send)
+            with audit.outside(caller_name(headers.get("x-moshpit-caller", ""))):
+                return await self.inner(scope, receive, send)
         await self.inner(scope, receive, send)
 
 
 # helpers ---------------------------------------------------------------------------------------
 
 def caller_of(ctx: Context) -> str:
-    raw = (ctx.headers or {}).get("x-moshpit-caller", "")
+    return caller_name((ctx.headers or {}).get("x-moshpit-caller", ""))
+
+
+def caller_name(raw: str) -> str:
     name = re.sub(r"[\x00-\x1f\x7f]", " ", raw).strip()[:MAX_CALLER]
     return name or DEFAULT_CALLER
 
@@ -203,7 +211,7 @@ def install(app: FastAPI) -> MCPServer:
     async def get_project(project_id: str) -> dict:
         """One project with its phases, roles, agents, rule sets and gate rules."""
         with conn() as c:
-            return project_detail(c, project_id, mgr().data_dir)
+            return project_detail(c, project_id, mgr().data_dir, mgr())
 
     @tool
     async def create_project(ctx: Context, name: str, repo_path: str, id: str | None = None,
@@ -223,7 +231,7 @@ def install(app: FastAPI) -> MCPServer:
     @tool
     async def discovery_post(ctx: Context, project_id: str, text: str, to: str | None = None) -> dict:
         """Post a message to the Discovery chat. `to`: analyst, architect or both (default both)."""
-        out = await flow().discovery_message(project_id, text, to)
+        out = await flow().discovery_message(project_id, text, to, by=("mcp", caller_of(ctx)))
         record(ctx, "discovery_post", project_id, text=text, to=to)
         return out
 
@@ -237,7 +245,9 @@ def install(app: FastAPI) -> MCPServer:
         out: dict = {"links": None, "texts": []}
         if (links_text or "").strip():
             out["links"] = flow().add_links(project_id, links_text, note)
-            out["links"]["fetch"] = await flow().fetch_sources(project_id) if out["links"]["added"] and fetch else None
+            out["links"]["fetch"] = None
+            if out["links"]["added"] and fetch:
+                out["links"].update(await flow().fetch_saved(project_id))
         for text in text_sources or []:
             out["texts"].append(flow().add_source(project_id, "text", "", note, text))
         record(ctx, "add_sources", project_id, links_text=links_text, text_sources=text_sources, note=note)
@@ -270,7 +280,7 @@ def install(app: FastAPI) -> MCPServer:
 
     @tool
     async def decisions(project_id: str) -> dict:
-        """The decisions file of the project (what the PO decided, with replaced answers marked)."""
+        """The decisions file of the project (the recorded decisions, with replaced answers marked)."""
         with conn() as c:
             return {"items": po.for_agents(po.list_decisions(need_project(c, project_id)["repo_path"]))}
 
@@ -292,9 +302,15 @@ def install(app: FastAPI) -> MCPServer:
 
     @tool
     async def get_approval(project_id: str, approval_id: str) -> dict:
-        """One approval with its payload, answer and draft answer."""
+        """One approval with its payload, answer and draft answer. The Discovery gate also gives the brief, the
+        architecture and the estimate (`documents`) and their fingerprint (`seen`), which decide needs to approve it."""
         with conn() as c:
-            return approvals.get(c, project_id, approval_id)
+            a = approvals.get(c, project_id, approval_id)
+            seen = signing_print(c, project_id, approval_id)  # first: a write after it refuses the signature
+            if seen is not None:
+                p = dict(c.execute("SELECT * FROM project WHERE id = ?", (project_id,)).fetchone())
+                a = {**a, "seen": seen, "documents": discovery.signed_text(c, p)}
+            return a
 
     @tool
     async def draft_answer(ctx: Context, project_id: str, approval_id: str, text: str) -> dict:
@@ -310,35 +326,45 @@ def install(app: FastAPI) -> MCPServer:
 
     @tool
     async def decide(ctx: Context, project_id: str, approval_id: str, outcome: str, reason: str,
-                     note: str | None = None, answer: dict | str | list | None = None, covers: str | None = None) -> dict:
+                     note: str | None = None, answer: dict | str | list | None = None, covers: str | None = None,
+                     seen: dict[str, str] | None = None) -> dict:
         """Decide an approval: outcome approve, reject, answer (questions and stuck gates) or withdraw (a gate raised by mistake: no replan, nothing sent to anyone). Refused unless a human
         turned on mcp_can_decide for the project. A reason is required; it goes to the audit log with your name.
         `covers` (approve only) records a PO decision that answers the same narrow gates from now on, e.g.
-        "risky Bash(npm install*)" or "spec T-35": one command or one spec, no wider wildcards."""
-        with conn() as c:
-            row = c.execute("SELECT mcp_can_decide FROM project WHERE id = ?", (project_id,)).fetchone()
-            if not row:
-                raise GateError(404, "PROJECT_NOT_FOUND", f"project '{project_id}' not found")
-            if not row["mcp_can_decide"]:
-                a = approvals.get(c, project_id, approval_id)
-                audit.record(c, project_id, "refused mcp decide", "approval", approval_id,
-                             {"tool": "decide", "outcome": outcome, "gate": a["gate"], "mode": a["mode"],
-                              "reason": clip(reason)}, actor_type="mcp", actor_id=caller_of(ctx))
-                c.commit()
-                raise GateError(403, "MCP_DECIDE_OFF", "deciding through MCP is off for this project; a human decides "
-                                "in the UI (or turns on mcp_can_decide). Use draft_answer to suggest an answer")
-            cov = check_covers(outcome, covers)
-            a = approvals.decide(c, app.state.bus, project_id, approval_id, outcome, decider_kind="mcp",
-                                 decider_id=caller_of(ctx), note=note, answer=answer, reason=reason)
-            fx = flow().after_decision(c, a)
-            if cov:
-                try:
-                    fx = {**(fx or {}), "decision": flow().record_cover(c, a, cov, by=f"po agent {caller_of(ctx)}")}
-                except StepFailed as e:  # the gate is decided; say the cover was not saved
-                    fx = {**(fx or {}), "decision_error": e.message}  # already cleaned up, short, no path
-        record(ctx, "decide", project_id, approval_id=approval_id, outcome=outcome, reason=reason, note=note,
-               answer=answer)
-        return {**a, "effects": fx} if fx else a
+        "risky Bash(npm install*)" or "spec T-35": one command or one spec, no wider wildcards. To approve the
+        Discovery gate, pass the `seen` of get_approval, after you read its `documents`."""
+        def work() -> dict:
+            with conn() as c:
+                row = c.execute("SELECT mcp_can_decide FROM project WHERE id = ?", (project_id,)).fetchone()
+                if not row:
+                    raise GateError(404, "PROJECT_NOT_FOUND", f"project '{project_id}' not found")
+                if not row["mcp_can_decide"]:
+                    a = approvals.get(c, project_id, approval_id)
+                    audit.record(c, project_id, "refused mcp decide", "approval", approval_id,
+                                 {"tool": "decide", "outcome": outcome, "gate": a["gate"], "mode": a["mode"],
+                                  "reason": clip(reason)}, actor_type="mcp", actor_id=caller_of(ctx))
+                    c.commit()
+                    raise GateError(403, "MCP_DECIDE_OFF", "deciding through MCP is off for this project; a human decides "
+                                    "in the UI (or turns on mcp_can_decide). Use draft_answer to suggest an answer")
+                cov = check_covers(outcome, covers)
+                fx: dict = {}
+
+                def effects(a: dict) -> None:
+                    fx.update(flow().after_decision(c, a) or {})
+                    if cov:
+                        try:
+                            fx["decision"] = flow().record_cover(c, a, cov, by=f"po agent {caller_of(ctx)}")
+                        except StepFailed as e:  # the gate is decided; say the cover was not saved
+                            fx["decision_error"] = e.message  # already cleaned up, short, no path
+
+                a = approvals.decide(c, app.state.bus, project_id, approval_id, outcome, decider_kind="mcp",
+                                     decider_id=caller_of(ctx), note=note, answer=answer, reason=reason, effects=effects,
+                                     seen=seen)
+            record(ctx, "decide", project_id, approval_id=approval_id, outcome=outcome, reason=reason, note=note,
+                   answer=answer)
+            return {**a, "effects": fx} if fx else a
+        # A merge can wait for minutes. An anyio thread, as for the HTTP route: the flow reaches the loop from it.
+        return await anyio.to_thread.run_sync(work)
 
     # status, runs ---
 
@@ -372,7 +398,9 @@ def install(app: FastAPI) -> MCPServer:
     async def run_log(project_id: str, run_id: str, after_seq: int = 0, limit: int = 200) -> dict:
         """The run and its events after `after_seq`. Use `next_after_seq` to read on."""
         out = mgr().get_run(project_id, run_id, after_seq)
-        events = out.get("events", [])[:max(1, min(limit, 1000))]
+        events = [e for e in out.get("events", [])  # the call records are numbers for the run page, not log
+                  if not (e["kind"] == "system" and e["payload"].get("event") == "call_usage")]
+        events = events[:max(1, min(limit, 1000))]
         out["events"] = events
         out["next_after_seq"] = events[-1]["seq"] if events else after_seq
         return out

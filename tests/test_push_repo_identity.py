@@ -10,7 +10,7 @@ import subprocess
 from moshpit.integrations import push
 from tests.conftest import run_git
 from tests.test_push import Bus, env  # noqa: F401  (fixture)
-from tests.test_push_task import contained, go, rows, sx, task_commit  # noqa: F401  (fixtures and helpers)
+from tests.test_push_repo_checks import contained, go, merged, rows, sx  # noqa: F401  (fixtures and helpers)
 
 KEY = {"key": "~/.ssh/FAKE"}
 
@@ -43,7 +43,7 @@ def test_git_that_ignores_a_v0_repo_with_refstorage_gets_no_push(sx):
     extensions.refstorage: `git config --list` then lists nothing, and the gate refuses it as unreadable. Before
     2.45 git still reads the repo, and the gate refuses its core.fsmonitor key. Written with plain file writes, as
     `git config` cannot."""
-    task_commit(sx)
+    merged(sx)
     with open(sx.repo / ".git" / "config", "a") as f:
         f.write("[extensions]\n\trefstorage = files\n[core]\n\tfsmonitor = /tmp/FAKE-hook\n")
     problem = push._config_problem(sx.repo, push._env(KEY))
@@ -65,15 +65,16 @@ def test_an_empty_config_list_with_exit_0_is_refused(sx, monkeypatch):
     real = push._git
     monkeypatch.setattr(push, "_git", lambda r, *a, env=None: Empty() if a[:2] == ("config", "--list") else real(r, *a, env=env))
     assert push._config_problem(sx.repo, push._env(KEY)) == UNREADABLE
-    task_commit(sx)
+    merged(sx)
     out = go(sx)
     contained(sx, out)
     assert out["reason"] == UNREADABLE
 
 
 def test_a_repo_that_lost_its_git_dir_inside_a_repo_is_not_pushed_through_the_parent(sx):
-    """The task repo's .git is gone; the temp parent is a repo with the same origin and a task branch. Git would find
-    the parent and push its branch."""
+    """The task repo's .git is gone; the temp parent is a repo with the same origin and its own main. Git would find
+    the parent and push from it."""
+    merged(sx)
     parent = sx.dir / "outer"
     parent.mkdir()
     run_git(parent, "init", "-q", "-b", "main")
@@ -81,7 +82,7 @@ def test_a_repo_that_lost_its_git_dir_inside_a_repo_is_not_pushed_through_the_pa
     (parent / "f.txt").write_text("FAKE\n")
     run_git(parent, "add", "f.txt")
     run_git(parent, "commit", "-q", "-m", "outer")
-    run_git(parent, "branch", "task/T-1")
+    sx.merged = run_git(parent, "rev-parse", "main")
     inner = parent / "inner"
     shutil.move(str(sx.repo), str(inner))
     shutil.rmtree(inner / ".git")
@@ -89,7 +90,6 @@ def test_a_repo_that_lost_its_git_dir_inside_a_repo_is_not_pushed_through_the_pa
     out = go(sx)
     contained(sx, out)
     assert out["reason"] == MISMATCH  # the git-dir category, not a config or URL one: the order is pinned
-    assert run_git(parent, "rev-parse", "--verify", "task/T-1")  # the parent was a valid target
 
 
 def push_url_of(sx):

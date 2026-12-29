@@ -199,7 +199,10 @@ def test_git_env_drops_identity_variables():
                            "EMAIL": "alex@example.com", "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "user.email",
                            "GIT_CONFIG_VALUE_0": "alex@example.com", "GIT_CONFIG_PARAMETERS": "'user.name'='Alex Smith'"})
     assert env == {"PATH": "/usr/bin", "GIT_NO_REPLACE_OBJECTS": "1",
-                   "GIT_LITERAL_PATHSPECS": "1"}  # no identity; replace objects off; paths literal
+                   "GIT_LITERAL_PATHSPECS": "1", "GIT_NO_LAZY_FETCH": "1",
+                   "GIT_ALLOW_PROTOCOL": "", "MOSHPIT_OFF": "false", "MOSHPIT_DIRTY": "dirty",
+                   "GIT_CONFIG_GLOBAL": "/dev/null", **privacy.NO_LFS_DOWNLOAD,
+                   "GIT_SSH_COMMAND": "/bin/false"}  # no identity; replace objects off; paths literal; no network
 
 
 def test_identity_env_in_moshpit_process_does_not_reach_commits(me, tmp_path, monkeypatch):
@@ -270,11 +273,15 @@ def test_merge_check_ignores_identity_env(me, tmp_path, monkeypatch):
             seen["env"] = kw.get("env")
         return real_run(cmd, *a, **kw)
     monkeypatch.setattr(gitsafe.subprocess, "run", spy)
-    out = checks.merged_with_main({"repo_path": str(repo), "main_branch": "main", "test_command": ""},
-                                  {"id": "T-1", "branch": "task/T-1", "worktree_path": str(wt)})
+    out = checks.merged_with_main({"repo_path": str(repo), "main_branch": "main"},
+                                  {"id": "T-1", "branch": "task/T-1", "worktree_path": str(wt)}, test=None)
     assert out["ok"], out
     env = seen["env"]
-    assert env is not None and not any(k.startswith(("GIT_AUTHOR", "GIT_COMMITTER", "GIT_CONFIG_")) for k in env)
+    assert env is not None and not any(k.startswith(("GIT_AUTHOR", "GIT_COMMITTER")) for k in env)
+    assert "GIT_CONFIG_PARAMETERS" not in env
+    assert not [v for k, v in env.items() if k.startswith("GIT_CONFIG_KEY_") and v.startswith("user.")]
+    lfs = {k: v for k, v in privacy.NO_LFS_DOWNLOAD.items() if k.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))}
+    assert lfs and all(env[k] == v for k, v in lfs.items())  # moshpit's own entries are in force
 
 
 def test_exception_name_table():
@@ -293,3 +300,25 @@ def test_exception_name_table():
     for name in ("exec", "open", "__import__", "eval", "compile", "print", "len", "int", "object", "type",
                  "__builtins__", "Unknown", "", "x" * 41):
         assert not privacy._exception_name(name), name
+
+
+ESCAPES = ["\\n", "\\t", "\\x0a", "\\303\\266", "%20", "%3D"]
+TOKENS = ["ghp_", "glpat-", "gldt-", "glrt-", "xoxb-", "xapp-", "sk-"]  # FAKE, joined with a rest below
+
+
+@pytest.mark.parametrize("start", TOKENS)
+def test_a_token_right_after_an_escape_is_hidden(start):
+    """The text of an error is often the repr of something: a line break in it is a backslash and an n."""
+    token = start + "a1" * 10
+    assert {e: privacy.safe_text(f"x{e}{token} y") for e in ESCAPES} == {e: f"x{e}<secret> y" for e in ESCAPES}
+
+
+@pytest.mark.parametrize("start", ["AKIA", "AIza", "sk_live_"])
+def test_the_keys_only_a_project_file_holds_are_hidden_after_an_escape_too(start):
+    key = start + {"AKIA": "A1" * 8, "AIza": "a-" * 15}.get(start, "a1" * 10)
+    assert key not in privacy.safe_text(f"x\\n{key} y", secrets=True)
+
+
+def test_words_that_end_like_the_start_of_a_key_stay():
+    text = "task-force-of-nine disk-usage-report risk-assessment sk-learn"
+    assert privacy.safe_text(text) == text

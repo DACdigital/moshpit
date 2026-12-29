@@ -13,6 +13,7 @@ import sqlite3
 from contextlib import contextmanager
 from contextvars import ContextVar, copy_context
 from datetime import datetime
+from typing import Any, Mapping
 
 from moshpit import db
 
@@ -23,6 +24,7 @@ VIA = "stop"  # the `via` of the transition that sets a task aside
 
 _person: ContextVar[list | None] = ContextVar("moshpit_person", default=None)
 _decision: ContextVar[list | None] = ContextVar("moshpit_decision", default=None)
+_own: ContextVar[bool] = ContextVar("moshpit_own", default=False)
 
 
 @contextmanager
@@ -38,9 +40,36 @@ def by_person():
         _person.reset(token)
 
 
+@contextmanager
+def by_moshpit():
+    """Starts made inside are moshpit's own, also when a person's request is what led here."""
+    token, own_token = _person.set(None), _own.set(True)
+    try:
+        yield
+    finally:
+        _person.reset(token)
+        _own.reset(own_token)
+
+
+@contextmanager
+def as_own():
+    """For a background step that may also run inside a person's request: a person's mark still wins."""
+    token = _own.set(True)
+    try:
+        yield
+    finally:
+        _own.reset(token)
+
+
 def asked() -> bool:
     mark = _person.get()
     return bool(mark and mark[0])
+
+
+def own() -> bool:
+    """moshpit starts this by itself and nobody waits for the answer: a background step, the dispatcher. A call with
+    no mark is taken as asked for."""
+    return _own.get() and not asked()
 
 
 @contextmanager
@@ -61,6 +90,7 @@ def dated_task(coro, kills: int) -> asyncio.Task:
     mark = [kills, True]
     context = copy_context()
     context.run(_decision.set, mark)
+    context.run(_own.set, True)
     task = asyncio.create_task(coro, context=context)
     task.add_done_callback(lambda _: mark.__setitem__(1, False))
     return task
@@ -83,7 +113,7 @@ def kept(c: sqlite3.Connection) -> list[sqlite3.Row]:
     return c.execute("SELECT project_id, step, args FROM held_step ORDER BY held_at, rowid").fetchall()
 
 
-def done(c: sqlite3.Connection, row: sqlite3.Row) -> None:
+def done(c: sqlite3.Connection, row: sqlite3.Row | Mapping[str, Any]) -> None:
     c.execute("DELETE FROM held_step WHERE project_id = ? AND step = ? AND args = ?",
               (row["project_id"], row["step"], row["args"]))
 
@@ -105,6 +135,14 @@ def killed(c: sqlite3.Connection, pid: str) -> bool:
     return bool(c.execute("SELECT 1 FROM start_stop WHERE project_id = ? AND scope = ?", (pid, PROJECT)).fetchone())
 
 
+def holds_posts(c: sqlite3.Connection, pid: str, work: str | None = None) -> bool:
+    """Nothing may be posted to a git host now: Kill the amps, a paused project, or a person stopped this task. Each of them
+    runs the held steps when it ends."""
+    return (killed(c, pid) or work_stopped_at(c, pid, work) is not None
+            or c.execute("SELECT 1 FROM dispatch_state WHERE project_id = ? AND paused_at IS NOT NULL", (pid,)).fetchone()
+            is not None)
+
+
 def lift(c: sqlite3.Connection, pid: str) -> None:
     """A person started the lead: the project is not stopped any more."""
     c.execute("DELETE FROM start_stop WHERE project_id = ?", (pid,))
@@ -119,6 +157,11 @@ def stop_work(c: sqlite3.Connection, pid: str, work: str) -> None:
 def work_stopped_at(c: sqlite3.Connection, pid: str, work: str | None) -> str | None:
     row = c.execute("SELECT stopped_at FROM stop_work WHERE project_id = ? AND work = ?", (pid, work)).fetchone()
     return row[0] if row else None
+
+
+def work_held(c: sqlite3.Connection, pid: str, work: str) -> tuple[str | None, str | None]:
+    """When the project's stop and the stop of this work that hold it now were made."""
+    return _project_stop(c, pid, work, False), work_stopped_at(c, pid, work)
 
 
 def lift_work(c: sqlite3.Connection, pid: str, work: str) -> None:
