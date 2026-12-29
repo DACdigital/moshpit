@@ -3,6 +3,7 @@
 import contextlib
 import hashlib
 import os
+import shutil
 import subprocess
 import threading
 from datetime import UTC, datetime
@@ -247,29 +248,18 @@ def test_a_linked_objects_folder_is_not_fetched_into(client, tmp_path, monkeypat
     assert checksum(elsewhere) == before
 
 
-# What git-lfs does when git asks it what a changed file holds: it keeps a copy in its storage folder
-_FAKE_LFS = """#!/bin/sh
-store=$(git config lfs.storage || git rev-parse --git-path lfs)
-mkdir -p "$store/objects"
-cat > "$store/objects/copy"
-printf 'version https://git-lfs.github.com/spec/v1\\noid sha256:%064d\\nsize 1\\n' 0
-"""
-
-
-def test_looking_at_a_git_lfs_project_writes_nothing_into_it(client, repo, tmp_path, monkeypatch):
-    programs = tmp_path / "programs"
-    programs.mkdir()
-    (programs / "git-lfs").write_text(_FAKE_LFS)
-    (programs / "git-lfs").chmod(0o755)
-    monkeypatch.setenv("PATH", f"{programs}{os.pathsep}{os.environ['PATH']}")
+@pytest.mark.skipif(shutil.which("git-lfs") is None, reason="git-lfs is not installed")
+def test_looking_with_the_installed_git_lfs_writes_nothing_into_the_project(client, repo):
+    run_git(repo, "lfs", "install", "--local")
     (repo / "big.bin").write_text("one\n")
     (repo / ".gitattributes").write_text("*.bin filter=lfs\n")
     run_git(repo, "add", "big.bin", ".gitattributes")
     run_git(repo, "commit", "-qm", "a large file")
-    run_git(repo, "config", "filter.lfs.clean", "git-lfs clean -- %f")
     (repo / "big.bin").write_text("two\n")
     before = checksum(repo)
-    assert "big.bin" in attach(client, repo).json()["folder"]["changed"]
+    made = attach(client, repo)
+    assert made.status_code == 201, made.text
+    assert "big.bin" in made.json()["folder"]["changed"]
     assert client.get("/v1/attach/invoice-desk").status_code == 200
     assert checksum(repo) == before
 
