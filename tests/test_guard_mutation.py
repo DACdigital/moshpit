@@ -318,13 +318,26 @@ def test_only_a_wide_list_is_cut_and_those_that_mention_the_guard_come_first(mon
     assert guard_mutation.narrow(sorted(FILES), names, FILES.__getitem__) == expected
 
 
-@pytest.mark.parametrize(("cap", "exempt", "word", "code"), [
-    (1, False, "not checked (files left out)", 3),
-    (1, True, "exempt", 0),
-    (2, False, "SURVIVED", 1),
-], ids=["cut", "cut and exempt", "every file ran"])
-def test_a_guard_is_not_called_survived_while_files_were_left_out(repo, capsys, monkeypatch, cap, exempt, word, code):
+@pytest.mark.parametrize(("names", "expected"), [
+    ({"post", "Ledger"}, ["both", "often", "once", "zlate", "none", "spare"]),
+    ({"nowhere"}, ["both", "none", "often", "once", "spare", "zlate"]),
+], ids=["those that mention the guard first", "no file mentions any"])
+def test_with_all_files_nothing_is_cut_and_the_likeliest_still_come_first(monkeypatch, names, expected):
+    monkeypatch.setattr(guard_mutation, "FAR_CAP", 1)
+
+    assert guard_mutation.narrow(sorted(FILES), names, FILES.__getitem__, all_files=True) == expected
+
+
+@pytest.mark.parametrize(("cap", "all_files", "exempt", "word", "code"), [
+    (1, "", False, "not checked (files left out)", 3),
+    (1, "", True, "exempt", 0),
+    (2, "", False, "SURVIVED", 1),
+    (1, "1", False, "SURVIVED", 1),
+], ids=["cut", "cut and exempt", "every file ran", "cut lifted for the night run"])
+def test_a_guard_is_not_called_survived_while_files_were_left_out(repo, capsys, monkeypatch, cap, all_files, exempt,
+                                                                  word, code):
     monkeypatch.setattr(guard_mutation, "FAR_CAP", cap)
+    monkeypatch.setenv("GUARD_MUTATION_ALL_FILES", all_files)
     idle = "from calc import div\n\n\ndef test_{0}():\n    assert div(4, 2) == 2\n"
     commit(repo, {"src/calc.py": ONE_GUARD, "tests/test_one.py": idle.format("one"),
                   "tests/test_two.py": idle.format("two")})
@@ -822,6 +835,14 @@ def test_a_report_of_an_earlier_run_is_not_read_as_this_ones(repo, tmp_path):
         '<testsuite><testcase classname="tests.test_calc" name="test_old"><failure message="x"/></testcase></testsuite>')
 
     assert scratch.tests(["tests/test_calc.py"], 20) == (1, "", "")
+
+
+def test_the_tests_in_the_copy_do_not_get_the_night_runs_switch(repo, tmp_path, monkeypatch):
+    # the repo's own tests of this tool run in the copy, and expect the cap
+    monkeypatch.setenv("GUARD_MUTATION_ALL_FILES", "1")
+    (tmp_path / "copy").mkdir()
+
+    assert "GUARD_MUTATION_ALL_FILES" not in guard_mutation.Scratch(repo, tmp_path / "copy").env
 
 
 def test_an_edited_test_and_a_second_file_of_the_module_run_before_the_rest(repo, tmp_path, capsys):

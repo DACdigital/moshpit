@@ -52,9 +52,12 @@ def test_every_job_the_plan_names_runs_at_the_commit_it_checks():
 
 
 def test_a_part_keeps_its_caps_its_browser_and_its_report():
-    assert PART["timeout-minutes"] == 60
+    assert PART["timeout-minutes"] == 70  # above the tool's own 50 minutes, with room for the setup
     runs = "\n".join(step.get("run", "") for step in PART["steps"])
     assert "--max-mutants 20 --max-seconds 3000" in runs
+    check, = [step for step in PART["steps"] if step.get("name") == "Guard mutation"]
+    # every related test file, and test.sh's own 30 minutes must not end a long one first
+    assert check["env"]["GUARD_MUTATION_ALL_FILES"] == "1" and check["env"]["TEST_SH_TIMEOUT"] == "3300"
     assert "playwright install chromium" in runs and "--with-deps" not in runs
     assert 'echo "PLAYWRIGHT_BROWSERS_PATH=$PLAYWRIGHT_BROWSERS_PATH" >> "$GITHUB_ENV"' in runs
     assert "p.chromium.launch()" in runs

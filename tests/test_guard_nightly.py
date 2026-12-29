@@ -61,12 +61,12 @@ def test_the_plan_has_a_job_for_each_commit_that_added_a_guard_and_splits_a_larg
     base = commit(repo, "base", guards(0, "    return a\n"))
     small = commit(repo, "Merge pull request #7 from o/a", guards(2))
     commit(repo, "no guard", guards(2, "    return a\n"))
-    large = commit(repo, "a direct push", guards(2 + 41, "    return a\n"))
+    large = commit(repo, "a direct push", guards(2 + 5, "    return a\n"))
 
     made = plan(repo, capsys, "--base", base)
 
     assert made["matrix"] == [{"commit": small, "pr": "7", "part": 1, "of": 1}] + [
-        {"commit": large, "pr": "", "part": k, "of": 3} for k in (1, 2, 3)]
+        {"commit": large, "pr": "", "part": k, "of": 3} for k in (1, 2, 3)]  # two guards a job
     assert made["count"] == "4" and made["over"] == [] and made["base"] == base
     assert len(run_git(repo, "worktree", "list").splitlines()) == 1  # the scratch checkout is gone
 
@@ -91,7 +91,7 @@ def test_a_file_that_does_not_parse_still_reaches_a_job_which_says_so(repo, caps
 
 def test_jobs_over_the_matrix_limit_are_named_and_not_dropped(repo, capsys):
     base = commit(repo, "base", guards(0, "    return a\n"))
-    huge = commit(repo, "Merge pull request #3 from o/huge", guards(20 * 256 + 1))
+    huge = commit(repo, "Merge pull request #3 from o/huge", guards(2 * 256 + 1))
 
     made = plan(repo, capsys, "--base", base)
 
