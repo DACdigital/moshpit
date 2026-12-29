@@ -40,7 +40,8 @@ def overlay(git: Callable, new: list[tuple[str, str]]) -> None:
 
 
 def run(project: dict, specs: list[dict], tree: Path, data_dir: Path | str, git: Callable, *, alone: str, main: str,
-        task_id: str, timeout: int, limit: float, install: Callable[[], None]) -> dict:
+        task_id: str, timeout: int, limit: float,
+        install: Callable[[], None] = lambda: None) -> dict:
     """Run `specs` in `tree` on `alone` (main with the branch) and, where one fails, on `main`. `git(*args, cwd=)` is
     the check's own git. Returns the keys broke, red, not_run, on_main, seconds and
     log_tail, or only error when git cannot give the tree back. `install` (the project's setup command) runs before
