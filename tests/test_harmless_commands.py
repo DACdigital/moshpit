@@ -288,7 +288,12 @@ def hook_decision(tmp_path, mode, deny, cmd):
     ("Bash(git grep*)", "git --no-pager grep -n x"), ("Bash(git grep:*)", "git --no-pager grep -n x"),
     ("Bash(git log*)", "git --no-optional-locks --no-pager log"), ("Bash(git log*)", 'git "--no-pager" log'),
     ("Bash(git log*)", "git diff; git --no-pager log"), ("Bash(git log*)", "git diff | git --no-pager 'log'"),
-    ("Bash(git --no-pager*)", 'git "--no-pager" diff')])
+    ("Bash(git --no-pager*)", 'git "--no-pager" diff'),
+    ("Bash(git log *)", "git --no-pager log"), ("Bash(git status *)", "git --no-pager status"),
+    ("Bash(git diff *)", "git diff; git --no-optional-locks diff"),
+    ("Bash(git --no-pager log*)", "git --no-optional-locks --no-pager log -1"),
+    ("Bash(git --no-optional-locks log *)", "git --no-pager --no-optional-locks log"),
+    ("Bash(git --no-optional-locks --no-pager log*)", "git --no-pager --no-optional-locks log")])
 def test_a_deny_of_the_role_holds_for_a_read_however_it_is_written(tmp_path, mode, deny, cmd):
     assert hook_decision(tmp_path, mode, [deny], cmd) == "deny"
 
