@@ -85,8 +85,14 @@ export type Autonomy = 'supervised' | 'autonomous'
 
 export interface PhaseInfo { id: string; name: string; fun?: string; status?: 'done' | 'active' | 'todo' | string }
 export interface Progress { done: number; total: number; label?: string }
+/** Scenarios of an earlier item that a refused merge check named. */
+export type WaiveReason = 'broke' | 'red' | 'not_run'
+export interface Waivable { item: string; reason: WaiveReason; scenarios: string[] }
+/** Why the merge check did not pass a scenario, as a person reads it. */
+export const WAIVE_REASON: Record<WaiveReason, string> = { broke: 'broken by this change', red: 'already failing on main', not_run: 'could not run' }
+
 export interface NextAction {
-  kind: string; title: string; detail?: string; screen: string | null; count?: number; primary: string | null; item?: string; retry_task?: string; restart_task?: string; replan?: boolean; retry_item?: string; waive_item?: string
+  kind: string; title: string; detail?: string; screen: string | null; count?: number; primary: string | null; item?: string; retry_task?: string; restart_task?: string; replan?: boolean; waivable?: Waivable[]; retry_item?: string; waive_item?: string
   do?: 'plan' | 'plan_more' | 'dispatch' | 'sync' | 'spec_gate'  // what the card's button does itself
   also?: { do: 'plan'; primary: string }  // a second button
 }
@@ -408,6 +414,8 @@ export const api = {
     post<unknown>(`${P(pid)}/roadmap/item/${encodeURIComponent(item)}/done`, { note }),
   mergeTask: (pid: string, tid: string) => post<unknown>(`${P(pid)}/tasks/${encodeURIComponent(tid)}/merge`, {}),
   waiveAcceptance: (pid: string, item: string, note: string) => post<unknown>(`${P(pid)}/acceptance/items/${encodeURIComponent(item)}/waive`, { note }),
+  waiveScenarios: (pid: string, tid: string, what: Waivable, note: string) =>
+    post<unknown>(`${P(pid)}/tasks/${encodeURIComponent(tid)}/acceptance-waiver`, { ...what, note }),
   retryScenarios: (pid: string, item: string) => post<unknown>(`${P(pid)}/acceptance/items/${encodeURIComponent(item)}/retry`, {}),
   retryReview: (pid: string, tid: string) => post<unknown>(`${P(pid)}/tasks/${encodeURIComponent(tid)}/retry-review`, {}),
   restartTask: (pid: string, tid: string) => post<unknown>(`${P(pid)}/tasks/${encodeURIComponent(tid)}/restart`, {}),

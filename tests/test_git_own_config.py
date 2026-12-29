@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from moshpit import gitsafe
-from moshpit.flow import gitio
+from moshpit.flow import earlier, gitio
 from moshpit.gates.errors import GateError
 from moshpit.template import write_template
 from tests.conftest import init_repo, run_git
@@ -380,11 +380,31 @@ def test_merges_and_an_abort_keep_the_edits_of_a_submodule(submodule, tmp_path, 
     assert (repo / "sm" / "README.md").read_text() == "mine\n"
 
 
+def test_new_tests_put_in_place_keep_the_edits_of_a_submodule(submodule):
+    repo, _, _ = submodule
+    run_git(repo, "config", "submodule.recurse", "true")
+    folder = repo / "tests" / "acceptance" / "R-0"
+    folder.mkdir(parents=True)
+    (folder / "test_a.py").write_text("old\n")
+    run_git(repo, "add", "tests")
+    run_git(repo, "commit", "-q", "-m", "old test")
+    run_git(repo, "checkout", "-q", "-b", "newer", "main")
+    (folder / "test_a.py").write_text("new\n")
+    run_git(repo, "commit", "-q", "-m", "new test", "--", "tests")
+    newer = run_git(repo, "rev-parse", "HEAD")
+    run_git(repo, "checkout", "-q", "main")
+    (repo / "sm" / "README.md").write_text("mine\n")
+    earlier.overlay(lambda *args: gitsafe.run(repo, *args, cwd=repo), [("R-0", newer)])
+    assert (folder / "test_a.py").read_text() == "new\n"
+    assert (repo / "sm" / "README.md").read_text() == "mine\n"
+
+
 def test_no_host_call_swaps_the_files_of_the_work_tree():
     """moshpit has no host call that swaps the files of a work tree, `.gitmodules` among them. A new one needs its own
     check of what it does with submodules. `git lfs checkout` writes only the files whose blob is an LFS pointer, never
     a submodule, and runs in the sandbox. flow/pictures.py checks out only into a new folder with a git dir of its
-    own, so no submodule, filter or hook of the project is in reach (tests/test_pictures.py shows it)."""
+    own, so no submodule, filter or hook of the project is in reach (tests/test_pictures.py shows it). flow/earlier.py
+    checks out one acceptance test folder, by path, in a scratch tree: see the test above."""
     swap = re.compile(r"""["'](checkout|switch|stash|restore|cherry-pick|rebase|pull|revert|am|apply)["']""")
     src = Path(gitsafe.__file__).parent
     # pictures.py: the name of its temp folder, and a checkout through its `git`, which is on the git dir it made
@@ -397,7 +417,7 @@ def test_no_host_call_swaps_the_files_of_the_work_tree():
         return text
 
     found = [path.name for path in src.rglob("*.py") if "workers" not in path.parts and swap.search(left(path))]
-    assert found == []
+    assert found == ["earlier.py"]
 
 
 def test_a_user_config_that_git_cannot_read_does_not_hide_the_projects_own(made, tmp_path, monkeypatch):  # noqa: F811

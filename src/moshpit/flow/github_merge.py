@@ -15,6 +15,7 @@ from moshpit.events import EventBus
 from moshpit.flow import acceptance, checks, forge_flow, merge, merge_checks, merge_guard
 from moshpit.flow.gitio import REPO_LOCK, branch_sha, git
 from moshpit.gates import tasks
+from moshpit.gates.errors import GateError
 from moshpit.integrations import config, forge, forge_config, forge_merge
 
 ACTION = "github merge"
@@ -106,6 +107,10 @@ def _merge(run: _Run) -> Step:
     try:
         with REPO_LOCK:  # refuse before the slow work; the claim asks again, so nothing here is kept
             approval = merge.approved_gate(conn, pid, tid)
+            if approval["payload"].get("scenario_changes"):
+                raise GateError(409, "CHANGE_NOT_ON_GITHUB", f"task {tid} carries a wanted scenario change, and a merge "
+                                "on GitHub cannot bring its new tests. Turn merging on GitHub off for this merge, or "
+                                "withdraw the change")
             sha, _ = merge.approved_to_merge(conn, project, task, approval, auto_review=run.auto_review, **run.actor)
     finally:
         conn.rollback()
