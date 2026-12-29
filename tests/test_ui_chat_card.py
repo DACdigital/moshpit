@@ -1,0 +1,158 @@
+"""The card of a proposed change in the Chat page and the PO inbox: what it shows and what its buttons send. The card
+data and the decision are answered by the test (tests/test_chat_view.py covers the server's side), so no agent runs.
+
+Skipped when playwright, a browser or ui/dist is missing (CI builds the UI and installs chromium)."""
+
+import json
+
+import pytest
+
+from tests.test_ui_lead_chat import PHONE, WIDE, browser, put, server  # noqa: F401  (fixtures)
+from tests.ui_demo import DEMO_ID
+from tests.ui_routes import close_page, pump
+from tests.waiting import until
+
+CARD = {
+    "id": "AP-31", "at": "2026-01-01T10:14:00Z", "decided_at": None, "state": "open", "reason": None, "tasks": [],
+    "specs_wait": False, "title": "Export a list as CSV", "why": "Accountants copy the lists by hand.",
+    "cost": "About 2 more tasks", "risk": "Low", "running": ["T-14"], "untouched": {"milestones": 1, "items": 6},
+    "milestones": [{"id": "M2", "name": "Sharing", "lane": "next", "lines": [
+        {"kind": "new", "item": None, "title": "Export as CSV", "note": "Excel opens it", "after": ["R-6"]},
+        {"kind": "cut", "item": "R-9", "title": "Print a list", "note": "no work was started"}]}],
+    "brief": [{"title": "Scope", "lines": [{"kind": "out", "text": "A list can be printed."}]}],
+}
+MESSAGES = "**/chat/messages"
+DECIDE = f"**/v1/projects/{DEMO_ID}/approvals/AP-31/decide"
+INBOX = f"**/v1/projects/{DEMO_ID}/inbox"
+
+
+def message(cards: list[dict]) -> dict:
+    return {"id": "m1", "who": "person", "text": "Add an export, drop the printing.", "at": "2026-01-01T10:12:00Z",
+            "reply_to": None, "run_id": None, "state": "answered", "no_answer": False, "numbers": None, "cards": cards}
+
+
+@pytest.fixture
+def open_page(browser, server):
+    """Opens a page whose card is `card`. `sent` gets what the page posts, in order."""
+    pages = []
+
+    def make(card: dict, path: str = "chat", viewport=WIDE, refuse_decide: bool = False):
+        page = browser.new_context(viewport=viewport).new_page()
+        sent = []
+
+        def messages(route):
+            if route.request.method == "POST":
+                sent.append(("message", json.loads(route.request.post_data)))
+                return route.fulfill(status=201, json={"id": "m2"})
+            route.fulfill(json={"items": [message([card])], "lead": True})
+
+        def decide(route):
+            sent.append(("decide", json.loads(route.request.post_data)))
+            if refuse_decide:
+                return route.fulfill(status=409, json={"error": {"code": "BOOM", "message": "Already decided."}})
+            route.fulfill(json={"id": "AP-31"})
+
+        def inbox(route):
+            response = route.fetch()
+            body = response.json()
+            approval = {"id": "AP-31", "gate": "proposal", "title": "Change", "status": card["state"], "mode": "human",
+                        "payload": {"chat": "m1"}, "created_at": card["at"], "escalated": 0, "configured_mode": "human"}
+            body["proposals"] = [{**approval, "card": card}]
+            route.fulfill(response=response, json=body)
+
+        page.route(MESSAGES, messages)
+        page.route(DECIDE, decide)
+        page.route(INBOX, inbox)
+        pages.append(page)
+        page.goto(f"{server[0]}/#/p/{DEMO_ID}/{path}")
+        page.get_by_role("article", name="Proposal: Export a list as CSV").wait_for()
+        return page, sent
+
+    yield make
+    for page in pages:
+        close_page(page)
+        page.context.close()
+
+
+def card_of(page):
+    return page.get_by_role("article", name="Proposal: Export a list as CSV")
+
+
+@pytest.mark.parametrize("path", ["chat", "inbox"])
+def test_an_open_card_shows_the_change_and_accept_sends_the_decision(open_page, path):
+    page, sent = open_page(CARD, path)
+    text = card_of(page).inner_text()
+
+    for words in ("AP-31", "Accountants copy the lists by hand.", "Sharing", "Export as CSV", "goes after R-6",
+                  "Print a list", "no work was started", "A list can be printed.", "About 2 more tasks",
+                  "Not touched: 1 milestone and 6 items. T-14 is being worked on and goes on."):
+        assert words in text, words
+    card_of(page).get_by_role("button", name="Accept").click()
+
+    until(lambda: sent, "nothing was sent", pump=pump(page))
+    assert sent == [("decide", {"outcome": "approve"})]
+
+
+def test_reject_needs_a_reason_and_sends_it(open_page):
+    page, sent = open_page(CARD)
+    card_of(page).get_by_role("button", name="Reject").click()
+    ok = page.get_by_role("dialog").get_by_role("button", name="Reject")
+    assert ok.is_disabled()
+
+    page.get_by_role("dialog").get_by_role("textbox").fill("Not now.")
+    ok.click()
+
+    until(lambda: sent, "nothing was sent", pump=pump(page))
+    assert sent == [("decide", {"outcome": "reject", "note": "Not now."})]
+
+
+def test_change_it_sends_the_words_as_a_message_and_then_closes_the_card(open_page):
+    page, sent = open_page(CARD)
+    card_of(page).get_by_role("button", name="Change it").click()
+    page.get_by_role("dialog").get_by_role("textbox").fill("Only for accountants.")
+    page.get_by_role("dialog").get_by_role("button", name="Send").click()
+
+    until(lambda: len(sent) == 2, "two calls", pump=pump(page))
+    assert sent == [("message", {"text": 'About AP-31 "Export a list as CSV": Only for accountants.'}),
+                    ("decide", {"outcome": "reject", "note": "You asked for a change."})]
+
+
+def test_a_refused_decision_is_shown_on_the_card(open_page):
+    page, _ = open_page(CARD, refuse_decide=True)
+    card_of(page).get_by_role("button", name="Accept").click()
+
+    card_of(page).get_by_text("Already decided.").wait_for()
+
+
+@pytest.mark.parametrize("over,words", [
+    ({"state": "accepted"}, "Waits for the planner"),
+    ({"state": "planning"}, "The planner is writing it into the plan"),
+    ({"state": "applied", "tasks": ["T-15", "T-16"], "specs_wait": True}, "2 new tasks: T-15, T-16. Their specs wait"),
+    ({"state": "not_applied", "reason": "the planner added 0 of 1 item(s) to M2"}, "added 0 of 1"),
+    ({"state": "rejected", "reason": "Not now."}, "Not now."),
+    ({"state": "withdrawn"}, "Withdrawn"),
+], ids=lambda v: v["state"] if isinstance(v, dict) else "")
+def test_a_decided_card_is_closed_and_says_where_it_stands(open_page, over, words):
+    page, _ = open_page({**CARD, "decided_at": "2026-01-01T10:16:00Z", **over})
+    card = card_of(page)
+
+    until(lambda: words.lower() in card.inner_text().lower(), words, pump=pump(page))
+    assert card.get_by_role("button", name="Accept").count() == 0
+    assert not card.get_by_text("Export as CSV").is_visible()
+    card.get_by_text("What changed: 1 new, 1 cut, the brief").click()
+    card.get_by_text("Export as CSV").wait_for()
+
+
+def test_the_chat_link_counts_open_cards(open_page):
+    page, _ = open_page(CARD)
+
+    page.get_by_role("link", name="Chat 1 open proposals").first.wait_for()
+
+
+def test_the_card_fits_a_phone(open_page):
+    page, _ = open_page(CARD, viewport=PHONE)
+
+    wider = page.evaluate("""() => [...document.querySelectorAll('.rcard, .rcard *')]
+        .filter(e => { const r = e.getBoundingClientRect(); return r.width && (r.right > innerWidth || r.left < 0) })
+        .map(e => e.className)""")
+    assert wider == []
