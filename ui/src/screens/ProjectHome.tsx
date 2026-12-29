@@ -211,17 +211,7 @@ export default function ProjectHome() {
           </div>
         </section>
       )}
-      {next?.merge_waits && next.merge_waits.length > 0 && (
-        <section className="card" aria-label="Waiting to merge" style={{ marginTop: 14 }}>
-          <div className="eyebrow"><Icon name="alert" />Approved work that is not merged on GitHub</div>
-          <div className="stack">{next.merge_waits.map((t) => (
-            <div key={t.id}>
-              <div className="row"><strong style={{ whiteSpace: 'nowrap' }}>{t.id}</strong><span className="plain">{t.title}</span></div>
-              <p className="detail">{t.text}</p>
-            </div>))}
-          </div>
-        </section>
-      )}
+      {next?.merge_waits && next.merge_waits.length > 0 && <MergeWaits pid={pid!} waits={next.merge_waits} onDone={nextQ.reload} />}
       {!act && !nextLate && (
         <Empty icon="disc" title="No next step yet" action={<Link to={`/p/${pid}/discovery`} className="btn btn-go">Open Discovery</Link>}>
           The next step for this project shows here as one big button once the backend can tell it. Start with Discovery.
@@ -374,6 +364,27 @@ function notOnGithub({ ahead, looked }: NonNullable<Next['github_main']>): strin
   if (ahead === null) return looked ? 'moshpit could not count the commits that are not on GitHub.' : "moshpit has not seen GitHub's main yet."
   if (ahead === 0) return "The project's main has no commits that are not on GitHub."
   return `The project's main has ${ahead} ${ahead === 1 ? 'commit that is' : 'commits that are'} not on GitHub.`
+}
+
+/** The approved tasks that are not merged on GitHub yet, why, and another try for the ones moshpit stopped on. */
+function MergeWaits({ pid, waits, onDone }: { pid: string; waits: NonNullable<Next['merge_waits']>; onDone: () => void }) {
+  const act = useAction()
+  return (
+    <section className="card" aria-label="Waiting to merge" style={{ marginTop: 14 }}>
+      <div className="eyebrow"><Icon name="alert" />Approved work that is not merged on GitHub</div>
+      <div className="stack">{waits.map((t) => (
+        <div key={t.id + t.title}>
+          <div className="row"><strong style={{ whiteSpace: 'nowrap' }}>{t.id}</strong><span className="plain">{t.title}</span></div>
+          <p className="detail">{t.text}</p>
+          {t.try_again && (
+            <button className="btn btn-line btn-sm" aria-label={`Try again ${t.id}`} disabled={act.busy}
+              onClick={() => act.run(async () => { await api.tryMergeAgain(pid, t.id); onDone() })}>Try again<Icon name="refresh" /></button>
+          )}
+        </div>))}
+      </div>
+      {act.error && <ErrorBox error={act.error} />}
+    </section>
+  )
 }
 
 /** How far the project's main is ahead of GitHub's, and a look at GitHub's main now. */

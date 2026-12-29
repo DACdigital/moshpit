@@ -12,6 +12,7 @@ from moshpit.gates import approvals
 from tests.test_flow import build_flow  # noqa: F401  (build_flow is a fixture)
 from tests.test_github_merge import Server, said
 from tests.test_merge_on_github import approved_at_the_gate
+from tests.test_open_pr import configure
 from tests.test_pr_ready import app  # noqa: F401  (app is a fixture)
 from tests.test_push_caller import forge, needs_sandbox  # noqa: F401  (forge is a fixture)
 from tests.waiting import WAIT_S
@@ -209,3 +210,113 @@ def test_builders_that_wait_for_tests_go_on_only_when_the_tests_are_merged(m, mo
     m.decide()
     m.look(after=120)
     assert ("acceptance" in told) is merged
+
+
+UI = {"origin": "http://127.0.0.1"}  # as moshpit's own page sends it
+
+
+def try_again(m, headers=UI):
+    out = m.app.f.c.post(f"/v1/projects/demo/tasks/{m.tid}/merge/try-again", headers=headers)
+    m.app.idle()
+    return out
+
+
+def cards(m):
+    items = m.app.f.ok(m.app.f.c.get("/v1/projects/demo/approvals"))["items"]
+    return [(a["merge_wait"], a["merge_retry"]) for a in items if a["id"] == m.gate_id and a.get("merge_wait")]
+
+
+def test_try_again_reads_a_stopped_merge_again(m):
+    m.runs = [said(conclusion="failure")]
+    m.decide()
+    [(wait, retry)] = cards(m)
+    assert wait["try_again"] and "failed" in wait["text"] and not retry
+    assert m.app.f.ok(m.app.f.c.get("/v1/projects/demo/next"))["merge_waits"][0]["try_again"]
+    m.runs = [said()]  # a person ran the check again on GitHub
+    assert try_again(m).status_code == 200
+    m.look(after=120)
+    assert m.status() == "done"
+
+
+@pytest.mark.parametrize(("headers", "code"), [({}, "FOREIGN_ORIGIN"),
+                                               ({"origin": "http://evil.example"}, "FOREIGN_ORIGIN")],
+                         ids=["no page", "another page"])
+def test_only_moshpits_own_page_on_this_computer_tries_again(m, headers, code):
+    m.runs = [said(conclusion="failure")]
+    m.decide()
+    calls = len(m.calls)
+    out = try_again(m, headers)
+    assert out.status_code == 403 and out.json()["error"]["code"] == code and len(m.calls) == calls
+
+
+def test_a_phone_does_not_try_again(m):
+    from starlette.testclient import TestClient
+
+    from tests.test_phone_gate import LAN, sign_in
+
+    m.runs = [said(conclusion="failure")]
+    m.decide()
+    phone = sign_in(m.app.f.c.app)
+    client = TestClient(m.app.f.c.app, base_url=LAN)
+    out = client.post(f"/v1/projects/demo/tasks/{m.tid}/merge/try-again",
+                      headers={**phone["write"], "host": "192.168.1.20:8765", "origin": "http://192.168.1.20:8765"})
+    assert out.status_code == 403 and out.json()["error"]["code"] == "COMPUTER_ONLY"
+
+
+def test_there_is_nothing_to_try_again_while_the_merge_only_waits(m):
+    m.decide()
+    out = try_again(m)
+    assert out.status_code == 409 and out.json()["error"]["code"] == "NOTHING_TO_TRY"
+
+
+def test_a_stopped_project_does_not_try_again(m):
+    m.runs = [said(conclusion="failure")]
+    m.decide()
+    with m.app.flow.conn() as c:
+        stops.stop(c, "demo", stops.PROJECT)
+        c.commit()
+    out = try_again(m)
+    assert out.status_code == 409 and out.json()["error"]["code"] == stops.STOPPED
+
+
+def test_review_posting_that_is_off_is_named_as_a_missing_setup_step(m):
+    configure(m.app.data, "demo", m.app.key, review_posting=False)
+    m.reviews.clear()
+    m.decide()
+    entries = m.app.f.ok(m.app.f.c.get("/v1/projects/demo/next"))["merge_waits"]
+    assert [e["title"] for e in entries] == ["Review posting is off"] and "review_posting" in entries[0]["text"]
+
+
+def test_a_file_in_the_way_stops_without_the_local_retry_and_try_again_merges_once_it_is_gone(m):
+    m.decide()
+    in_the_way = m.app.f.repo / "add.py"
+    in_the_way.write_text("mine\n")
+    m.runs = [said()]
+    m.look(after=120)
+    m.look(after=120)
+    [(wait, retry)] = cards(m)
+    assert wait["try_again"] and not retry and not m.merge_calls()
+    in_the_way.unlink()
+    assert try_again(m).status_code == 200
+    m.look(after=120)
+    assert m.status() == "done"
+
+
+def test_with_the_merge_on_github_switched_off_there_is_nothing_to_try_again(m):
+    m.runs = [said(conclusion="failure")]
+    m.decide()
+    m.app.flow.merge_on_github = False
+    assert try_again(m).json()["error"]["code"] == "NOTHING_TO_TRY"
+
+
+def test_a_review_posting_setting_nobody_can_read_counts_as_off(m):
+    m.decide()
+    path = m.app.data / "integrations.yaml"
+    path.write_text(path.read_text() + "  review_posting: nonsense\n")
+    entries = m.app.f.ok(m.app.f.c.get("/v1/projects/demo/next"))["merge_waits"]
+    assert [e["title"] for e in entries] == ["Review posting is off"]
+
+
+def test_the_setup_step_is_named_only_while_a_task_waits(m):
+    configure(m.app.data, "demo", m.app.key, review_posting=False)
+    assert m.app.f.ok(m.app.f.c.get("/v1/projects/demo/next"))["merge_waits"] == []

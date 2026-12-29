@@ -120,6 +120,7 @@ export function PassCard({ a, d, pid, onDone, readOnly }: { a: Approval; d: Proj
         )}
         {a.gate === 'stuck' && a.payload?.recommendation && <p className="detail">Agent suggests: {String(a.payload.recommendation)}</p>}
         {notices.map((m) => <div key={m} className="note warn-note" role="alert">{m}</div>)}
+        {a.merge_wait && <div className="note warn-note" role="status">{a.merge_wait.text}</div>}
         {prompt && <PromptChange a={a} d={d} />}
         {a.gate === 'merge' && <UncheckedNotes pid={pid} lines={a.payload?.unchecked} />}
         {newRole && <RoleChange a={a} d={d} />}
@@ -141,6 +142,9 @@ export function PassCard({ a, d, pid, onDone, readOnly }: { a: Approval; d: Proj
             )}
             {!readOnly && a.merge_retry && a.task_id && (
               <button className="btn btn-go" disabled={busy} onClick={() => go(() => api.mergeTask(pid, a.task_id!))}><Icon name="disc" />Retry merge</button>
+            )}
+            {!readOnly && a.merge_wait?.try_again && a.task_id && (
+              <button className="btn btn-go" disabled={busy} onClick={() => go(() => api.tryMergeAgain(pid, a.task_id!))}><Icon name="refresh" />Try again</button>
             )}
             {!readOnly && (a.status === 'approved' || a.status === 'rejected') && a.gate !== 'stuck' && a.decider_kind !== 'human' && !(prompt && a.status === 'rejected') && !(newRole && a.status === 'approved') && (
               <button className="btn btn-no btn-sm" disabled={busy} onClick={() => setDlg('reverse')}><Icon name="undo" />Reverse</button>

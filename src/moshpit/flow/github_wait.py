@@ -8,6 +8,7 @@ from datetime import datetime
 
 from moshpit import audit
 from moshpit.flow import forge_flow
+from moshpit.integrations import config
 
 ACTION = "github merge wait"
 EVERY_S = 60  # a green check list has to last two minutes, so this reads it often enough
@@ -92,11 +93,46 @@ def text(said: dict) -> str:
             f"{_WAITS.get(why, 'moshpit is still waiting.').format(names=names)}")
 
 
+def again(conn: sqlite3.Connection, task: dict, actor: str) -> None:
+    """A person asks for another try: the answer that was kept no longer stands. The caller commits."""
+    audit.record(conn, task["project_id"], ACTION, "task", task["id"],
+                 {"gate": task["gate"], "outcome": "again", "why": "", "names": [], "told": False},
+                 actor_type="human", actor_id=actor)
+
+
+def _shown(said: dict) -> dict | None:
+    """What the person sees of the last answer, or None: nothing to know yet."""
+    if not (said.get("told") or said.get("outcome") == "stop"):
+        return None
+    return {"text": text(said), "try_again": said["outcome"] == "stop"}
+
+
+def cards(conn: sqlite3.Connection, pid: str) -> dict[str, dict]:
+    """Merge gate -> what its card says while the merge on GitHub waits."""
+    out = {}
+    for task in due(conn, pid):
+        if shown := _shown(last(conn, pid, task["id"], task["gate"])):
+            out[task["gate"]] = shown
+    return out
+
+
+def _posting_off(conn: sqlite3.Connection, pid: str) -> bool:
+    try:
+        return not config.review_posting_enabled(config.data_dir_of(conn), pid)
+    except config.ConfigError:  # nothing is posted then either
+        return True
+
+
 def on_page(conn: sqlite3.Connection, project: dict) -> list[dict]:
-    """The waiting merges the person has to know of, for the project page."""
+    """The waiting merges the person has to know of, and the missing setup step, for the project page."""
+    pid = project["id"]
+    waiting = due(conn, pid)
     out = []
-    for task in due(conn, project["id"]):
-        said = last(conn, project["id"], task["id"], task["gate"])
-        if said.get("told") or said.get("outcome") == "stop":
-            out.append({"id": task["id"], "title": task["title"], "text": text(said)})
+    if waiting and _posting_off(conn, pid):
+        out.append({"id": "", "title": "Review posting is off", "try_again": False,
+                    "text": "Nothing is merged on GitHub while review posting is off (review_posting in "
+                            "integrations.yaml): moshpit's approving review has to be on the pull request."})
+    for task in waiting:
+        if shown := _shown(last(conn, pid, task["id"], task["gate"])):
+            out.append({"id": task["id"], "title": task["title"], **shown})
     return out

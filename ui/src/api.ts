@@ -102,12 +102,15 @@ export interface Done {
 
 export interface TryIt { command: string; address: string | null; folder: string }
 
+/** Why an approved task is not merged on GitHub; `try_again`: moshpit stopped and a person can ask once more. */
+export interface MergeWait { text: string; try_again: boolean }
+
 export interface Next {
   phase: string; phases: PhaseInfo[]; progress: Progress; action: NextAction; waiting_on?: string
   done?: Done | null
   stalled?: StalledTask[]
   not_pushed?: { id: string; title: string; text: string }[]  // the last push of the task branch did not happen
-  merge_waits?: { id: string; title: string; text: string }[]  // approved tasks that are not merged on GitHub yet
+  merge_waits?: ({ id: string; title: string } & MergeWait)[]  // approved tasks that are not merged on GitHub yet
   pr_note?: string | null  // supervised, and autonomous mode would open pull requests
   unchecked?: Unchecked[]  // merges without an acceptance check
   github_main?: { ahead: number | null; looked?: boolean } | null  // null: the project is not on GitHub
@@ -214,6 +217,7 @@ export interface Approval {
   effects?: Record<string, unknown>  // only in the reply to a decision
   decision_warning?: string | null  // a step after the decision failed (note, cover entry, accepted file) or its merge did not happen; no path
   merge_retry?: boolean  // the approved merge did not happen and can be tried again
+  merge_wait?: MergeWait  // the merge on GitHub waits or stopped
   asker_gone?: boolean  // an open question whose asking run has ended
 }
 export interface Decision {
@@ -398,6 +402,7 @@ export const api = {
     post<unknown>(`${P(pid)}/roadmap/item/${encodeURIComponent(item)}/done`, { note }),
   mergeTask: (pid: string, tid: string) => post<unknown>(`${P(pid)}/tasks/${encodeURIComponent(tid)}/merge`, {}),
   waiveAcceptance: (pid: string, item: string, note: string) => post<unknown>(`${P(pid)}/acceptance/items/${encodeURIComponent(item)}/waive`, { note }),
+  tryMergeAgain: (pid: string, tid: string) => post<unknown>(`${P(pid)}/tasks/${encodeURIComponent(tid)}/merge/try-again`, {}),
   retryScenarios: (pid: string, item: string) => post<unknown>(`${P(pid)}/acceptance/items/${encodeURIComponent(item)}/retry`, {}),
   retryReview: (pid: string, tid: string) => post<unknown>(`${P(pid)}/tasks/${encodeURIComponent(tid)}/retry-review`, {}),
   restartTask: (pid: string, tid: string) => post<unknown>(`${P(pid)}/tasks/${encodeURIComponent(tid)}/restart`, {}),

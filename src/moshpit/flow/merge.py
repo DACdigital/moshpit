@@ -89,7 +89,8 @@ def _refuse_github_task(conn, project: dict, tid: str) -> None:
     now = False if task["merges_on_github"] or task["pr_number"] else forge_flow.gets_pr(conn, project)
     if now is None:
         raise GateError(409, "MERGES_ON_GITHUB", f"task {tid} was not merged: moshpit cannot tell from "
-                        "integrations.yaml if it is merged on GitHub. Fix the push section, then ask for the merge again")
+                        "integrations.yaml if it is merged on GitHub. Fix the push section (push.task_branches and "
+                        "push.branches must let task/* out), then ask for the merge again")
     if now or task["merges_on_github"] or task["pr_number"]:
         raise GateError(409, "MERGES_ON_GITHUB", f"task {tid} is merged by its pull request on GitHub, not here")
 

@@ -24,7 +24,7 @@ from moshpit.command_routes import router as command_router
 from moshpit.appraisals import install as install_appraisal_routes
 from moshpit.compare import install as install_compare_routes
 from moshpit.events import EventBus, event_stream
-from moshpit.flow import discovery, next_action
+from moshpit.flow import discovery, github_wait, next_action
 from moshpit.finding_routes import router as finding_router
 from moshpit.note_routes import router as note_router
 from moshpit.fs_routes import install as install_fs_routes
@@ -630,7 +630,12 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
         """inbox=false leaves out PO questions and proposals (the PO inbox shows them), inbox=true gives only those.
         waiting=true gives only the open ones and the approved merges to retry."""
         _project(conn, pid)
-        return {"items": approvals.list_approvals(conn, pid, status, inbox, waiting),
+        items = approvals.list_approvals(conn, pid, status, inbox, waiting)
+        merges = github_wait.cards(conn, pid)
+        for a in items:
+            if wait := merges.get(a["id"]):  # the merge on GitHub has its own button, not the local retry
+                a["merge_wait"], a["merge_retry"] = wait, False
+        return {"items": items,
                 "crew_answered": approvals.crew_answered(conn, pid)}
 
     @app.get("/v1/projects/{pid}/audit")

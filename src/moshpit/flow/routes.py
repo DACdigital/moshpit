@@ -20,7 +20,7 @@ from moshpit.flow import next_action as next_mod
 from moshpit.flow.gitio import REPO_LOCK, commit_paths, restore_file
 from moshpit.flow.mockup_server import PAGE_CSP
 from moshpit.flow.service import FlowService
-from moshpit.fs_routes import refuse_unless_moshpit_page, refuse_unless_operator_ui
+from moshpit.fs_routes import refuse_unless_computer, refuse_unless_moshpit_page, refuse_unless_operator_ui
 from moshpit.gates import tasks
 from moshpit.gates.errors import GateError
 from moshpit.privacy import scrub_paths
@@ -640,6 +640,14 @@ async def start_review(pid: str, tid: str, request: Request):
 def merge_request(pid: str, tid: str, request: Request, c: sqlite3.Connection = Conn):
     """Raise the merge gate. When it is approved the branch is merged into main by moshpit (local, no push)."""
     return _flow(request).ask_merge(c, pid, tid)
+
+
+@router.post("/tasks/{tid}/merge/try-again", dependencies=PERSON)
+def try_merge_again(pid: str, tid: str, request: Request, c: sqlite3.Connection = Conn):
+    """Try a stopped merge on GitHub again. Only a person at this computer: it can lead to a merge."""
+    if refused := refuse_unless_computer(request):
+        return refused
+    return _flow(request).try_merge_again(c, pid, tid)
 
 
 @router.post("/tasks/{tid}/merge")

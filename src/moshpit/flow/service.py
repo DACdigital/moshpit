@@ -2145,6 +2145,24 @@ class FlowService:
     def github_due(self, c, pid: str, tid: str) -> bool:
         return self.merge_on_github and github_wait.on_its_way(c, self.project(c, pid), tid)
 
+    def try_merge_again(self, c, pid: str, tid: str) -> dict:
+        """A person asks a merge on GitHub that stopped to be tried again, from the step's first rule."""
+        db.begin_write(c)
+        try:
+            task = next((t for t in github_wait.due(c, pid) if t["id"] == tid), None) if self.github_due(c, pid, tid) else None
+            if task is None or github_wait.last(c, pid, tid, task["gate"]).get("outcome") != "stop":
+                raise GateError(409, "NOTHING_TO_TRY", f"task {tid} has no stopped merge on GitHub to try again")
+            if stops.holds_posts(c, pid, tid):
+                raise GateError(409, stops.STOPPED, "the project or the task is stopped or paused; lift that first")
+            github_wait.again(c, task, self.actor)
+            c.commit()
+        finally:
+            if c.in_transaction:
+                c.rollback()
+        publish(self.bus, pid, "merge", task_id=tid, outcome="waiting")
+        self._later(self.github_pass)
+        return {"ok": True}
+
     async def stop_pushes(self) -> None:
         """The server stops: the git call of a push is killed, and the push is stored for the next start. One whose commit
         was not read yet is not stored: the next run of the task takes the branch over and pushes."""
