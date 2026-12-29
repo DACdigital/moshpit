@@ -337,3 +337,32 @@ def test_a_merge_is_done_only_once_main_has_it(m, how):
 def test_a_github_that_does_not_answer_waits(m):
     m.gh.fail = "GET pull"
     assert m.step() == Step("wait", "github")
+
+
+def test_a_pull_request_of_another_repository_is_not_this_projects(m):
+    path = m.w.data / "integrations.yaml"
+    path.write_text(path.read_text().replace("acme/repo", "acme/other"))
+    calls = len(m.gh.calls)
+    assert m.step() == Step("wait", "no_pull_request") and len(m.gh.calls) == calls
+
+
+def test_a_switch_off_during_the_last_read_makes_no_claim(m):
+    m.step()
+    off = "UPDATE project SET autonomy = 'supervised'"
+    m.server.before["main"] = lambda: m.server.before.update({"1": lambda: m.w.sql(off)})  # the second read of #1
+    assert m.step(later=120) == Step("wait", "changed")
+    assert not m.server.merges and m.log() == ["opened"]
+
+
+def test_a_switch_off_at_the_merge_call_gives_the_claim_back(m):
+    m.step()
+    m.w.sql("CREATE TRIGGER off_at_claim AFTER INSERT ON audit_event WHEN json_extract(NEW.detail, '$.outcome') ="
+            " 'claimed' BEGIN UPDATE project SET autonomy = 'supervised'; END")
+    assert m.step(later=120) == Step("wait", "off")
+    assert not m.server.merges and m.log() == ["opened", "claimed", "released"]
+
+
+def test_a_main_branch_that_git_cannot_read_waits_for_it(m):
+    m.server.merge(1)
+    m.w.project["main_branch"] = "gone"
+    assert m.step() == Step("wait", "main")
