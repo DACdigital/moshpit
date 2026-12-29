@@ -122,6 +122,14 @@ def test_the_first_run_takes_the_last_day_of_main(repo, tmp_path, capsys, monkey
     assert made["base"] == old and [j["commit"] for j in made["matrix"]] == [today]
 
 
+def test_a_first_run_on_a_history_younger_than_a_day_asks_for_a_base(repo, tmp_path, capsys, monkeypatch):
+    commit(repo, "today", guards(1))
+    fake_gh(tmp_path, monkeypatch, "echo '{\"artifacts\": []}'")
+
+    assert guard_nightly.main(["plan", "--repo", str(repo)]) == 2
+    assert "give --base" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("answer", ["exit 1", "echo not json"], ids=["gh fails", "gh says something else"])
 def test_no_answer_about_the_last_list_stops_the_plan(repo, tmp_path, capsys, monkeypatch, answer):
     commit(repo, "old", guards(0, "    return a\n"), date=LONG_AGO)
