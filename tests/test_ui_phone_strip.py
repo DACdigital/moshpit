@@ -247,6 +247,76 @@ def test_a_page_of_no_project_has_the_counts_and_the_stop_without_a_mode(open_at
     assert shown.get_by_role("button", name="Kill the amps").is_visible()
 
 
+@pytest.mark.parametrize("theme", ["neon", "jacket"])
+def test_nothing_of_the_page_shows_through_the_strip_or_the_panel(open_at, theme):
+    page = open_at(before=lambda p: p.add_init_script(f"localStorage.setItem('bs-theme', '{theme}')"))
+    assert page.locator("html").get_attribute("data-theme") == theme
+    opaque = "e => getComputedStyle(e).backgroundColor.startsWith('rgb(')"  # rgba() is see-through
+    assert page.locator(".phone-strip").evaluate(opaque)
+    assert opened(page).evaluate(opaque)
+
+
+@pytest.mark.parametrize("now, name", [("supervised", "Crowd control"), ("autonomous", "Let it rip")])
+def test_the_panel_opens_on_the_mode_that_is_on(open_at, served, now, name):  # noqa: F811
+    sent = []
+    page = open_at()
+    assert page.request.put(f"{served[0]}/v1/projects/{DEMO_ID}/autonomy", data={"autonomy": now}).ok
+    page.reload()
+    strip(page).get_by_text(name).wait_for()
+    page.on("request", lambda r: r.method == "PUT" and sent.append(r.post_data_json["autonomy"]))
+    opened(page)
+    assert mode(page, name).evaluate("e => e === document.activeElement")
+    page.keyboard.press("Enter")  # picks what is already on
+    until(lambda: sent, "the choice was sent", pump=pump(page))
+    assert sent == [now]
+
+
+@pytest.mark.parametrize("field, value, said", [
+    ("seat_owner", {"id": "u1", "name": "Robin Vale"}, "Robin Vale"),
+    ("seat_waiting", "Robin Vale has not accepted the seat", "not accepted yet"),
+])
+def test_the_panel_says_whose_claude_seat_the_project_uses(open_at, field, value, said):
+    page = open_at(before=lambda p: p.route(f"**/v1/projects/{DEMO_ID}", lambda route: route.fulfill(
+        json=route.fetch().json() | {field: value})))
+    row = opened(page).locator(".panel-row").filter(has_text="Claude seat")
+    row.get_by_text(said, exact=True).wait_for()
+
+
+def test_the_kill_in_the_panel_waits_until_the_projects_are_known(open_at):
+    held = []
+    page = open_at(before=lambda p: p.route("**/v1/overview", held.append))
+    assert opened(page).get_by_role("button", name="Kill the amps").is_disabled()
+    until(lambda: held, "the overview was asked for", pump=pump(page))
+
+
+@pytest.mark.parametrize("where, item", [("", "Home"), ("/chat", "Chat"), ("/approvals", "Passes"), ("/inbox", "Inbox")])
+def test_the_bottom_menu_link_of_the_page_you_are_on_closes_the_panel(open_at, where, item):
+    page = open_at(f"/p/{DEMO_ID}{where}")
+    opened(page)
+    page.get_by_role("navigation", name="Quick links").get_by_role("link", name=item).click()
+    panel(page).wait_for(state="detached")
+
+
+def test_the_strip_and_the_panel_look_like_the_drawing(open_at):
+    page = open_at()
+    look = """(e, names) => Object.fromEntries(names.map((n) => [n, getComputedStyle(e)[n]]))"""
+    probe = """(v) => { const e = document.body.appendChild(document.createElement('i'))
+        e.style.color = `var(${v})`; const c = getComputedStyle(e).color; e.remove(); return c }"""
+    hi, seam, gold = (page.evaluate(probe, v) for v in ("--panel-hi", "--seam", "--gold"))
+    whole = page.locator(".phone-strip")
+    assert box(whole)["height"] == 58
+    assert whole.evaluate(look, ["backgroundColor", "borderTopColor"]) == {"backgroundColor": hi, "borderTopColor": seam}
+    shown = opened(page)
+    assert shown.evaluate(look, ["borderTopLeftRadius"]) == {"borderTopLeftRadius": "16px"}
+    on, off = mode(page, "Crowd control"), mode(page, "Let it rip")
+    card = ["backgroundColor", "borderTopColor", "borderTopWidth"]
+    assert on.evaluate(look, card) == {"backgroundColor": "rgba(0, 0, 0, 0)", "borderTopColor": gold, "borderTopWidth": "2px"}
+    assert off.evaluate(look, card) == {"backgroundColor": "rgba(0, 0, 0, 0)", "borderTopColor": seam, "borderTopWidth": "2px"}
+    assert on.locator("b").evaluate(look, ["textTransform"]) == {"textTransform": "none"}
+    value = shown.locator(".panel-row").filter(has_text="Project seats").locator("span").last
+    assert value.evaluate(look, ["fontWeight", "textTransform"]) == {"fontWeight": "700", "textTransform": "uppercase"}
+
+
 def test_a_wide_screen_keeps_the_top_bar(open_at):
     page = open_at(size={"width": 1280, "height": 800})
     page.locator("header.top .mode-chip").wait_for()
