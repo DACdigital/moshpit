@@ -107,6 +107,16 @@ def test_give_feedback_is_in_the_card_next_to_plan_more_work(browser, served, vi
     close_page(page)
 
 
+def test_plan_more_work_with_nothing_built_has_no_give_feedback(browser, served):  # noqa: F811
+    base, e, _app = served  # noqa: F811
+    _task(e.conn, "cancelled")
+    e.conn.commit()
+    page = open_home(browser, base)
+    move(page).get_by_role("textbox", name="What do you want planned?").wait_for()
+    assert page.get_by_role("button", name="Give feedback").count() == 0
+    close_page(page)
+
+
 def test_with_three_decisions_or_fewer_there_is_nothing_to_show_more_of(browser, served):  # noqa: F811
     base, e, _app = served  # noqa: F811
     finish(e, decisions=1)
