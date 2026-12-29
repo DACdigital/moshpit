@@ -465,7 +465,8 @@ async def start_planning(pid: str, request: Request, body: PlanNote | None = Non
     """Start the planner. A replan passes the PO's note; the planner gets the full context either way. Feedback notes
     in `note_ids` go with it and are marked taken once it started; only moshpit's own page may send them. Text typed on that page is
     saved as a note too: the person's own request. From elsewhere it only goes to the planner.
-    `milestone` lets the planner fill that kept milestone; a start from the page without it takes that back."""
+    `milestone` lets the planner fill that kept milestone; a start from the page with its own text or notes and
+    without it takes that back."""
     flow = _flow(request)
     note, ids = (body.note, list(dict.fromkeys(body.note_ids))) if body else (None, [])
     refused = refuse_unless_moshpit_page(request)
@@ -482,7 +483,7 @@ async def start_planning(pid: str, request: Request, body: PlanNote | None = Non
             note = f"{note}\n\n{notes.source_line(typed_id)}"
         async with flow.noted(pid, note):
             run = await flow.start_planning(pid, note=note, to_open=True,
-                                            kept=None if refused else milestone or "")
+                                            kept=None if refused else milestone or ("" if typed or ids else None))
         with flow.conn() as c:
             if typed_id:
                 notes.add(c, pid, typed, f"/p/{pid}", flow.actor, typed_id)
