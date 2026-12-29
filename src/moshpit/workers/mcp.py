@@ -11,6 +11,7 @@ from claude_agent_sdk import create_sdk_mcp_server, tool
 
 from moshpit import appraisal_writer
 from moshpit.appraisal_report import FORM
+from moshpit.flow import discovery
 from moshpit.flow.evidence import EXAMPLE as EVIDENCE_EXAMPLE
 from moshpit.flow.evidence import RESULTS
 from moshpit.flow.team_findings import EXAMPLE
@@ -66,6 +67,8 @@ class RunTools(Protocol):
     async def retry_review(self, task_id: str) -> str: ...
     async def approval_read(self, approval_id: str, offset: int = 0) -> str: ...
     async def chat_answer(self, message_id: str, text: str) -> str: ...
+    async def chat_propose(self, message_id: str, title: str, why: str, cost: str, risk: str, changes: list,
+                           brief: dict) -> str: ...
     async def task_restart(self, task_id: str) -> str: ...
     async def send_to_builder(self, task_id: str) -> str: ...
     async def tests_send_back(self, task_id: str, reason: str) -> str: ...
@@ -130,7 +133,7 @@ ROLE_TOOLS = {"analyst": ["brief_update", "discovery_ready", "challenge_write"],
               **{r: ["add_dependency"] for r in BUILDERS},
               "fetcher": ["source_save", "source_failed"], "advisor": ["propose", "advisor_report"]}
 LEAD_TOOLS = ["decide", "escalate", "propose_role", "verdict_write", "answer", "brief_amend", "replan", "proposal_applied", "retry_review", "send_to_builder", "task_restart", "tests_send_back", "scenario_change",
-              "findings_list", "finding_drop", "approval_read", "chat_answer"]
+              "findings_list", "finding_drop", "approval_read", "chat_answer", "chat_propose"]
 NO_PO = ("fetcher",)  # roles that never ask the PO
 NO_PROMPT = ("fetcher",)  # reads pages anybody can write: a page must not suggest a prompt change
 ALL_NAMES = ["status", "ask", "ask_po", "handoff", "done", "html_text", "add_dependency", *LEAD_TOOLS, "brief_update", "architecture_update", "estimate_write",
@@ -354,7 +357,24 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None,
         async def chat_answer(args):
             return await guarded(tools.chat_answer, args["message_id"], args["text"])
 
-        all_tools += [chat_answer, approval_read, decide, escalate, propose_role, verdict_write, answer, brief_amend, replan, proposal_applied,
+        @tool("moshpit_chat_propose",
+              "Lead only: when a message in the chat asks for a change of the plan or of the brief, make a card for it. "
+              "The person accepts or rejects it; until then nothing changes. Only in Build. changes is a list: "
+              '{"kind":"new","milestone":"M2","title":..,"what":..,"after":[item ids]}, '
+              '{"kind":"changed","item":"R-7","what":..} or {"kind":"cut","item":"R-9"}. A card cannot move an item. '
+              f"brief gives new whole texts of sections ({', '.join(discovery.DOC_OF)}). Give changes, brief or both. "
+              "cost and risk are your guess. One open card for each message.",
+              {"type": "object", "properties": {
+                  "message_id": {"type": "string"}, "title": {"type": "string"}, "why": {"type": "string"},
+                  "cost": {"type": "string"}, "risk": {"type": "string"},
+                  "changes": {"type": "array", "items": {"type": "object"}},
+                  "brief": {"type": "object", "additionalProperties": {"type": "string"}}},
+               "required": ["message_id", "title", "why", "cost", "risk"]})
+        async def chat_propose(args):
+            return await guarded(tools.chat_propose, args["message_id"], args["title"], args["why"], args["cost"],
+                                 args["risk"], args.get("changes") or [], args.get("brief") or {})
+
+        all_tools += [chat_answer, chat_propose, approval_read, decide, escalate, propose_role, verdict_write, answer, brief_amend, replan, proposal_applied,
                       retry_review, send_to_builder, task_restart, tests_send_back]
 
     if lead and getattr(tools, "scenario_changes", False):

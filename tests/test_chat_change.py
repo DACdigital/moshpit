@@ -340,6 +340,28 @@ def test_a_brief_change_that_is_wrong_or_changes_nothing_is_refused(card, brief)
     assert refused(card, brief=brief).code == "BAD_CHANGE"
 
 
+def _numbered(n: int) -> str:
+    return "\n".join(f"- {i}" for i in range(n))
+
+
+def test_a_brief_text_of_as_many_lines_as_a_card_takes_is_compared(card):
+    brief = {"scope": _numbered(2000).replace("\n", "\n\n")}  # empty lines are not compared
+
+    assert len(card(brief=brief)["brief"][0]["lines"]) == 2002  # two go, 2000 come
+
+
+@pytest.mark.parametrize("which", ["new", "old"])
+def test_a_brief_text_with_too_many_lines_is_refused(conn, project, card, which):
+    long = _numbered(2001)
+    if which == "old":
+        discovery.update_section(conn, None, {**project, "name": "Demo"}, "scope", long, None,
+                                 actor_type="human", actor_id="t")
+
+    e = refused(card, brief={"scope": long if which == "new" else "One line."})
+
+    assert e.code == "BAD_CHANGE" and "2000 lines" in e.message
+
+
 @pytest.mark.parametrize("data", [b"\xff\xfe broken", None], ids=["not utf-8", "a folder"])
 def test_a_brief_that_cannot_be_read_is_refused(project, card, repo, data):
     path = repo / ".moshpit" / "discovery" / "brief.md"
