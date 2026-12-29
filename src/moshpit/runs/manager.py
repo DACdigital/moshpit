@@ -43,13 +43,12 @@ from moshpit.integrations import config
 from moshpit.integrations.config import ConfigError
 from moshpit.privacy import agent_error, scrub_paths, secret_line, short_reason
 from moshpit.runs import browsers, merge_commands, scratch, transcript, uvcache
-from moshpit.workers import runspace
+from moshpit.workers import own_restore, runspace
 from moshpit.safe_read import ReadError, read_text_safe, write_bytes_under
 from moshpit.run_time import OPEN_CALL_S, SILENT_STOP_S
 from moshpit.servergap import server_gap
 from moshpit.template import give_identity
 from moshpit.worktree import WORKTREE_DIR_LINK, SetupFailed, WorktreeError, WorktreeManager, review_key
-from moshpit.workers import own_restore
 from moshpit.workers.base import (
     Budget,
     Decision,
