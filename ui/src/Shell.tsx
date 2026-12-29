@@ -343,7 +343,8 @@ export default function Shell() {
         </PhoneStrip>
       )}
       {noting && <NoteDialog pid={noting.pid} page={noting.page} count={noteCount} onClose={closeNote} onSaved={noteSaved} />}
-      <nav className="tabbar" aria-label="Quick links">
+      {/* any tap on the menu closes the panel, the link of the page you are on too: that one changes no address */}
+      <nav className="tabbar" aria-label="Quick links" onClick={() => setControls(false)}>
         {([['', 'home', 'Home'], ['chat', 'msg', 'Chat'], ['approvals', 'ticket', 'Passes'], ['inbox', 'mic', 'Inbox']] as const).map(([to, icon, label]) => (
           <NavLink key={to} to={to ? `${base}/${to}` : base} end={!to}
             className={({ isActive }) => (navPid && (to ? isActive : loc.pathname === base) ? 'on' : '')}
@@ -353,7 +354,7 @@ export default function Shell() {
             {to === 'inbox' && inboxCount > 0 && <span className="badge" aria-label={`${inboxCount} open`}>{inboxCount}</span>}
           </NavLink>
         ))}
-        <button ref={menuBtn} onClick={() => { setControls(false); setMenu((v) => !v) }} aria-expanded={menu} aria-controls="side"><Icon name="menu" />More</button>
+        <button ref={menuBtn} onClick={() => setMenu((v) => !v)} aria-expanded={menu} aria-controls="side"><Icon name="menu" />More</button>
       </nav>
       {killAsk && (
         <Confirm danger title="Kill the amps?" ok="Stop all runs" onOk={kill} onCancel={() => setKillAsk(false)}

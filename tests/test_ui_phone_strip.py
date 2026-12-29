@@ -317,6 +317,14 @@ def test_the_strip_and_the_panel_look_like_the_drawing(open_at):
     assert value.evaluate(look, ["fontWeight", "textTransform"]) == {"fontWeight": "700", "textTransform": "uppercase"}
 
 
+def test_the_light_theme_tells_the_mode_that_is_on_from_the_other(open_at):
+    page = open_at(before=lambda p: p.add_init_script("localStorage.setItem('bs-theme', 'jacket')"))
+    opened(page)
+    edge = "e => getComputedStyle(e).borderTopColor"
+    assert mode(page, "Crowd control").evaluate(edge).startswith("rgb(")  # solid gold
+    assert mode(page, "Let it rip").evaluate(edge).startswith("rgba(")  # its stitch is gold too: faint
+
+
 def test_a_wide_screen_keeps_the_top_bar(open_at):
     page = open_at(size={"width": 1280, "height": 800})
     page.locator("header.top .mode-chip").wait_for()

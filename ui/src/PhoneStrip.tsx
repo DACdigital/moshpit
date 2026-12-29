@@ -46,7 +46,8 @@ export function PhoneStrip({ open, setOpen, counts, mode, canKill, onKill, child
   const close = () => { setOpen(false); strip.current?.focus() }
   useEffect(() => {
     if (!open) return
-    panel.current?.querySelector<HTMLElement>('[aria-pressed="true"], button')?.focus()
+    const box = panel.current!  // the choice that is on: the mode comes first, a list of both selectors would not
+    ;(box.querySelector<HTMLElement>('[aria-pressed="true"]') ?? box.querySelector('button'))?.focus()
     const key = (e: KeyboardEvent) => { if (e.key === 'Escape') close() }
     document.addEventListener('keydown', key)
     const prev = document.body.style.overflow

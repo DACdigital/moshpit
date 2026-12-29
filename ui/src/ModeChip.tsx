@@ -32,7 +32,7 @@ const place = (chip: HTMLElement) => ({ x: chip.offsetLeft, y: chip.offsetTop + 
 export function ModeChip({ pid, autonomy, onChanged, onError }: { pid: string; autonomy: Autonomy; onChanged: () => void; onError: (text: string) => void }) {
   const [at, setAt] = useState<{ x: number; y: number } | null>(null)  // where the menu hangs; null: closed
   const { busy, choose } = useModeChange(pid, onChanged, onError)
-  const chip =useRef<HTMLButtonElement>(null)
+  const chip = useRef<HTMLButtonElement>(null)
   const menu = useRef<HTMLDivElement>(null)
   const open = at !== null
   const now = MODES.find((m) => m.id === autonomy)!
