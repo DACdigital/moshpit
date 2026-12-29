@@ -290,6 +290,16 @@ def test_the_builder_can_name_the_pages_it_changed(flow):
     assert form["pages"] == {"type": "array", "items": {"type": "string"}} and "evidence.pages" in text
 
 
+def test_page_entries_are_read_until_five_are_kept_and_no_further():
+    class Pages(list):
+        def __iter__(self):
+            yield from (f"/{n}" for n in range(5))
+            raise AssertionError("read past the fifth page")
+
+    said = evidence.report({"scenarios": [NOT_RUN], "pages": Pages()})
+    assert said["pages"] == [f"/{n}" for n in range(5)]
+
+
 ROLES = files("moshpit").joinpath("template", "default", "roles")
 
 

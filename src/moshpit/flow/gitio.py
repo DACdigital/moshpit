@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from moshpit.gates.errors import GateError
-from moshpit.gitsafe import check_add, host_env, no_programs
+from moshpit.gitsafe import check_add, host_env, run_host
 from moshpit.privacy import DIFF_LIKE, PLAIN_DIFF, agent_text, cut_file_quotes, git_identity_args, safe_text, scrub_paths
 from moshpit.safe_read import FileMissing, NotARegularFile, ReadError, read_bytes_under, unlink_under, write_bytes_under
 
@@ -35,8 +35,7 @@ def _command(args: tuple[str, ...]) -> str:
 
 def git(repo: Path | str, *args: str, check: bool = True, timeout: float | None = None) -> subprocess.CompletedProcess:
     try:
-        r = subprocess.run(["git", "-C", str(repo), *no_programs(repo), *_plain(args)], capture_output=True, text=True,
-                           env=host_env(repo), timeout=timeout)
+        r = run_host(repo, *_plain(args), text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         raise GateError(409, "GIT_FAILED", f"git {_command(args)} timed out") from None
     if check and r.returncode != 0:
@@ -46,7 +45,7 @@ def git(repo: Path | str, *args: str, check: bool = True, timeout: float | None 
 
 def git_bytes(repo: Path | str, *args: str) -> subprocess.CompletedProcess[bytes]:
     """`git` with the output as bytes, for `-z` lists: a file name need not be UTF-8. The caller checks returncode."""
-    return subprocess.run(["git", "-C", str(repo), *no_programs(repo), *_plain(args)], capture_output=True, env=host_env(repo))
+    return run_host(repo, *_plain(args))
 
 
 def head(repo: Path | str, ref: str = "HEAD") -> str | None:
@@ -158,7 +157,7 @@ def head_blob(repo: Path | str, rel: str) -> bytes | None:
     Raises GitReadError when git itself fails: the answer is then unknown."""
     def run(*args: str) -> subprocess.CompletedProcess:
         try:
-            return subprocess.run(["git", "-C", str(repo), *no_programs(repo), *args], capture_output=True, env=host_env(repo))
+            return run_host(repo, *args)
         except OSError as e:
             raise GitReadError(type(e).__name__) from None
 

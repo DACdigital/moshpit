@@ -140,6 +140,20 @@ def failed_with_tests(c: sqlite3.Connection, pid: str, tid: str, commit: str) ->
     return n
 
 
+def broke_earlier(c: sqlite3.Connection, pid: str, tid: str) -> str | None:
+    """The scenario of an earlier item ("R-1 S2") that CHECKS_CAP merge checks of this task broke, since a person acted
+    on the task or its review was retried, else None."""
+    seen: dict[str, int] = {}
+    for r in _since_a_person(c, pid, tid):
+        if r["action"] == "review retried":
+            break
+        if r["action"] == "merge check failed":
+            for e in json.loads(r["detail"]).get("broke") or []:
+                for name in [f"{e['item']} {s['id']}" for s in e["scenarios"]] or [e["item"]]:
+                    seen[name] = seen.get(name, 0) + 1
+    return next((name for name, n in seen.items() if n >= CHECKS_CAP), None)
+
+
 def tests_sent_back(c: sqlite3.Connection, pid: str, tid: str) -> int:
     """Times moshpit or the lead sent the test task back since a person acted on it."""
     return sum(r["action"] == TESTS_BACK for r in _since_a_person(c, pid, tid))

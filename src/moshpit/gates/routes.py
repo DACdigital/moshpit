@@ -76,8 +76,10 @@ def _check_project(conn, pid: str) -> None:
 
 
 def _refuse_prompt_change(conn, pid: str, aid: str, request: Request) -> JSONResponse | None:
-    """A decision that writes a prompt or a role comes from the UI only, like a save in the prompt editor."""
-    if approvals.saves_a_file(approvals.get(conn, pid, aid)):
+    """A decision that writes a prompt or a role comes from the UI only, like a save in the prompt editor. So does the
+    yes to a change of a signed scenario, like its order."""
+    a = approvals.get(conn, pid, aid)
+    if approvals.saves_a_file(a) or a["gate"] == "scenario_change":
         return refuse_unless_operator_ui(request)
     return None
 
