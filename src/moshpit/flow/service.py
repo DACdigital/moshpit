@@ -22,7 +22,7 @@ import anyio
 from moshpit import audit, commands, db, notes as feedback, prompt_edit, role_edit, stops
 from moshpit.events import append_run_event
 from moshpit.flow.dispatcher import Dispatcher
-from moshpit.flow import acceptance, advisor, attach, autopilot, buildstart, chat_apply, chat_delivery, checks, codemap, deps, design, discovery, discovery_next, forge_flow, future, github_main, hygiene, lead_chat, merge, merge_guard, mobilecheck, order, plan, plan_scope, po, replan, retry, reviewed, sources, stall, start_queue, takeover, testline
+from moshpit.flow import acceptance, advisor, attach, autopilot, buildstart, chat_apply, chat_delivery, checks, codemap, deps, design, discovery, discovery_next, forge_flow, future, github_main, hygiene, lead_chat, merge, merge_guard, mobilecheck, order, plan, plan_scope, po, replan, retry, reviewed, rounds, sources, stall, start_queue, takeover, testline
 from moshpit.flow import evidence as task_evidence
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import FileKept, branch_sha, clean_error, git, restore_file, snapshot
@@ -1790,6 +1790,59 @@ class FlowService:
                 autopilot.person_started_planning(c, pid, self.actor)
                 c.commit()
         return run
+
+    # the round of a milestone kept for later -------------------------------------------------
+
+    async def start_milestone(self, pid: str, mid: str) -> dict:
+        """A person's go-ahead for a kept milestone: open its round and start the analyst. No route calls it yet; the
+        Start button brings one."""
+        with self.conn() as c:
+            db.begin_write(c)  # two starts at once: the second sees the first
+            p = self.project(c, pid)
+            self.require_phase(p, "build")
+            future.only_kept(c, pid, mid)
+            mgr = self.get_mgr()
+            runs = [r for (project, r) in mgr.live if project == pid] + list(mgr.pending_runs(pid))
+            if any(m["id"] == mid for r in runs for m in future.told(c, pid, r)):
+                raise GateError(409, "MILESTONE_BEING_PLANNED", f"a planner was told to plan {mid}; wait until it is done")
+            number = rounds.create(c, p, mid, self.actor)
+            prompt = rounds.analyst_prompt(c, p, mid)
+            c.commit()
+        try:
+            run = await self._start(pid, "analyst", prompt, on_run_id=self._round_run(pid, number, "analyst"))
+        except BaseException:
+            with self.conn() as c:
+                rounds.forget(c, pid, number)
+                c.commit()
+            raise
+        publish(self.bus, pid, "plan", event="milestones")
+        return run
+
+    def _round_run(self, pid: str, number: int, role: str) -> Callable[[str], None]:
+        def note(run_id: str) -> None:  # before the run can write
+            with self.conn() as c:
+                rounds.note_run(c, pid, number, role, run_id)
+                c.commit()
+        return note
+
+    async def change_write(self, pid: str, agent_id: str, run_id: str, role: str, change: dict) -> str:
+        """moshpit_change_write. The analyst's change starts the architect, or reaches the one already at work."""
+        with self.conn() as c:
+            p = self.project(c, pid)
+            row = rounds.write(c, p, role, run_id, change, actor_id=agent_id)
+            if role == "architect":
+                return "ok. The change is complete and waits for a signature."
+            prompt = rounds.architect_prompt(c, p, row)
+        if row["architect_run"] and self.get_mgr().pending(pid, row["architect_run"]):
+            self._later(self._tell_asker, pid, row["architect_run"], "", rounds.proposal_text(row))
+            return "ok. The architect has your new proposal."
+        try:
+            await self._start(pid, "architect", prompt, on_run_id=self._round_run(pid, row["number"], "architect"))
+        except GateError as e:
+            self._round_run(pid, row["number"], "architect")("")
+            return (f"Kept, but the architect could not start: {e.message}. Call moshpit_change_write again later "
+                    "with the same change.")
+        return "ok. The architect now writes what changes in the architecture."
 
     def _asked_and_open(self, c, pid: str) -> list[str]:
         rows = c.execute("SELECT payload FROM approval WHERE project_id = ? AND gate = 'stuck' AND status = 'open' AND"
@@ -4280,10 +4333,18 @@ class FlowService:
         return bool(a["decision_note"]) or po.plain(po.answer_text(a["answer"])) != po.plain(str(pl.get("suggested_answer") or ""))
 
     def _asker_acts(self, p: dict, a: dict, role: str | None) -> bool:
-        """The asker gets the answer and acts on it: a planner plans again, a Discovery role still at work writes on."""
+        """The asker gets the answer and acts on it: a planner plans again, a Discovery role still at work writes on,
+        and so does the analyst of a milestone round."""
         mgr = self.get_mgr()
-        return role == "planner" or (p["current_phase"] == "discovery" and role in discovery.DOC_OF_ROLE
-                                     and (p["id"], a["run_id"]) in mgr.live and not mgr.going(p["id"], a["run_id"]))
+        if role == "planner":
+            return True
+        if (p["id"], a["run_id"]) not in mgr.live or mgr.going(p["id"], a["run_id"]):
+            return False
+        if p["current_phase"] == "discovery":
+            return role in discovery.DOC_OF_ROLE
+        with self.conn() as c:
+            row = rounds.open_round(c, p["id"])
+            return row is not None and rounds.is_run(c, p["id"], row, "analyst", a["run_id"])
 
     def _late_replaced(self, c, p: dict, old: dict, new: dict) -> str | None:
         """Keep the notice that a person replaced an answer; its approval when there is one to tell. No commit."""

@@ -325,6 +325,27 @@ CREATE TABLE IF NOT EXISTS discovery (
   updated_at TEXT NOT NULL
 );
 
+-- The round of a milestone kept for later (schema 50, flow/rounds.py). One open round per project.
+CREATE TABLE IF NOT EXISTS milestone_round (
+  project_id TEXT NOT NULL REFERENCES project(id),
+  number INTEGER NOT NULL,
+  milestone_id TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('questions','sign','design','plan','closed','dropped')),
+  seen TEXT NOT NULL,  -- JSON {section: fingerprint} of the signed texts the agents were shown
+  analyst_run TEXT,
+  architect_run TEXT,
+  delivers TEXT,
+  screens INTEGER,
+  data_access INTEGER,  -- 1 yes, 0 no, NULL not known: treat as yes
+  brief_changes TEXT,  -- JSON {section: new text}
+  architecture_changes TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (project_id, number)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS milestone_round_open ON milestone_round (project_id)
+  WHERE status NOT IN ('closed','dropped');
+
 CREATE TABLE IF NOT EXISTS milestone (
   project_id TEXT NOT NULL REFERENCES project(id),
   id TEXT NOT NULL,

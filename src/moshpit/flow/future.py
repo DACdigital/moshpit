@@ -59,7 +59,9 @@ def kept(conn: sqlite3.Connection, pid: str, mids: list[str]) -> list[sqlite3.Ro
     return conn.execute(
         "SELECT id, name FROM milestone m WHERE project_id = ? AND goal IS NOT NULL AND id IN (SELECT value FROM"
         " json_each(?)) AND NOT EXISTS (SELECT 1 FROM roadmap_item i WHERE i.project_id = m.project_id AND"
-        " i.milestone_id = m.id) ORDER BY position", (pid, db.dumps(mids))).fetchall()
+        " i.milestone_id = m.id) AND NOT EXISTS (SELECT 1 FROM milestone_round r WHERE r.project_id = m.project_id"
+        " AND r.milestone_id = m.id AND r.status NOT IN ('closed', 'dropped')) ORDER BY position",
+        (pid, db.dumps(mids))).fetchall()
 
 
 def _print(text: str) -> str:
@@ -88,6 +90,10 @@ def only_kept(conn: sqlite3.Connection, pid: str, mid: str) -> None:
                                            (pid, mid)).fetchone():
         raise GateError(409, "MILESTONE_STARTED", f"{mid} is in the plan already; only a milestone kept for later is "
                         "changed or removed here")
+    if conn.execute("SELECT 1 FROM milestone_round WHERE project_id = ? AND milestone_id = ? AND status NOT IN"
+                    " ('closed', 'dropped')", (pid, mid)).fetchone():
+        raise GateError(409, "ROUND_OPEN", f"the round of {mid} is open: it is not changed, removed or planned until "
+                        "the round ends")
 
 
 def _write(conn: sqlite3.Connection, bus: EventBus, project: dict, mid: str, what: str, actor_id: str,
