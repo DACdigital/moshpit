@@ -11,7 +11,7 @@ from moshpit import db, neutral
 from moshpit.gates.errors import GateError
 from moshpit.loader import LoadError
 from moshpit.pathguard import FsError, check_dir
-from moshpit.sync import ProjectExists, sync_project
+from moshpit.sync import ProjectExists, check_id_free, sync_project
 from moshpit.template import (CommitFailed, NoBranch, TemplateError, check_committed, init_branch, slugify,
                                   write_template)
 
@@ -299,14 +299,18 @@ def main(argv: list[str] | None = None) -> int:
 
     wrote = False
     try:
+        db.init_db(path)
+        conn = db.connect(path)
         if not (repo / ".moshpit").exists():
+            name = args.name or repo.name
+            # before the seat of this id is read, or anything is committed with it
+            check_id_free(conn, slugify(name), repo)
             branch = init_branch(repo)  # before anything is written or committed
             try:
                 import os
 
                 from moshpit.privacy import neutral_actor
 
-                name = args.name or repo.name
                 owner = discovery.decision_owner(path.expanduser().parent, slugify(name),
                                                  neutral_actor(os.environ.get("MOSHPIT_ACTOR")))
                 write_template(repo, name, main_branch=branch, brief=discovery.brief_with_owner(owner))
@@ -314,8 +318,6 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"error: {e}", file=sys.stderr)
                 return 1
             wrote = True
-        db.init_db(path)
-        conn = db.connect(path)
         # a definition written just now is on the main branch; one that was there has to be
         pid = sync_project(conn, repo) if wrote else sync_project(conn, repo, check=check_committed)
         discovery.note_decision_owner(conn, pid, repo)
