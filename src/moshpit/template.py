@@ -100,8 +100,11 @@ def register_branch(repo: Path) -> str:
 
 
 def _checked_out(repo: Path) -> str:
-    """The branch HEAD names, empty for a detached HEAD."""
-    r = git(repo, "symbolic-ref", "--short", "-q", "HEAD", check=False)
+    """The branch HEAD names, empty for a detached HEAD. Raises NoBranch for a name that is not UTF-8."""
+    try:
+        r = git(repo, "symbolic-ref", "--short", "-q", "HEAD", check=False)
+    except UnicodeDecodeError:
+        raise NoBranch("the name of the checked out branch is not UTF-8 text; switch to another branch") from None
     return r.stdout.strip() if r.returncode == 0 else ""
 
 
