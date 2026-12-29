@@ -169,12 +169,12 @@ def test_the_last_done_of_a_builder_counts(build_api, role, stays):
 PATH = "/home/someone/keys.txt"
 
 
-def report_entry(f, tid, said, summary="done", output="ok"):
+def report_entry(f, tid, said, summary="done", output="ok", role="backend-dev"):
     """A run of a builder that ran `make` and reported; returns what the three readers get."""
     with f.c.app.state.flow.conn() as c:
         n = c.execute("SELECT COUNT(*) FROM run").fetchone()[0]
         c.execute("INSERT OR IGNORE INTO agent (project_id, id, uid, role_id, stage_name, def_status, created_by,"
-                  " created_at) VALUES ('demo', 'A-90', 'u-a90', 'backend-dev', 'R', 'active', 'moshpit', '2026-01-01')")
+                  " created_at) VALUES ('demo', 'A-90', 'u-a90', ?, 'R', 'active', 'moshpit', '2026-01-01')", (role,))
         c.execute("INSERT INTO run (project_id, id, uid, agent_id, task_id, mode, started_at, created_at)"
                   " VALUES ('demo', ?, ?, 'A-90', ?, 'plan', '2099-01-01', '2099-01-01')",
                   (f"A-90.{n}", f"u-r{n}", tid))
@@ -234,3 +234,22 @@ def test_a_report_that_cannot_be_read_is_said_not_hidden(planned, kind, caplog):
     seen, everything = read(f, tid)
     assert seen == {"error": "the report could not be read"} and "the report could not be read" in everything
     assert "report of task" in caplog.text
+
+
+@pytest.mark.parametrize("role, asked", [
+    ("backend-dev", True), ("frontend-dev", True), ("qa", True), ("devops", False), ("docs-writer", False),
+    ("agentic-engineer", False), ("test-agent", False),
+])
+def test_the_reviewer_is_told_when_the_builder_is_not_asked_for_a_self_check(planned, role, asked):
+    f, tid = planned
+    report_entry(f, tid, {"scenarios": [RAN]}, role=role)
+    text = evidence.for_reviewer(read(f, tid)[0])
+    assert (f"The builder ({role}) is not asked for a \"Self-check\"" in text) is not asked
+
+
+@pytest.mark.parametrize("length, cut", [(2000, False), (2001, True)], ids=["fits", "too-long"])
+def test_a_cut_summary_says_so(planned, length, cut):
+    f, tid = planned
+    report_entry(f, tid, {"scenarios": [RAN]}, summary="s" * length)
+    text = evidence.for_reviewer(read(f, tid)[0])
+    assert ("s" * 2000 + " [cut: the rest of the summary is not shown]" in text) is cut and "s" * 2001 not in text
