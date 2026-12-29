@@ -748,3 +748,21 @@ CREATE TABLE IF NOT EXISTS phone_address (
   id INTEGER PRIMARY KEY CHECK (id = 1),
   origin TEXT NOT NULL
 );
+
+-- An existing project that is looked at before a yes (schema 50, attach_routes.py). It is not a project yet: no other
+-- table and no run knows it, so nothing writes into its folder.
+CREATE TABLE IF NOT EXISTS attach (
+  id TEXT PRIMARY KEY,  -- the id the project gets
+  name TEXT NOT NULL,
+  repo_path TEXT NOT NULL UNIQUE,
+  state TEXT NOT NULL CHECK (state IN ('looking','reading','to_sign','signed','skipped')),
+  branch TEXT NOT NULL,  -- the main branch a yes commits on
+  commit_sha TEXT NOT NULL,
+  project_type TEXT,  -- a JSON list, the person's choice; with max_agents and share, for .moshpit/ at the yes
+  max_agents INTEGER,
+  share REAL,
+  note TEXT,  -- what the person wrote while waiting
+  fetched_at TEXT,
+  fetch_problem TEXT,
+  created_at TEXT NOT NULL
+);
