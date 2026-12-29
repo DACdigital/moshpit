@@ -12,7 +12,8 @@ from moshpit.gates.errors import GateError
 from moshpit.loader import LoadError
 from moshpit.pathguard import FsError, check_dir
 from moshpit.sync import ProjectExists, sync_project
-from moshpit.template import CommitFailed, NoBranch, TemplateError, check_committed, init_branch, write_template
+from moshpit.template import (CommitFailed, NoBranch, TemplateError, check_committed, init_branch, slugify,
+                                  write_template)
 
 if TYPE_CHECKING:
     from moshpit.mirror_setup import Outcome
@@ -294,12 +295,21 @@ def main(argv: list[str] | None = None) -> int:
     except FsError as e:
         print(f"error: {e.message} ({e.code})", file=sys.stderr)
         return 1
+    from moshpit.flow import discovery
+
     wrote = False
     try:
         if not (repo / ".moshpit").exists():
             branch = init_branch(repo)  # before anything is written or committed
             try:
-                write_template(repo, args.name or repo.name, main_branch=branch)
+                import os
+
+                from moshpit.privacy import neutral_actor
+
+                name = args.name or repo.name
+                owner = discovery.decision_owner(path.expanduser().parent, slugify(name),
+                                                 neutral_actor(os.environ.get("MOSHPIT_ACTOR")))
+                write_template(repo, name, main_branch=branch, brief=discovery.brief_with_owner(owner))
             except CommitFailed as e:  # git add or git commit failed; the files are on disk
                 print(f"error: {e}", file=sys.stderr)
                 return 1
@@ -308,6 +318,7 @@ def main(argv: list[str] | None = None) -> int:
         conn = db.connect(path)
         # a definition written just now is on the main branch; one that was there has to be
         pid = sync_project(conn, repo) if wrote else sync_project(conn, repo, check=check_committed)
+        discovery.note_decision_owner(conn, pid, repo)
         if wrote:  # said only once the files are written, committed and registered
             print(f"wrote {repo / '.moshpit'}")
         print(f"project '{pid}' registered in {path}")
