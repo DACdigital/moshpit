@@ -120,13 +120,17 @@ def test_a_test_goes_to_the_area_of_what_it_tests(test):
     "docs/spec/p0.md", "docs/api-spec.md", "docs/export.spec.md", "docs/load_test.md", "tests/README.md",
     "spec/index.rst", "spec/index.adoc", "spec/openapi.yaml", "spec/schema.json", "spec/limits.yml",
     "docs/api.spec.yaml", "docs/requirements-spec.txt",
+    "docs/api-spec.MD", "docs/api-spec.mdx", "docs/api-spec.markdown",
 ])
 def test_a_document_or_a_description_is_not_counted_as_a_test(path):
     [area] = cut(_files("src/a.py", path))["areas"]
     assert (area["source"], area["tests"]) == (2, 0)
 
 
-@pytest.mark.parametrize("path", ["tests/fixtures/invoice.json", "tests/data/expected.txt", "src/billing_test.yaml"])
+@pytest.mark.parametrize("path", [
+    "tests/fixtures/invoice.json", "tests/data/expected.txt", "src/billing_test.yaml",
+    "spec/fixtures/invoice.json", "spec/cassettes/charge.yml",
+])
 def test_the_data_of_a_test_stays_with_the_tests(path):
     assert sum(a["tests"] for a in cut(_files("src/a.py", path))["areas"]) == 1
 
