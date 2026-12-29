@@ -365,6 +365,7 @@ def test_a_switch_off_at_the_merge_call_gives_the_claim_back(m):
 def test_a_main_branch_that_git_cannot_read_waits_for_it(m):
     m.server.merge(1)
     m.w.project["main_branch"] = "gone"
+    m.gh.pulls[1]["pull"]["base"] = {"ref": "gone"}
     assert m.step() == Step("wait", "main")
 
 

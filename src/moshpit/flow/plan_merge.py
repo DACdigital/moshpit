@@ -19,17 +19,23 @@ from moshpit.flow.hygiene import display_keys
 from moshpit.gates.errors import GateError
 from moshpit.integrations import forge, forge_merge
 
-# What moshpit writes itself and nothing runs or obeys as a setting. Everything else in the definition folder says what
-# the agents are told and may run.
+# What moshpit writes itself. Everything else in the definition folder says what the agents are told and may run.
 RECORD_FILES = (b".moshpit/decisions.md", b".moshpit/roadmap.yaml")
 RECORD_FOLDERS = (b".moshpit/discovery/", b".moshpit/design/", b".moshpit/specs/")
+# Settings that live among the records: what the source fetcher may call, and what discovery asks.
+SETTINGS = (b".moshpit/discovery/sources.yaml", b".moshpit/discovery/question-bank.yaml")
 PLAIN = (b"100644", merge_guard.ABSENT)  # a link, a program or a submodule is no record
+
+
+def _setting(path: bytes) -> bool:
+    """Also a tool's or editor's settings by name, inside the definition folder."""
+    return path in SETTINGS or merge_guard.is_config(path.partition(b"/")[2])
 
 
 def for_a_person(changes: list[merge_guard.Change]) -> list[str]:
     """The changed files that moshpit does not merge by itself."""
     return [c.path.decode(errors="replace") for c in changes
-            if not (c.new in PLAIN and (c.path in RECORD_FILES or c.path.startswith(RECORD_FOLDERS)))]
+            if _setting(c.path) or not (c.new in PLAIN and (c.path in RECORD_FILES or c.path.startswith(RECORD_FOLDERS)))]
 
 
 def merge_plan_pr(conn: sqlite3.Connection, project: dict, *, memory: Memory, take_main: Callable[[], dict | None],
@@ -58,6 +64,8 @@ def merge_plan_pr(conn: sqlite3.Connection, project: dict, *, memory: Memory, ta
         host = forge_merge.GitHubMerge(mode.config.owner_repo, mode.config.token(), forge.asked_first(runner, ask),
                                        mode.config.data_dir)
         pull = host.pull(state["pr"])
+        if pull.merged and pull.base != project["main_branch"]:
+            return Step("stop", "base")
         if pull.merged:  # by a claim whose answer was lost, or by a person: either way main has it
             return _take_back(conn, project, state, str(pull.merge_commit), take_main, ask)
         if last["outcome"] == "claimed":
