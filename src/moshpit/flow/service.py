@@ -12,6 +12,7 @@ import logging
 import os
 import re
 import threading
+import time
 from contextvars import ContextVar
 from collections import defaultdict
 from datetime import UTC, datetime
@@ -23,7 +24,7 @@ import anyio
 from moshpit import audit, commands, db, notes as feedback, prompt_edit, role_edit, stops
 from moshpit.events import append_run_event
 from moshpit.flow.dispatcher import Dispatcher
-from moshpit.flow import acceptance, advisor, attach, autopilot, buildstart, chat_apply, chat_delivery, chat_view, checks, codemap, deps, design, discovery, discovery_next, earlier, forge_flow, future, github_main, hygiene, lead_chat, merge, merge_guard, mobilecheck, order, picture_store, pictures, plan, plan_scope, po, replan, retry, review_pictures, reviewed, scenario_change, sources, stall, start_queue, takeover, testline, waiver
+from moshpit.flow import acceptance, advisor, attach, autopilot, buildstart, chat_apply, chat_delivery, chat_view, checks, codemap, deps, design, discovery, discovery_next, earlier, forge_flow, future, github_main, github_merge, github_wait, hygiene, lead_chat, merge, merge_guard, mobilecheck, order, picture_store, pictures, plan, plan_scope, po, replan, retry, review_pictures, reviewed, scenario_change, sources, stall, start_queue, takeover, testline, waiver
 from moshpit.flow import evidence as task_evidence
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import FileKept, branch_sha, clean_error, git, restore_file, snapshot
@@ -307,6 +308,10 @@ class FlowService:
         self.inflight: dict[tuple[str, str], int] = {}  # (project, task) -> flow steps that move it on (a count, not a set)
         self.auto_merge_request = True  # an approving review asks for the merge gate by itself
         self.merge_on_github = False  # merging by the pull request is not finished, so off
+        self.github_clock = time.monotonic  # for the quiet time of the checks; tests set it
+        self._github_memories: dict[str, github_merge.Memory] = {}  # task ids are counted per project
+        self.github_now = lambda: datetime.now(UTC)  # for the two hours; tests set it
+        self._github_timer: asyncio.Task | None = None
         # project -> the host of its pull requests, or None; tests inject a fake (no gh, no network)
         self.forge_for: Callable[[dict, str], forge.Forge | None] = self._default_forge_for
         self.pr_runner = forge.default_runner  # runs `gh` and `glab`; tests inject a fake
@@ -2186,6 +2191,97 @@ class FlowService:
         for pid in pids:
             self._look_at_github(pid)
 
+    # merging on GitHub ----------------------------------------------------------------------
+
+    async def start_github_timer(self) -> None:
+        async def loop() -> None:
+            while True:
+                try:
+                    await self.github_pass()
+                except Exception:  # noqa: BLE001 - the next look tries again
+                    log.exception("the look at the waiting merges failed")
+                await asyncio.sleep(github_wait.EVERY_S)
+        self._github_timer = asyncio.create_task(loop())
+
+    async def stop_github_timer(self) -> None:
+        if self._github_timer:
+            self._github_timer.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._github_timer
+
+    def github_memory(self, pid: str) -> github_merge.Memory:
+        """What the merge steps of this project remember between looks."""
+        if pid not in self._github_memories:
+            self._github_memories[pid] = github_merge.Memory(clock=lambda: self.github_clock())
+        return self._github_memories[pid]
+
+    async def github_pass(self) -> None:
+        """Take each approved task that merges on GitHub one step on, in the background, one at a time per project."""
+        if not self.merge_on_github:
+            return
+        with self.conn() as c:
+            pids = dict.fromkeys(t["project_id"] for t in github_wait.due(c))
+        for pid in pids:
+            name = f"github merge {pid}"
+            if not any(t.get_name() == name and not t.done() for t in self.background):
+                self._spawn(self._merge_on_github(pid), name=name)
+
+    async def _merge_on_github(self, pid: str) -> None:
+        with self.conn() as c:
+            due = github_wait.due(c, pid)
+        for task in due:
+            try:
+                with self._working(pid, task["id"]):
+                    await self._github_step(task)
+            except Exception:  # noqa: BLE001 - one task must not stop the others
+                log.exception("the merge of %s on GitHub did not run", task["id"])
+
+    async def _github_step(self, task: dict) -> None:
+        pid, tid, loop = task["project_id"], task["id"], asyncio.get_running_loop()
+
+        def take_main() -> dict | None:  # from the step's thread: the look runs on the loop, under the push lock
+            return asyncio.run_coroutine_threadsafe(self._look(pid), loop).result()
+
+        def work() -> None:
+            with self.conn() as c:
+                # read again: the tasks before this one can have taken long, and a gate can be replaced meanwhile
+                task = next((t for t in github_wait.due(c, pid) if t["id"] == tid), None)
+                if task is None:
+                    return
+                said = github_wait.last(c, pid, tid, task["gate"])
+                if said.get("outcome") == "stop" or stops.holds_posts(c, pid, tid):
+                    return
+
+                def how() -> dict:
+                    step = github_merge.step(
+                        c, self.project(c, pid), tid, bus=self.bus, memory=self.github_memory(pid), take_main=take_main,
+                        actor_type="human", actor_id=self.actor, auto_review=self.auto_review, runner=self.pr_runner,
+                        stopping=self._stopping)
+                    return {"task": tasks.get(c, pid, tid), "step": step}
+                try:
+                    with audit.approved(*audit.decider_of(task)):
+                        step = self._merge(c, pid, tid, how)["step"]
+                except GateError as e:  # a local rule: said on the gate's card, as after a local merge
+                    repo = self.project(c, pid)["repo_path"]
+                    reason = clean_error(e, repo).rstrip(".")
+                    if github_wait.refusal(e.code) == "stop":
+                        commit = approvals.branch_commit(repo, tasks.get(c, pid, tid)["branch"])
+                        self._merge_not_done(c, pid, task["gate"], commit, e)
+                    step = github_merge.Step(github_wait.refusal(e.code), "merged_rule" if e.merged else "rule", (f"{reason}.",))
+                step = github_wait.settled(step)
+                if step.outcome not in ("wait", "stop"):
+                    return
+                if step.why == "refused" and said.get("why") != "refused_once":
+                    # GitHub also refuses a pull request that was merged a moment ago: read it again first
+                    step = github_merge.Step("wait", "refused_once")
+                if github_wait.record(c, task, step.outcome, step.why, step.names, self.github_now()):
+                    c.commit()
+                    publish(self.bus, pid, "merge", task_id=tid, outcome="waiting")
+        await _in_daemon_thread(work)
+
+    def github_due(self, c, pid: str, tid: str) -> bool:
+        return self.merge_on_github and github_wait.on_its_way(c, self.project(c, pid), tid)
+
     async def stop_pushes(self) -> None:
         """The server stops: the git call of a push is killed, and the push is stored for the next start. One whose commit
         was not read yet is not stored: the next run of the task takes the branch over and pushes."""
@@ -2972,11 +3068,16 @@ class FlowService:
         if not self.auto_merge_request:
             return
         with self.conn() as c:
+            # task -> the approved commit that waits for the merge on GitHub: the timer has it, and nothing was cut off
+            waits = {(t["project_id"], t["id"]): t["payload"].get("head")
+                     for t in github_wait.due(c)} if self.merge_on_github else {}
             for t in c.execute("SELECT * FROM task WHERE status = 'review' ORDER BY rowid").fetchall():
                 pid, tid = t["project_id"], t["id"]
                 try:
                     p = self.project(c, pid)
                     commit = branch_sha(p["repo_path"], t["branch"])
+                    if (pid, tid) in waits and waits[pid, tid] == commit:
+                        continue
                     if (not self._gate_of_commit(c, pid, tid, commit)  # also one from before another review
                             and reviewed.merge_left(c, pid, tid, commit)
                             and not acceptance.merge_wait(c, p, dict(t))):  # that one is asked for when the wait is over
@@ -4436,7 +4537,9 @@ class FlowService:
             with audit.approved(*audit.decider_of(dict(gate)) if approved else (None, None)):
                 return self._merge(c, pid, tid)
         except GateError as e:
-            if approved:
+            if e.code == "MERGES_ON_GITHUB" and self.github_due(c, pid, tid):
+                self._later(self.github_pass)  # not a failure: the merge step takes it from here
+            elif approved:
                 self._merge_not_done(c, pid, gate["id"], commit, e)
             raise
 
@@ -4446,7 +4549,7 @@ class FlowService:
         reason = clean_error(e, self.project(c, pid)["repo_path"])
         try:
             audit.record(c, pid, approvals.STEP_FAILED, "approval", aid,
-                         {"step": approvals.MERGE_STEP, "code": e.code, "commit": commit, "error": reason, "message": f"approved, but not merged: {reason}"},
+                         {"step": approvals.MERGE_STEP, "code": e.code, "commit": commit, "error": reason, "message": f"approved, {'merged on GitHub, but not finished' if e.merged else 'but not merged'}: {reason}"},
                          actor_type="moshpit", actor_id="moshpit")
             c.commit()
             approvals._publish(self.bus, "step_failed", approvals.get(c, pid, aid))  # open tabs show the reason
@@ -4454,9 +4557,10 @@ class FlowService:
             c.rollback()
             log.exception("audit row for the merge of %s not written", aid)
 
-    def _merge(self, c, pid: str, tid: str) -> dict:
+    def _merge(self, c, pid: str, tid: str, how: Callable[[], dict] | None = None) -> dict:
+        """Merge here, or run `how` (the step of a merge on GitHub), and do what its refusal asks for."""
         try:
-            r = merge.merge_task(c, self.bus, self.project(c, pid), tasks.get(c, pid, tid),
+            r = how() if how else merge.merge_task(c, self.bus, self.project(c, pid), tasks.get(c, pid, tid),
                                  actor_type="human", actor_id=self.actor, auto_review=self.auto_review,
                                  merge_on_github=self.merge_on_github)
         except merge.NewGateNeeded as moved:  # nothing was merged: a new gate shows what the branch is now
@@ -4485,7 +4589,7 @@ class FlowService:
             if e.code == "TESTS_CHANGED" and self.auto_merge_request:  # its old gate is used up: ask for a new one
                 self._later(self._auto_merge_request, pid, tid)
             raise
-        if r["task"].get("role_id") == "test-agent":  # the tests are in main: builders waiting for them go on
+        if r["task"].get("role_id") == "test-agent" and r["task"]["status"] == "done":  # the tests are in main: builders waiting for them go on
             self.release_waiting_builders(c, pid, r["task"].get("item_id"))
         return r
 
@@ -5609,7 +5713,10 @@ class FlowService:
                 fx["merge"] = {"outcome": "conflict", "files": e.files}
             except GateError as e:
                 repo = self.project(c, a["project_id"])["repo_path"]
-                fx["merge"] = {"outcome": "failed", "code": e.code, "message": clean_error(e, repo)}
+                if e.code == "MERGES_ON_GITHUB" and self.github_due(c, pid, a["task_id"]):
+                    fx["merge"] = {"outcome": "github"}  # on its way: the merge step runs in the background
+                else:
+                    fx["merge"] = {"outcome": "failed", "code": e.code, "message": clean_error(e, repo)}
         return fx
 
     def _stop_phase_runs(self, pid: str, phase: str | None) -> None:

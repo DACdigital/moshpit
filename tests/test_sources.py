@@ -2,11 +2,13 @@
 and a source with an injected instruction. All names and content are invented."""
 
 import asyncio
+import json
 import threading
 from pathlib import Path
 
 import pytest
 from claude_agent_sdk import PermissionResultAllow, PermissionResultDeny
+from fastapi.encoders import jsonable_encoder
 
 from moshpit import db, push_scan
 from moshpit.digest import build_digest
@@ -109,6 +111,69 @@ def test_a_sources_yaml_that_cannot_be_read_is_a_clean_error(repo):
     assert "discord" in sources.kinds(repo)                               # a directory is not the project's file: the template serves
 
 
+@pytest.mark.parametrize("text", [
+    "- a\n",                           # the file itself is a list
+    "kinds: [a]\n",                    # kinds is a list
+    "kinds:\n  chat: Team chat\n",     # a kind's value is a scalar
+])
+def test_a_hand_edited_sources_yaml_that_is_not_a_mapping_is_a_clean_error(repo, text):
+    d = repo / ".moshpit" / "discovery"
+    d.mkdir(parents=True)
+    (d / "sources.yaml").write_text(text)
+    with pytest.raises(GateError) as e:
+        sources.kinds(repo)
+    assert e.value.status == 422 and e.value.code == "BAD_SOURCE_KINDS"
+    assert "mapping" in e.value.message                          # the message names what must be a mapping
+    assert str(repo) not in e.value.message and "Team chat" not in e.value.message
+
+
+@pytest.mark.parametrize("line, field", [
+    ("server: 5\n    read_tools: [read_channel]", "server"),
+    ("server: [slack]\n    read_tools: [read_channel]", "server"),
+    ("server: slack\n    read_tools: 5", "read_tools"),
+    ("server: slack\n    read_tools: read_channel", "read_tools"),
+    ("server: slack\n    read_tools: [read_channel]\n    hosts: 5", "hosts"),
+    ("server: slack\n    read_tools: [read_channel]\n    hosts: chat.example.org", "hosts"),
+    ("server: slack\n    read_tools: [read_channel]\n    host_words: 5", "host_words"),
+    ("server: slack\n    read_tools: [read_channel]\n    host_words: chat", "host_words"),
+])
+def test_a_kind_field_of_the_wrong_type_is_a_clean_error(repo, line, field):
+    d = repo / ".moshpit" / "discovery"
+    d.mkdir(parents=True)
+    (d / "sources.yaml").write_text(f"kinds:\n  chat:\n    {line}\n")
+    with pytest.raises(GateError) as e:
+        sources.kinds(repo)
+    assert e.value.status == 422 and e.value.code == "BAD_SOURCE_KINDS"
+    assert f"source kind 'chat': {field} must be" in e.value.message
+
+
+@pytest.mark.parametrize("entry", [
+    'chat:\n    server: "\\ud800"\n    read_tools: [a_read]',
+    'chat:\n    name: "\\ud800"\n    server: slack\n    read_tools: [a_read]',
+    'chat:\n    hint: "\\ud800"\n    server: slack\n    read_tools: [a_read]',
+    'chat:\n    hosts: ["\\ud800"]\n    server: slack\n    read_tools: [a_read]',
+    'chat:\n    host_words: ["\\ud800"]\n    server: slack\n    read_tools: [a_read]',
+    'chat:\n    server: slack\n    read_tools: ["\\ud800"]',
+    '"\\ud800":\n    server: slack\n    read_tools: [a_read]',
+    'chat:\n    server: slack\n    read_tools: ["send_\\ud800"]',
+], ids=["server", "name", "hint", "hosts", "host_words", "read_tools", "kind-id", "write-tool"])
+def test_a_lone_surrogate_in_sources_yaml_is_an_error_that_can_be_sent(repo, entry):
+    d = repo / ".moshpit" / "discovery"
+    d.mkdir(parents=True)
+    (d / "sources.yaml").write_text(f"kinds:\n  {entry}\n")
+    with pytest.raises(GateError) as e:
+        sources.kinds(repo)
+    assert e.value.status == 422 and e.value.code == "BAD_SOURCE_KINDS"
+    assert e.value.message.encode() == b"sources.yaml holds text that is not valid Unicode"
+
+
+def test_a_sources_yaml_with_an_alias_to_itself_is_still_read(repo):
+    d = repo / ".moshpit" / "discovery"
+    d.mkdir(parents=True)
+    (d / "sources.yaml").write_text("extra: &a [*a]\nkinds:\n  chat:\n    server: slack\n    read_tools: [a_read]\n")
+    assert sources.kinds(repo)["chat"]["server"] == "slack"
+
+
 def test_other_tools_are_not_connectors():
     assert not connectors.is_connector("mcp__moshpit__moshpit_done") and not connectors.is_connector("Read")
 
@@ -192,6 +257,98 @@ def test_store_refusals(repo):
     with pytest.raises(GateError) as e:
         sources.read(repo, "../../etc/passwd")
     assert e.value.code == "BAD_SOURCE_ID"
+
+
+def test_a_source_whose_front_matter_does_not_parse_is_skipped_and_read_says_so(repo, caplog):
+    folder = repo / ".moshpit" / "discovery" / "sources"
+    folder.mkdir(parents=True)
+    (folder / "S-001.md").write_text("---\nid: S-001\nkind: text\nnote: a: b\n---\nbody\n")
+    (folder / "S-002.md").write_text("---\nid: S-002\nkind: text\n---\ngood body\n")
+    with caplog.at_level("WARNING"):
+        got = sources.list_sources(repo)
+    assert [s["id"] for s in got] == ["S-002"]                   # the bad one is skipped, the good one still lists
+    assert "source skipped" in caplog.text and "S-001.md" in caplog.text
+    assert "a: b" not in caplog.text                             # the front matter text itself is never in the log
+    with pytest.raises(GateError) as e:
+        sources.read(repo, "S-001")
+    assert e.value.status == 422 and e.value.code == "SOURCE_UNREADABLE"
+    assert "S-001.md" in e.value.message and "a: b" not in e.value.message
+
+
+@pytest.mark.parametrize("front", [
+    "id: S-001\nstatus: pending",                             # no kind
+    "id: S-001\nkind: [text]\nstatus: pending",
+    "id: S-001\nkind: text\nstatus: [fetched]",
+    "id: S-001\nkind: text\nref: 5",
+    "id: S-001\nkind: text\ntitle: [a]",
+    "id: S-001\nkind: text\nnote: {a: b}",
+    "id: S-001\nkind: text\nstatus: failed\nerror: [a]",
+    "id: [S-001]\nkind: text",
+])
+def test_front_matter_of_the_wrong_shape_is_skipped_and_read_says_so(repo, caplog, front):
+    folder = repo / ".moshpit" / "discovery" / "sources"
+    folder.mkdir(parents=True)
+    (folder / "S-001.md").write_text(f"---\n{front}\n---\nbody\n")
+    (folder / "S-002.md").write_text("---\nid: S-002\nkind: text\nstatus: fetched\n---\ngood body\n")
+    with caplog.at_level("WARNING"):
+        got = sources.list_sources(repo)
+    assert [s["id"] for s in got] == ["S-002"]
+    assert "source skipped" in caplog.text and "S-001.md" in caplog.text
+    block = sources.prompt_block(repo)
+    assert "- [S-002]" in block and "- [S-001]" not in block
+    with pytest.raises(GateError) as e:
+        sources.read(repo, "S-001")
+    assert e.value.status == 422 and e.value.code == "SOURCE_UNREADABLE"
+    assert "S-001.md" in e.value.message
+
+
+def _two_sources(repo, header):
+    folder = repo / ".moshpit" / "discovery" / "sources"
+    folder.mkdir(parents=True)
+    (folder / "S-001.md").write_text(f"---\n{header}\n---\nbody\n")
+    (folder / "S-002.md").write_text("---\nid: S-002\nkind: discord\nstatus: failed\n---\nother body\n")
+    return folder
+
+
+@pytest.mark.parametrize("line", ["", 'id: ""\n', "id: S-002\n"], ids=["missing", "empty", "foreign"])
+def test_a_source_whose_id_is_not_its_file_name_is_skipped_and_never_written(repo, caplog, line):
+    folder = _two_sources(repo, f"{line}kind: discord\nstatus: failed")
+    other = (folder / "S-002.md").read_bytes()
+    with caplog.at_level("WARNING"):
+        assert [s["id"] for s in sources.list_sources(repo)] == ["S-002"]
+    assert "source skipped: S-001.md" in caplog.text
+    for call in (lambda: sources.read(repo, "S-001"), lambda: sources.retry({"repo_path": str(repo)}, "S-001")):
+        with pytest.raises(GateError) as e:
+            call()
+        assert e.value.status == 422 and e.value.code == "SOURCE_UNREADABLE"
+    assert (folder / "S-002.md").read_bytes() == other
+
+
+@pytest.mark.parametrize("line", [
+    "sha256: .nan",
+    "sha256: !!binary /w==",
+    "added_by: !!binary /w==",
+    "fetched_by: [a]",
+    "added_at: .nan",
+    "fetched_at: !!binary /w==",
+    'title: "\\ud800"',
+    'added_by: "\\ud800"',
+])
+def test_a_header_value_that_cannot_be_sent_is_skipped(repo, line):
+    _two_sources(repo, f"id: S-001\nkind: text\n{line}")
+    assert [s["id"] for s in sources.list_sources(repo)] == ["S-002"]
+    with pytest.raises(GateError) as e:
+        sources.read(repo, "S-001")
+    assert e.value.status == 422 and e.value.code == "SOURCE_UNREADABLE"
+
+
+def test_dates_are_kept_and_unknown_header_keys_are_dropped(repo):
+    _two_sources(repo, "id: S-001\nkind: text\nadded_at: 2026-01-02\nfetched_at: 2026-01-02 10:00:00\n"
+                       "extra: .nan\n7: b")
+    got = sources.list_sources(repo)
+    assert [s["id"] for s in got] == ["S-001", "S-002"] and "extra" not in got[0]
+    assert "extra" not in sources.read(repo, "S-001")[0]
+    json.dumps(jsonable_encoder(got), allow_nan=False, ensure_ascii=False).encode()  # as the list route sends it
 
 
 def _break_commits(repo):
