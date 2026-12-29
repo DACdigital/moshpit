@@ -171,7 +171,7 @@ def s_second_answer_refused(page, path, made):
     card.get_by_role("textbox").fill("second answer")
     card.get_by_role("button", name="Answer").click()
     alert = page.get_by_role("alert")
-    alert.wait_for()
+    alert.filter(has_text="The list is refreshed.").wait_for()  # said once the reload is in
     assert "is answered, not open" in alert.inner_text() and "refreshed" in alert.inner_text()
     page.get_by_text("Which database should we use?").wait_for(state="detached")
     assert [label(c) for c in page.locator("article.pass").all()] == ["Q-2", "Q-3"]
