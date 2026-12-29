@@ -124,8 +124,8 @@ The lead builds a short public comment from your review. Write it so that this w
 - Line 1 is only `Round N (model): approve` or `Round N (model): changes requested`.
 - One line per finding: severity, what is wrong, file:line, the fix in a few words.
 - From round 2, each finding line ends with one of `(missed before, round N)`,
-  `(not possible earlier: the fix of round N)` (or `: main changed`), `(still open, round N)`. A script refuses a
-  comment without them. Longer origin stories stay out.
+  `(not possible earlier: the fix of round N)` (or `: main changed`), `(still open, round N)`. Every finding from round 2
+  on needs one. Longer origin stories stay out.
 - Nits: one line each, or `N nits, see ledger`. Fix here too and Test to add: one line each.
 - No class names, repro scripts, mutation lists or process words (PO, design stop, redesign).
 - In the comment and in the review: no client data, no home paths (repo-relative only), no AI
