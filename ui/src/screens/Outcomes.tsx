@@ -162,7 +162,9 @@ function ItemBody({ pid, it }: { pid: string; it: AcceptanceItem }) {
 
 function ScenarioCard({ s }: { s: ScenarioView }) {
   const shot = s.evidence.screenshot[s.evidence.screenshot.length - 1]
-  const pics = s.evidence.screenshot.length + s.evidence.video.length
+  const shots = s.evidence.screenshot.length
+  const vids = s.evidence.video.length
+  const countLine = [shots > 0 ? `${shots} picture${shots === 1 ? '' : 's'}` : '', vids > 0 ? `${vids} video${vids === 1 ? '' : 's'}` : ''].filter(Boolean).join(', ')
   return (
     <article className={`card scenario s-${s.status}`} aria-label={`${s.id}: ${s.title}, ${s.status}`}>
       <div className="row wrap">
@@ -182,10 +184,10 @@ function ScenarioCard({ s }: { s: ScenarioView }) {
       {s.evidence.screenshot.length + s.evidence.video.length > 0 && (  // evidence holds every file, by_viewport only groups them
         <details className="scn">
           <summary>
-            <span className="detail" style={{ margin: 0 }}>From the project's tests: {pics} picture{pics === 1 ? '' : 's'}, {s.status === 'pass' ? 'passed' : s.status === 'fail' ? 'failed' : 'not run'}</span>
+            <span className="detail" style={{ margin: 0 }}>From the project's tests: {countLine}, {s.status === 'pass' ? 'passed' : s.status === 'fail' ? 'failed' : 'not run'}</span>
             {s.status === 'fail' && <span className="verdict rejected">fail</span>}
           </summary>
-          <p className="detail">agents write those tests, so a picture or video here can show anything.</p>
+          <p className="detail">Agents write those tests, so a picture or video here can show anything.</p>
           {Object.keys(s.by_viewport ?? {}).length > 0
             ? Object.entries(s.by_viewport ?? {}).map(([vp, ev]) => (
                 <div key={vp}>
