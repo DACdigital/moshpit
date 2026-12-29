@@ -8,6 +8,7 @@ import copy
 import threading
 
 import pytest
+import yaml
 
 from moshpit.flow import discovery
 from moshpit.gates.errors import GateError
@@ -261,6 +262,61 @@ def test_an_estimate_that_cannot_be_read_is_a_clean_error(tmp_path):
     with pytest.raises(GateError) as e:
         discovery.read_estimate(tmp_path)
     assert e.value.code == "ESTIMATE_UNREADABLE" and "IsADirectoryError" in e.value.message
+
+
+def put_hand_edited(repo, doc):
+    """What a person leaves in .moshpit/discovery/estimate.yaml after editing it by hand."""
+    d = discovery.ddir(repo)
+    d.mkdir(parents=True, exist_ok=True)
+    discovery.estimate_path(repo).write_text(yaml.safe_dump(doc, sort_keys=False))
+
+
+_TASK = {"id": "E1-T1", "title": "Add", "role": "backend-dev", "hours": 3, "priority": "should",
+         "input": "a", "output": "b"}
+_HOURS_AS_TEXT = {**_TASK, "hours": "3"}
+_HOURS_AS_WORDS = {**_TASK, "hours": "ten"}
+_NO_ROLE = {k: v for k, v in _TASK.items() if k != "role"}
+
+
+def estimate_doc(task=None, tasks=True):
+    epic = {"id": "E1", "title": "Core"}
+    if tasks:
+        epic["tasks"] = [dict(_TASK) if task is None else task]
+    return {"epics": [epic]}
+
+
+@pytest.mark.parametrize("written, hours, problems", [
+    pytest.param(estimate_doc(), 3.0, [], id="a good task with none of the optional keys"),
+    pytest.param(estimate_doc(task=_HOURS_AS_TEXT), 3.0, [], id="hours written as text"),
+    pytest.param(estimate_doc(task=_NO_ROLE), 3.0, [], id="a task with no role"),
+    pytest.param(estimate_doc(tasks=False), 0.0, [], id="an epic with no tasks"),
+    pytest.param(estimate_doc(task=_HOURS_AS_WORDS), 0.0, ["E1-T1: hours are missing"],
+                 id="hours that are no number"),
+])
+def test_a_hand_edited_estimate_that_moshpit_can_read_is_read(flow, repo, written, hours, problems):
+    f = flow
+    put_hand_edited(repo, written)
+    est = f.get("/discovery").json()["estimate"]
+    assert est["totals"]["hours"] == hours
+    assert est["problems"] == problems
+    assert f.get("/discovery/checks").status_code == 200
+
+
+@pytest.mark.parametrize("written, names", [
+    pytest.param({"epics": []}, "epics", id="no epics at all"),
+    pytest.param({"epics": [1]}, "epic", id="an epic that is not a mapping"),
+    pytest.param({"epics": [{"id": "E1", "title": "Core", "tasks": "T1"}]}, "E1", id="tasks written as text"),
+    pytest.param({"epics": [{"id": "E1", "title": "Core", "tasks": [{"title": "Add"}]}]}, "E1", id="a task with no id"),
+])
+def test_a_hand_edited_estimate_that_has_no_shape_is_a_clean_error(flow, repo, written, names):
+    """Discovery and its checks name the epic or the task. An internal error names nothing."""
+    f = flow
+    put_hand_edited(repo, written)
+    for url in ("/discovery", "/discovery/checks"):
+        r = f.get(url)
+        assert r.status_code == 422, f"{url} gave {r.status_code}: {r.text}"
+        err = r.json()["error"]
+        assert err["code"] == "BAD_ESTIMATE" and names in err["message"]
 
 
 def test_text_checks_owners_dates_existing_system_out_of_scope(flow):
