@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from moshpit import appraisal_decide, appraisal_store, db
+from moshpit import appraisal_decide, appraisal_store, db, run_time
 from tests.test_time_api import add as add_row, at  # this file has its own add(): the row helper keeps its name
 from tests.test_ui_compare import DIST, browser  # noqa: F401 - the browser fixture
 from tests.ui_demo import DEMO_ID, seed_demo
@@ -670,7 +670,8 @@ def test_the_suggestion_counts_since_the_last_review_and_not_all(page, server):
     url, path = server
     work(path, "A-05", 4)  # done before the review: not counted
     c = db.connect(path)
-    appraisal_store.add(c, DEMO_ID, "A-05", "7d", 0, 500, "done", "kit", {})
+    # the review ends at 500 s of the test clock: the four tasks above are before it, the ten below are after
+    appraisal_store.add(c, DEMO_ID, "A-05", "7d", run_time.seconds(at(0)), run_time.seconds(at(500)), "done", "kit", {})
     c.commit()
     c.close()
     work(path, "A-05", 10, when=600)
