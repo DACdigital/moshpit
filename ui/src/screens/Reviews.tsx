@@ -198,7 +198,6 @@ export default function Reviews() {
   const act = useAction()
   useEffect(act.clear, [rv]) // eslint-disable-line react-hooks/exhaustive-deps -- a refusal is about the moment it was given
   if (!pid) return <Navigate to="/" replace />
-  if (detailError) return <ErrorBox error={detailError} what="Could not load the project." />
   const agents = detail?.agents.filter((a) => a.role_id !== WRITER) ?? []
   // a link can name what cannot be picked: the writer, or an agent that left. What the box shows is what is sent.
   const who = agents.some((a) => a.id === subject) ? subject : 'crew'
@@ -235,6 +234,7 @@ export default function Reviews() {
           {running && (
             <p>Writing the review{whose && ` of ${whose}`}{running.run_id && <>. <Link to={`/p/${pid}/runs/${running.run_id}`}>Watch the run</Link></>}</p>
           )}
+          {detailError ? <ErrorBox error={detailError} what="Could not load the project." /> : null}
           {act.error ? <ErrorBox error={act.error} what="The review did not start." /> : null}
         </div>
         <Guard loading={q.loading} error={q.error} what="the reviews">

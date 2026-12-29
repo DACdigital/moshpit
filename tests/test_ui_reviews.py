@@ -143,7 +143,7 @@ def test_a_project_that_does_not_load_says_so(page, server):
     page.route(f"**/v1/projects/{DEMO_ID}", lambda route: route.fulfill(status=500, json={"detail": "FAKE-down"}))
     page.goto(f"{url}/reviews")
     page.get_by_role("alert").filter(has_text="Could not load the project.").wait_for()
-    assert page.get_by_role("button", name="Start review").count() == 0  # not a button that stays off, unexplained
+    assert page.get_by_role("button", name="Start review").is_disabled()  # off, and the alert says why
 
 
 def test_a_start_with_too_little_done_is_listed(page, server):
