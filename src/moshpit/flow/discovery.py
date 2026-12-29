@@ -428,9 +428,7 @@ def read_estimate(repo: Path | str) -> dict | None:
         data = yaml.safe_load(text)
     except yaml.YAMLError:
         raise GateError(422, "ESTIMATE_UNREADABLE", "estimate.yaml is not valid YAML") from None
-    # A file a person edited by hand is shaped here, so that every reader gets epics, tasks, role, hours and
-    # priority; a broken shape is a 422 naming the epic or the task, not an error in whichever reader runs first.
-    return normalize_estimate(data) if isinstance(data, dict) and isinstance(data.get("epics"), list) else None
+    return data if isinstance(data, dict) and isinstance(data.get("epics"), list) else None
 
 
 def _num(v):
@@ -527,6 +525,9 @@ def estimate_view(conn: sqlite3.Connection, project: dict) -> dict | None:
     est = read_estimate(project["repo_path"])
     if est is None:
         return None
+    # A file a person edited by hand is shaped here and in run_checks, not in read_estimate: the gate and signed_text
+    # only ask whether an estimate is there, so a refusal in the read could break pages that show no estimate.
+    est = normalize_estimate(est)
     s = settings(project["repo_path"])
     roles = {r["id"] for r in conn.execute("SELECT id FROM role WHERE project_id = ? AND status = 'active'", (project["id"],))}
     return {"epics": est["epics"], "totals": estimate_totals(est, s.overhead.model_dump()),
@@ -742,6 +743,8 @@ def run_checks(conn: sqlite3.Connection, project: dict) -> dict:
     st = state(conn, project)
     s = settings(repo)
     est = read_estimate(repo)
+    if est is not None:
+        est = normalize_estimate(est)  # as in estimate_view: the checks name the epic or the task, not an internal error
     out: list[dict] = []
 
     def add(cid, ok, detail, warning=False):
