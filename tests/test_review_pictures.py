@@ -522,7 +522,8 @@ def test_who_asks_while_a_run_that_is_of_no_use_ends_gets_a_run_of_their_own(bui
                 more = run_git(f.repo, "commit-tree", f"{branch}^{{tree}}", "-p", branch, "-m", "more").strip()
                 run_git(f.repo, "update-ref", f"refs/heads/{branch}", more)
             second = asyncio.create_task(flow.picture_task("demo", tid))
-            await asyncio.sleep(0)
+            await asyncio.wait({second}, timeout=3)
+            assert not camera.asked  # none starts before the one before it has ended
             held.go.set()
             await asyncio.gather(first, second)
 
