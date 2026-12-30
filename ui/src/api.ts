@@ -385,6 +385,14 @@ export interface Phones { address: string | null; items: Phone[] }
 /** `qr` is the picture of the link, as an image address. */
 export interface PhoneCode { link: string; qr: string; ends_at: number }
 export interface FeedbackNote { id: string; project_id: string; project: string; text: string; page: string; author: string; created_at: string; taken_at: string | null }
+/** One area of an attached folder: the files the cut put together, and how many of them are source and tests. */
+export interface AttachArea { name: string; source: number; tests: number; files: string[] }
+/** An attached folder as the page shows it: the state, the areas its files cut into and what is left out with the
+ * reason. `note` is what the person wrote while waiting. */
+export interface AttachView {
+  id: string; name: string; state: string; branch: string; commit: string;
+  note: string | null; areas: AttachArea[]; left_out: [string, string][];
+}
 
 export const api = {
   thisPhone: () => get<{ phone: Phone | null }>('/v1/phone'),
@@ -402,6 +410,12 @@ export const api = {
   deleteNote: (id: string) => req<unknown>('DELETE', `/v1/notes/${id}`),
   putNoteBack: (id: string) => post<unknown>(`/v1/notes/${id}/put-back`),
   writeNote: (pid: string, text: string, page: string) => post<FeedbackNote>(`${P(pid)}/notes`, { text, page }),
+  /** The attached folder and its areas. GET only; nothing is read from disk or written. */
+  attach: (aid: string) => get<AttachView>(`/v1/attach/${encodeURIComponent(aid)}`),
+  /** Skip reading the folder and start the project anyway. */
+  skipAttach: (aid: string) => post<{ project_id: string; state: string }>(`/v1/attach/${encodeURIComponent(aid)}/skip`),
+  /** The note the person writes while waiting, kept on the attach row. */
+  saveAttachNote: (aid: string, note: string) => post<{ id: string; note: string | null; state: string }>(`/v1/attach/${encodeURIComponent(aid)}/note`, { note }),
   projects: (signal?: AbortSignal) => get<{ items: ProjectRow[] }>('/v1/projects', signal),
   project: (pid: string) => get<ProjectDetail>(P(pid)),
   createProject: (b: CreateProjectBody, signal?: AbortSignal) => post<ProjectDetail>('/v1/projects', b, signal),

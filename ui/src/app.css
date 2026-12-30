@@ -698,3 +698,22 @@ details.scn summary { cursor: pointer; min-height: 44px; display: flex; align-it
   .linkrow { flex-wrap: wrap; }
   .phones .btn { min-height: 44px; }
 }
+
+/* attached-folder page (MOSH-323 1d): two columns on the computer, one on a phone */
+.attach { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+.attach-col { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.attach section { background: var(--panel); border: 1.5px dashed var(--seam-soft); border-radius: 6px; padding: 16px 18px; min-width: 0; }
+.attach section h2 { margin: 0 0 10px; font: 700 13px/1 var(--cond); letter-spacing: .14em; text-transform: uppercase; color: var(--text-2); }
+.attach section p { margin: 0 0 10px; font-size: 14px; color: var(--text-2); }
+.attach section textarea { margin-top: 4px; }
+.attach section .btn { margin-top: 12px; }
+.attach-areas { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 12px; }
+.attach-area-row { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; font: 700 15px/1.2 var(--body); color: var(--text); }
+.attach-area-row span { font: 600 12px/1 var(--cond); letter-spacing: .1em; text-transform: uppercase; color: var(--text-2); white-space: nowrap; }
+.attach-files { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 12px; }
+.attach-files code, .attach-left code { font: 600 12.5px/1.4 var(--body); color: var(--text-2); overflow-wrap: anywhere; }
+.attach-left { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; font-size: 14px; color: var(--text-2); }
+.attach-saved { margin: 8px 0 0; font: 700 13px/1 var(--cond); letter-spacing: .1em; text-transform: uppercase; color: var(--text); }
+@media (max-width: 900px) {
+  .attach { grid-template-columns: minmax(0, 1fr); }
+}
