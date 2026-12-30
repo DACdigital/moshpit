@@ -141,6 +141,20 @@ def test_the_author_check_refuses_another_author(tmp_path):
         built_store.add_line(conn, "p", "Payments", "a guess of a model", "model", SHA)
 
 
+def test_a_line_naming_a_project_that_does_not_exist_is_refused(tmp_path):
+    conn = _conn(tmp_path)
+    with pytest.raises(sqlite3.IntegrityError):
+        built_store.add_line(conn, "ghost", "Payments", "a line with no project", "person", SHA)
+
+
+def test_a_second_row_with_one_id_is_refused(tmp_path):
+    conn = _conn(tmp_path)
+    built_store.add_line(conn, "p", "Payments", "the checkout works", "reader", SHA)
+    with pytest.raises(sqlite3.IntegrityError):
+        conn.execute("INSERT INTO built_line (project_id, id, area, text, author, commit_sha, corrects, created_at)"
+                     " VALUES ('p', 'L-1', 'Sign-in', 'a second L-1', 'person', ?, NULL, 't')", (SHA,))
+
+
 def test_a_database_from_before_the_table_upgrades_and_keeps_its_rows(tmp_path):
     path = tmp_path / "db" / "old.db"
     path.parent.mkdir()
