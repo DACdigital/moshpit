@@ -110,7 +110,7 @@ def test_a_correction_sits_where_the_line_it_names_stood(tmp_path):
 
 
 def test_a_chain_of_corrections_ends_at_the_first_line(tmp_path):
-    """correct(L-3) where L-3 corrects L-1: the view shows the newest correction where L-1 stood."""
+    """Correcting L-3, which corrects L-1, shows L-4 where L-1 stood."""
     conn = _conn(tmp_path)
     built_store.add_line(conn, "p", "Payments", "the checkout works", "reader", SHA)
     built_store.add_line(conn, "p", "Sign-in", "the phone code arrives", "reader", SHA)
@@ -221,7 +221,7 @@ def test_correct_naming_a_line_of_another_project_is_refused(tmp_path):
 
 
 def test_correcting_the_same_line_twice_is_refused(tmp_path):
-    """The review's stale page: correct(L-1) twice must not show both corrections side by side."""
+    """The review's stale page: correcting L-1 twice must not show both corrections side by side."""
     conn = _conn(tmp_path)
     built_store.add_line(conn, "p", "Payments", "the checkout page is broken", "reader", SHA)
     built_store.correct(conn, "p", "L-1", "it works now")
