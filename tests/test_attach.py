@@ -66,6 +66,15 @@ def test_the_state_says_when_the_upstream_is_on_github(tmp_path, url, expected):
     assert read_state(repo)["github"] is expected
 
 
+def test_a_remote_without_a_url_does_not_make_the_state_say_github(tmp_path):
+    origin = _repo(tmp_path / "origin", {"a": "1\n"})
+    repo = tmp_path / "clone"
+    subprocess.run(["git", "clone", "-q", str(origin), str(repo)], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "--unset", "remote.origin.url"], check=True)
+    state = read_state(repo)
+    assert (state["upstream"], state["github"]) == ("origin/main", False)
+
+
 def test_state_counts_commits_against_the_upstream_and_dates_the_last_fetch(tmp_path):
     origin = _repo(tmp_path / "origin", {"a": "1\n"})
     repo = tmp_path / "clone"

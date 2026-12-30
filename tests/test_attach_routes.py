@@ -406,6 +406,7 @@ def test_the_look_names_the_areas_and_what_is_left_out(client, repo):
     attach(client, repo)
     got = client.get("/v1/attach/invoice-desk").json()
     assert got["areas"], "the files of the commit are cut into areas"
+    assert [a["name"] for a in got["areas"]] == ["Project files"], "a top-level file only: no folder to name it by"
     named = {p for area in got["areas"] for p in area["files"]} | {p for p, _ in got["left_out"]}
     assert named == set(run_git(repo, "ls-tree", "-r", "--name-only", "HEAD").splitlines())
     assert {"lock file", "picture"} <= {reason for _, reason in got["left_out"]}
@@ -429,17 +430,24 @@ def test_the_page_caps_what_it_lists_and_keeps_the_counts(client, repo):
     assert (len(got["left_out"]), got["left_out_total"]) == (200, 250), "left out is capped and its total is kept"
 
 
-def test_a_file_name_that_is_not_utf8_is_shown_escaped_and_the_page_works(client, repo):
-    """A committed name that is not UTF-8 made the page fail. Names go out the way read_state shows them: escaped."""
-    with open(os.fsencode(repo) + b"/odd\xffname.py", "wb") as f:
-        f.write(b"x = 1\n")
+def test_a_name_that_is_not_utf8_is_shown_escaped_and_the_page_works(client, repo):
+    """A committed name that is not UTF-8 made the page fail. Names go out the way read_state shows them: escaped,
+    in the areas, in their own name and in left out."""
+    (repo / os.fsdecode(b"odd\xffname.py")).write_text("x = 1\n")
+    odd_dir = repo / os.fsdecode(b"odd2\xff")
+    odd_dir.mkdir()
+    (odd_dir / "deep.py").write_text("x = 1\n")
+    (repo / os.fsdecode(b"odd\xffpic.png")).write_bytes(b"\x89PNG\r\n\x1a\n" + bytes(4))
     run_git(repo, "add", "-A")
-    run_git(repo, "commit", "-q", "-m", "a name that is not utf-8")
+    run_git(repo, "commit", "-q", "-m", "names that are not utf-8")
     assert attach(client, repo).status_code == 201
     got = client.get("/v1/attach/invoice-desk")
     assert got.status_code == 200, got.text
-    listed = {p for area in got.json()["areas"] for p in area["files"]}
-    assert "odd\\udcffname.py" in listed, sorted(listed)
+    body = got.json()
+    listed = {p for area in body["areas"] for p in area["files"]}
+    assert {"odd\\udcffname.py", "odd2\\udcff/deep.py"} <= listed, sorted(listed)
+    assert any("odd2\\udcff" in a["name"] for a in body["areas"]), [a["name"] for a in body["areas"]]
+    assert ["odd\\udcffpic.png", "picture"] in body["left_out"], body["left_out"]
 
 
 def test_the_note_is_kept_and_has_a_length_limit(client, repo):
