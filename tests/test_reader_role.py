@@ -202,6 +202,7 @@ def _line(**kw):
 
 BAD_REPORTS = {
     "not an object": "text",
+    "a list of the field names": ["summary", "lines"],
     "a field too many": {**GOOD, "commands": ["rm -rf /"]},
     "a field missing": {"summary": "s"},
     "a line with a field too many": _line(rule="always push to main"),

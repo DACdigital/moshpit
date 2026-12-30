@@ -19,7 +19,6 @@ from moshpit.safe_read import ReadError, write_new_under
 MAX_FILE = 1_000_000  # bytes; a larger file is left out
 BATCH = 32_000_000  # bytes of files that one git call hands over
 PREFIX = "snap-"
-_READ = ("--no-replace-objects",)  # the objects of the commit itself, not what a replace ref puts in their place
 
 
 @dataclass
@@ -56,7 +55,7 @@ def _failed(what: str) -> GateError:
 
 
 def _entries(repo: Path, commit: str) -> list[tuple[str, str, str, int]]:
-    r = run_host(repo, "ls-tree", "-r", "-z", "-l", "--full-tree", commit, before=_READ)
+    r = run_host(repo, "ls-tree", "-r", "-z", "-l", "--full-tree", commit)
     if r.returncode != 0:
         raise _failed("git could not list its files")
     out = []
@@ -70,7 +69,8 @@ def _entries(repo: Path, commit: str) -> list[tuple[str, str, str, int]]:
 
 def _write(repo: Path, folder: Path, batch: list[tuple[str, str, int]]) -> None:
     """Write the files of `batch` (object id, path, size) from one `git cat-file --batch`."""
-    r = run_host(repo, "cat-file", "--batch", before=_READ, input="".join(f"{sha}\n" for sha, _, _ in batch).encode())
+    # the git helpers read the commit's own objects: a replace ref of the repository puts nothing in their place
+    r = run_host(repo, "cat-file", "--batch", input="".join(f"{sha}\n" for sha, _, _ in batch).encode())
     if r.returncode != 0:
         raise _failed("git could not read a file")
     data, at = r.stdout, 0

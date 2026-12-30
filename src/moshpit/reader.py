@@ -36,7 +36,8 @@ def _only(value: Any, name: str, fields: tuple[str, ...]) -> dict:
 
 def _path(value: Any) -> str:
     path = _text(value, "a file", MAX_PATH)
-    if path.startswith("/") or not path.isprintable() or any(p in ("", ".", "..") for p in path.split("/")):
+    # a path from the root has an empty first part
+    if not path.isprintable() or any(p in ("", ".", "..") for p in path.split("/")):
         raise ValueError("a file must be a path inside the copy, written from its top folder")
     return path
 
