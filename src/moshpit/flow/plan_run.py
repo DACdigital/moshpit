@@ -69,7 +69,7 @@ def phase(conn: sqlite3.Connection, pid: str) -> str:
     for m in milestones:
         items = conn.execute("SELECT id FROM roadmap_item WHERE project_id = ? AND milestone_id = ?", (pid, m["id"])).fetchall()
         if items and all(plan.item_done(conn, pid, i["id"]) for i in items):
-            ended.append(m["id"])
+            ended.append(f"{m['id']}:{len(items)}")  # with the count: it can get an item and end again
     if milestones:
         return ",".join(ended)
     states = [r["status"] for r in conn.execute("SELECT status FROM task WHERE project_id = ? AND status != 'cancelled'", (pid,))]
@@ -143,17 +143,19 @@ def _take(conn: sqlite3.Connection, project: dict, memory: Memory, take_main: Ca
     said = _said(conn, pid, repo)
     stage, out = "merge", None
     if _open(conn, pid, repo):
-        refused = said.get("outcome") == "stop" and said.get("why") == "refused"  # no second merge call by itself
+        last = plan_pr._last_pr(conn, pid, repo)  # its own row: a later look cannot replace it
+        refused = last.get("outcome") == "released" and last.get("why") == "refused"  # no second merge call by itself
         out = plan_merge.merge_plan_pr(conn, project, memory=memory, take_main=take_main, merge_on_github=True,
                                        runner=runner, stopping=stopping, look_only=refused)
-        if out == Step("wait", "not_merged"):
+        if refused and out.outcome == "wait":  # also a look GitHub did not answer: the page keeps the refusal
             return False
     if out is None or out == Step("stop", "closed"):  # a closed one: another, once the project's main moved
         stage = "open"
         out = plan_pr.open_plan_pr(conn, project, merge_on_github=True, runner=runner, stopping=stopping)
     if out.outcome == "held" or out.why == "off":
         return False
-    quiet = out.outcome == "done" or out.why in _QUIET
+    # a merged one at the commit of the project's main: this phase has nothing more to open
+    quiet = out.outcome == "done" or out.why in _QUIET or (stage == "open" and out == Step("wait", "merged"))
     outcome = "done" if quiet else out.outcome
     since = "" if quiet else said.get("since") or now.isoformat()
     opened = stage == "open" and quiet
