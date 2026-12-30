@@ -126,6 +126,19 @@ def test_a_pull_request_of_records_is_merged_and_done_once_main_is_back(m):
     assert m.open() == Step("wait", "nothing")
 
 
+def test_a_step_that_only_looks_sends_no_merge_call_and_takes_a_merge_a_person_made(m):
+    def look(later=0):
+        m.now[0] += later
+        return plan_merge.merge_plan_pr(m.w.conn, m.w.project, memory=m.memory, take_main=m.take_main,
+                                        merge_on_github=True, runner=m.server, look_only=True)
+
+    assert look() == Step("wait", "not_merged") and look(later=120) == Step("wait", "not_merged")
+    assert not m.server.merges and m.log() == ["opened"]
+    m.server.merge(1)
+    assert look() == Step("done", "merged") and not m.server.merges and m.log() == ["opened", "merged"]
+    run_git(m.w.work, "merge-base", "--is-ancestor", m.gh.pulls[1]["pull"]["merge_commit_sha"], "main")
+
+
 def test_the_switch_is_off_unless_the_caller_says_so(m):
     calls = len(m.gh.calls)
     out = plan_merge.merge_plan_pr(m.w.conn, m.w.project, memory=m.memory, take_main=m.take_main, runner=m.server)
