@@ -312,7 +312,7 @@ def workflow_allowed_blocks():
 def test_every_workflow_entry_parses_and_names_a_real_test(tmp_path):
     blocks = workflow_allowed_blocks()
     # the pytest job (the runner's user), then git 2.43 (root)
-    assert [len([ln for ln in lines if ln.strip()]) for lines in blocks] == [1, 12]
+    assert [len([ln for ln in lines if ln.strip()]) for lines in blocks] == [5, 12]
     for lines in blocks:
         allowed = tmp_path / "allowed.txt"
         allowed.write_text("\n".join(lines) + "\n")
