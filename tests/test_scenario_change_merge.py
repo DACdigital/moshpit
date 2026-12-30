@@ -120,6 +120,16 @@ def test_a_removed_scenario_leaves_main(f):
     assert "## S2" not in on_main(f, ".moshpit/scenarios/R-0.md")
 
 
+def test_the_card_does_not_count_a_removed_or_renamed_scenario_as_passed(f):
+    """S1 is renamed and S2 removed: their old tests were cut from the run, so the card counts neither as passed."""
+    second_scenario(f)
+    writes(f, {f"{FOLDER}/test_add.py": NEW_TESTS}, remove=[f"{FOLDER}/test_zero.py"])
+    change(f, NEW, GONE)
+    gate = f.ok(request(f), 201)["approval"]
+    assert gate["payload"]["acceptance"] == [{"item": "R-1", "passed": 2, "total": 2, "own": True},
+                                              {"item": "R-0", "passed": 0, "total": 2}]
+
+
 def test_an_item_with_no_scenario_left_is_not_checked_any_more(f):
     writes(f, {"tests/acceptance/R-1/notes.txt": "R-0 has no tests left\n"}, remove=[f"{FOLDER}/test_add.py"])
     change(f, {"id": "S1", "removed": True})

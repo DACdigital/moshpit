@@ -15,7 +15,7 @@ from tests.ui_demo import DEMO_ID
 from tests.ui_routes import close_page
 
 PAYLOAD = {"branch": "task/T-2", "merged_with_main": "tests pass", "acceptance": [
-    {"item": "R-2", "passed": 19, "total": 19, "own": True}, {"item": "R-1", "passed": 15, "total": 15},
+    {"item": "R-2", "passed": 19, "total": 19, "own": True}, {"item": "R-1", "passed": 14, "total": 15, "waived": 1},
     {"item": "R-3", "passed": 0, "total": 1, "waiting": ["T-80"]},
     {"item": "R-4", "passed": 0, "total": 1, "waiting": []}]}
 
@@ -37,9 +37,9 @@ def test_the_card_lists_the_project_tests_and_each_item(browser, served, tmp_pat
         checks = page.get_by_role("list", name="Checks of the merged code")
         checks.wait_for()
         assert checks.get_by_role("listitem").all_inner_texts() == [
-            "Project tests: passed", "Acceptance R-2 (this task): 19 of 19 passed", "Acceptance R-1: 15 of 15 passed",
+            "Project tests: passed", "Acceptance R-2 (this task): 19 of 19 passed", "Acceptance R-1: 14 of 15 passed, 1 waived",
             "Acceptance R-3: not due yet. Runs when its last code task merges (waiting for T-80).",
-            "Acceptance R-4: not due yet. Runs when its last code task merges."]
+            "Acceptance R-4: No open task builds this item, so these tests will not run on their own."]
         assert checks.get_by_role("link", name="R-1").get_attribute("href").endswith(f"/p/{DEMO_ID}/outcomes/R-1")
         assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
         if folder := os.environ.get("MERGE_CARD_PICTURES"):
