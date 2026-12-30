@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from moshpit import stops
-from moshpit.flow import github_merge, github_wait, merge
+from moshpit import audit, stops
+from moshpit.flow import github_merge, github_wait, merge, plan_run
 from moshpit.gates import approvals
 from moshpit.gates.errors import GateError
 from tests.test_flow import build_flow  # noqa: F401  (build_flow is a fixture)
@@ -25,10 +25,15 @@ pytestmark = needs_sandbox
 HOUR = 3600
 
 
-@pytest.fixture
-def m(app):  # noqa: F811
-    """A task built to merge on GitHub at its open gate, moshpit's review posted. `decide` approves the gate."""
+def waiting_task(app, plan_merged=True):  # noqa: F811
+    """A task built to merge on GitHub at its open gate, moshpit's review posted. `decide` approves the gate.
+    `plan_merged`: the first plan pull request is behind the project, as the audit log says."""
     tid, gate_id = approved_at_the_gate(app, on=True)
+    if plan_merged:
+        with app.flow.conn() as c:
+            audit.record(c, "demo", plan_run.ACTION, "project", "demo", {"repo": "acme/repo", "first": True},
+                         actor_type="moshpit", actor_id="moshpit")
+            c.commit()
     server = Server(app, tid)
     server.runs = [said("queued", None)]
     seconds, later = [1000.0], [timedelta()]
@@ -60,6 +65,11 @@ def m(app):  # noqa: F811
     return server
 
 
+@pytest.fixture
+def m(app):  # noqa: F811
+    return waiting_task(app)
+
+
 def test_the_approval_starts_the_merge_and_the_timer_finishes_it(m):
     out = m.decide()
     assert out["effects"]["merge"] == {"outcome": "github"}
@@ -74,6 +84,8 @@ def test_the_approval_starts_the_merge_and_the_timer_finishes_it(m):
     kept = m.app.f.sql("SELECT json_extract(detail, '$.outcome') AS o FROM audit_event WHERE action = ?",
                        github_wait.ACTION)
     assert {r["o"] for r in kept} == {"wait"}  # what is done is not kept as a wait
+    m.look()
+    assert [end for end, _ in m.calls][-1] == "branch"  # the phase ended: GitHub's main lacks no plan change, read once
     calls = len(m.calls)
     m.look(after=3 * HOUR)
     assert len(m.calls) == calls and m.page() == []  # a task that is done waits for nothing

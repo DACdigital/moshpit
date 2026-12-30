@@ -2235,7 +2235,11 @@ class FlowService:
                     c, self.project(c, pid), memory=self.github_memory(pid), now=self.github_now(), bus=self.bus,
                     take_main=lambda: asyncio.run_coroutine_threadsafe(self._look(pid), loop).result(),
                     merge_on_github=self.merge_on_github, runner=self.pr_runner, stopping=self._stopping)
-        if not await _in_daemon_thread(plan_step):
+        try:
+            if not await _in_daemon_thread(plan_step):
+                return
+        except Exception:  # noqa: BLE001 - the next look tries again
+            log.exception("the plan pull request of %s on GitHub did not run", pid)
             return
         with self.conn() as c:
             due = github_wait.due(c, pid)
