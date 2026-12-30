@@ -1,7 +1,6 @@
 """The signature of a milestone round: who may give it, what it writes, and what happens when it is not given."""
 
 import contextlib
-import threading
 
 import pytest
 
@@ -14,7 +13,7 @@ from tests.test_flow import build_flow  # noqa: F401
 from tests.test_lead_proposals import PLAIN
 from tests.test_rounds import ARCH_CHANGE, CHANGE, round_, rounds, start, started, to_architect, write  # noqa: F401
 from tests.test_rounds_faults import database, login_expires, stop_run
-from tests.waiting import WAIT_S, until
+from tests.waiting import until
 
 LEAD = "A-01"
 
@@ -243,27 +242,37 @@ def test_a_rejected_round_reaches_the_analyst_that_took_over(round_):
     assert rounds(f)[0]["delivers"] == "Names only."
 
 
-def behind_a_writer(f, monkeypatch, somebody_else: str, call) -> None:
-    """`call()` of the service while another writer holds the lock with `somebody_else` not committed yet."""
-    waiting = threading.Event()
-    connect = f.service.conn
+def behind_a_writer(f, monkeypatch, somebody_else: str, call):
+    """`call()` of the service while another writer holds the lock with `somebody_else` not committed yet. That writer
+    commits when the call first asks for the lock or writes: a call that read before that has read the old state. All
+    of it happens in one step of the loop, so that no run writes in between."""
+    connect, other = f.service.conn, []
+
+    def release(sql):
+        if other and sql.startswith(("BEGIN IMMEDIATE", "INSERT", "UPDATE")):
+            writer = other.pop()
+            writer.commit()
+            writer.close()
 
     @contextlib.contextmanager
     def watched():
         with connect() as c:
-            c.set_trace_callback(lambda sql: sql.startswith(("BEGIN IMMEDIATE", "INSERT", "UPDATE")) and waiting.set())
+            c.set_trace_callback(release)
             yield c
 
-    other = db.connect(database(f))
-    db.begin_write(other)
-    other.execute(somebody_else)
+    async def go():
+        writer = db.connect(database(f))
+        db.begin_write(writer)
+        writer.execute(somebody_else)
+        other.append(writer)
+        return await call()
+
     monkeypatch.setattr(f.service, "conn", watched)
-    task = f.c.portal.start_task_soon(call)
-    assert waiting.wait(10)
-    other.commit()
-    other.close()
-    task.result(WAIT_S)
-    monkeypatch.setattr(f.service, "conn", connect)
+    try:
+        return f.c.portal.call(go)
+    finally:
+        monkeypatch.setattr(f.service, "conn", connect)
+        assert not other, "the call never asked for the lock"
 
 
 def test_a_round_sent_back_waits_for_the_write_lock_before_it_reads_the_round(round_, monkeypatch):
