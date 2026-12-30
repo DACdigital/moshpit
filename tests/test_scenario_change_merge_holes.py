@@ -10,7 +10,7 @@ from moshpit.flow import merge as flow_merge
 from moshpit.flow import scenario_change
 from moshpit.gates.errors import GateError
 from tests.conftest import init_repo, run_git
-from tests.flow_env import commit_in
+from tests.flow_env import commit_in, main_counts_as_checked
 from tests.scenario_change_env import f, order  # noqa: F401 - the fixture
 from tests.test_acceptance_earlier import two_items  # noqa: F401 - the fixture it needs
 from tests.test_scenario_change_merge import (
@@ -149,6 +149,7 @@ def test_a_conflict_that_came_after_the_gate_never_reaches_main(f):
     change(f)
     gate = f.ok(request(f), 201)["approval"]
     commit_in(f.repo, {"add.py": "def add(a, b):\n    return 0\n"}, "add.py changes on main")
+    main_counts_as_checked(f, gate["id"])  # else a second merge check finds the clash and withdraws the card
     f.decide(gate["id"])
     f.wait_task("T-1", "stuck")
     assert "<<<<<<<" not in f.git("show", "main:add.py")
