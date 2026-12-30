@@ -1090,7 +1090,11 @@ class ClaudeAdapter:
             verbatim_prompts=True,
         )
         if spec.only_tools is not None:  # not even loaded: the denials in the hook and callback are the second layer
-            kw.update(tools=[], allowed_tools=list(spec.only_tools), strict_mcp_config=True,
+            # A read tool is loaded but never allowed by name: the CLI then reads only in the run's folder and asks
+            # about any other place, and the callback refuses that.
+            kw.update(tools=[t for t in spec.only_tools if t in READ_TOOLS],
+                      allowed_tools=[t for t in spec.only_tools if t.startswith("mcp__moshpit__")],
+                      strict_mcp_config=True,
                       mcp_servers={k: v for k, v in servers.items() if k == "moshpit"})
         sandbox, settings = sandbox_settings(spec.deny_read, spec.sandbox_hosts)
         if spec.scratch and len(os.fsencode(spec.scratch)) > self.max_scratch_bytes:
