@@ -349,9 +349,38 @@ def test_a_local_lead_stays_local(env):
     assert env.run("A-01.2")["model"] == "local:box/qwen" and env.agent("A-01")["model"] == "local:box/qwen"
 
 
+def test_a_seat_lead_whose_file_names_a_model_outside_the_setting_list_is_handed_off(env):
+    env.conn.execute("UPDATE agent SET setup = json_set(setup, '$.model', 'sonnet[1m]') WHERE project_id = 'demo' AND id = 'A-01'")
+    one_handoff(env, model=None)
+    assert env.run("A-01.2")["model"] == "sonnet[1m]"  # what a run start accepts
+
+
 def test_a_seat_lead_gets_the_model_of_the_setting(env):
     one_handoff(env, model=None)
     assert env.run("A-01.2")["model"] == "sonnet"
+
+
+def test_the_model_a_person_gave_the_lead_outlives_a_handoff(env):
+    env.conn.execute("UPDATE agent SET setup = json_set(setup, '$.model', 'opus') WHERE project_id = 'demo' AND id = 'A-01'")
+    one_handoff(env, model=None)
+    assert env.run("A-01.2")["model"] == "opus" and env.agent("A-01")["model"] is None
+    [said] = env.q("SELECT detail FROM audit_event WHERE action = 'lead handoff'")
+    assert json.loads(said["detail"])["model"] == "opus"  # not the model of the hand-off setting
+
+
+def test_a_model_a_person_gives_the_lead_during_a_handoff_is_not_written_over(env):
+    real = env.mgr.handoff_now
+
+    async def meanwhile(*args):  # after the handoff chose its model, before the fresh run is made
+        env.conn.execute("UPDATE agent SET setup = json_set(setup, '$.model', 'opus') WHERE id = 'A-01'")
+        env.conn.commit()
+        return await real(*args)
+
+    env.mgr.handoff_now = meanwhile
+    one_handoff(env, model=None)
+    assert env.run("A-01.2")["model"] == "opus" and env.agent("A-01")["model"] is None
+    [said] = env.q("SELECT detail FROM audit_event WHERE action = 'lead handoff'")
+    assert json.loads(said["detail"])["model"] == "opus"  # what the new run used, not what was chosen before it
 
 
 def test_an_invalid_setting_model_skips_the_handoff_and_leaves_the_agent_alone(env):

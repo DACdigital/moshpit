@@ -189,7 +189,8 @@ def _add_columns(conn: sqlite3.Connection) -> None:
     v46 adds feedback_note (a new table only).
     v47 adds task.covers and roadmap_item.criteria_names.
     v48 adds phone, phone_code and phone_address (new tables only).
-    v49 adds scenario_change (a new table only). v51 adds milestone_round (a new table only)."""
+    v49 adds scenario_change (a new table only).
+    v50 adds attach (a new table only). v51 adds milestone_round (a new table only)."""
     cols = lambda t: {r["name"] for r in conn.execute(f"PRAGMA table_info({t})")}  # noqa: E731
     for table, column, decl in (("project", "test_command", "TEXT"), ("role", "eval_command", "TEXT"),
                                 ("task", "role_id", "TEXT"), ("project", "share", "REAL NOT NULL DEFAULT 1"),

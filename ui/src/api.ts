@@ -113,6 +113,7 @@ export interface Next {
   done?: Done | null
   stalled?: StalledTask[]
   not_pushed?: { id: string; title: string; text: string }[]  // the last push of the task branch did not happen
+  merge_waits?: { id: string; title: string; text: string }[]  // approved tasks that are not merged on GitHub yet
   pr_note?: string | null  // supervised, and autonomous mode would open pull requests
   unchecked?: Unchecked[]  // merges without an acceptance check
   github_main?: { ahead: number | null; looked?: boolean } | null  // null: the project is not on GitHub
@@ -144,7 +145,7 @@ export interface Agent {
   status: string; silent?: string | null; step?: string | null; task_id?: string | null; started_at?: string | null; ended_at?: string | null; model?: string | null; runs_on?: string; worker?: string | null
 }
 export interface AgentDetail {
-  id: string; stage_name: string; status: string; step: string | null; role: { id: string; name: string; purpose: string }
+  id: string; stage_name: string; status: string; step: string | null; role: { id: string; name: string; purpose: string; model: string }
   model: string; seat: string; mode: string; tools: { allow: string[]; deny: string[]; added: string[] }
   mcp_servers: string[]; limits: Record<string, number>
   worktree: { task_id: string; branch: string; path: string | null } | null
@@ -220,6 +221,7 @@ export interface Approval {
   decision_warning?: string | null  // a step after the decision failed (note, cover entry, accepted file) or its merge did not happen; no path
   merge_retry?: boolean  // the approved merge did not happen and can be tried again
   asker_gone?: boolean  // an open question whose asking run has ended
+  card?: ChatCardView  // a proposal that is a card of the chat, in the PO inbox
 }
 export interface Decision {
   id: string; question: string; answer: string; kind?: string; asked_by?: string; by?: string; approval_id?: string | null
@@ -325,9 +327,19 @@ export interface Discovery {
   material?: { name: string; size: number }[]; runs?: Record<string, string | null>; sources?: SourceInfo[]
 }
 export interface LeadChatNumbers { phase: string; tasks: Record<string, number>; scenarios: { pass: number; total: number }; waiting_for_person: number; stuck: string[] }
+/** A card of the chat: what it changes on the roadmap and in the brief, and where it stands. */
+export interface ChatCardLine { kind: 'new' | 'changed' | 'moved' | 'cut'; item: string | null; title: string; note: string; after?: string[] }
+export interface ChatCardView {
+  id: string; at: string; decided_at: string | null; reason: string | null; tasks: string[]; specs_wait: boolean
+  state: 'open' | 'accepted' | 'planning' | 'applied' | 'not_applied' | 'rejected' | 'withdrawn' | 'expired'
+  title: string; why: string; cost: string; risk: string; running: string[]; untouched: { milestones: number; items: number }
+  milestones: { id: string; name: string; lane: 'now' | 'next' | 'later'; lines: ChatCardLine[] }[]
+  brief: { title: string; lines: { kind: 'new' | 'out'; text: string }[] }[]
+}
 export interface LeadChatMessage {
   id: string; who: 'person' | 'lead'; text: string; at: string; reply_to: string | null; run_id: string | null
   state: 'saved' | 'with_lead' | 'answered' | null; no_answer: boolean; numbers: LeadChatNumbers | null
+  cards: ChatCardView[]
 }
 export interface DiscoveryMessage {
   id: string; run_id?: string; from: 'human' | 'agent'; role?: string; agent_id?: string; text: string; type?: string
@@ -393,6 +405,7 @@ export const api = {
   chooseFolder: () => post<{ cancelled: boolean; path: string | null }>('/v1/fs/choose-folder'),
   createAgent: (pid: string, b: CreateAgentBody) => post<Agent>(`${P(pid)}/agents`, b),
   agent: (pid: string, aid: string) => get<AgentDetail>(`${P(pid)}/agents/${encodeURIComponent(aid)}`),
+  setModel: (pid: string, aid: string, model: string | null) => put<AgentDetail>(`${P(pid)}/agents/${encodeURIComponent(aid)}/model`, { model }),
   prompt: (pid: string, kind: PromptKind, id: string) => get<PromptView>(promptPath(pid, kind, id)),
   previewPrompt: (pid: string, kind: PromptKind, id: string, text: string) => post<{ diff: string }>(`${promptPath(pid, kind, id)}/preview`, { text }),
   savePrompt: (pid: string, kind: PromptKind, id: string, b: { text: string; base: string; reason: string }) => put<PromptView>(promptPath(pid, kind, id), b),

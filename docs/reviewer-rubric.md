@@ -8,21 +8,22 @@ Used when moshpit builds moshpit, and for the product reviewer role.
 
 ## Checks
 
-See "How to review" and "What to check" in the skill: no wait for CI, whole-diff and delta
-rounds, fail-to-pass, call-site greps, symlinks and odd names, partial reviews.
+See "Scope of the round" and "What to check" in the skill, and the "Always" table of the
+checklist.
 
 ## Severity words
 
-See "Finding format" in the skill: blocking, should-fix, nit, advisory.
+See "Findings" in the skill: blocking, should-fix, nit, advisory.
 
 ## Verdict
 
-See "Verdict line" in the skill. Any should-fix means changes requested.
+See "Verdict" in the skill. Any should-fix means changes requested.
 
 ## Posting
 
-See "After the review" in the skill: the lead posts, workers never comment, review or merge.
+See "The GitHub comment" in the skill and "Posting protocol" in the checklist: the lead posts,
+workers never comment, review or merge.
 
 ## Privacy
 
-See "Privacy" in the skill.
+See "The GitHub comment" in the skill.

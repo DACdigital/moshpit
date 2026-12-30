@@ -68,21 +68,29 @@ def refused(card, *changes, brief=None):
     return e.value
 
 
+@pytest.mark.parametrize("milestone,lane", [("M1", "now"), ("M2", "next"), ("M3", "later"), ("M4", "later")])
+def test_a_milestone_of_a_card_says_its_lane(conn, project, card, milestone, lane):
+    fourth = {"id": "M4", "name": "Someday", "items": [_item("R-40", "Sync")]}
+    plan.write_plan(conn, None, project, {"milestones": [*PLAN["milestones"], fourth]}, agent_id=None)
+
+    assert [m["lane"] for m in card(new(milestone=milestone))["milestones"]] == [lane]
+
+
 def test_a_card_shows_each_change_under_its_milestone(card):
     out = card(cut(), moved(), changed(), new(after=["R-6"]))
     assert out["milestones"] == [
-        {"id": "M2", "name": "Sharing", "lines": [
+        {"id": "M2", "name": "Sharing", "lane": "next", "lines": [
             {"kind": "new", "item": None, "title": "Export as CSV", "note": "Excel opens it", "after": ["R-6"]},
             {"kind": "changed", "item": "R-7", "title": "Link", "note": "also protects the export"},
             {"kind": "moved", "item": "R-8", "title": "Copy", "note": "from place 3 to place 1"}]},
-        {"id": "M3", "name": "Extras", "lines": [
+        {"id": "M3", "name": "Extras", "lane": "later", "lines": [
             {"kind": "cut", "item": "R-9", "title": "Print", "note": "no work was started"}]},
     ]
 
 
 def test_a_move_to_another_milestone_names_both(card):
     out = card(moved("R-6", 2, milestone="M3"))
-    assert out["milestones"] == [{"id": "M3", "name": "Extras", "lines": [
+    assert out["milestones"] == [{"id": "M3", "name": "Extras", "lane": "later", "lines": [
         {"kind": "moved", "item": "R-6", "title": "Sign in", "note": "from M2 to M3, place 2"}]}]
 
 
@@ -330,6 +338,28 @@ def test_a_card_keeps_the_limit_of_items(conn, card, pid):
                                    {"scope": SCOPE}, {"scope": f"\n{SCOPE}\n\n"}], ids=lambda b: str(b)[:30])
 def test_a_brief_change_that_is_wrong_or_changes_nothing_is_refused(card, brief):
     assert refused(card, brief=brief).code == "BAD_CHANGE"
+
+
+def _numbered(n: int) -> str:
+    return "\n".join(f"- {i}" for i in range(n))
+
+
+def test_a_brief_text_of_as_many_lines_as_a_card_takes_is_compared(card):
+    brief = {"scope": _numbered(2000).replace("\n", "\n\n")}  # empty lines are not compared
+
+    assert len(card(brief=brief)["brief"][0]["lines"]) == 2002  # two go, 2000 come
+
+
+@pytest.mark.parametrize("which", ["new", "old"])
+def test_a_brief_text_with_too_many_lines_is_refused(conn, project, card, which):
+    long = _numbered(2001)
+    if which == "old":
+        discovery.update_section(conn, None, {**project, "name": "Demo"}, "scope", long, None,
+                                 actor_type="human", actor_id="t")
+
+    e = refused(card, brief={"scope": long if which == "new" else "One line."})
+
+    assert e.code == "BAD_CHANGE" and "2000 lines" in e.message
 
 
 @pytest.mark.parametrize("data", [b"\xff\xfe broken", None], ids=["not utf-8", "a folder"])

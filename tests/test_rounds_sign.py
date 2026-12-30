@@ -1,15 +1,20 @@
 """The signature of a milestone round: who may give it, what it writes, and what happens when it is not given."""
 
+import contextlib
+import threading
+
 import pytest
 
+from moshpit import db
 from moshpit.flow import discovery
 from moshpit.gates import approvals
 from moshpit.gates.autonomy import set_autonomy
 from moshpit.gates.errors import GateError
 from tests.test_flow import build_flow  # noqa: F401
 from tests.test_lead_proposals import PLAIN
-from tests.test_rounds import ARCH_CHANGE, CHANGE, round_, rounds, started, to_architect, write  # noqa: F401
-from tests.waiting import until
+from tests.test_rounds import ARCH_CHANGE, CHANGE, round_, rounds, start, started, to_architect, write  # noqa: F401
+from tests.test_rounds_faults import database, login_expires, stop_run
+from tests.waiting import WAIT_S, until
 
 LEAD = "A-01"
 
@@ -174,3 +179,110 @@ def test_the_lead_changes_nothing_for_a_signed_round(round_):
         with pytest.raises(GateError) as e:
             f.c.portal.call(call)
         assert e.value.code == "CARD", e.value.message
+
+
+def ended(f, run_id):
+    """The run is over by itself: its agent may be started again."""
+    mgr = f.service.get_mgr()
+    f.c.portal.call(mgr.close, mgr.live[("demo", run_id)])
+    until(lambda: ("demo", run_id) not in mgr.live, "ended")
+
+
+def test_a_rejected_round_whose_analyst_is_gone_starts_a_new_one(round_):
+    f = round_
+    a = card(f)
+    old = rounds(f)[0]["analyst_run"]
+    ended(f, old)
+    f.ok(f.decide(a["id"], "reject", note="Only the names."))
+    until(lambda: any("Only the names." in t for t in f.crew.told["analyst"]), "a new analyst told")
+    assert f.crew.tools["analyst"].lv.run_id != old
+    write(f, "analyst", **{**CHANGE, "delivers": "Names only."})
+    assert (status(f), rounds(f)[0]["delivers"]) == ("questions", "Names only.")
+
+
+def test_a_rejected_round_whose_new_analyst_cannot_sign_in_is_dropped_and_the_milestone_starts_again(round_, monkeypatch):
+    f = round_
+    a = card(f)
+    ended(f, rounds(f)[0]["analyst_run"])
+    login_expires(f, monkeypatch)  # the run is written as failed, nothing is raised
+    f.ok(f.decide(a["id"], "reject", note="Only the names."))
+    until(lambda: status(f) == "dropped", "dropped")
+    f.service.get_mgr().auth_check = False  # signed in again
+    start(f)
+    assert [r["status"] for r in rounds(f)] == ["dropped", "questions"]
+
+
+def test_a_rejected_round_whose_analyst_a_person_stopped_is_dropped(round_):
+    f = round_
+    a = card(f)
+    stop_run(f, rounds(f)[0]["analyst_run"])  # the agent waits for a person: the start is refused
+    f.ok(f.decide(a["id"], "reject", note="Only the names."))
+    until(lambda: status(f) == "dropped", "dropped")
+
+
+def test_a_rejected_round_reaches_the_analyst_that_took_over(round_):
+    f = round_
+    a = card(f)
+    mgr = f.service.get_mgr()
+    old = rounds(f)[0]["analyst_run"]
+
+    async def analyst(client, text, tools):
+        f.crew.told["analyst"].append(text)
+        f.crew.tools["analyst"] = tools
+        if tools.lv.run_id == old:
+            await tools.handoff("goal: x. done: the proposal. next: wait for the signature.")
+
+    f.script.on["analyst"] = analyst
+    f.c.portal.call(mgr.request_handoff, "demo", old)
+    until(lambda: f.crew.tools["analyst"].lv.run_id != old, "handed off")
+    successor = f.crew.tools["analyst"].lv.run_id
+    f.ok(f.decide(a["id"], "reject", note="Only the names."))
+    until(lambda: any("Only the names." in t for t in f.crew.told["analyst"]), "the successor told")
+    assert f.crew.tools["analyst"].lv.run_id == successor and rounds(f)[0]["analyst_run"] == old
+    write(f, "analyst", **{**CHANGE, "delivers": "Names only."})
+    assert rounds(f)[0]["delivers"] == "Names only."
+
+
+def behind_a_writer(f, monkeypatch, somebody_else: str, call) -> None:
+    """`call()` of the service while another writer holds the lock with `somebody_else` not committed yet."""
+    waiting = threading.Event()
+    connect = f.service.conn
+
+    @contextlib.contextmanager
+    def watched():
+        with connect() as c:
+            c.set_trace_callback(lambda sql: sql.startswith(("BEGIN IMMEDIATE", "INSERT", "UPDATE")) and waiting.set())
+            yield c
+
+    other = db.connect(database(f))
+    db.begin_write(other)
+    other.execute(somebody_else)
+    monkeypatch.setattr(f.service, "conn", watched)
+    task = f.c.portal.start_task_soon(call)
+    assert waiting.wait(10)
+    other.commit()
+    other.close()
+    task.result(WAIT_S)
+    monkeypatch.setattr(f.service, "conn", connect)
+
+
+def test_a_round_sent_back_waits_for_the_write_lock_before_it_reads_the_round(round_, monkeypatch):
+    f = round_
+    card(f)
+    told = len(f.crew.told["analyst"])
+    behind_a_writer(f, monkeypatch, "UPDATE milestone_round SET status = 'dropped'",
+                    lambda: f.service.round_sent_back("demo", 1, "Reason: none given"))
+    assert (status(f), rounds(f)[0]["delivers"]) == ("dropped", CHANGE["delivers"])
+    assert len(f.crew.told["analyst"]) == told
+
+
+def test_a_signature_waits_for_the_write_lock_before_it_writes_the_texts(round_, monkeypatch):
+    f = round_
+    a = card(f)
+    before = texts(f)
+    with f.service.conn() as c:  # approved, and the step after it not done yet
+        c.execute("UPDATE approval SET status = 'approved' WHERE id = ?", (a["id"],))
+        c.commit()
+    behind_a_writer(f, monkeypatch, "UPDATE milestone_round SET status = 'dropped'",
+                    lambda: f.service.apply_round("demo"))
+    assert status(f) == "dropped" and texts(f) == before

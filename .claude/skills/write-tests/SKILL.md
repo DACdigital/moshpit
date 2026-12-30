@@ -1,96 +1,72 @@
 ---
 name: write-tests
-description: Use when you write or change tests in this repo, or review them. It lists the rules that keep tests stable and meaningful: behaviour not internals, no wall clock, one test entry point, failing test first.
+description: Use when you write or change tests in this repo, or review them. It lists the rules that keep tests stable and meaningful: behaviour not internals, no dependence on time, one test entry point, failing test first.
 ---
 
 # Write tests
 
-Short rules. They exist because of real flakes, weak tests and one out-of-memory crash.
-
-Builders and fixers: read this first. Answer the checklist questions for your tags before
-ready ([rule](../../../docs/worker-brief-template.md)).
-
 ## Run tests
+- Only with `scripts/test.sh [pytest args]`: it sets the memory cap and a per-test timeout and
+  makes and deletes the temp folder. Never `pytest` directly, never `--basetemp`.
+- Never read from a device or pipe (`/dev/zero`) without a byte limit and a timeout.
 
-- Run only the tests for the code you changed. The full suite runs in CI and is the final gate.
-- Run tests only with `scripts/test.sh [pytest args]`. It sets a memory cap and a
-  per-test timeout. Do not call `pytest` directly.
-- Do not pass `--basetemp`: `scripts/test.sh` makes the temp folder (in memory when there is
-  room) and deletes it.
-- Never read from a device or a pipe (for example `/dev/zero`) in a test without a byte
-  limit and a timeout.
-
-## Assert behaviour, not internals
-
-- Test what the code does for a caller: inputs, outputs, files, exit codes.
-- Do not patch module attributes. Do not call private names (a leading underscore).
-  A test that does this breaks on a harmless refactor and can pass on wrong behaviour.
-- Do not mock git or the file system in flow tests. Use a real temporary repository.
-- Use a fake only at a real boundary (network, the clock, an external service). See
-  `tests/fakes.py`.
+## Behaviour, not internals
+- Test what a caller gets: outputs, files, exit codes, the text a user sees, the audit row.
+- Go through the public entry point (hook, route, adapter). Do not patch module attributes or
+  call names with a leading underscore: such a test can pass on wrong behaviour.
+- Flow tests use a real temporary repository, not a mocked git or file system. A fake belongs
+  only at a real boundary (network, clock, external service): `tests/fakes.py`.
+- Assert the exact reason or class of a refusal, not only "refused".
+- Parametrize with fixed ids. A test name never depends on the machine, the time or a random
+  value, because the suite runs in parts on different machines.
 
 ## No wall clock
+- No `time.sleep`, `time.perf_counter`, `time.monotonic` or `time.time` (ruff `TID251`).
+- Browser tests: no `wait_for_timeout(`. Wait for the condition: `expect(locator)...`, or
+  `until` and `hold_open` from `tests/waiting.py`, or an `Event`.
+- A wait limit is only a safety net. It is many times longer than the thing takes, and never
+  the same time after which the thing happens by itself: a 30 s limit against a 30 s child
+  proves nothing. Name both numbers in the test.
+- "X happens after T" or "X never happens": pass a fake clock value, or count work.
+- Cost and scaling: count work. Read a step counter (like `WORK` in the read-only guard) at n
+  and at 2n.
+- Ports come from the fixture or from port 0, never a fixed number.
+- A helper you import must exist on main: `git grep -n "def <helper>" origin/main -- tests/`.
 
-- No `time.sleep`, `time.perf_counter`, `time.monotonic` or `time.time` in tests. Ruff rule
-  TID251 enforces it.
-- To check cost or "does not scale badly": **count work**. Use a step counter that the test
-  can read (like the `WORK` counter in the read-only guard) and compare the count at n and at 2n.
-- To wait for something: use `tests/waiting.py` (`until`, `hold_open`) or an `Event`.
-  It waits for the condition with a bounded time, not for a fixed time.
-- A pass at a fixed timestamp: pass a fake clock value, do not read the real one.
+Check before you push: `grep -nE "wait_for_timeout\(|sleep\(" <your test files>` prints nothing.
 
 ## Failing test first
+Write the test, see it fail for the right reason, commit it, then write the fix.
+`scripts/fail-to-pass.sh --base origin/main --pr-body-file <body file>` shows that new tests
+fail on the base. A test of behaviour main already has needs an exemption line with a true
+reason in the PR body.
 
-- Write the test, see it fail for the right reason, then write the fix.
-- Commit the test before the fix.
-- `scripts/fail-to-pass.sh --base origin/main` proves the new tests fail on the base and
-  pass on your head. Run it before you push.
+## Every guard has a test
+How to fill the "red" column of the guard table in [finish-task](../finish-task/SKILL.md):
 
-## Every guard line has a test
+1. Copy the worktree to a scratch folder outside the repo and run `uv sync` in the copy.
+2. `python -c "import moshpit; print(moshpit.__file__)"` must point into the copy. A copied
+   `.venv` imports the original source, and then every removal looks like it survived.
+3. Remove the line, or replace one operand with `True` (in an `and`) or `False` (in an `or`),
+   with an editor tool, not `sed -i`. Run the test, see red, restore. One copy serves all rows.
+4. Delete the copy.
 
-- For each line of a guard (a check that refuses, limits or sanitises input), there must
-  be a test that **fails when that line is removed**.
-- Check it: copy the worktree to a scratch folder outside the repo, run `uv sync` inside the
-  copy, and confirm `python -c "import moshpit; print(moshpit.__file__)"` points into the copy
-  (a copied `.venv` imports the original source, so every removal looks like it survived).
-  Remove the line with an editor tool, not `sed -i`, run the test, see red. Delete the copy
-  when done.
-- A test that still passes with the line removed does not test the line.
-
-## Table and property tests for guards
-
-- A guard is a class of inputs, not one input. Cover it with one table test or one
-  property test, not with a growing list of single cases.
-- For property tests (Hypothesis) use `derandomize=True` in pull request runs, so a run
-  cannot fail by chance. Random seeds belong in scheduled runs.
-- Good property: "a command the guard accepts, run in a throwaway sandbox, leaves the
-  folder unchanged".
-- When a bypass is found, add its input as a row and fix the class.
+A guard is a class of inputs: cover it with one table or property test, and add each bypass
+found later as a row. Hypothesis runs with `derandomize=True` in pull requests. Add a control:
+the refused input is really harmful, and normal inputs still pass.
 
 ## No hiding a flake
-
-- No retries, reruns, `skip` or `xfail` to get green. They hide real races.
-- A flaky test is a bug in the test or in the code. Find the cause. Fix it or report it.
-- Do not add a longer sleep or a larger timeout as the fix.
+No retry, rerun, `skip` or `xfail` to get green, and no longer sleep or larger timeout as the
+fix. A flaky test is a bug in the test or the code: find the cause, or report it.
 
 ## Safe data
-
-- FAKE secrets only: obvious fake tokens and keys. Never a real credential.
-- Tests never touch the real git config, `HOME`, `~/.ssh` or the network.
-  Use a temporary `HOME` and a temporary repository; see `tests/git_isolation.py`.
-- Git config is changed only inside a temporary repository.
-- `scripts/check-git-config.sh` must stay green.
+- FAKE secrets only. Build values that look like keys from parts: one pushed full-looking key
+  turns the secret audit red on every PR, also after the file is fixed.
+- Tests never touch the real git config, `HOME`, `~/.ssh` or the network. Use a temporary
+  `HOME` and repository (`tests/git_isolation.py`); `scripts/check-git-config.sh` stays green.
+- Do not make a file unreadable with `chmod`: some CI jobs run as root, which reads it anyway.
+  Make the call fail in the code (monkeypatch it with `PermissionError`).
 
 ## Migrations
-
-- Assert the **effect** of a migration (the new column exists, old rows are converted,
-  data is kept).
-- Do not assert the schema number. A new migration must not break unrelated tests.
-
-## Checklist before you push
-
-- [ ] Touched tests run through `scripts/test.sh`, green.
-- [ ] New tests fail on the base (`scripts/fail-to-pass.sh`).
-- [ ] No sleep, no clock, no private names, no patched attributes.
-- [ ] Each guard line has a test that goes red without it.
-- [ ] No skip, xfail or retry added.
+Assert the effect (the column exists, old rows are converted, data is kept), never the schema
+number.
