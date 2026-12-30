@@ -171,6 +171,36 @@ def test_a_folder_that_cannot_be_attached_is_refused(client, repo, make, status,
     assert client.get("/v1/attach/invoice-desk").status_code == 404
 
 
+@pytest.mark.parametrize(("kind", "status", "holds"), [
+    ("repo", 200, True),
+    ("plain", 200, False),
+    ("moshpit", 200, False),
+    ("outside", 403, None),
+    ("missing", 404, None),
+])
+def test_check_folder_answers_what_holds_code(client, repo, kind, status, holds):
+    """The wizard's Next asks before it advances: does the typed folder already hold code? A repository answers true.
+    A plain folder and a folder that is already a project answer false. A path that is not there or is outside the
+    roots answers as every route answers it."""
+    if kind == "repo":
+        path = repo
+    elif kind == "plain":
+        path = _plain_folder(repo)
+    elif kind == "moshpit":
+        path = _has_moshpit(repo)
+    elif kind == "outside":
+        path = "/etc"
+    else:
+        path = repo / "missing"
+    got = client.get("/v1/check-folder", params={"path": str(path)})
+    assert got.status_code == status, got.text
+    if holds is None:
+        code = {"outside": "PATH_OUTSIDE_ROOTS", "missing": "PATH_NOT_FOUND"}[kind]
+        assert got.json()["error"]["code"] == code
+    else:
+        assert got.json() == {"holds_code": holds}
+
+
 def test_a_folder_in_moshpits_own_data_is_refused(client, database):
     own = init_repo(database.parent / "inside")
     assert attach(client, own).json()["error"]["code"] == "PATH_DENIED"
