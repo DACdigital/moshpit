@@ -237,6 +237,29 @@ def test_a_note_over_the_limit_is_refused_as_text(browser, server, viewport):
         ctx.close()
 
 
+def test_a_start_whose_save_is_refused_shows_the_text_and_starts_nothing(browser, server):
+    """Start saves an unsaved note first: when that save is refused, the refusal shows as text and the folder is not
+    started — no project is made, the page stays where it is."""
+    ctx, page = open_attach(browser, server, DESKTOP, LOOKING)
+    try:
+        page.get_by_role("heading", name="Your project").wait_for()
+
+        def too_long(route):
+            route.fulfill(status=422, content_type="application/json",
+                          body='{"error": {"code": "NOTE_TOO_LONG", "message": "the note is over 2000 characters; write a shorter one"}}')
+
+        page.route("**/attach/*/note", too_long)
+        page.get_by_label("What do you want next?").fill("customers should pay by card")
+        page.get_by_role("button", name="Start the project").click()
+        alert = page.get_by_role("alert")
+        alert.wait_for()
+        assert "shorter" in (alert.text_content() or ""), "the refused save during Start does not show as text"
+        assert "/attach/" in page.url, f"Start went on and left the folder: {page.url}"
+    finally:
+        close_page(page)
+        ctx.close()
+
+
 @pytest.mark.parametrize("viewport", [PHONE, DESKTOP], ids=["phone", "desktop"])
 def test_starting_lands_on_the_project_home_and_the_old_address_redirects(browser, started_server, viewport):
     ctx, page = open_attach(browser, started_server, viewport, STARTED)
