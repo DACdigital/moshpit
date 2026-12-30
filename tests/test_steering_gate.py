@@ -7,6 +7,7 @@ import pytest
 
 from moshpit import audit
 from moshpit.flow import acceptance, po
+from moshpit.flow.service import FlowService
 from moshpit.gates import approvals
 from moshpit.gates.autonomy import set_autonomy
 from moshpit.gates.errors import GateError
@@ -81,6 +82,17 @@ def test_with_a_change_only_a_person_approves_it_is_the_persons():
     ("docs/unittest.py", False), ("tests/helpers.py", False)])
 def test_which_files_steer_the_test_run(path, steers):
     assert bool(acceptance.STEERS_RE.fullmatch(path)) is steers
+
+
+@pytest.mark.parametrize("settings, named", [("", ["conftest.py"]), ("acceptance: false\n", [])], ids=["on", "off"])
+def test_setup_files_are_named_only_in_a_project_with_the_acceptance_flow(repo, settings, named):
+    (repo / ".moshpit").mkdir()
+    (repo / ".moshpit" / "project.yaml").write_text("name: Demo\n" + settings)
+    main = run_git(repo, "rev-parse", "HEAD")
+    run_git(repo, "switch", "-q", "-c", "work")
+    commit_in(repo, {"conftest.py": "# new\n"}, "a setup file")
+    head = run_git(repo, "rev-parse", "HEAD")
+    assert FlowService._steers_tests({"repo_path": str(repo)}, main, head) == named
 
 
 def test_an_old_setup_file_brought_back_through_a_second_merge_base_is_named(two_items, monkeypatch):  # noqa: F811

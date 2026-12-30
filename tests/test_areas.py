@@ -78,6 +78,17 @@ def test_an_area_of_many_folders_names_two_and_counts_the_rest():
     assert [a["name"] for a in cut(files)["areas"]] == ["big", "s1, s2 and 1 more"]
 
 
+@pytest.mark.parametrize(("files", "names"), [
+    (_many("web/components", 60) | _many("web/hooks", 60) | _many("api", 80), ["api", "web"]),
+    (_many("big", MAX_SOURCE) | _many("s1", 10) | _many("s2", 10) | _many("s3", 10), ["big", "s1, s2 and 1 more"]),
+    (_files("README.md", "LICENSE"), ["Project files"]),
+])
+def test_an_area_is_named_by_its_own_folder_not_by_its_files_deeper_folders(files, names):
+    """A group is named by the folder it was cut into, not by where its files happen to lie: 'web' stays 'web' when its
+    files are in web/components and web/hooks. Only the top-level group (folder "") is named by its files' folders."""
+    assert [a["name"] for a in cut(files)["areas"]] == names
+
+
 def test_there_are_never_more_areas_than_the_limit():
     files: dict = {}
     for n in range(40):
@@ -158,6 +169,17 @@ def test_tests_do_not_count_against_the_size_of_an_area():
     files = _many("src/billing", 100) | _files(*(f"src/billing/t{i}_test.py" for i in range(200)))
     [area] = cut(files)["areas"]
     assert (area["source"], area["tests"]) == (100, 200)
+
+
+def test_past_the_join_bound_the_cut_merges_by_size_not_by_sibling_folder():
+    """The neighbour join scans every group at every step: seconds on thousands of folders. Past a bound it is skipped
+    and the smallest groups are merged by size until the area limit holds, so sibling folders can land apart."""
+    files = (_many("p/one", 2) | _many("p/two", 140) | _many("p/three", 145)
+             | {f"z{n}/x.py": ("100644", 10) for n in range(450)})
+    result = cut(files)
+    assert len(result["areas"]) == MAX_AREAS
+    assert sorted(f for a in result["areas"] for f in a["files"]) == sorted(files)
+    assert _area_of(result, "p/one/f0.py") != _area_of(result, "p/two/f0.py")
 
 
 def test_the_same_files_in_another_order_give_the_same_areas():

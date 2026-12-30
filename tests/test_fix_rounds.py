@@ -321,7 +321,9 @@ def test_a_refused_start_does_not_stop_the_note_to_the_other_role(flow, monkeypa
     async def start_run(pid, agent_id, prompt, **kw):
         if not started:
             started.append("refused")
-            raise RunError(409, "START_STOPPED", "stopped by you")
+            # a non-stops code: a stop or a pause holds the whole notice for the resume instead, and
+            # test_discovery_send_back.py proves that replay; this fake keeps the test on the kept-row path
+            raise RunError(409, "TASK_BUSY", "the task already has a run")
         started.append(prompt)
         return {"id": "r-2"}
 
@@ -338,7 +340,7 @@ def test_a_refused_start_does_not_stop_the_note_to_the_other_role(flow, monkeypa
     rows = f.sql("SELECT object_id, detail FROM audit_event WHERE action = 'fix note not delivered'")
     assert [r["object_id"] for r in rows] == ["analyst"]
     detail = json.loads(rows[0]["detail"])
-    assert "stopped by you" in detail["reason"] and "tries" not in detail  # refused at once: why, not how often
+    assert "the task already has a run" in detail["reason"] and "tries" not in detail  # refused at once: why, not how often
 
 
 def test_a_fix_note_that_cannot_be_delivered_waits_for_the_person(flow, monkeypatch):
@@ -357,8 +359,9 @@ def test_a_fix_note_that_cannot_be_delivered_waits_for_the_person(flow, monkeypa
     f.until(lambda: len(f.sql("SELECT 1 FROM audit_event WHERE action = 'fix note not delivered'")) == 2, "both rows")
     by = f.sql("SELECT actor_type, actor_id FROM audit_event WHERE action = 'fix note not delivered'")[0]
     assert by == {"actor_type": "moshpit", "actor_id": "moshpit"}
-    detail = f.sql("SELECT detail FROM audit_event WHERE action = 'fix note not delivered'")[0]["detail"]
-    assert json.loads(detail) == {"round": 1, "tries": 10}
+    detail = json.loads(f.sql("SELECT detail FROM audit_event WHERE action = 'fix note not delivered'")[0]["detail"])
+    assert detail["round"] == 1 and detail["tries"] == 10  # the row still names the round and the tries
+    assert detail["kind"] == "fix round" and "The lead says not yet" in detail["text"]  # and keeps the note itself
     assert disc(f)["next"]["text"] == ("Fix round 1: Stuck: the analyst and architect did not get the note. "
                                        "Waiting for you: Send back or Sign")
     monkeypatch.setattr(mgr, "send_message", send)
