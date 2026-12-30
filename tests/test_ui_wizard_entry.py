@@ -11,6 +11,7 @@ import re
 from pathlib import Path
 
 import pytest
+from playwright.sync_api import expect
 
 from moshpit.api import create_app
 from tests.conftest import init_repo
@@ -120,6 +121,40 @@ def test_a_folder_that_is_not_there_advances_without_an_offer(browser, app, size
         press_next(page)
         page.get_by_role("group", name="Project type").wait_for()
         assert page.get_by_text(OFFER).count() == 0
+    finally:
+        close_page(page)
+        ctx.close()
+
+
+@pytest.mark.parametrize("size", list(SIZES))
+def test_the_offer_clears_when_the_folder_changes(browser, app, size):
+    """The offer speaks of the folder that was checked: when the folder changes, it is gone."""
+    base, code, plain, tmp_path = app
+    ctx = browser.new_context(viewport=SIZES[size])
+    page = ctx.new_page()
+    try:
+        open_step1(page, base, code)
+        press_next(page)
+        page.get_by_text(OFFER).wait_for()
+        page.locator("#w-repo").fill(str(plain))
+        expect(page.get_by_text(OFFER)).to_have_count(0)
+    finally:
+        close_page(page)
+        ctx.close()
+
+
+@pytest.mark.parametrize("size", list(SIZES))
+def test_the_offer_clears_when_the_name_changes(browser, app, size):
+    """The offer names the project that would be made of it: when the name changes, it is gone."""
+    base, code, plain, tmp_path = app
+    ctx = browser.new_context(viewport=SIZES[size])
+    page = ctx.new_page()
+    try:
+        open_step1(page, base, code)
+        press_next(page)
+        page.get_by_text(OFFER).wait_for()
+        page.locator("#w-name").fill("Invoice desk, the second one")
+        expect(page.get_by_text(OFFER)).to_have_count(0)
     finally:
         close_page(page)
         ctx.close()
