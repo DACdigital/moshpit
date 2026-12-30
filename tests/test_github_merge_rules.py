@@ -129,8 +129,10 @@ def test_the_rules_are_read_again_for_the_main_that_was_taken(m):
                 return taken[0]
             return github_main.take(c, project, bus=m.app.flow.bus)
 
-        got = github_merge.step(c, project, m.tid, bus=m.app.flow.bus, memory=Quiet(), runner=m, actor_type="human",
-                                actor_id="owner", auto_review=True, take_main=take)
+        # the settings on main changed, so the flow runs the merge check again before the step merges
+        got = m.app.flow._merge_on_checked_main(c, "demo", m.tid, lambda: {"step": github_merge.step(
+            c, project, m.tid, bus=m.app.flow.bus, memory=Quiet(), runner=m, actor_type="human", actor_id="owner",
+            auto_review=True, take_main=take)})["step"]
     assert got == github_merge.Step("done", "merged") and run_git(repo, "branch", "--list", f"task/{m.tid}")
 
 

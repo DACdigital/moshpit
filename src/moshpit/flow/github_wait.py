@@ -16,7 +16,8 @@ ACTION = "github merge wait"
 EVERY_S = 60  # a green check list has to last two minutes, so this reads it often enough
 TELL_AFTER_S = 2 * 3600
 # Refusals of a local rule that end by themselves or by the person's next step in the project folder: tried again.
-_PASSING = frozenset({"REPO_DIRTY", "WRONG_BRANCH", "GIT_FAILED", "MERGE_SCAN_FAILED", "MERGE_CHECK_ERROR"})
+_PASSING = frozenset({"REPO_DIRTY", "WRONG_BRANCH", "GIT_FAILED", "MERGE_SCAN_FAILED", "MERGE_CHECK_ERROR", "MAIN_MOVED",
+                      "MERGE_CHECK_RUNNING"})
 _AT_ONCE = ("rule", "merged_rule", "check_error")  # waits the person hears of without the two hours
 _ON_GITHUB = ("take_back", "newer_work", "merged_base", "merged_head", "merged_rule")  # reasons that come after GitHub merged
 

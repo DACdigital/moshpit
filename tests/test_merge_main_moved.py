@@ -5,6 +5,7 @@ import json
 
 import pytest
 
+from moshpit.flow import checks
 from tests.flow_env import PLAN, builder, commit_in
 from tests.test_acceptance import scenario_gates, waive
 from tests.test_acceptance_earlier import KEEPS, merge_r1, two_items  # noqa: F401 - the fixture
@@ -98,3 +99,20 @@ def test_a_card_raised_again_keeps_the_main_of_its_check(two_items, moves, again
     assert new["id"] != gate["id"] and new["payload"]["reopened"] and checks_run(f) == before
     assert f.ok(f.decide(new["id"]))["effects"]["merge"]["outcome"] == "merged"
     assert checks_run(f) - before == again and merged_into_main(f, "T-1")
+
+
+def test_a_main_that_moves_during_every_check_is_not_merged_into(two_items, monkeypatch):  # noqa: F811
+    f = two_items
+    gate = f.ok(merge_r1(f, KEEPS), 201)["approval"]
+    ran, real = [], checks.merged_with_main
+
+    def moves_main(*args, **kwargs):
+        ran.append(1)
+        commit_in(f.repo, {"notes.txt": f"note {len(ran)}\n"}, "main moves")
+        return real(*args, **kwargs)
+
+    commit_in(f.repo, {"notes.txt": "a note\n"}, "main moves")
+    monkeypatch.setattr(checks, "merged_with_main", moves_main)
+    said = f.ok(f.decide(gate["id"]))["effects"]["merge"]
+    assert said["outcome"] == "failed" and said["code"] == "MAIN_MOVED", said
+    assert len(ran) == 2 and status_of(f, gate) == "approved" and not merged_into_main(f, "T-1")
