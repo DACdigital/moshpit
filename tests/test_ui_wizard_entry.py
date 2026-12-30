@@ -222,6 +222,8 @@ def test_a_waiting_row_is_reopened_with_its_saved_note(browser, app, size):
         page.get_by_role("button", name="Look at it first").click()
         page.wait_for_url(re.compile(rf"#/attach/{SLUG}"))
         expect(box).to_have_value("customers should pay by card")
+        if SHOTS:
+            page.screenshot(path=str(Path(SHOTS) / f"wizard-reopened-{SIZES[size]['width']}.png"), full_page=True)
     finally:
         close_page(page)
         ctx.close()
@@ -258,6 +260,8 @@ def test_a_look_in_flight_disables_the_offer_and_ignores_a_second_press(browser,
         expect(page.locator("#w-name")).to_be_disabled()
         expect(page.locator("#w-repo")).to_be_disabled()
         expect(page.get_by_role("button", name=re.compile("Choose folder"))).to_be_disabled()
+        if SHOTS:
+            page.screenshot(path=str(Path(SHOTS) / f"wizard-looking-{SIZES[size]['width']}.png"), full_page=True)
         looking.click(force=True)  # a second press while it looks sends nothing
         assert len(held) == 1
         held[0].fulfill(status=409, content_type="application/json",  # the folder was taken while the look ran
