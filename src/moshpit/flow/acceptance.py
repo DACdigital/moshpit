@@ -779,15 +779,15 @@ def should_run(conn, project: dict, task: dict) -> dict | None:
 
 def not_due_line(conn, project: dict, task: dict, ran: list[dict]) -> dict | None:
     """The line of the merge card for the task's own item when it has approved tests and none ran: they are not due
-    while another code task of the item is unfinished. `waiting`: those tasks."""
+    while another code task of the item is unfinished. `waiting`: the builder tasks of the item that are not merged
+    yet, in any status, so a task in review is named and the card does not claim no open task builds the item."""
     item = task.get("item_id")
     if not item or not settings(project)["on"] or any(r["item"] == item for r in ran):
         return None
     s = get_set(conn, project["id"], item)
     if not s or s["status"] != "approved" or not s["scenarios"] or not s["test_task_id"]:
         return None
-    waiting = [r["id"] for r in conn.execute(OPEN_BUILDER + " AND id != ?", (project["id"], item, task["id"]))
-               if r["status"] != "review"]
+    waiting = [r["id"] for r in conn.execute(OPEN_BUILDER + " AND id != ?", (project["id"], item, task["id"]))]
     return {"item": item, "passed": 0, "total": len(s["scenarios"]), "waiting": waiting}
 
 

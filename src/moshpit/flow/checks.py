@@ -315,13 +315,14 @@ def merged_with_main(project: dict, task: dict, *, test: list[str] | None, timeo
                  "total": len(own["scenarios"]), "own": True}] if own and acceptance_spec else []
         if data_dir:  # reached only when every earlier item passed
             for ent in earlier or []:
-                ids = [s["id"] for s in ent["scenarios"]]
+                # a wanted change counts the scenarios that ran after it: the new ones, less what a person waived
+                ids = [s["id"] for s in ent.get("new_scenarios", ent["scenarios"])]
                 waived_ids = let_go.get(ent["item"], set()) & set(ids)  # a person let these go: they did not pass
-                cut = set(ent.get("named") or ()) | waived_ids  # named by a wanted change: cut from the old run
-                line = {"item": ent["item"], "passed": sum(1 for i in ids if i not in cut), "total": len(ids)}
+                line = {"item": ent["item"], "passed": sum(1 for i in ids if i not in waived_ids), "total": len(ids)}
                 if waived_ids:
                     line["waived"] = len(waived_ids)
-                lines.append(line)
+                if ids:  # a wanted change that leaves no scenario has no line
+                    lines.append(line)
         if lines:
             extra["acceptance"] = lines
         if own:
