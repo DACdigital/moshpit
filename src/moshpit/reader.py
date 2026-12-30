@@ -23,8 +23,9 @@ FORM = ('{"summary": "what this part of the code is, in a few sentences", "lines
 
 
 def _text(value: Any, name: str, limit: int) -> str:
-    if not isinstance(value, str) or not value.strip() or len(value) > limit:
-        raise ValueError(f"{name} must be a text of 1 to {limit} characters")
+    # one line of plain text: no line end, control or direction character
+    if not isinstance(value, str) or not value.strip() or len(value) > limit or not value.isprintable():
+        raise ValueError(f"{name} must be one line of plain text, 1 to {limit} characters")
     return value.strip()
 
 
@@ -36,8 +37,7 @@ def _only(value: Any, name: str, fields: tuple[str, ...]) -> dict:
 
 def _path(value: Any) -> str:
     path = _text(value, "a file", MAX_PATH)
-    # a path from the root has an empty first part
-    if not path.isprintable() or any(p in ("", ".", "..") for p in path.split("/")):
+    if any(p in ("", ".", "..") for p in path.split("/")):  # a path from the root has an empty first part
         raise ValueError("a file must be a path inside the copy, written from its top folder")
     return path
 

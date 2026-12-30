@@ -104,7 +104,7 @@ def test_a_commit_read_in_several_parts_gives_the_same_copy(tmp_path, data_dir):
 LIMITS = {
     "files": (snapshot.Limits(files=2), snapshot.Limits(files=3)),
     "bytes": (snapshot.Limits(total_bytes=11), snapshot.Limits(total_bytes=12)),
-    "depth": (snapshot.Limits(depth=3), snapshot.Limits(depth=4)),
+    "depth": (snapshot.Limits(depth=2), snapshot.Limits(depth=3)),
     "listing": (snapshot.Limits(listing_bytes=100), snapshot.Limits(listing_bytes=10_000)),
 }
 
