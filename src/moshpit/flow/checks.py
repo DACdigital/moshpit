@@ -283,6 +283,7 @@ def merged_with_main(project: dict, task: dict, *, test: list[str] | None, timeo
         if mobile_ran:
             extra["mobile_checked"] = True  # someone then decides: this pass is not a final approval (human_only)
         own, failed = None, None
+        let_go: dict[str, set[str]] = {}  # {item: scenario ids a person waived in this check}: they did not pass
         if acceptance_spec and data_dir:
             own = acceptance.run(project, acceptance_spec, wt, data_dir, task_id=task["id"], commit=merged,
                                  timeout=timeout)
@@ -298,6 +299,8 @@ def merged_with_main(project: dict, task: dict, *, test: list[str] | None, timeo
             found = {k: ran[k] for k in waiver.NAMED}
             if taken := waiver.apply(found, waived or {}):
                 extra["waived"] = taken
+                for w in taken:
+                    let_go.setdefault(w["item"], set()).update(w["scenarios"])
             ran |= found
             extra["earlier_runs"] = {"seconds": ran["seconds"], "on_main": ran["on_main"]}
             lists = {k: ran[k] for k in ("broke", "red", "not_run") if ran[k]}
@@ -311,7 +314,14 @@ def merged_with_main(project: dict, task: dict, *, test: list[str] | None, timeo
         lines = [{"item": acceptance_spec["item"], "passed": sum(s["outcome"] == "pass" for s in own["scenarios"]),
                  "total": len(own["scenarios"]), "own": True}] if own and acceptance_spec else []
         if data_dir:  # reached only when every earlier item passed
-            lines += [{"item": e["item"], "passed": len(e["scenarios"]), "total": len(e["scenarios"])} for e in earlier or []]
+            for ent in earlier or []:
+                ids = [s["id"] for s in ent["scenarios"]]
+                waived_ids = let_go.get(ent["item"], set()) & set(ids)  # a person let these go: they did not pass
+                cut = set(ent.get("named") or ()) | waived_ids  # named by a wanted change: cut from the old run
+                line = {"item": ent["item"], "passed": sum(1 for i in ids if i not in cut), "total": len(ids)}
+                if waived_ids:
+                    line["waived"] = len(waived_ids)
+                lines.append(line)
         if lines:
             extra["acceptance"] = lines
         if own:

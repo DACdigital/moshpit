@@ -382,6 +382,7 @@ _NOT_CHECKED = {
     "no_criteria": ("the spec has no criteria", "their specs have no criteria"),
     "no_tester": ("the project had no test-agent role when its scenarios were approved",
                   "the project had no test-agent role when their scenarios were approved"),
+    "waived": ("a person waived its acceptance", "a person waived their acceptance"),
 }
 
 
@@ -389,6 +390,8 @@ def _never_checked(s: dict) -> str | None:
     """The key of `_NOT_CHECKED` for a set that will get no acceptance check, else None."""
     if s["status"] == "skipped":
         return "skipped"
+    if s["status"] == "waived":  # a person has decided about this item: the cards say so
+        return "waived"
     if s["status"] == "approved" and not s["test_task_id"]:
         return "no_criteria" if s["no_criteria"] else "no_tester"
     return None
