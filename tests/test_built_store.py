@@ -131,7 +131,7 @@ def test_a_reader_line_is_scrubbed_before_it_is_stored(tmp_path):
 
 
 def test_a_reader_area_is_scrubbed_before_it_is_stored(tmp_path):
-    """The lead's nit fix: safe_text stays (the PO named it), and the area of a reader line is scrubbed too."""
+    """The area of a reader line is scrubbed too."""
     conn = _conn(tmp_path)
     stored = built_store.add_line(conn, "p", f"Deploy {_fake_key()}", "the deploy works", "reader", SHA)
     assert stored["area"] == "Deploy <secret><secret>"
@@ -221,7 +221,7 @@ def test_correct_naming_a_line_of_another_project_is_refused(tmp_path):
 
 
 def test_correcting_the_same_line_twice_is_refused(tmp_path):
-    """The review's stale page: correcting L-1 twice must not show both corrections side by side."""
+    """Correcting L-1 twice must not show both corrections side by side."""
     conn = _conn(tmp_path)
     built_store.add_line(conn, "p", "Payments", "the checkout page is broken", "reader", SHA)
     built_store.correct(conn, "p", "L-1", "it works now")
