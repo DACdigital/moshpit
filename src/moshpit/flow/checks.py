@@ -283,6 +283,7 @@ def merged_with_main(project: dict, task: dict, *, test: list[str] | None, timeo
         if mobile_ran:
             extra["mobile_checked"] = True  # someone then decides: this pass is not a final approval (human_only)
         own, failed = None, None
+        let_go: dict[str, set[str]] = {}  # {item: scenario ids a person waived in this check}: they did not pass
         if acceptance_spec and data_dir:
             own = acceptance.run(project, acceptance_spec, wt, data_dir, task_id=task["id"], commit=merged,
                                  timeout=timeout)
@@ -298,6 +299,8 @@ def merged_with_main(project: dict, task: dict, *, test: list[str] | None, timeo
             found = {k: ran[k] for k in waiver.NAMED}
             if taken := waiver.apply(found, waived or {}):
                 extra["waived"] = taken
+                for w in taken:
+                    let_go.setdefault(w["item"], set()).update(w["scenarios"])
             ran |= found
             extra["earlier_runs"] = {"seconds": ran["seconds"], "on_main": ran["on_main"]}
             lists = {k: ran[k] for k in ("broke", "red", "not_run") if ran[k]}
@@ -308,6 +311,20 @@ def merged_with_main(project: dict, task: dict, *, test: list[str] | None, timeo
                 return failed | lists | extra
         if failed:
             return failed | extra
+        lines = [{"item": acceptance_spec["item"], "passed": sum(s["outcome"] == "pass" for s in own["scenarios"]),
+                 "total": len(own["scenarios"]), "own": True}] if own and acceptance_spec else []
+        if data_dir:  # reached only when every earlier item passed
+            for ent in earlier or []:
+                # a wanted change counts the scenarios that ran after it: the new ones, less what a person waived
+                ids = [s["id"] for s in ent.get("new_scenarios", ent["scenarios"])]
+                waived_ids = let_go.get(ent["item"], set()) & set(ids)  # a person let these go: they did not pass
+                line = {"item": ent["item"], "passed": sum(1 for i in ids if i not in waived_ids), "total": len(ids)}
+                if waived_ids:
+                    line["waived"] = len(waived_ids)
+                if ids:  # a wanted change that leaves no scenario has no line
+                    lines.append(line)
+        if lines:
+            extra["acceptance"] = lines
         if own:
             return {"ok": True, "reason": "acceptance_pass", "scenarios": own["scenarios"], "log_tail": text[-LOG_TAIL:],
                     **extra}
