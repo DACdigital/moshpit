@@ -57,6 +57,8 @@ export default function Wizard() {
   const [srcs, setSrcs] = useState<SourceDraft[]>([])
   const [creating, setCreating] = useState(false)
   const [fail, setFail] = useState<Fail | null>(null)
+  const [offer, setOffer] = useState<string | null>(null)  // the folder the check said holds code; null: no offer
+  const [offerErr, setOfferErr] = useState('')  // what a refused "Look at it first" said
   const types = useAsync(() => api.projectTypes(), [])
   const kinds = useAsync(() => api.sourceKinds(), [])
   const queue = useAsync(() => api.queue(), [])
@@ -82,7 +84,7 @@ export default function Wizard() {
     setPickErr('')
     try {
       const r = await api.chooseFolder()
-      if (!r.cancelled && r.path) setRepo(r.path)
+      if (!r.cancelled && r.path) { setRepo(r.path); setOffer(null); setOfferErr('') }
     } catch (e) {
       // A typed path gets the same guard and the same config, so a path or config error never offers typing as the way out.
       const say = (m: string) => (/[.!?]$/.test(m) ? m : `${m}.`) // server messages have no final period
@@ -101,6 +103,30 @@ export default function Wizard() {
   const alive = useRef(true)  // false once the wizard is gone: a late answer must not navigate anywhere
   useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
   const pressRef = useRef(0)  // one more per press: a lookup that answers late belongs to the press whose number it carries
+
+  // Step 1's Next asks the folder check before it advances: a folder that already holds code gets the offer instead
+  // of step 2. A check that errors or answers false advances as the wizard always did.
+  const next = async () => {
+    if (step === 1) {
+      const typed = repo.trim()
+      try {
+        const r = await api.checkFolder(typed)
+        if (alive.current && r.holds_code) { setOffer(typed); setOfferErr(''); return }
+      } catch { /* the check did not come: no offer, the wizard advances as it always did */ }
+    }
+    if (alive.current) setStep(step + 1)
+  }
+
+  // "Look at it first": make the attach row and open the page for it. A refusal shows as text; the offer stays.
+  const lookFirst = async () => {
+    setOfferErr('')
+    try {
+      const made = await api.createAttach({ name: name.trim(), repo_path: offer! })
+      if (alive.current) nav(`/attach/${made.id}`)
+    } catch (e) {
+      if (alive.current) setOfferErr(errText(e))
+    }
+  }
 
   const ok1 = name.trim().length > 0 && repo.trim().length > 0
   const ok2 = picked.length > 0 && Number.isInteger(agents) && agents >= 1 && agents <= 200
@@ -172,13 +198,13 @@ export default function Wizard() {
           <>
             <div className="field">
               <label htmlFor="w-name">Project name</label>
-              <input id="w-name" type="text" value={name} onChange={(e) => setName(e.target.value)} placeholder="Invoice reconciler" autoFocus />
+              <input id="w-name" type="text" value={name} onChange={(e) => { setName(e.target.value); setOffer(null); setOfferErr('') }} placeholder="Invoice reconciler" autoFocus />
               {name.trim() && <span className="help">Project id: <code>{slug(name)}</code></span>}
             </div>
             <div className="field">
               <label htmlFor="w-repo">Repo folder (on {ON_COMPUTER ? 'this machine' : 'the moshpit computer'})</label>
               <div className="pick">
-                <input id="w-repo" type="text" value={repo} onChange={(e) => setRepo(e.target.value)} placeholder="/home/you/projects/invoice-reconciler" />
+                <input id="w-repo" type="text" value={repo} onChange={(e) => { setRepo(e.target.value); setOffer(null); setOfferErr('') }} placeholder="/home/you/projects/invoice-reconciler" />
                 <button type="button" className="btn btn-line" disabled={picking || !ON_COMPUTER} onClick={choose}><Icon name="folder" />{picking ? 'Waiting for the dialog' : 'Choose folder...'}</button>
               </div>
               {!ON_COMPUTER && <span className="help off-why" role="note">Only on the computer that runs moshpit: the button opens a window there. You can type the path here.</span>}
@@ -187,6 +213,16 @@ export default function Wizard() {
               <span className="help">The code lives here. moshpit adds a <code>.moshpit/</code> folder with roles, gates and the brief.</span>
             </div>
             <label className="check"><input type="checkbox" checked={create} onChange={(e) => setCreate(e.target.checked)} />Create the folder and run <code>git init</code> if it does not exist</label>
+            {offer !== null && offer === repo.trim() && (
+              <div className="note" style={{ marginTop: 12 }}>
+                <div>This folder already has code. moshpit looks before it writes anything.</div>
+                <div className="row wrap" style={{ marginTop: 10 }}>
+                  <button type="button" className="btn btn-go" onClick={lookFirst}>Look at it first</button>
+                  <button type="button" className="btn btn-line" onClick={() => { setOffer(null); setOfferErr(''); setStep(step + 1) }}>Create the project anyway</button>
+                </div>
+                {offerErr && <span className="help pick-err" role="alert">{offerErr}</span>}
+              </div>
+            )}
           </>
         )}
         {step === 2 && (
@@ -257,7 +293,7 @@ export default function Wizard() {
           {step > 1 ? <button className="btn btn-line" onClick={() => setStep(step - 1)}>Back</button> : <Link to="/" className="btn btn-line">Cancel</Link>}
           <span className="grow" />
           {step < 3
-            ? <button className="btn btn-go" disabled={(step === 1 && !ok1) || (step === 2 && !ok2)} onClick={() => setStep(step + 1)}>Next<Icon name="chevron" /></button>
+            ? <button className="btn btn-go" disabled={(step === 1 && !ok1) || (step === 2 && !ok2)} onClick={next}>Next<Icon name="chevron" /></button>
             : <button className="btn btn-go" disabled={creating || !ok1} onClick={submit}><Icon name="play" />{creating ? 'Creating' : msg.trim() ? 'Create and start Discovery' : 'Create project'}</button>}
         </div>
       </div>
