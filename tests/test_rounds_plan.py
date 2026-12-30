@@ -411,6 +411,22 @@ def test_a_round_signed_while_dispatch_is_paused_is_planned_after_it(signing):
     assert rounds(f)[0]["planner_run"]
 
 
+def test_a_run_end_while_dispatch_is_paused_keeps_the_start_of_the_planner(signing):
+    f = signing
+    a = card(f)
+    f.ok(f.post("/build/dispatcher/pause", {"reason": "wait"}))
+    f.ok(f.decide(a["id"]))
+    until(lambda: status(f) == "plan" and f.sql("SELECT 1 FROM held_step WHERE step = 'plan_round'"), "the start is kept")
+    with f.service.conn() as c:  # as after a signature given while another planner wrote: no start was tried or kept
+        c.execute("DELETE FROM held_step WHERE step = 'plan_round'")
+        c.commit()
+    f.c.portal.call(f.service.go_on_rounds)  # what a run end does
+    assert f.planner == [] and f.sql("SELECT 1 FROM held_step WHERE step = 'plan_round'")
+    f.ok(f.post("/build/dispatcher/resume", {"reason": "go on"}))
+    until(lambda: f.planner, "planner told")
+    assert len(f.planner) == 1 and rounds(f)[0]["planner_run"]
+
+
 def test_a_rejected_round_reaches_an_analyst_that_waits_for_a_free_place(signing):
     f = signing
     a = card(f)

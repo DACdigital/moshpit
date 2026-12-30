@@ -2112,7 +2112,14 @@ class FlowService:
                 c.commit()
             publish(self.bus, pid, "plan", event="milestones")
         await self.apply_round(pid)
-        await self.plan_round(pid)
+        try:
+            await self.plan_round(pid)
+        except GateError as e:
+            if e.code in stops.CODES:  # nobody keeps a step that was not started with `_later`
+                with self.conn() as c:
+                    stops.keep(c, pid, "plan_round", [pid])
+                    c.commit()
+            raise
 
     async def _rounds_at_boot(self) -> None:
         with self.conn() as c:
