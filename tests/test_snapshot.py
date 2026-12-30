@@ -106,6 +106,9 @@ LIMITS = {
     "bytes": (snapshot.Limits(total_bytes=11), snapshot.Limits(total_bytes=12)),
     "depth": (snapshot.Limits(depth=2), snapshot.Limits(depth=3)),
     "listing": (snapshot.Limits(listing_bytes=100), snapshot.Limits(listing_bytes=10_000)),
+    # a billionth of a second against a git call that takes milliseconds; the default is 120 seconds
+    "listing time": (snapshot.Limits(list_seconds=1e-9), snapshot.Limits()),
+    "reading time": (snapshot.Limits(read_seconds=1e-9), snapshot.Limits()),
 }
 
 
@@ -177,10 +180,23 @@ LEFT_OUT = {
     **{f"key file {name}": (_env(name), name, "key file") for name in (
         "credentials.json", ".credentials.json", ".netrc", ".npmrc", ".pypirc", ".git-credentials", "id_rsa",
         "id_ed25519", "id_ecdsa", "id_dsa", "server.pem", "tls.key", "cert.p12", "cert.pfx", "store.jks",
-        "deploy/prod/.npmrc", "Server.PEM", "ID_RSA")},
+        "deploy/prod/.npmrc", "Server.PEM", "ID_RSA",
+        # by folder, as any part of the path, and the key names with something after them
+        ".ssh/config", "home/.SSH/known_hosts", ".aws/credentials", ".gnupg/pubring.kbx", "ops/.kube/config",
+        ".azure/profile.json", ".docker/config.json", "ci/.docker/config.json", "id_rsa_work", "id_ed25519_sk",
+        "keys/id_ecdsa-old", "id_dsa.bak")},
 }
 # names that only look like key files: they are copied
-NOT_KEY_FILES = ("id_rsa.pub", "keys.py", "pem.md", "credentials.json.md", "npmrc", "my.keyboard", "key/a.py")
+NOT_KEY_FILES = ("id_rsa.pub", "keys.py", "pem.md", "credentials.json.md", "npmrc", "my.keyboard", "key/a.py",
+                 "id_ed25519_sk.pub", "ssh/config", "aws/credentials", ".docker/other.json", "docker/config.json",
+                 ".sshd/x", "my_id_rsa")
+
+
+def test_the_note_cuts_a_long_name(tmp_path, data_dir):
+    name = f"{'d' * 150}/{'e' * 150}/tls.key"
+    repo = _repo(tmp_path / "r", {"a.py": b"x = 1\n", name: b"x"})
+    note = snapshot.make(repo, _git(repo, "rev-parse", "HEAD"), data_dir).note()
+    assert note.splitlines()[1] == f"- {name[:200]}... (key file)"
 
 
 def test_files_that_only_look_like_key_files_are_copied(tmp_path, data_dir):
