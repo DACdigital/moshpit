@@ -24,7 +24,7 @@ import anyio
 from moshpit import audit, commands, db, notes as feedback, prompt_edit, role_edit, stops
 from moshpit.events import append_run_event
 from moshpit.flow.dispatcher import Dispatcher
-from moshpit.flow import acceptance, advisor, attach, autopilot, buildstart, chat_apply, chat_delivery, chat_view, checks, codemap, deps, design, discovery, discovery_next, earlier, forge_flow, future, github_main, github_merge, github_wait, hygiene, lead_chat, merge, merge_guard, mobilecheck, order, picture_store, pictures, plan, plan_scope, po, replan, retry, review_pictures, reviewed, rounds, scenario_change, sources, stall, start_queue, takeover, testline, waiver
+from moshpit.flow import acceptance, advisor, attach, autopilot, buildstart, chat_apply, chat_delivery, chat_view, checks, codemap, deps, design, discovery, discovery_next, earlier, forge_flow, future, github_main, github_merge, github_wait, hygiene, lead_chat, merge, merge_guard, mobilecheck, order, picture_store, pictures, plan, plan_run, plan_scope, po, replan, retry, review_pictures, reviewed, rounds, scenario_change, sources, stall, start_queue, takeover, testline, waiver
 from moshpit.flow import evidence as task_evidence
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import FileKept, branch_sha, clean_error, git, restore_file, snapshot
@@ -2507,13 +2507,27 @@ class FlowService:
         if not self.merge_on_github:
             return
         with self.conn() as c:
-            pids = dict.fromkeys(t["project_id"] for t in github_wait.due(c))
+            pids = dict.fromkeys([*plan_run.projects(c), *(t["project_id"] for t in github_wait.due(c))])
         for pid in pids:
             name = f"github merge {pid}"
             if not any(t.get_name() == name and not t.done() for t in self.background):
                 self._spawn(self._merge_on_github(pid), name=name)
 
     async def _merge_on_github(self, pid: str) -> None:
+        loop = asyncio.get_running_loop()
+
+        def plan_step() -> bool:  # the plan pull request first; False: the task merges wait for it
+            with self.conn() as c:
+                return plan_run.step(
+                    c, self.project(c, pid), memory=self.github_memory(pid), now=self.github_now(), bus=self.bus,
+                    take_main=lambda: asyncio.run_coroutine_threadsafe(self._look(pid), loop).result(),
+                    merge_on_github=self.merge_on_github, runner=self.pr_runner, stopping=self._stopping)
+        try:
+            if not await _in_daemon_thread(plan_step):
+                return
+        except Exception:  # noqa: BLE001 - the next look tries again
+            log.exception("the plan pull request of %s on GitHub did not run", pid)
+            return
         with self.conn() as c:
             due = github_wait.due(c, pid)
         for task in due:

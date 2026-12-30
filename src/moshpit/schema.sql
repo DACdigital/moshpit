@@ -767,3 +767,18 @@ CREATE TABLE IF NOT EXISTS attach (
   fetch_problem TEXT,
   created_at TEXT NOT NULL
 );
+
+-- The test run of an attached project on main, before its first task (schema 52, flow/first_tests.py). One per
+-- project: a new run replaces it.
+CREATE TABLE IF NOT EXISTS first_test_run (
+  project_id TEXT PRIMARY KEY REFERENCES project(id),
+  commit_sha TEXT NOT NULL,  -- the one commit of main that was tested
+  command TEXT NOT NULL,  -- the accepted test command that ran, and the accepted setup command before it
+  setup TEXT,
+  outcome TEXT NOT NULL CHECK (outcome IN ('green','red','not_run')),
+  reason TEXT,  -- why it did not run
+  runner TEXT,  -- pytest, unittest, jest or vitest when the names of the red tests could be read
+  red_tests TEXT,  -- a JSON list of names; NULL when they could not be read
+  log_tail TEXT NOT NULL,
+  ran_at TEXT NOT NULL
+);

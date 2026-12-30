@@ -35,6 +35,7 @@ ALLOWED = {
     ("moshpit/db.py", "_stamp"): "counter stamped on each connection's last use, to order them by recency",
     ("moshpit/flow/checks.py", "_repo_locks"): "one lock per repo path, for the git commands that change its worktree list",
     ("moshpit/flow/earlier.py", "_on_main"): "passing runs of main, keyed by repo, main commit and command; at most MAX_KEPT",
+    ("moshpit/flow/plan_run.py", "_busy"): "the projects whose plan pull request step runs now, so a second caller sends nothing; left when the step ends",
     ("moshpit/flow/roadmap_view.py", "_locks"): "project -> [lock, users]; removed when the last user leaves",
     ("moshpit/gates/engine.py", "_SEGMENT_SEARCHES"): "cumulative str.find count; a test reads it to prove a bound and resets it first",
     ("moshpit/gitsafe.py", "_version_ok"): "the host git version is checked once per process",
