@@ -1,7 +1,10 @@
 """The tag after each green merge to main: which tag is next, and when to do nothing.
 
-The pure rules are tested directly. The thin caller is tested with a fake runner, so no test starts git or gh or uses
-the network."""
+The pure rules are tested directly. The thin caller is tested with a fake runner, so no test starts gh or uses the
+network; one test runs real git on a small temporary repository, because the byte layout git writes is what the fakes
+must match."""
+
+import subprocess
 
 import pytest
 
@@ -62,10 +65,13 @@ def test_the_type_is_the_anchored_first_token_of_the_title():
     assert rt.title_type("refactor: Split the runner (XXX-123)") == "refactor"
     assert rt.title_type("the feat rule (XXX-123)") is None
     assert rt.title_type("Feature: a capital is not the type (XXX-123)") is None
+    assert (rt.title_type("feat(ui): A scope is not the type (XXX-123)") is None
+            and rt.title_type("feat!: A bang is not the type (XXX-123)") is None)
 
 
 def merge_text(*messages):
-    return "".join(m + "\0" for m in messages)
+    # git writes a newline after every NUL: each record after the first starts with an empty line
+    return "".join(m + "\0\n" for m in messages)
 
 
 def titles_runner(messages=(), code=0):
@@ -89,6 +95,43 @@ def test_only_merge_pull_request_commits_give_a_title():
 def test_a_git_log_that_fails_raises_for_the_caller():
     with pytest.raises(RuntimeError):
         rt.merge_titles(titles_runner(code=128), OLD, HEAD)
+
+
+def test_real_git_reads_the_title_of_every_merge(tmp_path):
+    """Three merges in a small temporary repository, a feat in the middle: git writes a newline after every NUL, and
+    without stripping each record every merge but the newest is dropped."""
+    def g(*args):
+        p = subprocess.run(["git", *args], cwd=tmp_path, capture_output=True, text=True, check=True, timeout=60)
+        return p.stdout.strip()
+
+    g("init", "-q")
+    g("symbolic-ref", "HEAD", "refs/heads/main")
+    g("config", "user.name", "Fake Worker")
+    g("config", "user.email", "fake@example.invalid")
+    g("config", "commit.gpgsign", "false")
+    (tmp_path / "file.txt").write_text("start\n")
+    g("add", "file.txt")
+    g("commit", "-q", "-m", "start")
+    base = g("rev-parse", "HEAD")
+    for n, (branch, title) in enumerate([("chore-branch", "chore: Clean up (XXX-123)"),
+                                         ("feat-branch", "feat: Add the page (XXX-124)"),
+                                         ("fix-branch", "fix: Repair the thing (XXX-125)")], start=2):
+        g("checkout", "-q", "-b", branch)
+        (tmp_path / f"{branch}.txt").write_text(f"{branch}\n")
+        g("add", f"{branch}.txt")
+        g("commit", "-q", "-m", f"{branch} work")
+        g("checkout", "-q", "main")
+        g("merge", "--no-ff", "-q", "-m", f"Merge pull request #{n} from dac/{branch}", "-m", title, branch)
+    head = g("rev-parse", "HEAD")
+
+    def runner(argv):
+        p = subprocess.run(argv, cwd=tmp_path, capture_output=True, text=True, check=False, timeout=60)
+        return p.returncode, p.stdout, p.stderr
+
+    # git log shows the newest merge first: fix, feat in the middle, chore
+    assert rt.merge_titles(runner, base, head) == ["fix: Repair the thing (XXX-125)",
+                                                   "feat: Add the page (XXX-124)",
+                                                   "chore: Clean up (XXX-123)"]
 
 
 def descends(*pairs):
@@ -197,7 +240,7 @@ class FakeRunner:
         if argv[:2] == ["git", "log"]:
             if self.log_fails:
                 return 128, "", "fatal: bad revision range"
-            return 0, "".join(m + "\0" for m in self.merges), ""
+            return 0, "".join(m + "\0\n" for m in self.merges), ""  # git writes a newline after every NUL
         if argv[:2] == ["gh", "api"] and any("matching-refs" in x for x in argv):
             rows = []
             for name, sha in self.tags.items():
@@ -335,6 +378,15 @@ def test_a_git_log_that_fails_ends_the_run_without_a_tag():
     code, log = run(r)
     assert code != 0 and r.created == []
     assert any("failed" in line for line in log)
+
+
+def test_a_run_that_would_skip_does_not_read_the_merge_titles():
+    # a git log error must not fail a run that skips before the titles are read
+    r = FakeRunner({"v0.1.1": HEAD}, log_fails=True)
+    code, log = run(r)
+    assert code == 0 and r.created == []
+    assert any("already" in line for line in log)
+    assert not any(c[:2] == ["git", "log"] for c in r.calls)
 
 
 def test_any_other_api_error_fails_at_once_without_a_retry():
