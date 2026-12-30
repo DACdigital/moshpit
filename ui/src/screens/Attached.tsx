@@ -4,7 +4,7 @@ import { api } from '../api'
 import { useAsync } from '../hooks'
 import { ErrorBox, Loading, PageHead, useAction } from '../ui'
 
-/** The attached-folder page (MOSH-323 1d). An attached folder is not a project yet: this page only looks. It lists the
+/** The attached-folder page. An attached folder is not a project yet: this page only looks. It lists the
  * areas the files cut into and what is left out, keeps the "While you wait" note, and offers the one yes, "Skip
  * reading", which writes .moshpit/ and makes the project. Nothing is read from the folder and nothing of it changes
  * before that yes. */

@@ -1,4 +1,4 @@
-"""The attached-folder page (MOSH-323 1d): the folder a person attached is looked at, not changed, until they say yes.
+"""The attached-folder page: the folder a person attached is looked at, not changed, until they say yes.
 
 The page shows every attach state: `looking` lists the areas the files cut into and what is left out, holds the "While
 you wait" note and the "Skip reading" yes; `skipped` says the reading was skipped. Refusals (a note over the limit) show

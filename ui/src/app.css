@@ -699,7 +699,7 @@ details.scn summary { cursor: pointer; min-height: 44px; display: flex; align-it
   .phones .btn { min-height: 44px; }
 }
 
-/* attached-folder page (MOSH-323 1d): two columns on the computer, one on a phone */
+/* attached-folder page: two columns on the computer, one on a phone */
 .attach { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 16px; align-items: start; }
 .attach-col { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
 .attach section { background: var(--panel); border: 1.5px dashed var(--seam-soft); border-radius: 6px; padding: 16px 18px; min-width: 0; }
