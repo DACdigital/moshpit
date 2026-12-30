@@ -6,7 +6,7 @@ from moshpit.gates.errors import GateError
 from tests.test_flow import build_flow  # noqa: F401
 from tests.test_rounds import ARCH_CHANGE, CHANGE, refused, round_, rounds, started, to_architect, write  # noqa: F401
 from tests.test_rounds_faults import login_expires
-from tests.test_rounds_sign import behind_a_writer, card, ended, status
+from tests.test_rounds_sign import behind_a_writer, card, ended, status, why_ended
 from tests.test_plan_kept_now import milestone
 from tests.waiting import until
 
@@ -174,6 +174,16 @@ def test_a_restart_sends_back_a_rejection_that_was_not_sent(signing):
     f.c.portal.call(f.service.go_on_rounds)
     until(lambda: any("Too wide." in t for t in f.crew.told["analyst"]), "analyst told")
     assert status(f) == "questions"
+
+
+def test_a_restart_drops_a_round_whose_withdrawal_was_cut_off(signing):
+    f = signing
+    a = card(f)
+    with f.service.conn() as c:  # withdrawn, and the server stopped before the round followed
+        c.execute("UPDATE approval SET status = 'withdrawn' WHERE id = ?", (a["id"],))
+        c.commit()
+    f.c.portal.call(f.service.go_on_rounds)
+    assert status(f) == "dropped" and why_ended(f, "dropped milestone round") == ["the signature was withdrawn"]
 
 
 def test_a_restart_frees_a_planner_start_that_was_cut_off(signing):

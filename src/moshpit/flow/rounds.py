@@ -114,8 +114,10 @@ def _sections(role: str, sections: object) -> dict[str, str]:
     return {key: scrub_paths(text.strip()) for key, text in sections.items()}
 
 
-def write(conn: sqlite3.Connection, project: dict, role: str, run_id: str, change: dict, *, actor_id: str) -> sqlite3.Row:
-    """moshpit_change_write: keep what the analyst or the architect changes; the row as it is then. Commits."""
+def write(conn: sqlite3.Connection, project: dict, role: str, run_id: str, change: dict, *, actor_id: str,
+          commit: bool = True) -> sqlite3.Row:
+    """moshpit_change_write: keep what the analyst or the architect changes; the row as it is then. Commits, or with
+    `commit` False leaves the kept change to the caller's commit (a refusal is still committed here)."""
     pid, repo = project["id"], Path(project["repo_path"])
     db.begin_write(conn)
     row = open_round(conn, pid)
@@ -162,7 +164,8 @@ def write(conn: sqlite3.Connection, project: dict, role: str, run_id: str, chang
                      " WHERE project_id = ? AND number = ?", (db.dumps(sections), db.now(), pid, row["number"]))
     audit.record(conn, pid, "wrote milestone change", "milestone", row["milestone_id"],
                  {"round": row["number"], "sections": list(sections)}, actor_type="agent", actor_id=actor_id)
-    conn.commit()
+    if commit:
+        conn.commit()
     return get(conn, pid, row["number"])
 
 
@@ -188,7 +191,7 @@ def lead_may(row: sqlite3.Row, changed: list[dict]) -> bool:
     """moshpit's own rule, never the agent's word: may the lead of an autonomous project sign this round? Anything not
     plainly small goes to a person, an unknown answer about data access included."""
     return (row["data_access"] == 0 and not any(c["section"] in PERSON_SECTIONS for c in changed)
-            and not any(names_money(t) for t in [row["delivers"], *(c["text"] for c in changed)]))
+            and not any(names_money(t) for t in [row["delivers"], *(t for c in changed for t in (c["was"], c["text"]))]))
 
 
 def signature(conn: sqlite3.Connection, project: dict, row: sqlite3.Row) -> tuple[str, dict, dict]:
@@ -222,17 +225,26 @@ def signed(conn: sqlite3.Connection, pid: str, row: sqlite3.Row) -> None:
                  " AND status = 'sign'", ("design" if row["screens"] else "plan", db.now(), pid, row["number"]))
 
 
-def back(conn: sqlite3.Connection, project: dict, number: int) -> None:
+def _ended(conn: sqlite3.Connection, pid: str, number: int, action: str, why: str) -> None:
+    mid = get(conn, pid, number)["milestone_id"]
+    audit.record(conn, pid, action, "milestone", mid, {"round": number, "why": why}, actor_type="moshpit",
+                 actor_id="moshpit")
+
+
+def back(conn: sqlite3.Connection, project: dict, number: int, why: str) -> None:
     """A signature that was not given: the analyst writes again, from the texts as they are now. No commit."""
+    _ended(conn, project["id"], number, "sent back milestone round", why)
     conn.execute("UPDATE milestone_round SET status = 'questions', brief_changes = NULL, architecture_changes = NULL,"
                  " delivers = NULL, seen = ?, updated_at = ? WHERE project_id = ? AND number = ?"
                  " AND status = 'sign'", (db.dumps(discovery.fingerprint(project["repo_path"])), db.now(),
                                            project["id"], number))
 
 
-def drop(conn: sqlite3.Connection, pid: str, number: int, was: str = "sign") -> None:
+def drop(conn: sqlite3.Connection, pid: str, number: int, why: str, was: str = "sign") -> None:
     """A person withdrew the signature, or a round sent back (`was` "questions") has no analyst: the round is over,
     the milestone stays kept. No commit."""
+    if get(conn, pid, number)["status"] == was:
+        _ended(conn, pid, number, "dropped milestone round", why)
     conn.execute("UPDATE milestone_round SET status = 'dropped', updated_at = ? WHERE project_id = ? AND number = ?"
                  " AND status = ?", (db.now(), pid, number, was))
 
