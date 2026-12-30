@@ -108,9 +108,11 @@ def _refuse_taken(conn: sqlite3.Connection, aid: str, repo: Path) -> None:
 
 
 @router.get("/check-folder")
-def check_folder(path: str, request: Request) -> dict:
-    """Read-only: does the typed folder already hold code? The wizard's Next asks before it advances. A missing folder,
-    a folder outside the roots and a denied path answer as every route answers them; no file content is ever read."""
+def check_folder(path: str, request: Request, conn: sqlite3.Connection = Conn) -> dict:
+    """Read-only: does the typed folder already hold code? The wizard's Next asks before it advances. A folder whose
+    attach row still waits answers that row's id, so the wizard can open the page of the row instead of trying to make
+    a second one. A missing folder, a folder outside the roots and a denied path answer as every route answers them;
+    no file content is ever read."""
     try:
         repo = _folder(request, path)
     except GateError as e:
@@ -121,6 +123,9 @@ def check_folder(path: str, request: Request) -> dict:
         _refuse_moshpit(repo)
     except GateError:
         return {"holds_code": False}  # it already is a moshpit project
+    waiting = conn.execute("SELECT id FROM attach WHERE repo_path = ? AND state = 'looking'", (str(repo),)).fetchone()
+    if waiting:
+        return {"holds_code": True, "attach_id": waiting["id"]}  # a row waits for this folder: open its page
     return {"holds_code": True}
 
 

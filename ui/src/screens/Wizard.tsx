@@ -58,7 +58,11 @@ export default function Wizard() {
   const [creating, setCreating] = useState(false)
   const [fail, setFail] = useState<Fail | null>(null)
   const [offer, setOffer] = useState<string | null>(null)  // the folder the check said holds code; null: no offer
+  const [offerAttach, setOfferAttach] = useState<string | null>(null)  // the attach row the check named for that folder; null: no row waits for it
   const [offerErr, setOfferErr] = useState('')  // what a refused "Look at it first" said
+  const [looking, setLooking] = useState(false)  // "Look at it first" is making the row: the offer's controls are off while it runs
+  const repoNow = useRef('')  // the folder as it is now: a check that answers late belongs to the folder that was typed when it was pressed
+  const typeFolder = (v: string) => { repoNow.current = v; setRepo(v); setOffer(null); setOfferAttach(null); setOfferErr('') }
   const types = useAsync(() => api.projectTypes(), [])
   const kinds = useAsync(() => api.sourceKinds(), [])
   const queue = useAsync(() => api.queue(), [])
@@ -84,7 +88,7 @@ export default function Wizard() {
     setPickErr('')
     try {
       const r = await api.chooseFolder()
-      if (!r.cancelled && r.path) { setRepo(r.path); setOffer(null); setOfferErr('') }
+      if (!r.cancelled && r.path) typeFolder(r.path)
     } catch (e) {
       // A typed path gets the same guard and the same config, so a path or config error never offers typing as the way out.
       const say = (m: string) => (/[.!?]$/.test(m) ? m : `${m}.`) // server messages have no final period
@@ -105,26 +109,36 @@ export default function Wizard() {
   const pressRef = useRef(0)  // one more per press: a lookup that answers late belongs to the press whose number it carries
 
   // Step 1's Next asks the folder check before it advances: a folder that already holds code gets the offer instead
-  // of step 2. A check that errors or answers false advances as the wizard always did.
+  // of step 2. A check that errors or answers false advances as the wizard always did. An answer that arrives after
+  // the folder changed belongs to a folder typed no more: it does nothing, and a new press checks the folder as it is.
   const next = async () => {
     if (step === 1) {
       const typed = repo.trim()
+      let answer: { holds_code: boolean; attach_id?: string } | null = null
       try {
-        const r = await api.checkFolder(typed)
-        if (alive.current && r.holds_code) { setOffer(typed); setOfferErr(''); return }
+        answer = await api.checkFolder(typed)
       } catch { /* the check did not come: no offer, the wizard advances as it always did */ }
-    }
-    if (alive.current) setStep(step + 1)
+      if (alive.current && repoNow.current.trim() === typed) {
+        if (answer?.holds_code) { setOffer(typed); setOfferAttach(answer.attach_id ?? null); setOfferErr(''); return }
+        setStep(step + 1)
+      }
+    } else if (alive.current) setStep(step + 1)
   }
 
-  // "Look at it first": make the attach row and open the page for it. A refusal shows as text; the offer stays.
+  // "Look at it first": open the page of the row that already waits for this folder, or make the row and open it.
+  // A refusal shows as text; the offer stays. While the row is made the button says it is looking and the controls are off.
   const lookFirst = async () => {
     setOfferErr('')
+    const aid = offerAttach
+    if (aid) { nav(`/attach/${aid}`); return }  // a row already waits for this folder: open it, make no second one
+    setLooking(true)
     try {
       const made = await api.createAttach({ name: name.trim(), repo_path: offer! })
       if (alive.current) nav(`/attach/${made.id}`)
     } catch (e) {
       if (alive.current) setOfferErr(errText(e))
+    } finally {
+      if (alive.current) setLooking(false)
     }
   }
 
@@ -198,14 +212,14 @@ export default function Wizard() {
           <>
             <div className="field">
               <label htmlFor="w-name">Project name</label>
-              <input id="w-name" type="text" value={name} onChange={(e) => { setName(e.target.value); setOffer(null); setOfferErr('') }} placeholder="Invoice reconciler" autoFocus />
+              <input id="w-name" type="text" value={name} disabled={looking} onChange={(e) => { setName(e.target.value); setOffer(null); setOfferAttach(null); setOfferErr('') }} placeholder="Invoice reconciler" autoFocus />
               {name.trim() && <span className="help">Project id: <code>{slug(name)}</code></span>}
             </div>
             <div className="field">
               <label htmlFor="w-repo">Repo folder (on {ON_COMPUTER ? 'this machine' : 'the moshpit computer'})</label>
               <div className="pick">
-                <input id="w-repo" type="text" value={repo} onChange={(e) => { setRepo(e.target.value); setOffer(null); setOfferErr('') }} placeholder="/home/you/projects/invoice-reconciler" />
-                <button type="button" className="btn btn-line" disabled={picking || !ON_COMPUTER} onClick={choose}><Icon name="folder" />{picking ? 'Waiting for the dialog' : 'Choose folder...'}</button>
+                <input id="w-repo" type="text" value={repo} disabled={looking} onChange={(e) => typeFolder(e.target.value)} placeholder="/home/you/projects/invoice-reconciler" />
+                <button type="button" className="btn btn-line" disabled={picking || looking || !ON_COMPUTER} onClick={choose}><Icon name="folder" />{picking ? 'Waiting for the dialog' : 'Choose folder...'}</button>
               </div>
               {!ON_COMPUTER && <span className="help off-why" role="note">Only on the computer that runs moshpit: the button opens a window there. You can type the path here.</span>}
               {ON_COMPUTER && (narrow || picking) && <span className="help" role="note">The folder dialog opens on the moshpit computer.</span>}
@@ -217,8 +231,8 @@ export default function Wizard() {
               <div className="note" style={{ marginTop: 12 }}>
                 <div>This folder already has code. moshpit looks before it writes anything.</div>
                 <div className="row wrap" style={{ marginTop: 10 }}>
-                  <button type="button" className="btn btn-go" onClick={lookFirst}>Look at it first</button>
-                  <button type="button" className="btn btn-line" onClick={() => { setOffer(null); setOfferErr(''); setStep(step + 1) }}>Create the project anyway</button>
+                  <button type="button" className="btn btn-go" disabled={looking} onClick={lookFirst}>{looking ? 'Looking...' : 'Look at it first'}</button>
+                  <button type="button" className="btn btn-line" disabled={looking} onClick={() => { setOffer(null); setOfferAttach(null); setOfferErr(''); setStep(step + 1) }}>Create the project anyway</button>
                 </div>
                 {offerErr && <span className="help pick-err" role="alert">{offerErr}</span>}
               </div>
@@ -293,7 +307,7 @@ export default function Wizard() {
           {step > 1 ? <button className="btn btn-line" onClick={() => setStep(step - 1)}>Back</button> : <Link to="/" className="btn btn-line">Cancel</Link>}
           <span className="grow" />
           {step < 3
-            ? <button className="btn btn-go" disabled={(step === 1 && !ok1) || (step === 2 && !ok2)} onClick={next}>Next<Icon name="chevron" /></button>
+            ? <button className="btn btn-go" disabled={(step === 1 && (!ok1 || offer !== null)) || (step === 2 && !ok2)} onClick={next}>Next<Icon name="chevron" /></button>
             : <button className="btn btn-go" disabled={creating || !ok1} onClick={submit}><Icon name="play" />{creating ? 'Creating' : msg.trim() ? 'Create and start Discovery' : 'Create project'}</button>}
         </div>
       </div>

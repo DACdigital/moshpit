@@ -420,8 +420,8 @@ export const api = {
   deleteNote: (id: string) => req<unknown>('DELETE', `/v1/notes/${id}`),
   putNoteBack: (id: string) => post<unknown>(`/v1/notes/${id}/put-back`),
   writeNote: (pid: string, text: string, page: string) => post<FeedbackNote>(`${P(pid)}/notes`, { text, page }),
-  /** Does the typed folder already hold code? Read-only: the wizard's Next asks before it advances. */
-  checkFolder: (path: string) => get<{ holds_code: boolean }>(`/v1/check-folder${q({ path })}`),
+  /** Does the typed folder already hold code? A folder whose attach row still waits answers that row's id. */
+  checkFolder: (path: string) => get<{ holds_code: boolean; attach_id?: string }>(`/v1/check-folder${q({ path })}`),
   /** The attached folder and its areas. GET only; nothing is read from disk or written. */
   attach: (aid: string) => get<AttachView>(`/v1/attach/${encodeURIComponent(aid)}`),
   /** Make the attach row for an existing folder: the wizard's "Look at it first". */
