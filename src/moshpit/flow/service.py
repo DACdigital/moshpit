@@ -3617,8 +3617,9 @@ class FlowService:
         await self.review_step_failed(pid, tid, e.code, self._cause_of(pid, e), kind="merge_request")
 
     async def _recheck_refused(self, pid: str, tid: str, failed: dict[str, Any]) -> None:
-        """The red second check of an approved card, acted on as it is, without another check. `failed`: the refusal as
-        plain values, so a stop or a pause can keep the step."""
+        """The red second check of an approved card, acted on as it is, without another check. A pause or a stop of the
+        task does not hold this: the task moves on at once, and a builder start that is refused waits. `failed`: the
+        refusal as plain values, so a refused step can be stored."""
         e = MergeCheckFailed(**failed) if "task" in failed else GateError(409, failed["code"], failed["message"])
         try:
             await self._merge_refused(pid, tid, e)
