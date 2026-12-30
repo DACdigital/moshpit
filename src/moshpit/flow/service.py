@@ -1875,12 +1875,7 @@ class FlowService:
         return run
 
     def _round_at_work(self, c, pid: str, row, role: str) -> str | None:
-        """The run that does the part of `role` now: the one noted, or one that goes on from it."""
-        mgr = self.get_mgr()
-        coming = mgr.coming(pid)
-        live = [r for project, r in mgr.live if project == pid and not mgr.going(pid, r)]
-        return next((r for r in [*live, *coming] if rounds.is_run(c, pid, row, role, r)
-                     or rounds.is_run(c, pid, row, role, coming.get(r))), None)
+        return rounds.at_work(c, self.get_mgr(), pid, row, role)
 
     def _round_run(self, pid: str, number: int, role: str) -> Callable[[str | None], None]:
         def note(run_id: str | None) -> None:  # before the run can write
@@ -1980,7 +1975,14 @@ class FlowService:
             log.warning("the analyst of a round of %s sent back could not start, the round is dropped: %s", pid, e.message)
 
     async def plan_round(self, pid: str) -> None:
-        """Start the planner of a signed round, once. Another plan writer at work: the next run end tries again."""
+        """Start the planner of a signed round, once. Another plan writer at work: the next run end tries again. A
+        planner that could not start is a stopped run: a person starts it again."""
+        try:
+            await self._plan_round(pid)
+        except GateError as e:
+            log.warning("the planner of a milestone round of %s could not be started: %s", pid, e.message)
+
+    async def _plan_round(self, pid: str) -> None:
         with self.conn() as c:
             db.begin_write(c)
             row = rounds.open_round(c, pid)
@@ -1990,14 +1992,12 @@ class FlowService:
             rounds.claim_planner(c, pid, number)
             c.commit()
         try:
-            await self._start(pid, "planner", prompt, on_run_id=self._round_run(pid, number, "planner"))
-        except BaseException as e:
+            await self._start_round(pid, "planner", prompt, number)
+        except BaseException:
             with self.conn() as c:
                 rounds.free_planner(c, pid, number)
                 c.commit()
-            if not isinstance(e, GateError):
-                raise
-            log.warning("the planner of a milestone round of %s could not be started: %s", pid, e.message)
+            raise
 
     async def go_on_rounds(self) -> None:
         """After a run ended or the server started: the step a signature or a crash left undone. A run that stopped
@@ -2023,47 +2023,53 @@ class FlowService:
         await self.go_on_rounds()
 
     async def retry_round(self, pid: str) -> None:
-        """A person's: the run of the open round stopped, start it again. No route calls it yet."""
+        """A person's: the run of the open round stopped, start it again. A start that fails leaves the round as it
+        was and says so. No route calls it yet."""
         with self.conn() as c:
             db.begin_write(c)
             p = self.project(c, pid)
             row = rounds.open_round(c, pid)
-            role = None if row is None else self._round_stopped(pid, row)
+            role = None if row is None else self._round_stopped(c, pid, row)
             if row is None or role is None:
                 raise GateError(409, "NO_ROUND", "no run of an open round has stopped")
             rounds.reset_run(c, pid, row["number"], role)
-            if role != "planner":
-                prompt = (rounds.analyst_prompt(c, p, row["milestone_id"]) if role == "analyst"
-                          else rounds.architect_prompt(c, p, row))
+            if role == "analyst":
+                prompt = rounds.analyst_prompt(c, p, row["milestone_id"])
+            elif role == "architect":
+                prompt = rounds.architect_prompt(c, p, row)
+                rounds.note_shown(c, row)
             c.commit()
-        if role == "planner":
-            await self.plan_round(pid)
-        else:
-            await self._start(pid, role, prompt, on_run_id=self._round_run(pid, row["number"], role))
+        try:
+            if role == "planner":
+                await self._plan_round(pid)
+            else:
+                await self._start_round(pid, role, prompt, row["number"])
+        except BaseException:
+            with self.conn() as c:
+                rounds.put_back_run(c, row, role)
+                c.commit()
+            raise
 
-    def _round_stopped(self, pid: str, row) -> str | None:
-        """The role whose run the round waits for and that is gone."""
+    def _round_stopped(self, c, pid: str, row) -> str | None:
+        """The role whose run the round waits for and that is gone: no run goes on from it, and none is starting."""
         if row["status"] == "plan":
             role = "planner"
         elif row["status"] == "questions":
             role = "analyst" if row["delivers"] is None else "architect"
         else:
             return None
-        run_id = row[f"{role}_run"]
-        return None if run_id and self.get_mgr().pending(pid, run_id) else role
+        return None if row[f"{role}_run"] == "" or self._round_at_work(c, pid, row, role) else role
 
     async def drop_round(self, pid: str) -> None:
         """A person's: the milestone stays kept, nothing of the brief changed. No route calls it yet."""
         with self.conn() as c:
             db.begin_write(c)
-            row = rounds.open_round(c, pid)
-            rounds.abandon(c, pid, self.actor)
+            row = rounds.abandon(c, pid, self.actor)
+            at_work = [role for role in ("analyst", "architect") if self._round_at_work(c, pid, row, role)]
             c.commit()
-        assert row is not None  # abandon refuses without one
         publish(self.bus, pid, "plan", event="milestones")
-        for role in ("analyst", "architect"):
-            if row[f"{role}_run"] and self.get_mgr().pending(pid, row[f"{role}_run"]):
-                await self.get_mgr().stop_role(pid, role)
+        for role in at_work:
+            await self.get_mgr().stop_role(pid, role)
 
     def _round_decided(self, c, a: dict) -> dict:
         pid, number = a["project_id"], a["payload"]["milestone_round"]["number"]

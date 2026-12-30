@@ -506,9 +506,8 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
                        "The lead is not working on it now. Take a pass over in Approvals to decide it yourself.", "approvals",
                        "Open", waiting)
         if round_ := rounds.open_round(conn, pid):  # no button yet: the milestone's card brings one
-            run = round_["planner_run" if round_["status"] == "plan" else
-                         "analyst_run" if round_["delivers"] is None else "architect_run"]
-            if round_["status"] in ("questions", "plan") and run and mgr and mgr.pending(pid, run):
+            role = "planner" if round_["status"] == "plan" else "analyst" if round_["delivers"] is None else "architect"
+            if round_["status"] in ("questions", "plan") and mgr and rounds.at_work(conn, mgr, pid, round_, role):
                 return act("wait", f"The crew is preparing {round_['milestone_id']}",
                            "It is being planned." if round_["status"] == "plan" else
                            "The crew works out what it changes; you sign that before it is planned.", "home", "Open",

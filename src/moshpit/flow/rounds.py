@@ -7,6 +7,7 @@ import hashlib
 import json
 import sqlite3
 from pathlib import Path
+from typing import Any
 
 from moshpit import audit, db
 from moshpit.flow import discovery, plan
@@ -83,6 +84,22 @@ def put_back_architect(conn: sqlite3.Connection, row: sqlite3.Row) -> None:
     """An architect that did not start: the run and what it was shown are again as in `row`. No commit."""
     conn.execute("UPDATE milestone_round SET architect_run = ?, architect_seen = ? WHERE project_id = ? AND number = ?",
                  (row["architect_run"], row["architect_seen"], row["project_id"], row["number"]))
+
+
+def put_back_run(conn: sqlite3.Connection, row: sqlite3.Row, role: str) -> None:
+    """A run of `role` that did not start again: the round has the run of `row` again. No commit."""
+    if role == "architect":
+        put_back_architect(conn, row)
+    else:
+        note_run(conn, row["project_id"], row["number"], role, row[f"{role}_run"])
+
+
+def at_work(conn: sqlite3.Connection, mgr: Any, pid: str, row: sqlite3.Row, role: str) -> str | None:
+    """The run that does the part of `role` now: the one noted, or one that goes on from it. Not one that is ending."""
+    coming = mgr.coming(pid)
+    live = [r for project, r in mgr.live if project == pid and not mgr.going(pid, r)]
+    return next((r for r in [*live, *coming] if is_run(conn, pid, row, role, r)
+                 or is_run(conn, pid, row, role, coming.get(r))), None)
 
 
 def _sections(role: str, sections: object) -> dict[str, str]:
@@ -254,8 +271,9 @@ def planned(conn: sqlite3.Connection, pid: str, number: int) -> None:
                  " i.milestone_id = milestone_round.milestone_id)", (db.now(), pid, number))
 
 
-def abandon(conn: sqlite3.Connection, pid: str, actor_id: str) -> None:
-    """A person drops the round. Only before the signature: afterwards the brief already says the new work."""
+def abandon(conn: sqlite3.Connection, pid: str, actor_id: str) -> sqlite3.Row:
+    """A person drops the round: the row as it was. Only before the signature: afterwards the brief already says the
+    new work. No commit."""
     row = open_round(conn, pid)
     if not row or row["status"] != "questions":
         raise GateError(409, "NO_ROUND", "there is no round to drop: a round that waits for a signature is withdrawn "
@@ -264,6 +282,7 @@ def abandon(conn: sqlite3.Connection, pid: str, actor_id: str) -> None:
                  (db.now(), pid, row["number"]))
     audit.record(conn, pid, "dropped milestone round", "milestone", row["milestone_id"], {"round": row["number"]},
                  actor_id=actor_id)
+    return row
 
 
 def planner_prompt(conn: sqlite3.Connection, project: dict, row: sqlite3.Row) -> str:

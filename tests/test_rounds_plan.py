@@ -4,8 +4,9 @@ import pytest
 
 from moshpit.gates.errors import GateError
 from tests.test_flow import build_flow  # noqa: F401
-from tests.test_rounds import refused, round_, rounds, started, write  # noqa: F401
-from tests.test_rounds_sign import card, status
+from tests.test_rounds import ARCH_CHANGE, CHANGE, refused, round_, rounds, started, to_architect, write  # noqa: F401
+from tests.test_rounds_faults import login_expires
+from tests.test_rounds_sign import behind_a_writer, card, ended, status
 from tests.test_plan_kept_now import milestone
 from tests.waiting import until
 
@@ -185,3 +186,130 @@ def test_a_restart_frees_a_planner_start_that_was_cut_off(signing):
     f.c.portal.call(f.service.start_queue_at_boot)
     until(lambda: len(f.planner) == 2, "planner again")
     assert rounds(f)[0]["planner_run"]
+
+
+def signed_in_again(f):
+    f.service.get_mgr().auth_check = False
+
+
+def retry(f):
+    return f.c.portal.call(f.service.retry_round, "demo")
+
+
+def test_a_planner_that_cannot_sign_in_is_not_started_again_by_itself_but_a_person_can(signing, monkeypatch):
+    f = signing
+    a = card(f)
+    login_expires(f, monkeypatch)  # the run is written as failed, nothing is raised
+    f.ok(f.decide(a["id"]))
+    until(lambda: status(f) == "plan" and rounds(f)[0]["planner_run"], "the start failed")
+    failed = rounds(f)[0]["planner_run"]
+    f.c.portal.call(f.service.go_on_rounds)
+    assert rounds(f)[0]["planner_run"] == failed and f.planner == []
+    refused(lambda: retry(f), "START_FAILED")
+    assert rounds(f)[0]["planner_run"] == failed
+    signed_in_again(f)
+    retry(f)
+    until(lambda: f.planner, "planner told")
+    plan_write(f, f.tools[-1], milestone(f.mid, name="Export"))
+    assert status(f) == "closed"
+
+
+def test_a_writer_that_cannot_sign_in_again_leaves_the_round_as_it_was(signing, monkeypatch):
+    f = signing
+    to_architect(f)
+    old = rounds(f)[0]["architect_run"]
+    ended(f, old)
+    login_expires(f, monkeypatch)
+    assert "could not start" in write(f, "analyst", **{**CHANGE, "delivers": "A PDF instead."})
+    before = rounds(f)[0]
+    refused(lambda: retry(f), "START_FAILED")
+    now = rounds(f)[0]
+    assert (now["architect_run"], now["architect_seen"]) == (old, before["architect_seen"])
+    signed_in_again(f)
+    told = len(f.crew.told["architect"])
+    retry(f)
+    until(lambda: len(f.crew.told["architect"]) > told, "architect again")
+    assert "A PDF instead." in f.crew.told["architect"][-1]
+    write(f, "architect", **ARCH_CHANGE)  # it was shown the proposal: its change is taken at once
+    assert status(f) == "sign"
+
+
+def test_an_analyst_that_cannot_sign_in_again_leaves_its_run_noted(signing, monkeypatch):
+    f = signing
+    f.c.portal.call(f.service.start_milestone, "demo", f.mid)
+    started(f)
+    old = rounds(f)[0]["analyst_run"]
+    ended(f, old)
+    login_expires(f, monkeypatch)
+    refused(lambda: retry(f), "START_FAILED")
+    assert (status(f), rounds(f)[0]["analyst_run"]) == ("questions", old)
+
+
+def handed_off(f, role):
+    """The run of `role` handed its work to a fresh run; the run id of that one."""
+    mgr = f.service.get_mgr()
+    old = rounds(f)[0][f"{role}_run"]
+
+    async def agent(client, text, tools):
+        f.crew.told[role].append(text)
+        f.crew.tools[role] = tools
+        if tools.lv.run_id == old:
+            await tools.handoff("goal: x. done: nothing. next: write the change.")
+
+    f.script.on[role] = agent
+    f.c.portal.call(mgr.request_handoff, "demo", old)
+    until(lambda: f.crew.tools[role].lv.run_id != old, "handed off")
+    return f.crew.tools[role].lv.run_id
+
+
+def test_a_run_that_took_over_is_not_started_again_and_ends_with_a_dropped_round(signing):
+    f = signing
+    f.c.portal.call(f.service.start_milestone, "demo", f.mid)
+    started(f)
+    successor = handed_off(f, "analyst")
+    refused(lambda: retry(f), "NO_ROUND")
+    f.c.portal.call(f.service.drop_round, "demo")
+    assert status(f) == "dropped"
+    until(lambda: ("demo", successor) not in f.service.get_mgr().live, "the successor stopped")
+
+
+def test_the_card_stays_while_a_run_that_took_over_works(signing):
+    f = signing
+    with f.service.conn() as c:  # no other work, so that the card is about the round
+        c.execute("UPDATE task SET status = 'done'")
+        c.commit()
+    f.c.portal.call(f.service.start_milestone, "demo", f.mid)
+    started(f)
+    handed_off(f, "analyst")
+    assert card_title(f) == f"The crew is preparing {f.mid}"
+
+
+def test_a_planner_start_waits_for_the_write_lock_before_it_looks_for_another(signing, monkeypatch):
+    f = signing
+    planning(f)
+    stop(f, "planner")
+    with f.service.conn() as c:
+        c.execute("UPDATE milestone_round SET planner_run = NULL")
+        c.commit()
+    behind_a_writer(f, monkeypatch, "UPDATE milestone_round SET planner_run = 'somebody-else'",
+                    lambda: f.service.plan_round("demo"))
+    assert rounds(f)[0]["planner_run"] == "somebody-else" and len(f.planner) == 1
+
+
+def test_a_retry_waits_for_the_write_lock_before_it_reads_the_round(signing, monkeypatch):
+    f = signing
+    f.c.portal.call(f.service.start_milestone, "demo", f.mid)
+    started(f)
+    ended(f, rounds(f)[0]["analyst_run"])
+    refused(lambda: behind_a_writer(f, monkeypatch, "UPDATE milestone_round SET status = 'dropped'",
+                                    lambda: f.service.retry_round("demo")), "NO_ROUND")
+    assert len(f.crew.told["analyst"]) == 1
+
+
+def test_a_drop_waits_for_the_write_lock_before_it_reads_the_round(signing, monkeypatch):
+    f = signing
+    f.c.portal.call(f.service.start_milestone, "demo", f.mid)
+    started(f)
+    refused(lambda: behind_a_writer(f, monkeypatch, "UPDATE milestone_round SET status = 'sign'",
+                                    lambda: f.service.drop_round("demo")), "NO_ROUND")
+    assert status(f) == "sign"
