@@ -298,8 +298,8 @@ def test_a_page_asked_with_a_query_or_a_hash_is_not_marked_as_ended_elsewhere(si
         sec.get_by_text("Taken by moshpit from commit 4be1c07").wait_for()
         plain = sec.get_by_text("ended on /book", exact=True)
         assert plain.count() == 1 and plain.get_attribute("class") == "detail", "the query holds what was typed in"
-        hashed = sec.get_by_text("ended on /", exact=True)
-        assert hashed.count() == 1 and hashed.get_attribute("class") == "detail", "the hash route is the page itself"
+        hashed = sec.get_by_text("ended on /#...", exact=True)
+        assert hashed.count() == 1 and hashed.get_attribute("class") == "detail", "the hash route is the page itself and its hash shows"
         said = sec.get_by_text("ended on /caf%C3%A9", exact=True)
         assert said.count() == 1 and said.get_attribute("class") == "detail", "the non-ASCII letter encodes the same on both sides"
         marked = sec.get_by_text("ended on /sign-in", exact=True)
