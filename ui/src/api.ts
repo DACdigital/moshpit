@@ -94,7 +94,6 @@ export const WAIVE_REASON: Record<WaiveReason, string> = { broke: 'broken by thi
 export interface NextAction {
   kind: string; title: string; detail?: string; screen: string | null; count?: number; primary: string | null; item?: string; retry_task?: string; restart_task?: string; replan?: boolean; waivable?: Waivable[]; retry_item?: string; waive_item?: string
   do?: 'plan' | 'plan_more' | 'dispatch' | 'sync' | 'spec_gate'  // what the card's button does itself
-  also?: { do: 'plan'; primary: string }  // a second button
 }
 export interface StalledTask { id: string; title: string; status: string; minutes: number; hint: string }
 export type Unchecked = { text: string; crew: boolean }
@@ -476,9 +475,10 @@ export const api = {
         return a
       }),
   commands: (pid: string) => get<Commands>(`${P(pid)}/commands`),
-  /** `sha256` is of the proposal text shown to the operator: any other is refused. */
-  adoptCommand: (pid: string, name: string, sha256: string, unasked = false, line?: string) =>
-    post<{ name: string; argv?: string[]; value?: SettingValue }>(`${P(pid)}/commands/adopt`, { name, sha256, unasked, line }),
+  /** `sha256` is of the proposal text shown to the operator: any other is refused. A typed test command with no
+   *  proposal to accept sends no `sha256`: the route stores the `line` itself and accepts it. */
+  adoptCommand: (pid: string, name: string, sha256?: string | null, unasked = false, line?: string) =>
+    post<{ name: string; argv?: string[]; value?: SettingValue }>(`${P(pid)}/commands/adopt`, { name, sha256: sha256 ?? null, unasked, line }),
   keepAsking: (pid: string, line: string) => post<{ name: string }>(`${P(pid)}/commands/asking`, { line }),
   askEachTime: (pid: string) => post<{ name: string }>(`${P(pid)}/commands/ask-each-time`),
   allowUnasked: (pid: string, line: string) => post<{ name: string }>(`${P(pid)}/commands/unasked`, { line }),

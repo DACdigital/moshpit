@@ -501,6 +501,7 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
         if flow:  # a sync can add or activate agents, or drop an unaccepted seat owner: what waited can go now
             flow.dispatch_resumed()
             flow.release_command_waiting(pid)  # it may have dropped what merge requests waited for
+        discovery.publish(app.state.bus, pid, "commands")  # a sync can offer a command; the open page shows it at once
         return project_detail(conn, pid, app.state.runs.data_dir, app.state.runs)
 
     @app.get("/v1/projects/{pid}/agents")

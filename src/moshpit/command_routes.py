@@ -26,7 +26,8 @@ class Remove(BaseModel):
 
 class Adopt(BaseModel):
     name: str
-    sha256: str = Field(pattern=r"^[0-9a-fA-F]{64}$")  # of the proposal text the operator was shown
+    sha256: str | None = Field(default=None, pattern=r"^[0-9a-fA-F]{64}$")  # of the proposal text shown; None when the
+    # person typed a test command with no proposal to accept (the field alone)
     unasked: bool = False  # the page said that builders then run the command without asking
     line: str | None = None
 
@@ -44,6 +45,23 @@ def _missing(conn: sqlite3.Connection, pid: str) -> JSONResponse | None:
     if conn.execute("SELECT 1 FROM project WHERE id = ?", (pid,)).fetchone():
         return None
     return _error(404, "PROJECT_NOT_FOUND", f"project '{pid}' not found")
+
+
+def _typed_test(conn: sqlite3.Connection, pid: str, shown: str | None, line: str, by: str) -> str:
+    """The person typed a test command in place of one moshpit found (`shown`), or with none at all: store only.
+    Nothing is written to project files, and nothing runs before the adopt that follows."""
+    text = testline.one_line(line, "test")
+    pend = next((p for p in commands.pending(conn, pid) if p["name"] == "test"), None)
+    if shown is not None and (pend is None or pend["sha256"] != shown):
+        raise commands.CommandError("PROPOSAL_CHANGED", "the proposal changed since it was shown",
+                                     "reload the project commands and review the new text")
+    own = commands.propose(conn, pid, "test", text, None, None, commands.FOUND, actor_type="human", actor_id=by)
+    if own is not None:
+        return own["sha256"]
+    now = next((p for p in commands.pending(conn, pid) if p["name"] == "test"), None)
+    if now is not None and now["text"] == text:
+        return now["sha256"]  # the typed text is the offer already
+    raise commands.CommandError("PROPOSAL_ADOPTED", "this command is accepted already", "reload the project commands")
 
 
 @router.get("", response_model=None)
@@ -91,6 +109,12 @@ def adopt(pid: str, body: Adopt, request: Request, background: BackgroundTasks) 
         sha256 = body.sha256
         if body.name in testline.NAMES and testline.named(conn, pid, body.name, sha256) is not None:  # on main first
             sha256 = testline.commit_it(conn, flow.project(conn, pid), body.name, sha256, body.line, by)
+        elif (body.name == "test" and body.line and body.line.strip()
+              and not any(p["name"] == "test" and p["reason"] != commands.FOUND for p in commands.pending(conn, pid))):
+            # a typed line replaces what moshpit found, or nothing; another source's offer is adopted as it stands
+            sha256 = _typed_test(conn, pid, body.sha256, body.line, by)  # the store only: no file, no commit
+        elif sha256 is None:
+            raise commands.CommandError("VALIDATION_ERROR", "body.sha256: Field required")
         value = commands.adopt(conn, pid, body.name, sha256, by=by, unasked=body.unasked)
         return {"name": body.name, "value" if body.name in commands.SETTINGS else "argv": value}
 

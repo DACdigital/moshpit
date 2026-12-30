@@ -74,7 +74,7 @@ def test_sync_offers_the_command_it_finds_in_the_test_files(f):
     assert offer["sha256"] == commands.text_sha256(commands.FOUND_COMMAND)
     assert offer["argv"] == ["python3", "-m", "unittest"]
     assert accepted_test(f) is None
-    assert f.git("log", "-1", "--format=%s") == "no test command yet"  # nothing is written, nothing is committed
+    assert f.git("log", "-1", "--format=%s") == "test files"  # the offer wrote nothing: the last commit is the test's own
     assert f.git("status", "--porcelain") == ""
     assert f.sql("SELECT 1 FROM audit_event WHERE project_id = 'demo' AND action = 'command.proposed'")
 
@@ -103,7 +103,7 @@ def test_typed_line_is_stored_only_and_adopted(f):
     assert r.status_code == 200, r.text
     assert accepted_test(f)["argv"] == ["python3", "-m", "pytest", "tests"]
     assert pending_test(f) is None
-    assert f.git("log", "-1", "--format=%s") == "no test command yet"  # the store only: no file, no commit
+    assert f.git("log", "-1", "--format=%s") == "test files"  # the store only: no file, no commit by moshpit
     assert f.git("status", "--porcelain") == ""
 
 

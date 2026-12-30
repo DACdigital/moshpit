@@ -43,6 +43,8 @@ ARCHITECT = "named by the architect"  # the reason of a test command no file hol
 # Lock files whose setup line moshpit suggests. Such a suggestion holds nothing back until a person accepts it.
 LOCK_FILES = {"uv.lock": "uv sync", "package-lock.json": "npm ci"}
 SUGGESTED = "suggested by moshpit because of this lock file, nothing runs until you accept it"
+FOUND = "found by moshpit in the project's test files, nothing runs until you accept it"
+FOUND_COMMAND = "python3 -m unittest"  # the command the test files it finds can run (flow/sync.py)
 
 
 def suggestions() -> list[str]:
@@ -479,6 +481,8 @@ def waiting(conn: sqlite3.Connection, project_id: str, name: str) -> str | None:
         return None
     if offer_ and offer_["reason"] == ARCHITECT:
         return f"The {_label(name)} the architect named is not accepted yet. Accept it under {WHERE}."
+    if offer_ and offer_["reason"] == FOUND:
+        return f"The {_label(name)} moshpit found is not accepted yet. Accept it under {WHERE}."
     if offer_ or (row and row["code"] is None):
         return f"The {_label(name)} from the repository is not accepted yet. Accept it under {WHERE}."
     if row:

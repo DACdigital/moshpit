@@ -21,7 +21,7 @@ NAMES = {"test": "test command", "mobile_start": "start command"}  # what the ar
 ADDRESS = "http://127.0.0.1:{port}/"  # where the started app answers: moshpit's, never the architect's
 
 
-def _one_line(text: str, name: str) -> str:
+def one_line(text: str, name: str) -> str:
     """The card shows one line and one line is committed: a second one would be a script."""
     text = text.strip()
     if len(text.splitlines()) > 1:
@@ -53,7 +53,7 @@ def name_start(conn: sqlite3.Connection, pid: str, agent_id: str, text: str) -> 
 
 
 def _offer(conn: sqlite3.Connection, pid: str, name: str, agent_id: str, text: str) -> str:
-    commands.propose(conn, pid, name, _one_line(text, name), None, None, commands.ARCHITECT, actor_type="agent",
+    commands.propose(conn, pid, name, one_line(text, name), None, None, commands.ARCHITECT, actor_type="agent",
                      actor_id=agent_id)
     conn.commit()
     return f"The {NAMES[name]} waits for the person to accept it."
@@ -74,7 +74,7 @@ def commit_it(conn: sqlite3.Connection, project: dict, name: str, sha256: str, l
     if offered is None:
         raise commands.CommandError("PROPOSAL_CHANGED", "the proposal changed since it was shown",
                                     "reload the project commands and review the new text")
-    text = _one_line(line, name) if line and line.strip() else offered
+    text = one_line(line, name) if line and line.strip() else offered
     if text != offered:  # the store first: what it refuses is refused before the file changes
         own = commands.propose(conn, pid, name, text, PROJECT_FILE, None, commands.ARCHITECT, actor_type="human",
                                actor_id=by)
