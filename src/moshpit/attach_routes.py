@@ -223,12 +223,14 @@ def save_note(aid: str, body: Note, conn: sqlite3.Connection = Conn) -> dict:
     """The note a person writes while waiting, kept on the attach row. A note over the limit is refused plainly."""
     row = _row(conn, aid)
     if row["state"] != "looking":
-        raise GateError(409, "ATTACH_STATE", f"this folder is '{row['state']}'; it has started and its note is in the "
-                        "project's notes")
+        raise GateError(409, "ATTACH_STATE", "this folder has already started; its note is in the project's notes")
     note = body.note.strip()
     if len(note) > MAX_NOTE:
         raise GateError(422, "NOTE_TOO_LONG", f"the note is over {MAX_NOTE} characters; write a shorter one")
     db.begin_write(conn)
+    row = _row(conn, aid)  # read the row again: a start can land while this waited for the lock
+    if row["state"] != "looking":
+        raise GateError(409, "ATTACH_STATE", "this folder has already started; its note is in the project's notes")
     conn.execute("UPDATE attach SET note = ? WHERE id = ?", (note or None, aid))
     conn.commit()
     return {"id": aid, "note": note or None, "state": row["state"]}
