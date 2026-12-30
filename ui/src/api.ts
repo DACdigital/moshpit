@@ -168,6 +168,12 @@ export interface ReviewProposal {
   agent: string; kind: 'role_text' | 'agent_text' | 'model' | 'task_mix' | 'none'; text: string | null; reason: string
   state: 'open' | 'accepted' | 'rejected'; approval_id: string | null; gate: 'waiting' | 'applied' | 'refused' | 'undone' | null
 }
+/** The last applied change of one agent and its number over the tasks done since: `early` when too few tasks
+ *  were done since the change for a number; a `before` or `after` of null says the figure was not there. */
+export interface ReviewChange {
+  agent: string; kind: 'role_text' | 'agent_text' | 'model' | 'task_mix'; target: 'first_pass' | 'review_rounds' | 'test_fail_rate' | 'stuck'
+  before: number | null; after: number | null; early: boolean
+}
 export type ReviewSection = 'great' | 'problems'
 export interface ReviewItem { agent: string; title: string; text?: string; why?: string; evidence: string[]; proposal: ReviewProposal | null }
 export interface ReviewFigures {
@@ -177,6 +183,7 @@ export type Review = ReviewHead & {
   numbers: { now: { agents: Record<string, ReviewFigures>; questions?: { to_person: number; waited_seconds: number } }; before: { agents: Record<string, ReviewFigures> } | null }
   report: { summary: string; mvp: Mvp | null; great: ReviewItem[]; problems: ReviewItem[] } | null
   evidence: { id: string; text: string; link: string }[]
+  last_change: ReviewChange[] | null
 }
 /** A text a person can edit. `text` and `base` are null when it cannot be edited here; `problem` says why. A `problem`
  *  beside a text: the agents still run an older one. */

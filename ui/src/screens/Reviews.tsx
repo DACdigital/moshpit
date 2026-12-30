@@ -127,7 +127,7 @@ function Item({ item, review, where, name }: { item: ReviewItem; review: Review;
 }
 
 function One({ pid, rid, name }: { pid: string; rid: string; name: Name }) {
-  const { tick, detailError } = useProject()
+  const { tick, detail, detailError } = useProject()
   const q = useAsync(() => api.review(pid, rid), [pid, rid], tick)
   const d = q.data
   const r = d?.report
@@ -153,6 +153,14 @@ function One({ pid, rid, name }: { pid: string; rid: string; name: Name }) {
             {r && (
               <>
                 <p>{r.summary}</p>
+                {d.last_change?.map((ch) => {
+                  // the line waits for the project's detail to name the agent: the `name` closure would keep a left agent's id
+                  const named = detail?.agents.find((a) => a.id === ch.agent)?.stage_name
+                  const [, label, fmt] = NUMBERS.find(([k]) => k === ch.target)!
+                  const shown = (v: number | null) => (v === null ? 'n/a' : fmt(v))
+                  const tail = ch.early ? ' Too early to say.' : ` ${label}: ${shown(ch.before)} before, ${shown(ch.after)} after.`
+                  return named ? <p className="sub" key={ch.agent}>{`Last change for ${named}: ${KIND[ch.kind]}.${tail}`}</p> : null
+                })}
                 {r.mvp && (
                   <>
                     <h2>Most valuable agent</h2>
