@@ -1,5 +1,8 @@
 """A signed milestone round: the planner plans that milestone only, and what a stopped run or server leaves undone."""
 
+import json
+import time
+
 import pytest
 
 from moshpit.gates.errors import GateError
@@ -427,6 +430,11 @@ def test_a_rejected_round_reaches_an_analyst_that_waits_for_a_free_place(signing
     f.ok(f.decide(a["id"], "reject", note="Only the names."))
     until(lambda: status(f) == "questions" and kept_notes(f), "the note is kept")
     assert not told(f, "Only the names.")
+    # no wait for the queued run under the lock that the notes of all projects share: the hold is raised at once
+    began = time.monotonic()
+    refused(lambda: f.c.portal.call(f.service.round_note, *json.loads(kept_notes(f)[0]["args"])), "START_HELD")
+    assert time.monotonic() - began < f.service.max_tries * f.service.poll_s / 4
+    assert kept_notes(f)
     set_slots(f, 5)
     until(lambda: told(f, "Only the names."), "the run that took over told")
     until(lambda: not kept_notes(f), "the note is with the analyst")
