@@ -79,11 +79,13 @@ def branch_commit(repo: str, branch: str | None) -> str | None:
         return None
 
 
-def step_failures(conn: sqlite3.Connection, project_id: str, approval_id: str | None = None) -> dict[str, StepFailures]:
+def step_failures(conn: sqlite3.Connection, project_id: str, approval_id: str | None = None,
+                  superseded: frozenset[str] = frozenset()) -> dict[str, StepFailures]:
     """Approval id -> what failed after the decision: its note, cover or exception entry (or accepted design file) was
     not saved, or its merge did not happen. A merge counts until the task is done or its branch has another commit. Derived from the failure audit
     rows, so it holds after a reload, in another tab and for another human. A reverse of the approval starts it over:
-    the warning is gone until a step fails again. The text has no path."""
+    the warning is gone until a step fails again. The text has no path. `superseded`: approvals whose kept reason for no
+    merge no longer holds."""
     sql = "SELECT object_id, action, detail FROM audit_event WHERE project_id = ? AND object_type = 'approval' AND action IN (?, ?)"
     args: list = [project_id, STEP_FAILED, "reversed approval"]
     if approval_id:
@@ -96,6 +98,8 @@ def step_failures(conn: sqlite3.Connection, project_id: str, approval_id: str | 
         d = json.loads(r["detail"] or "{}")
         if d.get("message"):
             steps.setdefault(r["object_id"], {})[d.get("step", "")] = d
+    for aid in superseded & steps.keys():
+        steps[aid].pop(MERGE_STEP, None)
     retry = set()
     for aid in [k for k, by_step in steps.items() if MERGE_STEP in by_step]:
         r = conn.execute("SELECT t.status, t.branch, p.repo_path, NOT EXISTS (SELECT 1 FROM approval b WHERE"
@@ -118,25 +122,50 @@ def step_failures(conn: sqlite3.Connection, project_id: str, approval_id: str | 
 
 def _with_failures(a: dict, failures: dict[str, StepFailures]) -> dict:
     f = failures.get(a["id"])
-    a["decision_warning"], a["merge_retry"] = (f.warning, f.merge_retry) if f else (None, False)
+    a["decision_warning"], a["merge_retry"] = (f.warning or None, f.merge_retry) if f else (None, False)
+    return a
+
+
+def _card_failures(conn: sqlite3.Connection, project_id: str, approval_id: str | None,
+                   merge_on_github: bool) -> tuple[dict, dict[str, StepFailures]]:
+    """What a reader of cards shows: (the gates that are merged on GitHub, what failed per approval). On such a gate
+    "Retry merge" is offered when moshpit stopped, not while it waits."""
+    merges = {}
+    if merge_on_github:
+        from moshpit.flow import github_wait  # it imports this package's modules
+
+        merges = github_wait.cards(conn, project_id)
+    failures = step_failures(conn, project_id, approval_id, frozenset(g for g, c in merges.items() if c.moving))
+    for gate, card in merges.items():
+        f = failures.get(gate)
+        failures[gate] = StepFailures(f.warning if f else "", bool(card.wait and card.wait["try_again"]))
+    return merges, failures
+
+
+def _card(row: sqlite3.Row, merges: dict, failures: dict[str, StepFailures]) -> dict:
+    a = _with_failures(_approval(row), failures)
+    if a["id"] in merges:
+        a["merge_wait"] = merges[a["id"]].wait
     return a
 
 
 def list_approvals(conn: sqlite3.Connection, project_id: str, status: str | None = None,
-                   inbox: bool | None = None, waiting: bool = False) -> list[dict]:
+                   inbox: bool | None = None, waiting: bool = False, *,
+                   merge_on_github: bool = False) -> list[dict]:
     """Newest first. inbox=False leaves out PO questions and proposals, inbox=True gives only those. waiting=True gives
-    only what waits for a person: the open ones and the approved merges to retry."""
+    only what waits for a person: the open ones and the approved merges to retry. `merge_on_github`: that way of merging
+    is on, so what a gate on it offers comes from the merge step, and `merge_wait` says where it stands."""
     sql, args = "SELECT * FROM approval WHERE project_id = ?", [project_id]
     if status:
         sql, args = sql + " AND status = ?", [*args, status]
     if inbox is not None:
         sql += (" AND gate IN ('question','proposal')" if inbox else " AND gate NOT IN ('question','proposal')")
-    failures = step_failures(conn, project_id)
+    merges, failures = _card_failures(conn, project_id, None, merge_on_github)
     if waiting:
         retry = [aid for aid, f in failures.items() if f.merge_retry]
         sql, args = sql + f" AND (status = 'open' OR id IN ({','.join('?' * len(retry))}))", [*args, *retry]
-    return mark_gone(conn, project_id,
-                     [_with_failures(_approval(r), failures) for r in conn.execute(sql + " ORDER BY rowid DESC", args)])
+    return mark_gone(conn, project_id, [_card(r, merges, failures)
+                                        for r in conn.execute(sql + " ORDER BY rowid DESC", args)])
 
 
 def mark_gone(conn: sqlite3.Connection, project_id: str, items: list[dict]) -> list[dict]:
@@ -153,11 +182,11 @@ def mark_gone(conn: sqlite3.Connection, project_id: str, items: list[dict]) -> l
     return items
 
 
-def waiting_for_person(conn: sqlite3.Connection, project_id: str) -> dict[str, int]:
+def waiting_for_person(conn: sqlite3.Connection, project_id: str, *, merge_on_github: bool = False) -> dict[str, int]:
     """What waits for a person, split as the screens list it: passes on Approvals; agent questions on Open questions
     together with PO inbox questions; PO inbox proposals."""
     out = dict.fromkeys(("approvals", "questions", "proposals"), 0)
-    for a in list_approvals(conn, project_id, waiting=True):
+    for a in list_approvals(conn, project_id, waiting=True, merge_on_github=merge_on_github):
         if a["merge_retry"]:  # approved, and Approvals still lists it under "Waiting for you"
             out["approvals"] += 1
         elif a["status"] == "open" and a["mode"] == "human":
@@ -185,12 +214,12 @@ def draft_answer(conn: sqlite3.Connection, project_id: str, approval_id: str, te
     return get(conn, project_id, approval_id)
 
 
-def get(conn: sqlite3.Connection, project_id: str, approval_id: str) -> dict:
+def get(conn: sqlite3.Connection, project_id: str, approval_id: str, *, merge_on_github: bool = False) -> dict:
     row = conn.execute("SELECT * FROM approval WHERE project_id = ? AND id = ?",
                        (project_id, approval_id)).fetchone()
     if not row:
         raise GateError(404, "APPROVAL_NOT_FOUND", f"approval '{approval_id}' not found")
-    return _with_failures(_approval(row), step_failures(conn, project_id, approval_id))
+    return _card(row, *_card_failures(conn, project_id, approval_id, merge_on_github))
 
 
 def _publish(bus, event: str, a: dict) -> None:

@@ -298,14 +298,15 @@ def install(app: FastAPI) -> MCPServer:
         `inbox_only`: true gives only PO questions and proposals, false leaves them out."""
         with conn() as c:
             need_project(c, project_id)
-            return {"items": approvals.list_approvals(c, project_id, status, inbox_only)}
+            return {"items": approvals.list_approvals(c, project_id, status, inbox_only,
+                                                      merge_on_github=app.state.flow.merge_on_github)}
 
     @tool
     async def get_approval(project_id: str, approval_id: str) -> dict:
         """One approval with its payload, answer and draft answer. The Discovery gate also gives the brief, the
         architecture and the estimate (`documents`) and their fingerprint (`seen`), which decide needs to approve it."""
         with conn() as c:
-            a = approvals.get(c, project_id, approval_id)
+            a = approvals.get(c, project_id, approval_id, merge_on_github=app.state.flow.merge_on_github)
             seen = signing_print(c, project_id, approval_id)  # first: a write after it refuses the signature
             if seen is not None:
                 p = dict(c.execute("SELECT * FROM project WHERE id = ?", (project_id,)).fetchone())
@@ -376,7 +377,8 @@ def install(app: FastAPI) -> MCPServer:
             out = overview_data(app, c)
             if project_id:
                 need_project(c, project_id)
-                out["next"] = next_action.compute(c, project_id, mgr())
+                out["next"] = next_action.compute(c, project_id, mgr(),
+                                                  merge_on_github=app.state.flow.merge_on_github)
             return out
 
     @tool
