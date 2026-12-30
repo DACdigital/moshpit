@@ -359,6 +359,25 @@ def test_a_failed_launch_keeps_the_note_in_its_original_place(flow, monkeypatch)
     assert lost_now(f) == set()
 
 
+def test_a_rekept_row_keeps_its_origin_when_it_is_claimed(flow):
+    """Finding 4, the read side: a re-kept row is claimed with the first row's id, so staleness is judged from when
+    the note was first written, not from the retry."""
+    f = flow
+    working(f)
+    s = f.c.app.state.flow
+    with s.conn() as c:
+        audit.record(c, PID, LOST, "discovery", "analyst", {"tries": 1, "text": "Cut the scope", "kind": "send back"},
+                     actor_type="moshpit", actor_id="moshpit")
+        c.commit()
+    k1 = f.sql("SELECT id FROM audit_event WHERE action = ? AND object_id = 'analyst' ORDER BY rowid LIMIT 1", LOST)[0]["id"]
+    held = f.c.portal.call(s.kept_note_at_launch, PID, "analyst")
+    assert held["kept"] == k1  # the first claim carries the row it claimed
+    f.c.portal.call(s.launch_failed_kept, PID, "analyst", held, "the launch failed")
+    held2 = f.c.portal.call(s.kept_note_at_launch, PID, "analyst")
+    assert held2["kept"] == k1  # the re-kept row claims its origin, not its own id
+    assert held2["text"] == "Cut the scope"
+
+
 def test_a_lead_rejection_replaces_an_older_kept_note(flow, monkeypatch):
     """Finding 3: the lead's rejection of a document is a newer event than an older kept note: the older note is
     dropped, not sent alongside the newer one."""
