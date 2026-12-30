@@ -50,6 +50,47 @@ def test_the_next_tag_adds_one_to_the_patch_and_the_first_is_v0_1_0():
     assert rt.next_tag("v3.0.0") == "v3.0.1"
 
 
+def test_a_feat_title_raises_the_minor_and_the_other_types_the_patch():
+    assert rt.next_tag("v0.1.340", has_feat=True) == "v0.2.0"
+    assert rt.next_tag("v0.1.340") == "v0.1.341"
+    assert rt.next_tag("v1.0.0", has_feat=True) == "v1.1.0"
+    assert rt.next_tag(None, has_feat=True) == "v0.1.0"
+
+
+def test_the_type_is_the_anchored_first_token_of_the_title():
+    assert rt.title_type("feat: Do the thing (XXX-123)") == "feat"
+    assert rt.title_type("refactor: Split the runner (XXX-123)") == "refactor"
+    assert rt.title_type("the feat rule (XXX-123)") is None
+    assert rt.title_type("Feature: a capital is not the type (XXX-123)") is None
+
+
+def merge_text(*messages):
+    return "".join(m + "\0" for m in messages)
+
+
+def titles_runner(messages=(), code=0):
+    def runner(argv):
+        assert argv[:2] == ["git", "log"] and argv[2] == "--merges"
+        assert "--format=%B%x00" in argv  # records split safely
+        return code, merge_text(*messages), ""
+    return runner
+
+
+def test_only_merge_pull_request_commits_give_a_title():
+    titles = rt.merge_titles(titles_runner([
+        "Merge pull request #683 from dac/x\n\nfeat: Do the thing (XXX-123)\n",
+        "Merge remote-tracking branch 'origin/main' into feat/x\n\nfeat: looks like one (XXX-124)\n",
+        "Merge pull request #684 from dac/y\n\nShort sentence with no type\n",
+        "Merge pull request #685 from dac/z\n",
+    ]), OLD, HEAD)
+    assert titles == ["feat: Do the thing (XXX-123)", "Short sentence with no type"]
+
+
+def test_a_git_log_that_fails_raises_for_the_caller():
+    with pytest.raises(RuntimeError):
+        rt.merge_titles(titles_runner(code=128), OLD, HEAD)
+
+
 def descends(*pairs):
     """is_ancestor from a list of (ancestor, descendant) pairs; a commit is its own ancestor."""
     return lambda a, b: a == b or (a, b) in pairs
@@ -90,18 +131,57 @@ def test_a_commit_not_on_main_is_skipped_before_anything_else():
     assert p.tag is None and "main" in p.reason
 
 
+def test_a_feat_merge_raises_the_minor_number():
+    p = rt.plan({"v0.1.340": OLD}, HEAD, descends((OLD, HEAD)), on_main=True,
+                titles=["feat: Do the thing (XXX-123)"])
+    assert p.tag == "v0.2.0"
+
+
+def test_a_fix_merge_raises_the_patch_number():
+    p = rt.plan({"v0.1.340": OLD}, HEAD, descends((OLD, HEAD)), on_main=True,
+                titles=["fix: Do the thing (XXX-123)"])
+    assert p.tag == "v0.1.341"
+
+
+def test_one_feat_among_several_merges_raises_the_minor_number():
+    p = rt.plan({"v0.1.340": OLD}, HEAD, descends((OLD, HEAD)), on_main=True,
+                titles=["fix: One (XXX-123)", "feat: Two (XXX-124)", "chore: Three (XXX-125)"])
+    assert p.tag == "v0.2.0"
+
+
+def test_a_tag_set_by_hand_is_continued_and_a_feat_raises_its_minor():
+    p = rt.plan({"v0.1.4": OLD, "v0.2.0": OLD}, HEAD, descends((OLD, HEAD)), on_main=True,
+                titles=["feat: Do the thing (XXX-123)"])
+    assert p.tag == "v0.3.0"
+
+
+def test_a_title_with_no_type_raises_the_patch_number():
+    p = rt.plan({"v0.1.340": OLD}, HEAD, descends((OLD, HEAD)), on_main=True,
+                titles=["Short sentence with no type"])
+    assert p.tag == "v0.1.341"
+
+
+def test_the_word_feat_inside_a_sentence_is_not_a_type():
+    p = rt.plan({"v0.1.340": OLD}, HEAD, descends((OLD, HEAD)), on_main=True,
+                titles=["chore: the feat rule in the docs (XXX-123)",
+                        "docs: feat is a type word (XXX-124)"])
+    assert p.tag == "v0.1.341"
+
+
 class FakeRunner:
     """Stands in for git and gh. `tags` is the tag list gh shows; `create_results` is what each create call returns;
     `after_conflict` changes `tags` when a create call fails with 'exists' (somebody else tagged first)."""
 
     def __init__(self, tags, ancestors=(), on_main=True, create_results=("ok",), after_conflict=None,
-                 peel=None):
+                 peel=None, merges=(), log_fails=False):
         self.tags = dict(tags)  # name -> commit sha
         self.ancestors = set(ancestors)
         self.on_main = on_main
         self.create_results = list(create_results)
         self.after_conflict = after_conflict
         self.peel = peel or {}  # annotated tag object sha -> commit sha
+        self.merges = list(merges)  # the full messages of the merge commits git log shows
+        self.log_fails = log_fails
         self.created = []
         self.calls = []
 
@@ -114,6 +194,10 @@ class FakeRunner:
             if b == "origin/main":  # main as the job fetched it
                 return (0 if self.on_main else 1), "", ""
             return (0 if a == b or (a, b) in self.ancestors else 1), "", ""
+        if argv[:2] == ["git", "log"]:
+            if self.log_fails:
+                return 128, "", "fatal: bad revision range"
+            return 0, "".join(m + "\0" for m in self.merges), ""
         if argv[:2] == ["gh", "api"] and any("matching-refs" in x for x in argv):
             rows = []
             for name, sha in self.tags.items():
@@ -217,6 +301,40 @@ def test_the_retry_that_finds_the_commit_tagged_ends_in_a_skip():
     code, log = run(r)
     assert code == 0 and r.created == []
     assert any("already" in line for line in log)
+
+
+def test_a_feat_merge_makes_the_new_tag_raise_the_minor_number():
+    r = FakeRunner({"v0.1.340": OLD}, ancestors={(OLD, HEAD)},
+                   merges=["Merge pull request #683 from dac/x\n\nfeat: Do the thing (XXX-123)\n"])
+    code, _ = run(r)
+    assert code == 0
+    assert r.created == [("refs/tags/v0.2.0", HEAD)]
+
+
+def test_a_remote_tracking_merge_raises_nothing():
+    r = FakeRunner({"v0.1.340": OLD}, ancestors={(OLD, HEAD)},
+                   merges=["Merge remote-tracking branch 'origin/main' into develop/x\n"
+                           "\nfeat: Do the thing (XXX-123)\n"])
+    code, _ = run(r)
+    assert code == 0
+    assert r.created == [("refs/tags/v0.1.341", HEAD)]
+
+
+def test_a_feat_in_the_middle_of_several_merges_raises_the_minor_number():
+    r = FakeRunner({"v0.1.340": OLD}, ancestors={(OLD, HEAD)},
+                   merges=["Merge pull request #2 from dac/b\n\nfix: Two (XXX-123)\n",
+                           "Merge pull request #3 from dac/c\n\nfeat: Three (XXX-124)\n",
+                           "Merge pull request #4 from dac/d\n\nchore: Four (XXX-125)\n"])
+    code, _ = run(r)
+    assert code == 0
+    assert r.created == [("refs/tags/v0.2.0", HEAD)]
+
+
+def test_a_git_log_that_fails_ends_the_run_without_a_tag():
+    r = FakeRunner({"v0.1.340": OLD}, ancestors={(OLD, HEAD)}, log_fails=True)
+    code, log = run(r)
+    assert code != 0 and r.created == []
+    assert any("failed" in line for line in log)
 
 
 def test_any_other_api_error_fails_at_once_without_a_retry():
