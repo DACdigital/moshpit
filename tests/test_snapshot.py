@@ -7,6 +7,7 @@ import subprocess
 
 import pytest
 
+from moshpit import gitsafe
 from moshpit.flow import snapshot
 from moshpit.gates.errors import GateError
 
@@ -106,14 +107,27 @@ LIMITS = {
     "bytes": (snapshot.Limits(total_bytes=11), snapshot.Limits(total_bytes=12)),
     "depth": (snapshot.Limits(depth=2), snapshot.Limits(depth=3)),
     "listing": (snapshot.Limits(listing_bytes=100), snapshot.Limits(listing_bytes=10_000)),
-    # a billionth of a second against a git call that takes milliseconds; the default is 120 seconds
+    # no real git call is sure to take longer than a billionth of a second: `_times_out` stands for the slow one
     "listing time": (snapshot.Limits(list_seconds=1e-9), snapshot.Limits()),
     "reading time": (snapshot.Limits(read_seconds=1e-9), snapshot.Limits()),
 }
 
 
+def _times_out(monkeypatch):
+    """A git call of the copy that gets a time limit of a billionth of a second ends as one that ran too long."""
+    real = snapshot.run_bounded
+
+    def run(repo, *args, timeout, **kwargs):
+        if timeout <= 1e-9:
+            raise gitsafe.RunnerTimeout
+        return real(repo, *args, timeout=timeout, **kwargs)
+
+    monkeypatch.setattr(snapshot, "run_bounded", run)
+
+
 @pytest.mark.parametrize("case", LIMITS, ids=list(LIMITS))
-def test_a_commit_over_a_limit_of_a_copy_is_refused_and_leaves_no_copy(tmp_path, data_dir, case):
+def test_a_commit_over_a_limit_of_a_copy_is_refused_and_leaves_no_copy(tmp_path, data_dir, monkeypatch, case):
+    _times_out(monkeypatch)
     files = {"a.py": b"1234", "b.py": b"1234", "one/two/three/c.py": b"1234"}
     repo = _repo(tmp_path / "r", files)
     commit = _git(repo, "rev-parse", "HEAD")
