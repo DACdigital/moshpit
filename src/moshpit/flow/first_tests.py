@@ -18,6 +18,7 @@ from moshpit import audit, db, gitsafe, sandbox
 from moshpit.flow import checks
 from moshpit.flow.discovery import publish
 from moshpit.gates.errors import GateError
+from moshpit.privacy import scrub_paths
 from moshpit.worktree import SetupFailed, WorktreeManager
 
 MAX_NAMES, MAX_NAME = 5000, 500  # a longer list or name is not stored: the run is then only red
@@ -110,7 +111,7 @@ def run(db_path: Path | str, bus: Any, data_dir: Path | str, pid: str, *, timeou
                      " runner, red_tests, log_tail, ran_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
                      (pid, commit, shlex.join(test), setup and shlex.join(setup), got["outcome"], got["reason"],
                       got["runner"], None if got["red"] is None else json.dumps(got["red"]),
-                      got["log_tail"][-checks.LOG_TAIL:], db.now()))
+                      scrub_paths(got["log_tail"])[-checks.LOG_TAIL:], db.now()))
         audit.record(conn, pid, "ran first tests", "project", pid, {"outcome": got["outcome"], "commit": commit},
                      actor_type="moshpit", actor_id="moshpit")
         conn.commit()

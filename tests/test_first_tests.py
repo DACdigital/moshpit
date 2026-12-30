@@ -1,6 +1,8 @@
 """The test run of an attached project on main, before its first task: only the commands a person accepted run, in a
 fresh checkout of one commit, and what comes back is stored for the page. Real bubblewrap and kernel; no network."""
 
+from pathlib import Path
+
 import pytest
 
 from moshpit import sandbox, setup_guard
@@ -39,6 +41,7 @@ def code(tmp_path, env):
     code = init_repo(tmp_path.parent / f"{tmp_path.name}-code")
     files = {"test_pay.py": TESTS, "says.py": SAYS, "install.py": INSTALL,
              "sleeps.py": f"import time\ntime.sleep({SLEEP_S})\n", "fails.py": "raise SystemExit(3)\n"}
+    (code / "README.md").write_text(f"hello from {Path.home()}/desk\n")
     for name, text in files.items():
         (code / name).write_text(text)
     run_git(code, "add", ".")
@@ -76,7 +79,7 @@ def test_nothing_runs_before_a_person_accepted_both_commands(env, code):
     ran = shown(env)
     assert (ran["outcome"], ran["commit"], ran["command"], ran["setup"]) == (
         "green", commit, "python3 says.py ran 0", "python3 install.py")
-    assert ran["red"] == [] and "ran hello" in ran["log_tail"]
+    assert ran["red"] == [] and ran["log_tail"].strip() == "ran hello from ~/desk"  # no home folder in what is shown
     assert not list((code / ".worktrees").glob("_first-*")) and not (code / "installed.txt").exists()
 
 
@@ -158,6 +161,14 @@ def test_a_failed_setup_is_not_run_although_the_tests_would_pass(env, code):
     ran = shown(env)
     assert ran["outcome"] == "not_run" and ran["reason"].startswith("setup command failed (3")
     assert "ran hello" not in ran["log_tail"]
+
+
+def test_a_checkout_that_cannot_be_made_is_not_run(env, code):
+    name(env, code, test="python3 says.py ran 0")
+    (code / ".worktrees").write_text("a file where the checkouts go\n")
+    accept(env, "test")
+    ran = shown(env)
+    assert (ran["outcome"], ran["reason"], ran["log_tail"]) == ("not_run", "git could not make a checkout of main", "")
 
 
 def test_a_project_that_was_not_attached_gets_no_such_run(env):
