@@ -2010,23 +2010,20 @@ class FlowService:
             else:
                 try:
                     await self._start_round(pid, "analyst", prompt, number)
-                except BaseException as e:
-                    why = getattr(e, "message", str(e))
-                    hold = not isinstance(e, GateError) or e.code in (*stops.CODES, "AGENT_BUSY")
+                except GateError as e:
+                    hold = e.code in (*stops.CODES, "AGENT_BUSY")
                     with self.conn() as c:
                         db.begin_write(c)
                         if hold:
                             rounds.note_run(c, pid, number, "analyst", row["analyst_run"])
                         else:
-                            rounds.drop(c, pid, number, f"no analyst could start: {why}", was="questions")
+                            rounds.drop(c, pid, number, f"no analyst could start: {e.message}", was="questions")
                             stops.done(c, kept)
                         c.commit()
-                    if not isinstance(e, GateError):
-                        raise
                     if hold:
-                        raise GateError(409, stops.HELD, why) from e
+                        raise GateError(409, stops.HELD, e.message) from e
                     publish(self.bus, pid, "plan", event="milestones")
-                    log.warning("no analyst could start for a round of %s sent back, the round is dropped: %s", pid, why)
+                    log.warning("no analyst could start for a round of %s sent back, the round is dropped: %s", pid, e.message)
                     return
             with self.conn() as c:
                 stops.done(c, kept)
