@@ -678,6 +678,9 @@ details.scn[open] > summary::after { content: '−'; }
 .reviews pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .reviews .box { overflow-x: auto; }
 .reviews .btn { white-space: normal; min-height: 44px; }
+.reviews .sub button { background: none; border: 0; padding: 0; color: inherit; font: inherit; text-decoration: underline; cursor: pointer; }  /* the name in a suggestion line selects the agent under Who */
+/* A text button is under 44 px: on phones and coarse pointers the name reserves the touch height like the other controls. */
+@media (max-width: 900px), (pointer: coarse) { .reviews .sub button { min-height: 44px; } }
 .reviews th, .reviews td { white-space: nowrap; overflow-wrap: normal; }  /* the box scrolls, no word is cut */
 
 /* phones: the page on the computer, and the sign-in on a phone, which stands alone without the frame */
