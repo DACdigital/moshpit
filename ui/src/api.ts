@@ -394,11 +394,14 @@ export interface FeedbackNote { id: string; project_id: string; project: string;
 /** One area of an attached folder: the files the cut put together, and how many of them are source and tests. */
 export interface AttachArea { name: string; source: number; tests: number; files: string[] }
 /** An attached folder as the page shows it: the state, the areas its files cut into and what is left out with the
- * reason, and the folder as it is now. `note` is what the person wrote while waiting. */
+ * reason and its true total, and the folder as it is now. `note` is what the person wrote while waiting.
+ * `first_look.fetch_problem` is what the look that made the record found about the remote: when it is set, the
+ * GitHub state is not known and the page does not show the lines. */
 export interface AttachView {
   id: string; name: string; state: string; branch: string; commit: string;
-  note: string | null; areas: AttachArea[]; left_out: [string, string][];
-  folder: { upstream: string | null; ahead: number | null; behind: number | null; changed: string[]; untracked: string[] };
+  note: string | null; areas: AttachArea[]; left_out: [string, string][]; left_out_total: number;
+  first_look: { at: string; fetch_problem: string | null };
+  folder: { upstream: string | null; ahead: number | null; behind: number | null; github: boolean; changed: string[]; untracked: string[] };
 }
 
 export const api = {
