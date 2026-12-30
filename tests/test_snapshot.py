@@ -93,6 +93,12 @@ def test_the_copy_holds_the_files_of_the_commit_byte_for_byte(tmp_path, data_dir
     assert (snap.commit, snap.left_out) == (commit, [])
 
 
+def test_a_commit_read_in_several_parts_gives_the_same_copy(tmp_path, data_dir):
+    files = {"a.py": b"x = 1\n", "b/c.txt": b"line\nno end", "d": b"", "e.bin": b"\n\n\0\n"}
+    repo = _repo(tmp_path / "r", files)
+    assert _copied(snapshot.make(repo, _git(repo, "rev-parse", "HEAD"), data_dir, batch_bytes=1)) == files
+
+
 def _env(name):
     return lambda tmp_path: (_repo(tmp_path / "r", {"a.py": b"x = 1\n", name: FAKE.encode()}), "HEAD")
 
