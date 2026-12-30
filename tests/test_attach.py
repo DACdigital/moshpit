@@ -52,6 +52,8 @@ def test_state_of_a_clean_repo_with_no_upstream(tmp_path):
     ("https://github.com/acme/repo.git", True),
     ("git@github.com:acme/repo.git", True),
     ("ssh://git@github.com/acme/repo.git", True),
+    ("https://user@github.com/acme/repo.git", True),
+    ("https://user:pass@github.com/acme/repo.git", True),
     ("https://acme.github.com/acme/repo.git", True),
     ("https://gitlab.com/acme/repo.git", False),
     ("https://github.com.evil.test/acme/repo.git", False),

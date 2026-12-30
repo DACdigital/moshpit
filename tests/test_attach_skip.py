@@ -358,3 +358,12 @@ def test_a_folder_that_starts_without_a_note_writes_no_note(env, code):
     aid = attached(env, code)
     env.ok(skip(env), 201)
     assert env.sql("SELECT text FROM feedback_note WHERE project_id = ?", aid) == []
+
+
+def test_a_note_saved_after_the_folder_started_is_refused_and_reaches_no_notes(env, code):
+    """A tab left open can save after another tab started the folder, and the note would go nowhere. Start saves the
+    note first, so a save that lands after the start is late: refuse it and say where the note already is."""
+    aid = attached(env, code)
+    env.ok(skip(env), 201)
+    assert refused(env.c.post(f"/v1/attach/{aid}/note", json={"note": "a late note"}), "ATTACH_STATE")
+    assert env.sql("SELECT text FROM feedback_note WHERE project_id = ?", aid) == []
