@@ -1718,6 +1718,9 @@ def test_the_flow_is_told_of_a_run_end_even_when_the_end_handling_raises(env):
         def builder_starts(self, *a):  # a start of a task run tells it
             pass
 
+        def kept_note_at_launch(self, *a):  # a launch asks the flow for the kept note; this test keeps none
+            return None
+
         def on_run_end(self):
             self.ends += 1
 
@@ -1746,6 +1749,9 @@ def test_both_run_end_hooks_run_when_an_earlier_end_step_raises(env):
 
         def builder_starts(self, *a):
             pass
+
+        def kept_note_at_launch(self, *a):
+            return None
 
         def on_review_run_ended(self, pid, tid, run_id, reason):
             self.reviews += 1
