@@ -10,7 +10,7 @@ from moshpit import audit, db
 from moshpit.flow import plan_run
 from moshpit.flow.github_merge import Memory
 from tests.conftest import run_git
-from tests.test_plan_merge import GREEN, RECORD, Merge
+from tests.test_plan_merge import GREEN, Merge
 from tests.test_push_caller import needs_sandbox
 from tests.test_push_task import w  # noqa: F401  (w is a fixture)
 from tests.waiting import WAIT_S
