@@ -168,6 +168,11 @@ def _tree(repo: Path, commit: str) -> dict[str, tuple[str, str, int]]:
     return out
 
 
+def commit_files(repo: Path, commit: str) -> dict[str, tuple[str, int]]:
+    """path -> (mode, size) of every file of the commit: what the area cut of flow/areas takes."""
+    return {path: (mode, size) for path, (mode, _sha, size) in _tree(repo, commit).items()}
+
+
 def _line_counts(repo: Path, commit: str) -> dict[str, str]:
     empty = git(repo, "hash-object", "-t", "tree", os.devnull).stdout.strip()
     rows = (r.split("\t", 2) for r in _out(repo, "diff-tree", "-r", "-z", "--numstat", "--no-renames", empty, commit))

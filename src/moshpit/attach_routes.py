@@ -16,7 +16,8 @@ from pydantic import BaseModel, Field, field_validator
 from moshpit import audit, db
 from moshpit.db import now
 from moshpit.flow import discovery
-from moshpit.flow.attach import read_state, top
+from moshpit.flow.attach import commit_files, read_state, top
+from moshpit.flow.areas import cut
 from moshpit.flow.attach_fetch import fetched_state
 from moshpit.gates.errors import GateError
 from moshpit.loader import LoadError
@@ -135,9 +136,12 @@ def create(body: NewAttach, request: Request, conn: sqlite3.Connection = Conn) -
 
 @router.get("/attach/{aid}")
 def get(aid: str, request: Request, conn: sqlite3.Connection = Conn) -> dict:
-    """The state of the folder as it is now. Nothing is fetched and nothing is written."""
+    """The state of the folder as it is now, with the areas its files cut into. Nothing is fetched, nothing written."""
     row = _row(conn, aid)
-    return _view(row, read_state(_folder(request, row["repo_path"])))
+    repo = _folder(request, row["repo_path"])
+    cut_areas = cut(commit_files(repo, row["commit_sha"]))
+    return {**_view(row, read_state(repo)), "note": row["note"], "areas": cut_areas["areas"],
+            "left_out": cut_areas["left_out"]}
 
 
 def close(conn: sqlite3.Connection, pid: str, aid: str, actor: str) -> None:
@@ -193,3 +197,23 @@ async def skip(aid: str, request: Request, conn: sqlite3.Connection = Conn) -> d
                         "then add the folder as a project", e.problems) from None
     discovery.note_decision_owner(conn, aid, repo)
     return {**_view(_row(conn, aid), read_state(repo)), "project_id": aid}
+
+
+MAX_NOTE = 2000
+
+
+class Note(BaseModel):
+    note: str
+
+
+@router.post("/attach/{aid}/note", status_code=200)
+def save_note(aid: str, body: Note, conn: sqlite3.Connection = Conn) -> dict:
+    """The note a person writes while waiting, kept on the attach row. A note over the limit is refused plainly."""
+    row = _row(conn, aid)
+    note = body.note.strip()
+    if len(note) > MAX_NOTE:
+        raise GateError(422, "NOTE_TOO_LONG", f"the note is over {MAX_NOTE} characters; write a shorter one")
+    db.begin_write(conn)
+    conn.execute("UPDATE attach SET note = ? WHERE id = ?", (note or None, aid))
+    conn.commit()
+    return {"id": aid, "note": note or None, "state": row["state"]}
