@@ -13,12 +13,13 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, Field, field_validator
 
-from moshpit import audit, db
+from moshpit import audit, db, notes
 from moshpit.db import now
 from moshpit.flow import discovery, first_tests
 from moshpit.flow.attach import commit_files, read_state, top
 from moshpit.flow.areas import cut
 from moshpit.flow.attach_fetch import fetched_state
+from moshpit.flow.codemap import shown
 from moshpit.gates.errors import GateError
 from moshpit.loader import LoadError
 from moshpit.pathguard import FsError, check_dir
@@ -136,18 +137,27 @@ def create(body: NewAttach, request: Request, conn: sqlite3.Connection = Conn) -
     return _view(conn, _row(conn, aid), checkout)
 
 
+MAX_LISTED = 200  # paths the page sends for one area or for left out; the counts stay true
+
+
 @router.get("/attach/{aid}")
 def get(aid: str, request: Request, conn: sqlite3.Connection = Conn) -> dict:
     """The state of the folder as it is now, with the areas its files cut into. Nothing is fetched, nothing written."""
     row = _row(conn, aid)
     repo = _folder(request, row["repo_path"])
     cut_areas = cut(commit_files(repo, row["commit_sha"]))
-    return {**_view(conn, row, read_state(repo)), "note": row["note"], "areas": cut_areas["areas"],
-            "left_out": cut_areas["left_out"]}
+    areas = [{**a, "name": shown(a["name"]), "files": [shown(p) for p in a["files"][:MAX_LISTED]]}
+             for a in cut_areas["areas"]]
+    left_out = [(shown(p), reason) for p, reason in cut_areas["left_out"][:MAX_LISTED]]
+    return {**_view(conn, row, read_state(repo)), "note": row["note"], "areas": areas, "left_out": left_out,
+            "left_out_total": len(cut_areas["left_out"])}
 
 
 def close(conn: sqlite3.Connection, pid: str, aid: str, actor: str) -> None:
     """The yes, in the transaction that makes or saves project `pid`: it starts in Build, with no Discovery."""
+    note = conn.execute("SELECT note FROM attach WHERE id = ?", (aid,)).fetchone()["note"]
+    if note:
+        notes.add(conn, pid, note, "/attach", actor)
     conn.execute("UPDATE phase SET status = 'done' WHERE project_id = ? AND id IN ('discovery', 'design')", (pid,))
     conn.execute("UPDATE attach SET state = 'skipped' WHERE id = ?", (aid,))
     audit.record(conn, pid, "skipped reading", "project", pid, {}, actor_id=actor)

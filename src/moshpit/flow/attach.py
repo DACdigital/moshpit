@@ -71,6 +71,19 @@ def _name(repo: Path, *args: str) -> str | None:
     return shown(ref.removeprefix("refs/heads/").removeprefix("refs/remotes/")) or None
 
 
+def _on_github(repo: Path, name: str | None) -> bool:
+    """True only where the upstream's remote names a GitHub host, so a page can say so and not guess: no upstream,
+    a remote without a GitHub URL, or any other host is False. A remote git cannot read prints nothing: the host
+    stays empty and the answer is False."""
+    if not name:
+        return False
+    url = git_bytes(repo, "remote", "get-url", name.partition("/")[0]).stdout.decode("utf-8", "surrogateescape").strip()
+    for prefix in ("https://", "http://", "ssh://"):
+        url = url.removeprefix(prefix)
+    host = url.removeprefix("git@").split("/")[0].split(":")[0]
+    return host == "github.com" or host.endswith(".github.com")
+
+
 def read_state(repo: Path | str) -> dict[str, Any]:
     """What a person sees before anything is read. `ahead` and `behind` come from the refs already there (nothing is
     fetched), so `last_fetch` says how old they can be; all three are None when there is nothing to tell them from."""
@@ -93,7 +106,8 @@ def read_state(repo: Path | str) -> dict[str, Any]:
                        "--untracked-files=normal", "--ignore-submodules=dirty",
                        settings=("-c", f"lfs.storage={scratch}", "--work-tree=."))
     return {"branch": branch, "commit": commit, "upstream": name, "ahead": ahead, "behind": behind,
-            "last_fetch": last_fetch, "changed": sorted(shown(e[3:]) for e in entries if not e.startswith("??")),
+            "last_fetch": last_fetch, "github": _on_github(repo, name),
+            "changed": sorted(shown(e[3:]) for e in entries if not e.startswith("??")),
             "untracked": sorted(shown(e[3:]) for e in entries if e.startswith("??"))}
 
 
