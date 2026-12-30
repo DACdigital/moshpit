@@ -86,12 +86,68 @@ def test_a_correction_replaces_the_line_in_the_view_and_keeps_the_row(tmp_path):
     ]
 
 
+def test_a_correction_does_not_move_the_area_of_its_line(tmp_path):
+    """Areas Payments, Sign-in: correcting the only Payments line keeps Payments first, not Sign-in, Payments."""
+    conn = _conn(tmp_path)
+    built_store.add_line(conn, "p", "Payments", "the checkout works", "reader", SHA)
+    built_store.add_line(conn, "p", "Sign-in", "the phone code arrives", "reader", SHA)
+    built_store.correct(conn, "p", "L-1", "the checkout works, after the refund fix")
+    groups = built_store.lines(conn, "p")
+    assert [g["area"] for g in groups] == ["Payments", "Sign-in"]
+    assert [ln["id"] for ln in groups[0]["lines"]] == ["L-3"]
+    assert [ln["id"] for ln in groups[1]["lines"]] == ["L-2"]
+
+
+def test_a_correction_sits_where_the_line_it_names_stood(tmp_path):
+    """One area of two lines: the correction takes the place of the line it names, not the end of the area."""
+    conn = _conn(tmp_path)
+    built_store.add_line(conn, "p", "Payments", "the checkout works", "reader", SHA)
+    built_store.add_line(conn, "p", "Payments", "the refund page works", "reader", SHA)
+    built_store.correct(conn, "p", "L-1", "the checkout works, after the refund fix")
+    groups = built_store.lines(conn, "p")
+    assert [g["area"] for g in groups] == ["Payments"]
+    assert [ln["id"] for ln in groups[0]["lines"]] == ["L-3", "L-2"]
+
+
+def test_a_chain_of_corrections_ends_at_the_first_line(tmp_path):
+    """correct(L-3) where L-3 corrects L-1: the view shows the newest correction where L-1 stood."""
+    conn = _conn(tmp_path)
+    built_store.add_line(conn, "p", "Payments", "the checkout works", "reader", SHA)
+    built_store.add_line(conn, "p", "Sign-in", "the phone code arrives", "reader", SHA)
+    built_store.correct(conn, "p", "L-1", "the checkout works, after the refund fix")
+    built_store.correct(conn, "p", "L-3", "the checkout works, verified by hand")
+    groups = built_store.lines(conn, "p")
+    assert [g["area"] for g in groups] == ["Payments", "Sign-in"]
+    assert [ln["id"] for ln in groups[0]["lines"]] == ["L-4"]
+    assert [ln["id"] for ln in groups[1]["lines"]] == ["L-2"]
+
+
 def test_a_reader_line_is_scrubbed_before_it_is_stored(tmp_path):
     """safe_text hides the key's long run and its ghp_ prefix as two markers, and the bare run as one."""
     conn = _conn(tmp_path)
     line = f"the deploy printed {_fake_key()} and wrote {_fake_run()} to the log"
     stored = built_store.add_line(conn, "p", "Deploy", line, "reader", SHA)
     assert stored["text"] == "the deploy printed <secret><secret> and wrote <secret> to the log"
+
+
+def test_a_reader_area_is_scrubbed_before_it_is_stored(tmp_path):
+    """The lead's nit fix: safe_text stays (the PO named it), and the area of a reader line is scrubbed too."""
+    conn = _conn(tmp_path)
+    stored = built_store.add_line(conn, "p", f"Deploy {_fake_key()}", "the deploy works", "reader", SHA)
+    assert stored["area"] == "Deploy <secret><secret>"
+    row = conn.execute("SELECT area FROM built_line WHERE project_id = 'p'").fetchone()
+    assert row["area"] == "Deploy <secret><secret>"
+
+
+def test_a_reader_correction_compares_the_scrubbed_area(tmp_path):
+    """A different fake key scrubs to the same area, so the correction names it; the raw areas differ."""
+    conn = _conn(tmp_path)
+    built_store.add_line(conn, "p", f"Deploy {_fake_key()}", "the deploy works", "reader", SHA)
+    other = "gh" + "p_" + "k8" * 16  # a second fake key, built from parts
+    line = built_store.add_line(conn, "p", f"Deploy {other}", "the deploy works, verified", "reader", SHA,
+                                corrects="L-1")
+    assert line["area"] == "Deploy <secret><secret>"
+    assert [ln["id"] for ln in built_store.lines(conn, "p")[0]["lines"]] == ["L-2"]
 
 
 def test_a_person_line_is_stored_as_written(tmp_path):
@@ -122,6 +178,35 @@ def test_corrects_naming_a_line_that_is_not_stored_is_refused(tmp_path):
         built_store.add_line(conn, "p", "Payments", "the checkout works", "reader", SHA, corrects="L-99")
 
 
+def test_a_reader_may_not_correct_a_person_line(tmp_path):
+    """A person's lines must stay: a reader's correction of one is refused before anything is written."""
+    conn = _conn(tmp_path)
+    built_store.add_line(conn, "p", "Payments", "the checkout works, checked by hand", "person", SHA)
+    with pytest.raises(ValueError, match="a reader cannot correct a person's line L-1"):
+        built_store.add_line(conn, "p", "Payments", "the checkout works", "reader", SHA, corrects="L-1")
+    assert [ln["text"] for g in built_store.lines(conn, "p") for ln in g["lines"]] == [
+        "the checkout works, checked by hand"]
+
+
+def test_a_person_may_correct_a_person_line(tmp_path):
+    """The control for the refusal above: only a reader correcting a person's line is refused."""
+    conn = _conn(tmp_path)
+    built_store.add_line(conn, "p", "Payments", "the checkout works, checked by hand", "person", SHA)
+    line = built_store.add_line(conn, "p", "Payments", "the checkout works, checked again by hand", "person",
+                                SHA, corrects="L-1")
+    assert line["corrects"] == "L-1"
+    assert [ln["id"] for ln in built_store.lines(conn, "p")[0]["lines"]] == ["L-2"]
+
+
+def test_a_second_correction_row_naming_one_line_is_refused(tmp_path):
+    conn = _conn(tmp_path)
+    built_store.add_line(conn, "p", "Payments", "the checkout page is broken", "reader", SHA)
+    built_store.add_line(conn, "p", "Payments", "it works now", "person", SHA, corrects="L-1")
+    with pytest.raises(ValueError, match="line L-1 is already corrected"):
+        built_store.add_line(conn, "p", "Payments", "it works, I checked twice", "person", SHA, corrects="L-1")
+    assert [ln["id"] for g in built_store.lines(conn, "p") for ln in g["lines"]] == ["L-2"]
+
+
 def test_correct_naming_an_unknown_line_is_refused(tmp_path):
     conn = _conn(tmp_path)
     with pytest.raises(ValueError, match="no line L-99 in this project"):
@@ -133,6 +218,16 @@ def test_correct_naming_a_line_of_another_project_is_refused(tmp_path):
     built_store.add_line(conn, "q", "Payments", "the checkout pays in euro", "reader", SHA)
     with pytest.raises(ValueError, match="no line L-1 in this project"):
         built_store.correct(conn, "p", "L-1", "the checkout pays in zloty")
+
+
+def test_correcting_the_same_line_twice_is_refused(tmp_path):
+    """The review's stale page: correct(L-1) twice must not show both corrections side by side."""
+    conn = _conn(tmp_path)
+    built_store.add_line(conn, "p", "Payments", "the checkout page is broken", "reader", SHA)
+    built_store.correct(conn, "p", "L-1", "it works now")
+    with pytest.raises(ValueError, match="line L-1 is already corrected"):
+        built_store.correct(conn, "p", "L-1", "it works, I checked twice")
+    assert [ln["text"] for g in built_store.lines(conn, "p") for ln in g["lines"]] == ["it works now"]
 
 
 def test_the_author_check_refuses_another_author(tmp_path):
