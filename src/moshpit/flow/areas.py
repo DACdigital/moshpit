@@ -156,8 +156,10 @@ def _cut_source(files: list[str]) -> list[_Group]:
 
 
 def _name(group: _Group) -> str:
-    """The folders the files lie in: a group's own folder can name files that are not in it, once joined."""
-    names = sorted({_folder(p) for p in group.files if _folder(p)})
+    """The group's own folder names it, so a cut area is named by the folder it was cut into and not by where its files
+    happen to lie. Only the top-level group (folder "") has no folder of its own: it is named by its files' folders."""
+    own = sorted({f for f in group.folders if f})
+    names = own if own else sorted({_folder(p) for p in group.files if _folder(p)})
     if not names:
         return "Project files"
     if len(names) > 2:

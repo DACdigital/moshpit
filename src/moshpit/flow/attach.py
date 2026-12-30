@@ -19,6 +19,7 @@ from moshpit.flow import discovery
 from moshpit.flow.codemap import shown
 from moshpit.flow.gitio import git, git_bytes, head
 from moshpit.gates.errors import GateError
+from moshpit.integrations import forge_config
 from moshpit.privacy import safe_text
 
 PART_CHARS = 30_000  # one part fits one tool result
@@ -78,9 +79,7 @@ def _on_github(repo: Path, name: str | None) -> bool:
     if not name:
         return False
     url = git_bytes(repo, "remote", "get-url", name.partition("/")[0]).stdout.decode("utf-8", "surrogateescape").strip()
-    for prefix in ("https://", "http://", "ssh://"):
-        url = url.removeprefix(prefix)
-    host = url.removeprefix("git@").split("/")[0].split(":")[0]
+    host = (forge_config.split_remote(url) or ("",))[0]  # the same parser the forge uses: it knows a URL's userinfo
     return host == "github.com" or host.endswith(".github.com")
 
 
