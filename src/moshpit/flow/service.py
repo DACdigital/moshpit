@@ -61,6 +61,8 @@ REVIEW_FIXES = {"NO_WORKTREE": "Bring the worktree folder back, then retry the r
                 "COMMAND_NOT_ACCEPTED": "Then retry the review",  # the refusal itself says where to accept it
                 "COMMAND_UNUSABLE": "Then retry the review",
                 "MERGE_CHECK_ERROR": "Check that the project repository is healthy, then retry the review"}
+RECHECKS = 2  # merge checks for one merge whose main moved, before it is refused
+CHECK_SAID_NO = ("MERGE_CHECK", "MERGE_HYGIENE", "ACCEPTANCE_RED_ON_MAIN", "ACCEPTANCE_NOT_RUN")  # with MergeCheckFailed
 MERGE_WAITS = ("NOT_IN_REVIEW", "REVIEW_CHANGES", "REVIEW_REQUIRED", "MERGE_CHECK_RUNNING", "ACCEPTANCE_PENDING",
                "PUSH_KEYS_UNKNOWN", scenario_change.PENDING)  # a merge request that waits, not one that failed
 LONG_STEPS = ("_ask_again", "_auto_merge_request")  # held steps that take minutes
@@ -3626,7 +3628,9 @@ class FlowService:
             return []
         return approvals.withdraw_merge_gates(c, pid, tid, note="the branch has a newer commit with its own gate")
 
-    def request_merge(self, c, pid: str, tid: str, *, auto: bool = False) -> dict:
+    def request_merge(self, c, pid: str, tid: str, *, auto: bool = False, again: dict | None = None) -> dict:
+        """Check the branch on main and raise its merge card. `again`: the approved card of this commit, whose check
+        ran on another main. Then the same check runs and no card is raised: {outcome: "checked", head, main}."""
         if problem := self.get_mgr().keys_problem():
             raise GateError(409, "PUSH_KEYS_UNKNOWN", problem)
         p, t = self.project(c, pid), tasks.get(c, pid, tid)
@@ -3683,7 +3687,7 @@ class FlowService:
                 return {"outcome": "pending", "approval": open_gate}
             others = acceptance.earlier_items(c, p, t, main_sha, acc_spec)
             run = checks.merge_commands(c, p, t, acc_spec, others)
-            pinned = scenario_change.pins(c, p, tid)
+            pinned = (again["payload"].get("scenario_changes") or []) if again else scenario_change.pins(c, p, tid)
             try:
                 merge.with_new_tests(c, p, tid, main_sha, head_sha, pinned)  # refuses before any run or gate
             except merge.TestsRefused as e:
@@ -3747,6 +3751,8 @@ class FlowService:
                 if last:
                     raise MergeCheckFailed("MERGE_CHECK", text, tid, f"The branch {fault}." if fault else said)
                 raise GateError(409, "MERGE_CHECK", text)
+            if again:  # the card has its yes: only the main it was checked on is new
+                return {"outcome": "checked", "head": head_sha, "main": main_sha}
             # No recheck of the branch here: the checks ran on head_sha, the gate pins head_sha, and a commit that
             # lands later makes the merge reopen the gate (merge._approved_commit).
             payload = {"branch": t["branch"], "head": head_sha, "main_head": main_sha, "reviewed": reviewed.approved(c, pid, tid),
@@ -3815,7 +3821,7 @@ class FlowService:
         finally:
             with self._merge_lock:
                 self.checking.pop((pid, tid), None)
-        return self.request_merge(c, pid, tid, auto=auto)  # once: the test task stays done, and main is read again
+        return self.request_merge(c, pid, tid, auto=auto, again=again)  # once: the test task stays done, and main is read again
 
     # acceptance scenarios ---------------------------------------------------------
 
@@ -4469,7 +4475,8 @@ class FlowService:
                             f"{REOPEN_LIMIT} times in a row for one commit: {why}", "merge_request")
                 return None
         payload: dict[str, Any] = {"branch": t["branch"], "head": head_sha, "main_head": main_sha, "reopened": True,
-                                   "same_commit": True, "lead_may": lead_may, "note": f"{why}."}
+                                   "same_commit": True, "lead_may": lead_may, "note": f"{why}.",
+                                   "checked_main": merge.kept_check(c, pid, tid, head_sha)}  # no check ran for this card
         seen = merge_guard.preview(repo, main_sha, head_sha)
         payload |= merge_guard.config_changes(repo, main_sha, seen).payload()
         if rules:
@@ -4584,12 +4591,46 @@ class FlowService:
             c.rollback()
             log.exception("audit row for the merge of %s not written", aid)
 
+    def _merge_on_checked_main(self, c, pid: str, tid: str, how: Callable[[], dict] | None) -> dict:
+        """The merge, on a main that the card's merge check passed on. When main is another commit, the check runs
+        again first. Main can move during that check too: after RECHECKS checks the merge is refused, the card stays."""
+        for n in range(RECHECKS + 1):
+            try:
+                return how() if how else merge.merge_task(
+                    c, self.bus, self.project(c, pid), tasks.get(c, pid, tid), actor_type="human", actor_id=self.actor,
+                    auto_review=self.auto_review, merge_on_github=self.merge_on_github)
+            except merge.MainMoved:  # no lock is held here, and nothing was merged
+                if n == RECHECKS:
+                    raise
+                self._check_again(c, pid, tid)
+        raise AssertionError("not reached")
+
+    def _check_again(self, c, pid: str, tid: str) -> None:
+        """The merge check of an approved card, on what main is now. Green is stored for the card, which keeps its yes.
+        Red withdraws the card and refuses the merge; the task then takes the way of a failed merge request."""
+        card = merge.approved_gate(c, pid, tid)
+        try:
+            said = self.request_merge(c, pid, tid, again=card)
+        except GateError as e:
+            if not isinstance(e, MergeCheckFailed) and e.code not in CHECK_SAID_NO:
+                raise  # the check did not run to its end: the card stays, and the next merge checks again
+            closed = approvals.withdraw_merge_gates(
+                c, pid, tid, note=f"{self.project(c, pid)['main_branch']} changed since the merge check, and the new check failed")
+            c.commit()
+            for a in closed:
+                approvals.publish(self.bus, "decided", a)
+            if self.auto_merge_request:  # it sends the task back, or says what it waits for
+                self._later(self._auto_merge_request, pid, tid)
+            raise GateError(409, "MERGE_CHECK", f"task {tid}: main changed since the merge check of this branch, and "
+                            f"the check on the new main failed. The approval is withdrawn. {e.message}") from None
+        if said.get("outcome") == "checked" and said["head"] == card["payload"].get("head"):
+            merge.record_checked(c, pid, card, said["main"])
+            c.commit()
+
     def _merge(self, c, pid: str, tid: str, how: Callable[[], dict] | None = None) -> dict:
         """Merge here, or run `how` (the step of a merge on GitHub), and do what its refusal asks for."""
         try:
-            r = how() if how else merge.merge_task(c, self.bus, self.project(c, pid), tasks.get(c, pid, tid),
-                                 actor_type="human", actor_id=self.actor, auto_review=self.auto_review,
-                                 merge_on_github=self.merge_on_github)
+            r = self._merge_on_checked_main(c, pid, tid, how)
         except merge.NewGateNeeded as moved:  # nothing was merged: a new gate shows what the branch is now
             if moved.commit != branch_sha(self.project(c, pid)["repo_path"], tasks.get(c, pid, tid)["branch"]):
                 self._later(self._auto_merge_request, pid, tid)  # checks the new commit first, if none ran on it
