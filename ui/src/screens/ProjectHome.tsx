@@ -258,8 +258,9 @@ function MoveButton({ pid, act, onDone, onSaid, folded, beside }: { pid: string;
   const [note, setNote] = useState(() => drafts.get(pid) ?? '')  // what is wanted of more work: the planner does not start without it
   const write = (text: string) => { drafts.set(pid, text); setNote(text) }
   const more = act.do === 'plan_more'
+  const plan = act.do === 'plan'
   const { notesSaved, notesChanged } = useProject()
-  const notes = useAsync(() => (more ? api.notes() : Promise.resolve(null)), [more], notesSaved)
+  const notes = useAsync(() => (more || plan ? api.notes() : Promise.resolve(null)), [more, plan], notesSaved)
   const open = notes.data?.items.filter((n) => n.project_id === pid && !n.taken_at) ?? []
   const [ticked, setTicked] = useState<string[]>([])
   const taken = open.filter((n) => ticked.includes(n.id)).map((n) => n.id)  // only what is still listed
@@ -269,7 +270,7 @@ function MoveButton({ pid, act, onDone, onSaid, folded, beside }: { pid: string;
     onSaid(''); setAsks('')
     const done = await run.run(async () => {
       if (act.do === 'plan' || more) {
-        const started = await api.planningStart(pid, more ? note.trim() : undefined, more ? taken : []).catch((e) => { notesChanged(); setAsks((e instanceof ApiError && { PLANNER_ASKS_PO: 'inbox', PLANNER_ASKS: 'approvals' }[e.code]) || ''); throw e })
+        const started = await api.planningStart(pid, more ? note.trim() : undefined, more ? taken : plan ? open.map((n) => n.id) : []).catch((e) => { notesChanged(); setAsks((e instanceof ApiError && { PLANNER_ASKS_PO: 'inbox', PLANNER_ASKS: 'approvals' }[e.code]) || ''); throw e })
         if (started.status === 'failed') throw new Error(startFailText(started.exit_reason))  // a failed start says so and keeps what was typed
       }
       if (act.do === 'sync') { await api.syncProject(pid); onSaid('The project was synced.') }
@@ -291,6 +292,9 @@ function MoveButton({ pid, act, onDone, onSaid, folded, beside }: { pid: string;
   if (more && folded && !opened) return <div className="move-acts"><button className="btn btn-go btn-big" onClick={() => setOpened(true)}>{act.primary}</button>{beside}</div>
   return (
     <>
+      {plan && open.length > 0 && (
+        <p style={{ gridColumn: '1 / -1' }}>Your wish{open.length > 1 ? 'es' : ''}: {open.map((n) => n.text).join('; ')}</p>
+      )}
       {!more && button}
       {more && (  // one block under the card's text: alone, the button would widen the icon's column
         <div style={{ gridColumn: '1 / -1' }}>
