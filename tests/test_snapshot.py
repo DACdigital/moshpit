@@ -96,7 +96,30 @@ def test_the_copy_holds_the_files_of_the_commit_byte_for_byte(tmp_path, data_dir
 def test_a_commit_read_in_several_parts_gives_the_same_copy(tmp_path, data_dir):
     files = {"a.py": b"x = 1\n", "b/c.txt": b"line\nno end", "d": b"", "e.bin": b"\n\n\0\n"}
     repo = _repo(tmp_path / "r", files)
-    assert _copied(snapshot.make(repo, _git(repo, "rev-parse", "HEAD"), data_dir, batch_bytes=1)) == files
+    limits = snapshot.Limits(batch_bytes=1)
+    assert _copied(snapshot.make(repo, _git(repo, "rev-parse", "HEAD"), data_dir, limits)) == files
+
+
+# limits of a copy: id -> (the limit that is too small for the three small files, the limit that just fits them)
+LIMITS = {
+    "files": (snapshot.Limits(files=2), snapshot.Limits(files=3)),
+    "bytes": (snapshot.Limits(total_bytes=11), snapshot.Limits(total_bytes=12)),
+    "depth": (snapshot.Limits(depth=3), snapshot.Limits(depth=4)),
+    "listing": (snapshot.Limits(listing_bytes=100), snapshot.Limits(listing_bytes=10_000)),
+}
+
+
+@pytest.mark.parametrize("case", LIMITS, ids=list(LIMITS))
+def test_a_commit_over_a_limit_of_a_copy_is_refused_and_leaves_no_copy(tmp_path, data_dir, case):
+    files = {"a.py": b"1234", "b.py": b"1234", "one/two/three/c.py": b"1234"}
+    repo = _repo(tmp_path / "r", files)
+    commit = _git(repo, "rev-parse", "HEAD")
+    too_small, fits = LIMITS[case]
+    with pytest.raises(GateError) as e:
+        snapshot.make(repo, commit, data_dir, too_small)
+    assert e.value.code == "SNAPSHOT_FAILED"
+    assert not list(snapshot.root(data_dir).iterdir())
+    assert _copied(snapshot.make(repo, commit, data_dir, fits)) == files
 
 
 def _env(name):

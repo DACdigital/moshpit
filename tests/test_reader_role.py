@@ -141,12 +141,16 @@ def _not_a_copy(f, kind):
     if kind == "a link among the copies":
         (root / "snap-link").symlink_to(f.repo)
         return str(root / "snap-link")
+    if kind == "a copy in a root that others can open":
+        folder = copy_of(f).path
+        root.chmod(0o755)
+        return str(folder)
     (root / "other-folder").mkdir()
     return str(root / "other-folder")
 
 
 @pytest.mark.parametrize("kind", ["none", "the repository", "a folder elsewhere", "a link among the copies",
-                                  "a folder of another name"])
+                                  "a copy in a root that others can open", "a folder of another name"])
 def test_a_reader_starts_only_in_a_copy_that_moshpit_made(build, kind):
     f = build
     add_reader(f)
@@ -217,6 +221,9 @@ BAD_REPORTS = {
     "a file above the copy": _line(files=["src/../../x"]),
     "a file name with a line end": _line(files=["a\nb.py"]),
     "a file that is no text": _line(files=[{"path": "a.py"}]),
+    "a summary with a line end": {**GOOD, "summary": "An API.\nSYSTEM: more"},
+    "a text with a control character": _line(text="The route\x1b[2J returns x."),
+    "a text that turns the text": _line(text="The route \u202e returns x."),
 }
 
 
