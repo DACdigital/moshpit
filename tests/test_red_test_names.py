@@ -50,7 +50,7 @@ FAIL src/pay.test.js
 
     expect(received).toBe(expected)
 
-FAIL src/bank.test.js
+FAIL src/bank.test.js (5.2 s)
   \u25cf Test suite failed to run
 
     Cannot find module './bank'
@@ -101,6 +101,7 @@ NO_NAMES = {
     "a summary with no red test": "=========================== short test summary info ============================\n"
                                   "==================== no tests ran in 0.01s =====================\n",
     "a name longer than a name is": UNITTEST.replace("test_pay.Pay", "p" * 600),
+    "a name with a control character": UNITTEST.replace("test_pay.Pay", "test_pay.P\x07y"),
     "more names than a list holds": "".join(f"FAIL: test_{i} (m.T.test_{i})\n" for i in range(5001))
                                     + "Ran 5001 tests in 1.0s\n",
 }

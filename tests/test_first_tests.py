@@ -1,6 +1,7 @@
 """The test run of an attached project on main, before its first task: only the commands a person accepted run, in a
 fresh checkout of one commit, and what comes back is stored for the page. Real bubblewrap and kernel; no network."""
 
+import threading
 from pathlib import Path
 
 import pytest
@@ -12,6 +13,7 @@ from tests.command_store import set_command
 from tests.conftest import init_repo, run_git
 from tests.flow_env import make_api
 from tests.test_attach_routes import attach
+from tests.waiting import until
 
 REFUSED = setup_guard.refusal() if sandbox.available()[0] else sandbox.available()[1]
 pytestmark = pytest.mark.skipif(REFUSED is not None, reason=str(REFUSED))
@@ -26,6 +28,13 @@ TESTS = ("import unittest\n\n\nclass Pay(unittest.TestCase):\n    def test_sum(s
 SAYS = "import sys\nprint(sys.argv[1], open('README.md').read().strip())\nraise SystemExit(int(sys.argv[2]))\n"
 INSTALL = "open('installed.txt', 'w').write('x')\n"
 SLEEP_S, LIMIT_S = 60, 1  # the command would end by itself after 60 s; moshpit stops it after 1 s
+JOIN_S = 120  # a run that was told to go on ends in about a second; the waiting command gives up after 60 s
+# Says that it runs, then waits until the test lets it go on.
+WAITS = ("import os, time\nopen('started', 'w').close()\nfor _ in range(600):\n    if os.path.exists('go'):\n        break\n"
+         "    time.sleep(0.1)\n")
+# Prints what unittest prints for two red tests, with the checkout folder and a home folder in the names.
+NAMES = ("import os\nhome = open('README.md').read().split()[-1]\nprint(f'FAIL: t ({os.getcwd()}/m.T)')\n"
+         "print(f'FAIL: u ({home}/m.T)')\nprint('Ran 2 tests in 0.001s')\nraise SystemExit(1)\n")
 
 
 @pytest.fixture
@@ -40,7 +49,8 @@ def code(tmp_path, env):
     """The person's project, attached and with its reading skipped: a project in Build with no command yet."""
     code = init_repo(tmp_path.parent / f"{tmp_path.name}-code")
     files = {"test_pay.py": TESTS, "says.py": SAYS, "install.py": INSTALL,
-             "sleeps.py": f"import time\ntime.sleep({SLEEP_S})\n", "fails.py": "raise SystemExit(3)\n"}
+             "sleeps.py": f"import time\ntime.sleep({SLEEP_S})\n", "fails.py": "raise SystemExit(3)\n",
+             "waits.py": WAITS, "names.py": NAMES, "long.py": "print('x' * 5000 + 'the end')\n"}
     (code / "README.md").write_text(f"hello from {Path.home()}/desk\n")
     for name, text in files.items():
         (code / name).write_text(text)
@@ -163,12 +173,57 @@ def test_a_failed_setup_is_not_run_although_the_tests_would_pass(env, code):
     assert "ran hello" not in ran["log_tail"]
 
 
-def test_a_checkout_that_cannot_be_made_is_not_run(env, code):
+@pytest.mark.parametrize("kind", ["a link", "a file"])
+def test_a_worktree_folder_that_is_not_a_plain_folder_is_not_run(env, code, tmp_path, kind):
     name(env, code, test="python3 says.py ran 0")
-    (code / ".worktrees").write_text("a file where the checkouts go\n")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    if kind == "a link":
+        (code / ".worktrees").symlink_to(outside)
+    else:
+        (code / ".worktrees").write_text("a file where the checkouts go\n")
     accept(env, "test")
     ran = shown(env)
-    assert (ran["outcome"], ran["reason"], ran["log_tail"]) == ("not_run", "git could not make a checkout of main", "")
+    assert (ran["outcome"], ran["reason"], ran["log_tail"]) == (
+        "not_run", "the worktree folder of the project is not a plain folder", "")
+    assert list(outside.iterdir()) == []
+
+
+def test_a_run_whose_command_was_taken_back_meanwhile_stores_nothing(env, code):
+    name(env, code, test="python3 waits.py")
+    app, out = env.c.app.state, []
+    with app.flow.conn() as c:
+        accept_all(c, AID)
+    run = threading.Thread(target=lambda: out.append(first_tests.run(app.db_path, app.bus, app.runs.data_dir, AID)))
+    run.start()
+    started = until(lambda: next(iter((code / ".worktrees").glob("_first-*/started")), None), "the test command runs")
+    assert ".worktrees" not in run_git(code, "status", "--porcelain")  # the person's status does not show the checkout
+    env.ok(env.c.post(f"{COMMANDS}/remove", json={"name": "test"}, headers=UI))
+    (started.parent / "go").write_text("")
+    run.join(JOIN_S)
+    assert not run.is_alive() and out == [None] and shown(env) is None
+
+
+def test_a_project_whose_main_branch_is_gone_has_no_run(env, code):
+    name(env, code, test="python3 says.py ran 0")
+    run_git(code, "checkout", "-q", "-b", "other")
+    run_git(code, "branch", "-q", "-D", "main")
+    accept(env, "test")
+    with env.c.app.state.flow.conn() as c:
+        assert c.execute("SELECT COUNT(*) FROM first_test_run").fetchone()[0] == 0
+
+
+def test_only_the_end_of_a_long_output_is_stored(env, code):
+    name(env, code, test="python3 long.py")
+    accept(env, "test")
+    tail = shown(env)["log_tail"]
+    assert len(tail) == 4000 and tail.endswith("the end\n")
+
+
+def test_the_names_show_no_home_folder_and_no_checkout_folder(env, code):
+    name(env, code, test="python3 names.py")
+    accept(env, "test")
+    assert shown(env)["red"] == ["./m.T.t", "~/desk/m.T.u"]
 
 
 def test_a_project_that_was_not_attached_gets_no_such_run(env):
