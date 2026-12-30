@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from moshpit import audit, db
 from moshpit.db import now
-from moshpit.flow import discovery
+from moshpit.flow import discovery, first_tests
 from moshpit.flow.attach import read_state, top
 from moshpit.flow.attach_fetch import fetched_state
 from moshpit.gates.errors import GateError
@@ -135,9 +135,10 @@ def create(body: NewAttach, request: Request, conn: sqlite3.Connection = Conn) -
 
 @router.get("/attach/{aid}")
 def get(aid: str, request: Request, conn: sqlite3.Connection = Conn) -> dict:
-    """The state of the folder as it is now. Nothing is fetched and nothing is written."""
+    """The state of the folder as it is now. Nothing is fetched and nothing is written. `first_tests`: the stored test
+    run on main (flow/first_tests.py), or None when none ran."""
     row = _row(conn, aid)
-    return _view(row, read_state(_folder(request, row["repo_path"])))
+    return {**_view(row, read_state(_folder(request, row["repo_path"]))), "first_tests": first_tests.view(conn, aid)}
 
 
 def close(conn: sqlite3.Connection, pid: str, aid: str, actor: str) -> None:
