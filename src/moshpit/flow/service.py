@@ -328,6 +328,7 @@ class FlowService:
         self._po_restarts: dict[tuple[str, str], int] = {}
         self._notes_lock = asyncio.Lock()  # one delivery at a time: a note reaches one planner
         self._round_note_lock = asyncio.Lock()  # and the note of a round sent back one analyst
+        self._round_note_waits: set[tuple[str, str]] = set()  # the runs whose start a kept note waits for
         self._note_starts: dict[str, int] = {}
         self._build_notices: set[tuple[str, str]] = set()  # (project, words) of a Build-start notice being sent
         self.step_locks: dict[str, asyncio.Lock] = {}  # autopilot.lock, per project
@@ -1982,22 +1983,23 @@ class FlowService:
         tried again when the hold lifts, a run ends or a seat resumes. No analyst can start: the round is dropped."""
         async with self._round_note_lock:
             mgr, kept = self.get_mgr(), {"project_id": pid, "step": ROUND_NOTE, "args": db.dumps([pid, number, note])}
-            for _ in range(self.max_tries):  # a run that starts or takes over is up soon
-                with self.conn() as c:
-                    db.begin_write(c)
-                    row = rounds.get(c, pid, number)
-                    if (not c.execute("SELECT 1 FROM held_step WHERE project_id = ? AND step = ? AND args = ?",
-                                      tuple(kept.values())).fetchone()
-                            or row is None or row["status"] != "questions" or row["delivers"] is not None):
-                        stops.done(c, kept)  # told already, or the analyst wrote again, or the round is over
-                        c.commit()
-                        return
-                    at_work = self._round_at_work(c, pid, row, "analyst")
-                    prompt = rounds.analyst_prompt(c, self.project(c, pid), row["milestone_id"]) + "\n\n" + note
+            with self.conn() as c:
+                db.begin_write(c)
+                row = rounds.get(c, pid, number)
+                if (not c.execute("SELECT 1 FROM held_step WHERE project_id = ? AND step = ? AND args = ?",
+                                  tuple(kept.values())).fetchone()
+                        or row is None or row["status"] != "questions" or row["delivers"] is not None):
+                    stops.done(c, kept)  # told already, or the analyst wrote again, or the round is over
                     c.commit()
-                if at_work is None or (pid, at_work) in mgr.live:
-                    break
-                await asyncio.sleep(self.poll_s)
+                    return
+                at_work = self._round_at_work(c, pid, row, "analyst")
+                prompt = rounds.analyst_prompt(c, self.project(c, pid), row["milestone_id"]) + "\n\n" + note
+                c.commit()
+            if at_work and (pid, at_work) not in mgr.live:  # queued, starting or taking over: no wait under the lock
+                if (pid, at_work) not in self._round_note_waits:
+                    self._round_note_waits.add((pid, at_work))
+                    self._spawn(self._round_note_when_up(pid, at_work), name=f"round note {pid}")
+                raise GateError(409, stops.HELD, "the analyst is not up yet")
             if at_work:
                 try:
                     await mgr.send_message(pid, at_work, note)  # during its turn it is queued for the turn end
@@ -2025,6 +2027,16 @@ class FlowService:
                 stops.done(c, kept)
                 c.commit()
 
+    async def _round_note_when_up(self, pid: str, run_id: str) -> None:
+        """Try the kept notes again once the run is up, or will not come."""
+        mgr = self.get_mgr()
+        try:
+            while (pid, run_id) not in mgr.live and run_id in mgr.coming(pid):
+                await asyncio.sleep(self.poll_s)
+        finally:
+            self._round_note_waits.discard((pid, run_id))
+        await self._round_notes()
+
     async def _round_notes(self) -> None:
         """A run ended or a seat resumed: the analyst of a round sent back may take its note now."""
         with self.conn() as c:
@@ -2044,6 +2056,8 @@ class FlowService:
         try:
             await self._plan_round(pid)
         except GateError as e:
+            if e.code in stops.CODES:  # a pause or a stop: kept as a held step, and made when the hold lifts
+                raise
             log.warning("the planner of a milestone round of %s could not be started: %s", pid, e.message)
 
     async def _plan_round(self, pid: str) -> None:
@@ -2057,9 +2071,12 @@ class FlowService:
             c.commit()
         try:
             await self._start_round(pid, "planner", prompt, number)
-        except BaseException:
+        except BaseException as e:
             with self.conn() as c:
-                rounds.free_planner(c, pid, number)
+                if getattr(e, "code", None) == "START_FAILED":  # there is a run, and it failed: a person's to retry
+                    rounds.free_planner(c, pid, number)
+                else:  # refused or cut off: no run, whatever id was noted for it
+                    rounds.reset_run(c, pid, number, "planner")
                 c.commit()
             raise
 
@@ -2068,22 +2085,34 @@ class FlowService:
         is not started again by itself; a person does that."""
         with self.conn() as c:
             open_ = [(r["project_id"], r["number"]) for r in c.execute(
-                f"SELECT project_id, number FROM milestone_round WHERE {rounds.OPEN}")]
+                f"SELECT project_id, number FROM milestone_round WHERE {rounds.OPEN} ORDER BY project_id")]
         for pid, number in open_:
+            try:
+                await self._go_on_round(pid, number)
+            except GateError as e:
+                if e.code not in stops.CODES:
+                    log.exception("the round of %s could not go on", pid)
+            except Exception:  # noqa: BLE001 - one project must not stop the others
+                log.exception("the round of %s could not go on", pid)
+
+    async def _go_on_round(self, pid: str, number: int) -> None:
+        with self.conn() as c:
+            db.begin_write(c)
+            rounds.planned(c, pid, number)  # the plan was written and the server stopped before the round closed
+            c.commit()
+            status = rounds.get(c, pid, number)["status"]
+            card = rounds.approval_of(c, pid, number) if status == "sign" else None
+            note = approvals.get(c, pid, card["id"])["decision_note"] if card and card["status"] == "rejected" else ""
+        if card and card["status"] == "rejected":
+            await self.round_sent_back(pid, number, f"Reason: {note or 'none given'}")
+        elif card and card["status"] == "withdrawn":
             with self.conn() as c:
-                status = rounds.get(c, pid, number)["status"]
-                card = rounds.approval_of(c, pid, number) if status == "sign" else None
-                note = approvals.get(c, pid, card["id"])["decision_note"] if card and card["status"] == "rejected" else ""
-            if card and card["status"] == "rejected":
-                await self.round_sent_back(pid, number, f"Reason: {note or 'none given'}")
-            elif card and card["status"] == "withdrawn":
-                with self.conn() as c:
-                    db.begin_write(c)
-                    rounds.drop(c, pid, number, "the signature was withdrawn")
-                    c.commit()
-                publish(self.bus, pid, "plan", event="milestones")
-            await self.apply_round(pid)
-            await self.plan_round(pid)
+                db.begin_write(c)
+                rounds.drop(c, pid, number, "the signature was withdrawn")
+                c.commit()
+            publish(self.bus, pid, "plan", event="milestones")
+        await self.apply_round(pid)
+        await self.plan_round(pid)
 
     async def _rounds_at_boot(self) -> None:
         with self.conn() as c:
@@ -2103,8 +2132,9 @@ class FlowService:
             if row is None or role is None:
                 raise GateError(409, "NO_ROUND", "no run of an open round has stopped")
             rounds.reset_run(c, pid, row["number"], role)
-            if role == "analyst":
-                prompt = rounds.analyst_prompt(c, p, row["milestone_id"])
+            if role == "analyst":  # one of a round sent back: with the reason, which the last one may have had alone
+                prompt = "\n\n".join(filter(None, [rounds.analyst_prompt(c, p, row["milestone_id"]),
+                                                    rounds.sent_back_note(c, pid, row)]))
             elif role == "architect":
                 prompt = rounds.architect_prompt(c, p, row)
                 rounds.note_shown(c, row)
@@ -2119,6 +2149,11 @@ class FlowService:
                 rounds.put_back_run(c, row, role)
                 c.commit()
             raise
+        if role == "analyst":  # its prompt had the note
+            with self.conn() as c:
+                c.execute("DELETE FROM held_step WHERE project_id = ? AND step = ? AND json_extract(args, '$[1]') = ?",
+                          (pid, ROUND_NOTE, row["number"]))
+                c.commit()
 
     def _round_stopped(self, c, pid: str, row) -> str | None:
         """The role whose run the round waits for and that is gone: no run goes on from it, and none is starting."""
@@ -2214,8 +2249,8 @@ class FlowService:
             if card:
                 chat_apply.refuse_beyond(c, pid, card[1], plan_doc)
             signed = rounds.planner_scope(c, pid, run_id)
-            scope = (plan_scope.Scope(items=frozenset(), new_in=frozenset({signed["id"]})) if signed
-                     else chat_apply.scope(card[1]) if card else None)
+            scope = (plan_scope.Scope(items=rounds.items_of(c, pid, signed["id"]), new_in=frozenset({signed["id"]}))
+                     if signed else chat_apply.scope(card[1]) if card else None)
             res = plan.write_plan(c, self.bus, self.project(c, pid), plan_doc, agent_id=agent_id, scope=scope,
                                   fill={signed["id"]: signed["name"]} if signed else
                                   {m["id"]: m["name"] for m in future.told(c, pid, run_id)})
@@ -5275,6 +5310,8 @@ class FlowService:
         with self.conn() as c:
             planner = c.execute("SELECT 1 FROM run r JOIN agent a ON a.project_id = r.project_id AND a.id = r.agent_id"
                                 " WHERE r.project_id = ? AND r.id = ? AND a.role_id = 'planner'", (pid, run_id)).fetchone()
+        if planner and await self._to_round_planner(pid, run_id, text, changes):
+            return
         if planner:  # its run may be over: the answer is kept for the next planner
             if not changes and (not lv or mgr.going(pid, run_id)):
                 return
@@ -5296,6 +5333,38 @@ class FlowService:
                 if e.code not in ("TURN_RUNNING", "SEAT_PAUSED", "RUN_NOT_ACTIVE"):
                     raise
                 await asyncio.sleep(self.poll_s)
+
+    async def _to_round_planner(self, pid: str, run_id: str, text: str, changes: bool) -> bool:
+        """The answer for the planner of a signed round: to the one at work, else a new planner of that round is started
+        with it, never one for the whole plan. False: the run plans no open round."""
+        with self.conn() as c:
+            db.begin_write(c)
+            row = rounds.open_round(c, pid)
+            if row is None or row["status"] != "plan" or not rounds.is_run(c, pid, row, "planner", run_id):
+                return False
+            at_work = self._round_at_work(c, pid, row, "planner")
+            if not at_work:
+                if not changes:
+                    return True
+                if self.plan_writer(c, pid):
+                    raise GateError(409, stops.HELD, "another planner writes the plan now")
+                prompt = rounds.planner_prompt(c, self.project(c, pid), row) + "\n\nYou asked, and the answer is:\n" + text
+                rounds.claim_planner(c, pid, row["number"])
+            c.commit()
+        if at_work:
+            try:
+                await self.get_mgr().send_message(pid, at_work, text)  # during its turn it is queued for the turn end
+            except RunError as e:
+                raise GateError(409, stops.HELD, f"the planner cannot be told now: {e.message}") from e
+            return True
+        try:
+            await self._start_round(pid, "planner", prompt, row["number"])
+        except BaseException:
+            with self.conn() as c:
+                rounds.put_back_run(c, row, "planner")  # still the run that asked: the answer finds the round again
+                c.commit()
+            raise
+        return True
 
     def decisions_view(self, c, pid: str, repo) -> list[dict]:
         """The decisions; the ones of a proposal whose replan is running say so in `replan` (the proposal id). One the

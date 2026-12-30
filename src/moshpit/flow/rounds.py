@@ -267,19 +267,41 @@ def reset_run(conn: sqlite3.Connection, pid: str, number: int, role: str) -> Non
 
 
 def planner_scope(conn: sqlite3.Connection, pid: str, run_id: str | None) -> sqlite3.Row | None:
-    """The round this planner run plans, with the milestone's name; None for every other run."""
-    row = open_round(conn, pid)
-    if not row or row["status"] != "plan" or not is_run(conn, pid, row, "planner", run_id):
+    """The round this planner run plans or has planned, with the milestone's name; None for every other run. The run
+    and those that go on from it stay with that milestone after the round is closed."""
+    rows = conn.execute("SELECT * FROM milestone_round WHERE project_id = ? AND status IN ('plan', 'closed')"
+                        " AND planner_run IS NOT NULL AND planner_run != '' ORDER BY number DESC", (pid,)).fetchall()
+    row = next((r for r in rows if is_run(conn, pid, r, "planner", run_id)), None) if run_id else None
+    if not row:
         return None
     return conn.execute("SELECT r.number, r.milestone_id AS id, m.name FROM milestone_round r JOIN milestone m ON"
                         " m.project_id = r.project_id AND m.id = r.milestone_id WHERE r.project_id = ? AND r.number = ?",
                         (pid, row["number"])).fetchone()
 
 
+def items_of(conn: sqlite3.Connection, pid: str, mid: str) -> frozenset[str]:
+    return frozenset(r["id"] for r in conn.execute("SELECT id FROM roadmap_item WHERE project_id = ? AND milestone_id = ?",
+                                                    (pid, mid)))
+
+
+def sent_back_note(conn: sqlite3.Connection, pid: str, row: sqlite3.Row) -> str:
+    """For an analyst started again in a round sent back: why it was not signed and what it had proposed; else ''."""
+    why = conn.execute("SELECT json_extract(detail, '$.why') FROM audit_event WHERE project_id = ? AND action ="
+                       " 'sent back milestone round' AND json_extract(detail, '$.round') = ? ORDER BY id DESC LIMIT 1",
+                       (pid, row["number"])).fetchone()
+    card = conn.execute("SELECT json_extract(payload, '$.changes') FROM approval WHERE project_id = ? AND gate ="
+                        " 'proposal' AND json_extract(payload, '$.milestone_round.number') = ? ORDER BY rowid DESC LIMIT 1",
+                        (pid, row["number"])).fetchone()
+    if row["delivers"] is not None or not why or not card:
+        return ""
+    return (f"Your proposal was not signed. {why[0]}\nSend it again with moshpit_change_write, changed as this says. "
+            f"What you had proposed:\n\n{card[0]}")
+
+
 def planned(conn: sqlite3.Connection, pid: str, number: int) -> None:
     """The plan of the milestone is written once it has an item: the round is over. No commit."""
     conn.execute("UPDATE milestone_round SET status = 'closed', updated_at = ? WHERE project_id = ? AND number = ?"
-                 " AND EXISTS (SELECT 1 FROM roadmap_item i WHERE i.project_id = milestone_round.project_id AND"
+                 " AND status = 'plan' AND EXISTS (SELECT 1 FROM roadmap_item i WHERE i.project_id = milestone_round.project_id AND"
                  " i.milestone_id = milestone_round.milestone_id)", (db.now(), pid, number))
 
 

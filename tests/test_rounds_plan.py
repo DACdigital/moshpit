@@ -6,8 +6,9 @@ from moshpit.gates.errors import GateError
 from tests.test_flow import build_flow  # noqa: F401
 from tests.test_rounds import ARCH_CHANGE, CHANGE, refused, round_, rounds, started, to_architect, write  # noqa: F401
 from tests.test_rounds_faults import login_expires
-from tests.test_rounds_sign import behind_a_writer, card, ended, status, why_ended
-from tests.test_plan_kept_now import milestone
+from tests.test_rounds_faults import QUESTION
+from tests.test_rounds_sign import behind_a_writer, card, ended, kept_notes, status, told, why_ended
+from tests.test_plan_kept_now import milestone, set_slots
 from tests.waiting import until
 
 
@@ -322,3 +323,110 @@ def test_a_drop_waits_for_the_write_lock_before_it_reads_the_round(signing, monk
     refused(lambda: behind_a_writer(f, monkeypatch, "UPDATE milestone_round SET status = 'sign'",
                                     lambda: f.service.drop_round("demo")), "NO_ROUND")
     assert status(f) == "sign"
+
+
+def test_the_planner_stays_with_its_milestone_after_the_round_is_closed(signing):
+    f = signing
+    tools = planning(f)
+    plan_write(f, tools, milestone(f.mid, name="Export"))
+    assert status(f) == "closed"
+    refused(lambda: plan_write(f, tools, milestone(f.mid, name="Export"), milestone("M1", name="Core", item="R-6")),
+            "OUT_OF_SCOPE")
+    refused(lambda: plan_write(f, tools, milestone(f.mid, name="Export"),
+                               {"id": "M9", "name": "Other", "items": [{"id": "R-8", "title": "x", "spec": "1. x",
+                                                                        "tasks": [{"title": "x", "owns": ["x.py"]}]}]}),
+            "OUT_OF_SCOPE")
+    changed = milestone(f.mid, name="Export")  # its own item it may still change
+    changed["items"][0]["title"] = "By name"
+    plan_write(f, tools, changed)
+    assert [r["title"] for r in f.sql("SELECT title FROM roadmap_item WHERE milestone_id = ?", f.mid)] == ["By name"]
+
+
+def test_an_analyst_started_again_after_a_rejection_gets_the_reason_and_its_proposal(signing):
+    f = signing
+    a = card(f)
+    f.ok(f.decide(a["id"], "reject", note="Only the names."))
+    until(lambda: told(f, "Only the names.") and not kept_notes(f), "the first analyst told")
+    ended(f, rounds(f)[0]["analyst_run"])
+    before = len(f.crew.told["analyst"])
+    retry(f)
+    until(lambda: len(f.crew.told["analyst"]) > before, "analyst again")
+    again = f.crew.told["analyst"][-1]
+    assert "Only the names." in again and "A CSV download." in again and "Phase 2: CSV export." in again
+
+
+def test_a_round_that_cannot_go_on_does_not_stop_the_round_of_another_project(signing):
+    f = signing
+    a = card(f)
+    with f.service.conn() as c:
+        cols = [r["name"] for r in c.execute("PRAGMA table_info(project)")]
+        c.execute(f"INSERT INTO project ({', '.join(cols)}) SELECT {', '.join('?' if k in ('id', 'uid') else k for k in cols)}"
+                  " FROM project WHERE id = 'demo'", ("another", "another"))
+        # a round whose milestone is gone: its planner cannot even be told what to plan
+        c.execute("INSERT INTO milestone_round (project_id, milestone_id, number, status, seen, created_at, updated_at)"
+                  " VALUES ('another', 'M404', 1, 'plan', '{}', '', '')")
+        c.execute("UPDATE approval SET status = 'approved' WHERE id = ?", (a["id"],))
+        c.commit()
+    f.c.portal.call(f.service.go_on_rounds)
+    until(lambda: f.planner, "the planner of the other project told")
+    assert f.sql("SELECT status FROM milestone_round WHERE project_id = 'demo'")[0]["status"] == "plan"
+
+
+def test_the_answer_to_a_planner_that_is_gone_starts_the_planner_of_the_round(signing):
+    f = signing
+    tools = planning(f)
+    f.c.portal.call(tools.ask_batch, [QUESTION])
+    stop(f, "planner")
+    [q] = f.approvals("stuck")
+    f.ok(f.decide(q["id"], "answer", answer="Only the names."))
+    until(lambda: len(f.planner) == 2, "planner again")
+    assert "Only the names." in f.planner[-1] and "one milestone" in f.planner[-1] and status(f) == "plan"
+    plan_write(f, f.tools[-1], milestone(f.mid, name="Export"))
+    assert status(f) == "closed"
+
+
+def test_a_plan_written_before_the_server_stopped_closes_the_round_at_restart(signing):
+    f = signing
+    tools = planning(f)
+    plan_write(f, tools, milestone(f.mid, name="Export"))
+    with f.service.conn() as c:  # the plan is there, the round did not follow
+        c.execute("UPDATE milestone_round SET status = 'plan'")
+        c.commit()
+    f.c.portal.call(f.service.go_on_rounds)
+    assert status(f) == "closed" and len(f.planner) == 1
+
+
+def test_a_round_signed_while_dispatch_is_paused_is_planned_after_it(signing):
+    f = signing
+    a = card(f)
+    f.ok(f.post("/build/dispatcher/pause", {"reason": "wait"}))
+    f.ok(f.decide(a["id"]))
+    until(lambda: status(f) == "plan" and f.sql("SELECT 1 FROM held_step WHERE step = 'plan_round'"), "the start is kept")
+    assert f.planner == [] and rounds(f)[0]["planner_run"] is None
+    f.ok(f.post("/build/dispatcher/resume", {"reason": "go on"}))
+    until(lambda: f.planner, "planner told")
+    assert rounds(f)[0]["planner_run"]
+
+
+def test_a_rejected_round_reaches_an_analyst_that_waits_for_a_free_place(signing):
+    f = signing
+    a = card(f)
+    set_slots(f, 0)  # every start is queued: the run that takes over waits
+    successor_of = rounds(f)[0]["analyst_run"]
+    mgr = f.service.get_mgr()
+
+    async def analyst(client, text, tools):
+        f.crew.told["analyst"].append(text)
+        f.crew.tools["analyst"] = tools
+        if tools.lv.run_id == successor_of:
+            await tools.handoff("goal: x. done: the proposal. next: wait for the signature.")
+
+    f.script.on["analyst"] = analyst
+    f.c.portal.call(mgr.request_handoff, "demo", successor_of)
+    until(lambda: ("demo", successor_of) not in mgr.live, "the old run is gone")
+    f.ok(f.decide(a["id"], "reject", note="Only the names."))
+    until(lambda: status(f) == "questions" and kept_notes(f), "the note is kept")
+    assert not told(f, "Only the names.")
+    set_slots(f, 5)
+    until(lambda: told(f, "Only the names."), "the run that took over told")
+    until(lambda: not kept_notes(f), "the note is with the analyst")
