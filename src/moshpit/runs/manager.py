@@ -1462,6 +1462,11 @@ class RunManager:
                if e.project_id == pid}
         return out | {run_id: None for p, run_id in self._handing if p == pid}
 
+    def hears(self, pid: str, run_id: str) -> bool:
+        """The run is live and its session is open: `send_message` reaches it. A run just started is live first."""
+        lv = self.live.get((pid, run_id))
+        return bool(lv and lv.handle)
+
     def turn_active(self, pid: str, run_id: str) -> bool:
         lv = self.live.get((pid, run_id))
         return bool(lv and lv.turn_active)

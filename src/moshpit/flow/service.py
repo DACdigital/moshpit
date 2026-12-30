@@ -1995,7 +1995,7 @@ class FlowService:
                 at_work = self._round_at_work(c, pid, row, "analyst")
                 prompt = rounds.analyst_prompt(c, self.project(c, pid), row["milestone_id"]) + "\n\n" + note
                 c.commit()
-            if at_work and (pid, at_work) not in mgr.live:  # queued, starting or taking over: no wait under the lock
+            if at_work and not mgr.hears(pid, at_work):  # queued, starting or taking over: no wait under the lock
                 if (pid, at_work) not in self._round_note_waits:
                     self._round_note_waits.add((pid, at_work))
                     self._spawn(self._round_note_when_up(pid, at_work), name=f"round note {pid}")
@@ -2028,10 +2028,11 @@ class FlowService:
                 c.commit()
 
     async def _round_note_when_up(self, pid: str, run_id: str) -> None:
-        """Try the kept notes again once the run is up, or will not come."""
+        """Try the kept notes again once the run can be told (live is not enough: its session opens after that), or
+        will not come."""
         mgr = self.get_mgr()
         try:
-            while (pid, run_id) not in mgr.live and run_id in mgr.coming(pid):
+            while not mgr.hears(pid, run_id) and ((pid, run_id) in mgr.live or run_id in mgr.coming(pid)):
                 await asyncio.sleep(self.poll_s)
         finally:
             self._round_note_waits.discard((pid, run_id))

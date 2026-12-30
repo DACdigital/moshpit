@@ -1,5 +1,6 @@
 """A signed milestone round: the planner plans that milestone only, and what a stopped run or server leaves undone."""
 
+import asyncio
 import json
 
 import pytest
@@ -426,8 +427,8 @@ def test_a_run_end_while_dispatch_is_paused_keeps_the_start_of_the_planner(signi
     assert len(f.planner) == 1 and rounds(f)[0]["planner_run"]
 
 
-def test_a_rejected_round_reaches_an_analyst_that_waits_for_a_free_place(signing):
-    f = signing
+def rejected_while_the_next_analyst_is_queued(f):
+    """The analyst handed over, the run that takes over waits for a free place, and the round is sent back."""
     a = card(f)
     set_slots(f, 0)  # every start is queued: the run that takes over waits
     successor_of = rounds(f)[0]["analyst_run"]
@@ -445,10 +446,54 @@ def test_a_rejected_round_reaches_an_analyst_that_waits_for_a_free_place(signing
     f.ok(f.decide(a["id"], "reject", note="Only the names."))
     until(lambda: status(f) == "questions" and kept_notes(f), "the note is kept")
     assert not told(f, "Only the names.")
+
+
+def test_a_rejected_round_reaches_an_analyst_that_waits_for_a_free_place(signing):
+    f = signing
+    rejected_while_the_next_analyst_is_queued(f)
     # no wait for the queued run under the lock that the notes of all projects share: the hold is raised at once
     until(lambda: not f.service._round_note_lock.locked(), "the lock is free while the run is queued")
     refused(lambda: f.c.portal.call(f.service.round_note, *json.loads(kept_notes(f)[0]["args"])), "START_HELD")
     assert kept_notes(f) and not told(f, "Only the names.")
     set_slots(f, 5)
+    until(lambda: told(f, "Only the names."), "the run that took over told")
+    until(lambda: not kept_notes(f), "the note is with the analyst")
+
+
+def test_a_rejected_round_reaches_an_analyst_whose_session_is_not_open_yet(signing, monkeypatch):
+    f = signing
+    rejected_while_the_next_analyst_is_queued(f)
+    mgr = f.service.get_mgr()
+    [queued] = mgr.coming("demo")
+    opens, sent = {"go": False}, []
+    for name in ("start", "resume"):
+        real = getattr(mgr.adapter, name)
+
+        async def slow(*a, real=real, **kw):
+            while not opens["go"]:
+                await asyncio.sleep(0.01)
+            return await real(*a, **kw)
+
+        monkeypatch.setattr(mgr.adapter, name, slow)
+    send = mgr.send_message
+
+    async def send_message(pid, run_id, text, *a, **kw):
+        sent.append(run_id)
+        return await send(pid, run_id, text, *a, **kw)
+
+    monkeypatch.setattr(mgr, "send_message", send_message)
+    with f.service.conn() as c:
+        c.execute("UPDATE project SET max_parallel_agents = 5 WHERE id = 'demo'")
+        c.commit()
+    # not set_slots: the wake returns only when the session is open
+    woken = f.c.portal.start_task_soon(mgr.wake_queue)
+    try:  # the session opens also when a check fails: the server cannot shut down while the start waits
+        until(lambda: ("demo", queued) in mgr.live, "the run is started, its session is not open")
+        # a run without a session cannot be told: no try that fails and is not made again, the note waits for the session
+        refused(lambda: f.c.portal.call(f.service.round_note, *json.loads(kept_notes(f)[0]["args"])), "START_HELD")
+        assert sent == [] and kept_notes(f)
+    finally:
+        opens["go"] = True
+    woken.result(timeout=30)
     until(lambda: told(f, "Only the names."), "the run that took over told")
     until(lambda: not kept_notes(f), "the note is with the analyst")
