@@ -126,6 +126,17 @@ def test_a_merge_that_github_refused_is_not_sent_again(r):
     assert r.look() is True and r.page() == []
 
 
+def test_a_refused_merge_is_not_sent_again_after_a_look_that_github_did_not_answer(r):
+    r.server.merge_answer = "HTTP 405: Merge commits are not allowed"
+    r.merged()
+    told = r.page()
+    r.server.merge_answer, r.gh.fail = "", "GET pull"
+    assert r.look(later=HOUR) is False and r.page() == told  # the page keeps the refusal
+    r.gh.fail = ""
+    assert r.look(later=HOUR) is False and r.look(later=120) is False
+    assert len(r.server.merges) == 1 and r.page() == told
+
+
 def test_a_wait_is_told_after_two_hours(r):
     r.server.runs = [GREEN | {"status": "in_progress", "conclusion": None}]
     r.look()
@@ -255,3 +266,30 @@ def test_without_milestones_the_later_one_is_opened_once_when_all_tasks_are_done
     r.sha = r.commit_at(".moshpit/discovery/brief.md")
     calls = len(r.gh.calls)
     assert r.look() is True and len(r.gh.calls) == calls
+
+
+def test_a_milestone_that_got_another_item_and_ended_again_opens_one_more(r):
+    milestone(r, "M1", 0, ["R-1"])
+    r.w.sql("UPDATE task SET item_id = 'R-1', status = 'done' WHERE id = 'P-1'")
+    assert r.merged()[-1] is True
+    r.look()  # the milestone ended: nothing to open
+    milestone_item = "INSERT INTO roadmap_item (project_id, id, milestone_id, title, position, spec_path) VALUES ('p', 'R-2', 'M1', 't', 1, 's.md')"
+    r.w.sql(milestone_item)
+    r.task("P-2", "building", "R-2")
+    r.sha = r.commit_at(".moshpit/decisions.md")
+    calls = len(r.gh.calls)
+    assert r.look() is True and len(r.gh.calls) == calls  # it is open again
+    r.w.sql("UPDATE task SET status = 'done' WHERE id = 'P-2'")
+    assert r.merged()[-1] is True and r.branches() == ["refs/heads/plan/1", "refs/heads/plan/2"]
+
+
+def test_a_phase_that_ends_at_the_commit_of_a_merged_pull_request_is_asked_once(r):
+    def merge(number):  # as a fast-forward: GitHub's main is now the commit itself
+        r.gh.close(number, merged=True)
+        return r.sha
+    r.server.merge = merge
+    assert r.merged()[-1] is True
+    r.w.sql("UPDATE task SET status = 'done' WHERE status != 'cancelled'")
+    assert r.look() is True and r.page() == []
+    calls = len(r.gh.calls)
+    assert r.look(later=3 * HOUR) is True and len(r.gh.calls) == calls and r.page() == []
