@@ -1968,13 +1968,16 @@ class RunManager:
 
     def _rekeep_kept_note(self, e: _Entry, reason: str) -> None:
         """A launch that failed after it claimed a kept note keeps it again, in its first place. The re-keep never
-        masks the failure that ended the launch: a problem writing it is logged, not raised."""
+        masks the failure that ended the launch: a problem writing it is logged, not raised. The claim is cleared
+        after the attempt, kept or logged: neither the launch's except nor the run's end path keeps the same note
+        twice."""
         if self.flow is None or e.kept_note is None or e.role_id is None:
             return
         try:
             self.flow.launch_failed_kept(e.project_id, e.role_id, e.kept_note, reason)
         except Exception:  # noqa: BLE001 - the original failure is what the caller must see
             log.warning("a failed launch could not keep its note again", exc_info=True)
+        e.kept_note = None  # kept again, or logged: no second end path keeps it twice
 
     async def _launch(self, e: _Entry) -> None:
         self._launching += 1
@@ -3024,6 +3027,9 @@ class RunManager:
 
     async def _finish(self, live: _Live) -> None:
         self._note_cut(live)  # before the run counts as over: the next step of the flow reads it
+        if live.entry.kept_note is not None and live.handle is None:
+            # the run ended without the adapter ever returning a handle: the claimed note never went out, keep it again
+            self._rekeep_kept_note(live.entry, f"the run ended without starting: {live.exit_reason or 'ended'}")
         try:
             await self._finish_steps(live)
         finally:  # every end path tells the flow, also when a step above raised. Each hook is guarded on its own.
