@@ -183,6 +183,7 @@ def test_one_area_is_called_whole_project_and_github_status_shows_when_known(bro
         assert "top-level files" not in (page.locator("body").text_content() or ""), "the cut's internal name leaks to the page"
         found = page.get_by_role("region", name="What moshpit found")
         assert "Same as GitHub" in (found.text_content() or ""), "the folder is the same as GitHub but the page does not say so"
+        assert "files in the whole project" in (found.text_content() or ""), "the found line does not call the one area the whole project"
     finally:
         close_page(page)
         ctx.close()
@@ -437,6 +438,7 @@ def test_starting_saves_an_unsaved_note_and_it_shows_on_the_projects_notes(brows
 def test_a_saved_note_can_be_cleared(browser, server):
     """Save was off when the box was empty, so a saved note could not be cleared: Save is off only when nothing
     changed, and an empty box saves an empty note."""
+    from playwright.sync_api import expect
     ctx, page = open_attach(browser, server, DESKTOP, LOOKING)
     try:
         page.get_by_role("heading", name="Your project").wait_for()
@@ -448,13 +450,15 @@ def test_a_saved_note_can_be_cleared(browser, server):
         with page.expect_response(lambda r: r.url.endswith(f"/attach/{LOOKING}") and r.request.method == "GET"):
             save.click()
         page.get_by_text("Note saved").wait_for()
+        expect(save).to_be_disabled()  # the reloaded view knows the saved note, so nothing has changed
         box.fill("")
-        assert save.is_enabled(), "a cleared box cannot be saved, so a saved note cannot be cleared"
+        expect(save).to_be_enabled()  # a cleared box can be saved, so a saved note can be cleared
         save.click()
         page.get_by_text("Note saved").wait_for()
         page.reload()
         page.get_by_label("What do you want next?").wait_for()
         assert page.get_by_label("What do you want next?").input_value() == "", "the cleared note came back"
+        expect(save).to_be_disabled()  # Save is on only when something changed
     finally:
         close_page(page)
         ctx.close()
