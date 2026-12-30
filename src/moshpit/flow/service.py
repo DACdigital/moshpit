@@ -318,6 +318,7 @@ class FlowService:
         self.forge_for: Callable[[dict, str], forge.Forge | None] = self._default_forge_for
         self.pr_runner = forge.default_runner  # runs `gh` and `glab`; tests inject a fake
         self.checking: dict[tuple[str, str], str] = {}  # (project, task) -> "tests" or "merge check" running
+        self._checker: dict[tuple[str, str], int] = {}  # (project, task) -> the thread of its merge check
         self._acc_lock = asyncio.Lock()  # one acceptance step at a time
         self._stopping = threading.Event()  # the server stops
         # One push at a time per project: the commits of a task leave in order.
@@ -2950,7 +2951,7 @@ class FlowService:
             clashes = retry.conflicts(c, pid, tid)  # else a branch that never fits main goes round without end
             if fails + clashes >= self.max_test_failures:
                 gave_up = " and ".join([f"{fails} failed test runs"] * bool(fails or not clashes) + [
-                    f"{clashes} merge checks that found a conflict"] * bool(clashes)) + (f". {stuck_note}" if stuck_note else "")
+                    f"{clashes} merge check{'s' * (clashes > 1)} that found a conflict"] * bool(clashes)) + (f". {stuck_note}" if stuck_note else "")
         if gave_up:  # the one stuck path: the card cause, the audit row and one notice to the lead
             await self.review_step_failed(pid, tid, "TEST_FAILURES", gave_up)
             return "stuck"
@@ -3580,34 +3581,48 @@ class FlowService:
                     await self._wait_for_keys()  # the checks take minutes: the next request must not be dropped
         except merge.CredentialFound as e:  # not back to the builder: no new commit takes it out of the branch
             await self.review_step_failed(pid, tid, e.code, e.message, kind="credential")
-        except MergeCheckFailed as e:
+        except GateError as e:
+            await self._merge_refused(pid, tid, e)
+        except Exception as e:  # noqa: BLE001 - a git or gate error of the merge check must show, never end in a log
+            await self.review_step_failed(pid, tid, type(e).__name__, self._cause_of(pid, e), kind="merge_request")
+        finally:  # here and not in `work`: `_later` does not reach the loop from that thread
+            self.ready_held(pid, tid)
+
+    async def _merge_refused(self, pid: str, tid: str, e: GateError) -> None:
+        """What a refused merge request of moshpit leads to: a send-back, a stuck task, or a note of what it waits for."""
+        if isinstance(e, MergeCheckFailed):
             if e.stops:
                 await self.review_step_failed(
                     pid, tid, "MERGE_CHECK", e.why, kind=e.stops, notice=" If a test does not say what its scenario "
                     f"says, send the tests of {e.tests} back with moshpit_tests_send_back." if e.tests else "")
             else:
                 await self._tests_back(pid, e.task, e.why)
-        except GateError as e:
-            if e.code in stops.CODES:
-                raise  # held, not failed: the step is kept
-            if e.code in ("MERGE_CHECK", "MERGE_HYGIENE"):
-                await self._send_back(pid, tid, f"The review approved the task, but the merge request failed "
-                                      f"({e.code}):\n\n{e.message}\n\nFix it, rerun the tests, and call moshpit_done again.")
-                return
-            with self.conn() as c:  # one card on the home page says what is missing, so no task is stuck for it
-                for_command = e.code in acceptance.COMMAND_WAITS and acceptance.command_wait(c, self.project(c, pid)) is not None
-            if e.code in MERGE_WAITS or for_command:  # nothing failed: someone is on it, or something is still to come
-                with self.conn() as c:
-                    audit.record(c, pid, acceptance.WAITS_ACTION, "task", tid, {"code": e.code, "error": e.message},
-                                 actor_type="moshpit", actor_id="moshpit")
-                    c.commit()
-                if e.code == "REVIEW_REQUIRED":  # its approval asks for the merge again
-                    await self._review_unread_tests(pid)
-                return
-            await self.review_step_failed(pid, tid, e.code, self._cause_of(pid, e), kind="merge_request")
-        except Exception as e:  # noqa: BLE001 - a git or gate error of the merge check must show, never end in a log
-            await self.review_step_failed(pid, tid, type(e).__name__, self._cause_of(pid, e), kind="merge_request")
-        finally:  # here and not in `work`: `_later` does not reach the loop from that thread
+            return
+        if e.code in stops.CODES:
+            raise e  # held, not failed: the step is kept
+        if e.code in ("MERGE_CHECK", "MERGE_HYGIENE"):
+            await self._send_back(pid, tid, f"The review approved the task, but the merge request failed "
+                                  f"({e.code}):\n\n{e.message}\n\nFix it, rerun the tests, and call moshpit_done again.")
+            return
+        with self.conn() as c:  # one card on the home page says what is missing, so no task is stuck for it
+            for_command = e.code in acceptance.COMMAND_WAITS and acceptance.command_wait(c, self.project(c, pid)) is not None
+        if e.code in MERGE_WAITS or for_command:  # nothing failed: someone is on it, or something is still to come
+            with self.conn() as c:
+                audit.record(c, pid, acceptance.WAITS_ACTION, "task", tid, {"code": e.code, "error": e.message},
+                             actor_type="moshpit", actor_id="moshpit")
+                c.commit()
+            if e.code == "REVIEW_REQUIRED":  # its approval asks for the merge again
+                await self._review_unread_tests(pid)
+            return
+        await self.review_step_failed(pid, tid, e.code, self._cause_of(pid, e), kind="merge_request")
+
+    async def _recheck_refused(self, pid: str, tid: str, failed: dict) -> None:
+        """The red second check of an approved card, acted on as it is, without another check. `failed`: the refusal as
+        plain values, so a stop or a pause can keep the step."""
+        e = MergeCheckFailed(**failed) if "task" in failed else GateError(409, failed["code"], failed["message"])
+        try:
+            await self._merge_refused(pid, tid, e)
+        finally:
             self.ready_held(pid, tid)
 
     def review_of(self, c, pid: str, tid: str) -> list[dict]:
@@ -3688,10 +3703,14 @@ class FlowService:
             return {"outcome": "pending", "approval": open_gate}
         checks.require_worktree(p, t, "the merge check did not run")  # no gate without the check
         with self._merge_lock:  # request_merge runs in worker threads: check and set must be one step
-            if self.checking.get((pid, tid)) == "merge check":
+            running = self.checking.get((pid, tid)) == "merge check"
+            # a card approved at once is merged while its own request holds the marker: its second check runs under it
+            nested = running and recheck is not None and self._checker.get((pid, tid)) == threading.get_ident()
+            if running and not nested:
                 raise GateError(409, "MERGE_CHECK_RUNNING", f"task {tid}: a merge check is already running; "
                                 "wait for it to end, then look at the merge gate or ask again")
             self.checking[(pid, tid)] = "merge check"
+            self._checker[(pid, tid)] = threading.get_ident()
         try:  # the marker stays until the gate is raised, so a second request cannot raise a second gate
             acc_spec = acceptance.should_run(c, p, t)  # decided once this request has the marker
             if wait := acceptance.merge_wait(c, p, t):  # asked again: the test task may have been sent back since
@@ -3835,8 +3854,10 @@ class FlowService:
                 approvals.publish(self.bus, "decided", a)
             raise
         finally:
-            with self._merge_lock:
-                self.checking.pop((pid, tid), None)
+            if not nested:  # else the outer request still raises its gate
+                with self._merge_lock:
+                    self.checking.pop((pid, tid), None)
+                    self._checker.pop((pid, tid), None)
         return self.request_merge(c, pid, tid, auto=auto, recheck=recheck)  # once: the test task stays done, and main is read again
 
     # acceptance scenarios ---------------------------------------------------------
@@ -4640,7 +4661,10 @@ class FlowService:
             for a in closed:
                 approvals.publish(self.bus, "decided", a)
             if self.auto_merge_request:  # it sends the task back, or says what it waits for
-                self._later(self._auto_merge_request, pid, tid)
+                failed = {"code": e.code, "message": e.message}
+                if isinstance(e, MergeCheckFailed):
+                    failed |= {"task": e.task, "why": e.why, "stops": e.stops, "tests": e.tests}
+                self._later(self._recheck_refused, pid, tid, failed)
             raise GateError(409, "MERGE_CHECK", f"task {tid}: {why}. {e.message}") from None
         if said.get("outcome") == "checked" and said["head"] == card["payload"].get("head"):
             merge.record_checked(c, pid, card, said["main"])
