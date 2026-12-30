@@ -2,6 +2,7 @@
 
 import os
 import sqlite3
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -295,3 +296,9 @@ def test_a_class_moved_into_a_block_that_may_not_run_is_listed(tmp_path, after):
 def test_a_skip_mark_on_a_class_lists_its_tests(tmp_path):
     plain = "import pytest\n\n\nclass T:\n    def test_a(self):\n        assert 1\n"
     assert others(tmp_path, plain, plain.replace("class T:", "@pytest.mark.skip\nclass T:")) == ["T.test_a (changed)"]
+
+
+def test_a_file_git_fails_to_read_counts_as_no_tests_whatever_it_printed(monkeypatch):
+    part = subprocess.CompletedProcess([], 128, stdout="def test_cut_off():\n    pass\n", stderr="fatal: bad object")
+    monkeypatch.setattr(scenario_change.gitsafe, "run", lambda *a, **kw: part)
+    assert scenario_change._tests_in("repo", "commit", "test_it.py") == {}
