@@ -321,3 +321,9 @@ def test_a_review_of_a_run_that_stopped_twice_gets_both_stops_and_may_name_the_c
     assert [p["agent"] for p in got["report"]["problems"]] == ["crew", lead] and lead != "A-05"
     assert {"question:AP-90", "merge:m1", "blocked:s1"} <= {e["id"] for e in got["evidence"]}
     assert got["numbers"]["now"]["questions"] == {"to_person": 1, "waited_seconds": 600}
+
+
+def test_the_history_offers_a_review_where_ten_tasks_wait(build):
+    f = build
+    work(f, tasks=10)
+    assert f.ok(f.get(PATH))["suggestions"] == [{"agent": "A-05", "count": 10, "since_last": False}]
