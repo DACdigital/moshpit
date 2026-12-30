@@ -107,6 +107,23 @@ def _refuse_taken(conn: sqlite3.Connection, aid: str, repo: Path) -> None:
         raise GateError(409, "PROJECT_EXISTS", "a project with this name or folder is already there")
 
 
+@router.get("/check-folder")
+def check_folder(path: str, request: Request) -> dict:
+    """Read-only: does the typed folder already hold code? The wizard's Next asks before it advances. A missing folder,
+    a folder outside the roots and a denied path answer as every route answers them; no file content is ever read."""
+    try:
+        repo = _folder(request, path)
+    except GateError as e:
+        if e.code != "NOT_READABLE_REPO":
+            raise
+        return {"holds_code": False}  # not the top of a git repository with a commit: no code there yet
+    try:
+        _refuse_moshpit(repo)
+    except GateError:
+        return {"holds_code": False}  # it already is a moshpit project
+    return {"holds_code": True}
+
+
 @router.post("/attach", status_code=201)
 def create(body: NewAttach, request: Request, conn: sqlite3.Connection = Conn) -> dict:
     repo = _folder(request, body.repo_path)
