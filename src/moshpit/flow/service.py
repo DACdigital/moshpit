@@ -24,7 +24,7 @@ import anyio
 from moshpit import audit, commands, db, notes as feedback, prompt_edit, role_edit, stops
 from moshpit.events import append_run_event
 from moshpit.flow.dispatcher import Dispatcher
-from moshpit.flow import acceptance, advisor, attach, autopilot, buildstart, chat_apply, chat_delivery, chat_view, checks, codemap, deps, design, discovery, discovery_next, earlier, forge_flow, future, github_main, github_merge, github_wait, hygiene, lead_chat, merge, merge_guard, mobilecheck, order, picture_store, pictures, plan, plan_scope, po, replan, retry, review_pictures, reviewed, scenario_change, sources, stall, start_queue, takeover, testline, waiver
+from moshpit.flow import acceptance, advisor, attach, autopilot, buildstart, chat_apply, chat_delivery, chat_view, checks, codemap, deps, design, discovery, discovery_next, earlier, forge_flow, future, github_main, github_merge, github_wait, hygiene, lead_chat, merge, merge_guard, mobilecheck, order, picture_store, pictures, plan, plan_scope, po, replan, retry, review_pictures, reviewed, rounds, scenario_change, sources, stall, start_queue, takeover, testline, waiver
 from moshpit.flow import evidence as task_evidence
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import FileKept, branch_sha, clean_error, git, restore_file, snapshot
@@ -1765,7 +1765,7 @@ class FlowService:
             roles = [f"{r['id']}: {r['purpose']}" for r in c.execute(
                 "SELECT id, purpose FROM role WHERE project_id = ? AND status = 'active'", (pid,))]
             prompt = [f"Build planning for project '{p['name']}'. You are the planner. Write the roadmap, specs and tasks "
-                      "with moshpit_plan_write.", "", "The approved brief and architecture:", discovery.documents_text(c, p)]
+                      "with moshpit_plan_write.", "", *attach.planner_documents(c, p)]
             est = discovery.estimate_view(c, p)
             if est:
                 prompt += ["", "Estimate from Discovery (tasks with role, hours and priority; plan from it):"] + [
@@ -1835,6 +1835,86 @@ class FlowService:
                 autopilot.person_started_planning(c, pid, self.actor)
                 c.commit()
         return run
+
+    # the round of a milestone kept for later -------------------------------------------------
+
+    async def start_milestone(self, pid: str, mid: str) -> dict:
+        """A person's go-ahead for a kept milestone: open its round and start the analyst. No route calls it yet; the
+        Start button brings one."""
+        with self.conn() as c:
+            number, prompt = self.open_milestone(c, pid, mid)
+        try:
+            run = await self._start_round(pid, "analyst", prompt, number)
+        except BaseException:
+            with self.conn() as c:
+                rounds.forget(c, pid, number)
+                c.commit()
+            raise
+        publish(self.bus, pid, "plan", event="milestones")
+        return run
+
+    def open_milestone(self, c, pid: str, mid: str) -> tuple[int, str]:
+        """The checks and the new round in one step under the write lock: (number, the analyst's prompt). Commits."""
+        db.begin_write(c)  # two starts at once: the second sees the first
+        p = self.project(c, pid)
+        self.require_phase(p, "build")
+        future.only_kept(c, pid, mid)
+        mgr = self.get_mgr()
+        runs = [r for (project, r) in mgr.live if project == pid] + list(mgr.pending_runs(pid))
+        if any(m["id"] == mid for r in runs for m in future.told(c, pid, r)):
+            raise GateError(409, "MILESTONE_BEING_PLANNED", f"a planner was told to plan {mid}; wait until it is done")
+        number = rounds.create(c, p, mid, self.actor)
+        prompt = rounds.analyst_prompt(c, p, mid)
+        c.commit()
+        return number, prompt
+
+    async def _start_round(self, pid: str, role: str, prompt: str, number: int) -> dict:
+        run = await self._start(pid, role, prompt, on_run_id=self._round_run(pid, number, role))
+        if run["status"] == "failed":  # an expired login, for one: the run is written as failed, nothing is raised
+            raise GateError(409, "START_FAILED", f"the {role} could not start; look at its run")
+        return run
+
+    def _architect_at_work(self, c, pid: str, row) -> str | None:
+        """The run that does the architect's part now: the one noted, or one that goes on from it."""
+        mgr = self.get_mgr()
+        coming = mgr.coming(pid)
+        live = [r for project, r in mgr.live if project == pid and not mgr.going(pid, r)]
+        return next((r for r in [*live, *coming] if rounds.is_run(c, pid, row, "architect", r)
+                     or rounds.is_run(c, pid, row, "architect", coming.get(r))), None)
+
+    def _round_run(self, pid: str, number: int, role: str) -> Callable[[str | None], None]:
+        def note(run_id: str | None) -> None:  # before the run can write
+            with self.conn() as c:
+                rounds.note_run(c, pid, number, role, run_id)
+                c.commit()
+        return note
+
+    async def change_write(self, pid: str, agent_id: str, run_id: str, role: str, change: dict) -> str:
+        """moshpit_change_write. The analyst's change starts the architect, or reaches the one already at work."""
+        with self.conn() as c:
+            p = self.project(c, pid)
+            row = rounds.write(c, p, role, run_id, change, actor_id=agent_id)
+            if role == "architect":
+                return "ok. The change is complete and waits for a signature."
+            prompt = rounds.architect_prompt(c, p, row)
+            at_work = self._architect_at_work(c, pid, row)
+            # sent at once, it is read before the next write; a queued one is shown by the refusal of that write
+            if not at_work or (pid, at_work) in self.get_mgr().live and not self.get_mgr().turn_active(pid, at_work):
+                rounds.note_shown(c, row)
+                c.commit()
+        if at_work:
+            self._later(self._tell_asker, pid, at_work, "", rounds.proposal_text(row)
+                        + "\n\nCall moshpit_change_write with your sections again.")
+            return "ok. The architect has your new proposal."
+        try:
+            await self._start_round(pid, "architect", prompt, row["number"])
+        except GateError as e:
+            with self.conn() as c:
+                rounds.put_back_architect(c, row)
+                c.commit()
+            return (f"Kept, but the architect could not start: {e.message}. Call moshpit_change_write again later "
+                    "with the same change.")
+        return "ok. The architect now writes what changes in the architecture."
 
     def _asked_and_open(self, c, pid: str) -> list[str]:
         rows = c.execute("SELECT payload FROM approval WHERE project_id = ? AND gate = 'stuck' AND status = 'open' AND"
@@ -4628,10 +4708,19 @@ class FlowService:
         return bool(a["decision_note"]) or po.plain(po.answer_text(a["answer"])) != po.plain(str(pl.get("suggested_answer") or ""))
 
     def _asker_acts(self, p: dict, a: dict, role: str | None) -> bool:
-        """The asker gets the answer and acts on it: a planner plans again, a Discovery role still at work writes on."""
+        """The asker gets the answer and acts on it: a planner plans again, a Discovery role still at work writes on,
+        and so do the analyst and the architect of a milestone round."""
         mgr = self.get_mgr()
-        return role == "planner" or (p["current_phase"] == "discovery" and role in discovery.DOC_OF_ROLE
-                                     and (p["id"], a["run_id"]) in mgr.live and not mgr.going(p["id"], a["run_id"]))
+        if role == "planner":
+            return True
+        if (p["id"], a["run_id"]) not in mgr.live or mgr.going(p["id"], a["run_id"]):
+            return False
+        if p["current_phase"] == "discovery":
+            return role in discovery.DOC_OF_ROLE
+        with self.conn() as c:
+            row = rounds.open_round(c, p["id"])
+            return row is not None and any(rounds.is_run(c, p["id"], row, role_, a["run_id"])
+                                           for role_ in ("analyst", "architect"))
 
     def _late_replaced(self, c, p: dict, old: dict, new: dict) -> str | None:
         """Keep the notice that a person replaced an answer; its approval when there is one to tell. No commit."""

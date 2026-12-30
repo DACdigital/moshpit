@@ -345,6 +345,8 @@ def with_new_tests(conn, project: dict, tid: str, main_sha: str, sha: str, pinne
         try:
             scenario_change.require_current(repo, main_sha, p["item"], p["commit"], writer)
         except GateError as e:
+            if e.code != "TESTS_BEHIND":  # git itself failed: nothing the test task can repair
+                raise
             raise TestsRefused(e.code, e.message, writer) from None
         added = scenario_change.build(repo, plain, [plain], [(p["item"], p["commit"])], {}, f"New tests of {p['item']}")
         said = f"task {tid}: the new tests of test task {writer} cannot go to {main}"

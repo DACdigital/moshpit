@@ -1,12 +1,13 @@
 """Default project template: writes .moshpit/ into a repo and commits it."""
 
 import contextlib
-import json
 import logging
 import re
 import subprocess
 from importlib import resources
 from pathlib import Path
+
+import yaml
 
 from moshpit import branchname
 from moshpit.gitsafe import check_add, host_env, no_programs, run_host
@@ -172,6 +173,12 @@ def check_branch_name(repo: Path, name: str) -> None:
                        "a letter or digit, and may hold letters, digits, _ and -")
 
 
+def _quoted(text: str) -> str:
+    """`text` as one quoted YAML line, with every character escaped that a plain file or the database cannot take:
+    `json.dumps` would write a character above U+FFFF as two halves."""
+    return yaml.safe_dump(text, default_style='"', width=float("inf")).strip()
+
+
 def _copy(src, dest: Path, subst: dict[str, str]) -> None:
     if src.is_dir():
         dest.mkdir(parents=True, exist_ok=True)
@@ -279,7 +286,8 @@ node_modules/
 
 def write_template(repo: Path | str, name: str, project_id: str | None = None, commit: bool = True,
                    project_type: str | list[str] | None = None, share: float | None = None,
-                   max_agents: int | None = None, main_branch: str = "main", brief: str | None = None) -> str:
+                   max_agents: int | None = None, main_branch: str = "main", brief: str | None = None,
+                   phase: str | None = None) -> str:
     """Write the default template into <repo>/.moshpit. Returns the project id.
     `main_branch` is the repository's main branch, named in project.yaml and in the process rule. A name that is
     empty, starts with "-" or uses a character outside letters, digits, . _ - / is a TemplateError (the same
@@ -288,6 +296,7 @@ def write_template(repo: Path | str, name: str, project_id: str | None = None, c
     Refuses to overwrite an existing .moshpit folder. Commits the files when asked.
     `project_type` is one type id or a list of them (ValueError for an unknown one).
     `brief` is the text of the project's first discovery/brief.md, committed with the rest.
+    `phase` is the phase the project starts in, when not the template's first.
     """
     if not main_branch or not _BRANCH_CHARS.fullmatch(main_branch) or main_branch.startswith("-"):
         raise TemplateError("the main branch name must not be empty or start with '-' and may use only "
@@ -302,7 +311,10 @@ def write_template(repo: Path | str, name: str, project_id: str | None = None, c
     check_not_removed(repo)
     pid = project_id or slugify(name)
     src = resources.files("moshpit").joinpath("template", "default")
-    _copy(src, target, {"__PROJECT_ID__": pid, "__PROJECT_NAME__": json.dumps(name), "__MAIN_BRANCH__": main_branch})
+    fill = {"__PROJECT_ID__": _quoted(pid), "__PROJECT_NAME__": _quoted(name), "__MAIN_BRANCH__": main_branch}
+    if phase:
+        fill["current_phase: discovery"] = f"current_phase: {phase}"
+    _copy(src, target, fill)
     if types or share is not None or max_agents is not None:
         _set_options(target / "project.yaml", types, share, max_agents)
     if brief is not None:

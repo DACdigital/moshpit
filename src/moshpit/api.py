@@ -22,7 +22,7 @@ from moshpit import agent_counts, agent_view, audit, commands, db, gitsafe, mode
 from moshpit import sandbox as project_sandbox
 from moshpit.command_routes import router as command_router
 from moshpit.appraisals import install as install_appraisal_routes
-from moshpit.attach_routes import router as attach_router
+from moshpit.attach_routes import close as close_attach, router as attach_router
 from moshpit.compare import install as install_compare_routes
 from moshpit.events import EventBus, event_stream
 from moshpit.flow import discovery, next_action
@@ -261,6 +261,13 @@ async def create_project_from(app: FastAPI, conn: sqlite3.Connection, body: Crea
         raise ApiError(422, "VALIDATION_ERROR", str(e))
     if conn.execute("SELECT 1 FROM project WHERE id = ?", (pid,)).fetchone():
         raise ApiError(409, "PROJECT_EXISTS", f"project '{pid}' already exists")
+    if (repo / ".moshpit").is_symlink() and not (repo / ".moshpit").exists():  # first: the attachment cannot help here
+        raise ApiError(409, "PROJECT_CONFLICT", ".moshpit is a link that leads nowhere; remove it, then try again")
+    # an attached folder is not written to before the person's yes; one that holds .moshpit is added as usual
+    if not (repo / ".moshpit").exists() and conn.execute(
+            "SELECT 1 FROM attach WHERE (id = ? OR repo_path = ?) AND state != 'skipped'", (pid, str(repo))).fetchone():
+        raise ApiError(409, "PROJECT_ATTACHED", "this folder or name is attached and waits for your answer: skip the "
+                       "reading there instead of adding it as a project")
     if not is_repo:
         if repo.exists() and (not repo.is_dir() or any(repo.iterdir())):
             raise ApiError(409, "REPO_NOT_EMPTY",
@@ -271,8 +278,6 @@ async def create_project_from(app: FastAPI, conn: sqlite3.Connection, body: Crea
             raise ApiError(409, "REPO_INIT_FAILED", f"cannot create the repository: {e}")
     try:
         # a refused registration leaves the repository's git config as it was: the checks come before the identity
-        if (repo / ".moshpit").is_symlink() and not (repo / ".moshpit").exists():
-            raise TemplateError(".moshpit is a link that leads nowhere; remove it, then try again")
         if not (repo / ".moshpit").exists():
             branch = register_branch(repo)
             check_not_removed(repo)
@@ -284,7 +289,15 @@ async def create_project_from(app: FastAPI, conn: sqlite3.Connection, body: Crea
             pid = sync_project(conn, repo, actor_id=app.state.actor)
         else:
             # the definition's own id, which the typed name need not give
-            pid = sync_project(conn, repo, actor_id=app.state.actor, check=check_committed)
+            looked = conn.execute("SELECT id FROM attach WHERE repo_path = ? AND state = 'looking'",
+                                  (str(repo),)).fetchone()
+
+            def closing(c: sqlite3.Connection, added: str) -> None:  # as a skip, when the definition starts in Build
+                phase = c.execute("SELECT current_phase FROM project WHERE id = ?", (added,)).fetchone()[0]
+                if looked and phase == "build":
+                    close_attach(c, added, looked["id"], app.state.actor)
+
+            pid = sync_project(conn, repo, actor_id=app.state.actor, check=check_committed, then=closing)
             give_identity(repo, pid)  # the project is saved: a locked config is logged, each run start sets it again
         discovery.note_decision_owner(conn, pid, repo)
     except LoadError as e:
