@@ -300,9 +300,14 @@ jobs:
       - name: No skipped test outside the allow list
         if: needs.pick-tests.outputs.docs_only != 'true'
         env:
-          # The live smoke test needs a real model and a flag. One "node id: reason" per skip, matched exactly.
+          # The live smoke test needs a real model and a flag; the evidence screenshots need MOSHPIT_SHOTS to
+          # point at a folder. One "node id: reason" per skip, matched exactly.
           ALLOWED_SKIPS: |
             tests/test_live_smoke.py::test_live_start_gate_done: set MOSHPIT_LIVE=1 to run
+            tests/test_ui_attached_page.py::test_the_evidence_screenshots[desktop]: MOSHPIT_SHOTS is not set
+            tests/test_ui_attached_page.py::test_the_evidence_screenshots[phone]: MOSHPIT_SHOTS is not set
+            tests/test_ui_attached_page.py::test_the_home_after_start_screenshots[desktop]: MOSHPIT_SHOTS is not set
+            tests/test_ui_attached_page.py::test_the_home_after_start_screenshots[phone]: MOSHPIT_SHOTS is not set
         run: |
           files=()
           for k in $(seq "$PARTS"); do files+=("reports/pytest-part-$k/skips.json"); done
