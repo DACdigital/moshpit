@@ -3,6 +3,8 @@
 Every file ends up in exactly one area or in `left_out` with the reason. Tests are set aside first and then go to the
 area of what they test, so they do not count against the size of an area."""
 
+import heapq
+import itertools
 import re
 from collections import Counter
 from collections.abc import Iterable, Mapping
@@ -14,6 +16,7 @@ from moshpit.flow.attach import is_env_file
 MAX_AREAS = 12
 MAX_SOURCE = 150  # source files of one area; a folder over it is split
 SMALL = 30  # an area under this is joined with a neighbour
+MAX_JOINED_GROUPS = 400  # over this many groups the neighbour join is skipped: it scans every group at every step
 MAX_FILE = 200_000  # bytes
 TESTS = "tests"
 
@@ -118,6 +121,23 @@ def _join_small(groups: list[_Group]) -> None:
             return
 
 
+def _merge_to_limit(groups: list[_Group]) -> None:
+    """Merge the smallest groups until the area limit holds. A heap, so a merge costs one look at the smallest, not
+    one scan of every group: thousands of folders stay fast. The folder tuples are unique among the groups, so the
+    same order as `_by_size` comes out."""
+    if len(groups) <= MAX_AREAS:
+        return
+    seq = itertools.count()
+    heap = [(len(g.files), g.folders, next(seq), g) for g in groups]
+    heapq.heapify(heap)
+    while len(heap) > MAX_AREAS:
+        a, b = heapq.heappop(heap)[3], heapq.heappop(heap)[3]
+        folders = tuple(sorted(a.folders + b.folders))
+        heapq.heappush(heap, (len(a.files) + len(b.files), folders, next(seq),
+                              _Group(folders, sorted(a.files + b.files), splittable=False)))
+    groups[:] = [entry[3] for entry in heap]
+
+
 def _cut_source(files: list[str]) -> list[_Group]:
     if not files:
         return []
@@ -129,15 +149,19 @@ def _cut_source(files: list[str]) -> list[_Group]:
         largest = _by_size(large)[-1]
         groups.remove(largest)
         groups += _split(largest)
-    if len(groups) > 1:
+    if 1 < len(groups) <= MAX_JOINED_GROUPS:
         _join_small(groups)
-    while len(groups) > MAX_AREAS:
-        _join(groups, *_by_size(groups)[:2])
+    _merge_to_limit(groups)
     return groups
 
 
 def _name(group: _Group) -> str:
-    names = [f or "top-level files" for f in group.folders]
+    """The group's own folder names it, so a cut area is named by the folder it was cut into and not by where its files
+    happen to lie. Only the top-level group (folder "") has no folder of its own: it is named by its files' folders."""
+    own = sorted({f for f in group.folders if f})
+    names = own if own else sorted({_folder(p) for p in group.files if _folder(p)})
+    if not names:
+        return "Project files"
     if len(names) > 2:
         return f"{names[0]}, {names[1]} and {len(names) - 2} more"
     return " and ".join(names)

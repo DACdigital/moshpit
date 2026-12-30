@@ -44,7 +44,37 @@ def _section(text, title):
 def test_state_of_a_clean_repo_with_no_upstream(tmp_path):
     repo = _repo(tmp_path / "r", {"a.py": "x = 1\n"})
     assert read_state(repo) == {"branch": "main", "commit": _git(repo, "rev-parse", "HEAD"), "upstream": None,
-                                "ahead": None, "behind": None, "last_fetch": None, "changed": [], "untracked": []}
+                                "ahead": None, "behind": None, "last_fetch": None, "changed": [], "untracked": [],
+                                "github": False}
+
+
+@pytest.mark.parametrize("url, expected", [
+    ("https://github.com/acme/repo.git", True),
+    ("git@github.com:acme/repo.git", True),
+    ("ssh://git@github.com/acme/repo.git", True),
+    ("https://user@github.com/acme/repo.git", True),
+    ("https://user:pass@github.com/acme/repo.git", True),
+    ("https://acme.github.com/acme/repo.git", True),
+    ("https://gitlab.com/acme/repo.git", False),
+    ("https://github.com.evil.test/acme/repo.git", False),
+    ("/tmp/not-a-remote.git", False),
+])
+def test_the_state_says_when_the_upstream_is_on_github(tmp_path, url, expected):
+    """A GitHub line may be shown only where it is known: the upstream's remote names a GitHub host, or nothing."""
+    origin = _repo(tmp_path / "origin", {"a": "1\n"})
+    repo = tmp_path / "clone"
+    subprocess.run(["git", "clone", "-q", str(origin), str(repo)], check=True)
+    _git(repo, "remote", "set-url", "origin", url)
+    assert read_state(repo)["github"] is expected
+
+
+def test_a_remote_without_a_url_does_not_make_the_state_say_github(tmp_path):
+    origin = _repo(tmp_path / "origin", {"a": "1\n"})
+    repo = tmp_path / "clone"
+    subprocess.run(["git", "clone", "-q", str(origin), str(repo)], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "--unset", "remote.origin.url"], check=True)
+    state = read_state(repo)
+    assert (state["upstream"], state["github"]) == ("origin/main", False)
 
 
 def test_state_counts_commits_against_the_upstream_and_dates_the_last_fetch(tmp_path):

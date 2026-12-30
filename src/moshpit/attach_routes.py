@@ -13,11 +13,13 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, Field, field_validator
 
-from moshpit import audit, db
+from moshpit import audit, db, notes
 from moshpit.db import now
 from moshpit.flow import discovery, first_tests
-from moshpit.flow.attach import read_state, top
+from moshpit.flow.attach import commit_files, read_state, top
+from moshpit.flow.areas import cut
 from moshpit.flow.attach_fetch import fetched_state
+from moshpit.flow.codemap import shown
 from moshpit.gates.errors import GateError
 from moshpit.loader import LoadError
 from moshpit.pathguard import FsError, check_dir
@@ -135,15 +137,27 @@ def create(body: NewAttach, request: Request, conn: sqlite3.Connection = Conn) -
     return _view(conn, _row(conn, aid), checkout)
 
 
+MAX_LISTED = 200  # paths the page sends for one area or for left out; the counts stay true
+
+
 @router.get("/attach/{aid}")
 def get(aid: str, request: Request, conn: sqlite3.Connection = Conn) -> dict:
-    """The state of the folder as it is now. Nothing is fetched and nothing is written."""
+    """The state of the folder as it is now, with the areas its files cut into. Nothing is fetched, nothing written."""
     row = _row(conn, aid)
-    return _view(conn, row, read_state(_folder(request, row["repo_path"])))
+    repo = _folder(request, row["repo_path"])
+    cut_areas = cut(commit_files(repo, row["commit_sha"]))
+    areas = [{**a, "name": shown(a["name"]), "files": [shown(p) for p in a["files"][:MAX_LISTED]]}
+             for a in cut_areas["areas"]]
+    left_out = [(shown(p), reason) for p, reason in cut_areas["left_out"][:MAX_LISTED]]
+    return {**_view(conn, row, read_state(repo)), "note": row["note"], "areas": areas, "left_out": left_out,
+            "left_out_total": len(cut_areas["left_out"])}
 
 
 def close(conn: sqlite3.Connection, pid: str, aid: str, actor: str) -> None:
     """The yes, in the transaction that makes or saves project `pid`: it starts in Build, with no Discovery."""
+    note = conn.execute("SELECT note FROM attach WHERE id = ?", (aid,)).fetchone()["note"]
+    if note:
+        notes.add(conn, pid, note, "/attach", actor)
     conn.execute("UPDATE phase SET status = 'done' WHERE project_id = ? AND id IN ('discovery', 'design')", (pid,))
     conn.execute("UPDATE attach SET state = 'skipped' WHERE id = ?", (aid,))
     audit.record(conn, pid, "skipped reading", "project", pid, {}, actor_id=actor)
@@ -195,3 +209,28 @@ async def skip(aid: str, request: Request, conn: sqlite3.Connection = Conn) -> d
                         "then add the folder as a project", e.problems) from None
     discovery.note_decision_owner(conn, aid, repo)
     return {**_view(conn, _row(conn, aid), read_state(repo)), "project_id": aid}
+
+
+MAX_NOTE = 2000
+
+
+class Note(BaseModel):
+    note: str
+
+
+@router.post("/attach/{aid}/note", status_code=200)
+def save_note(aid: str, body: Note, conn: sqlite3.Connection = Conn) -> dict:
+    """The note a person writes while waiting, kept on the attach row. A note over the limit is refused plainly."""
+    row = _row(conn, aid)
+    if row["state"] != "looking":
+        raise GateError(409, "ATTACH_STATE", "this folder has already started; its note is in the project's notes")
+    note = body.note.strip()
+    if len(note) > MAX_NOTE:
+        raise GateError(422, "NOTE_TOO_LONG", f"the note is over {MAX_NOTE} characters; write a shorter one")
+    db.begin_write(conn)
+    row = _row(conn, aid)  # read the row again: a start can land while this waited for the lock
+    if row["state"] != "looking":
+        raise GateError(409, "ATTACH_STATE", "this folder has already started; its note is in the project's notes")
+    conn.execute("UPDATE attach SET note = ? WHERE id = ?", (note or None, aid))
+    conn.commit()
+    return {"id": aid, "note": note or None, "state": row["state"]}

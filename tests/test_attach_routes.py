@@ -67,7 +67,9 @@ def test_attaching_says_what_is_there_and_changes_nothing(client, repo):
     checkout = body["folder"]
     assert (checkout["changed"], checkout["untracked"]) == (["README.md"], ["notes.txt"])
     assert body["first_look"]["fetch_problem"] == "there is no remote to fetch from"
-    assert client.get("/v1/attach/invoice-desk").json() == body
+    got = client.get("/v1/attach/invoice-desk").json()
+    assert {k: got[k] for k in body} == body, "the look changes between the create and the GET"
+    assert {"note", "areas", "left_out"} <= set(got), "the page reads the areas, the left-out and the note from the GET"
     assert checksum(repo) == before
 
 
@@ -99,7 +101,8 @@ def test_the_attachment_is_still_there_after_a_restart(database, repo):
     with TestClient(create_app(database)) as first:
         made = attach(first, repo).json()
     with TestClient(create_app(database)) as second:
-        assert second.get(f"/v1/attach/{made['id']}").json() == made
+        got = second.get(f"/v1/attach/{made['id']}").json()
+        assert {k: got[k] for k in made} == made, "the attachment changes across a restart"
 
 
 def test_an_unknown_attachment_is_not_found(client):
@@ -393,3 +396,65 @@ def test_an_older_database_gets_the_table(database, repo):
     conn.close()
     with TestClient(create_app(database)) as client:
         assert attach(client, repo).status_code == 201
+
+
+def test_the_look_names_the_areas_and_what_is_left_out(client, repo):
+    (repo / "package-lock.json").write_text("{}\n")
+    (repo / "logo.png").write_bytes(b"\x89PNG\r\n\x1a\n" + bytes(10))
+    run_git(repo, "add", "package-lock.json", "logo.png")
+    run_git(repo, "commit", "-q", "-m", "add a lock file and a picture")
+    attach(client, repo)
+    got = client.get("/v1/attach/invoice-desk").json()
+    assert got["areas"], "the files of the commit are cut into areas"
+    assert [a["name"] for a in got["areas"]] == ["Project files"], "a top-level file only: no folder to name it by"
+    named = {p for area in got["areas"] for p in area["files"]} | {p for p, _ in got["left_out"]}
+    assert named == set(run_git(repo, "ls-tree", "-r", "--name-only", "HEAD").splitlines())
+    assert {"lock file", "picture"} <= {reason for _, reason in got["left_out"]}
+
+
+def test_the_page_caps_what_it_lists_and_keeps_the_counts(client, repo):
+    """Every path was sent and listed; on a phone that buries the note and Start. The page lists at most so many
+    paths, and the counts and the left-out total stay true so the page can say how many more there are."""
+    for n in range(260):
+        (repo / "src").mkdir(exist_ok=True)
+        (repo / "src" / f"part{n}.py").write_text(f"def part{n}(): pass\n")
+    (repo / "img").mkdir()
+    for n in range(250):
+        (repo / "img" / f"pic{n}.png").write_bytes(b"\x89PNG\r\n\x1a\n" + bytes(4))
+    run_git(repo, "add", ".")
+    run_git(repo, "commit", "-q", "-m", "many files and many pictures")
+    attach(client, repo)
+    got = client.get("/v1/attach/invoice-desk").json()
+    big = max(got["areas"], key=lambda a: a["source"])
+    assert (big["source"], len(big["files"])) == (260, 200), "an area lists at most 200 paths and counts them all"
+    assert (len(got["left_out"]), got["left_out_total"]) == (200, 250), "left out is capped and its total is kept"
+
+
+def test_a_name_that_is_not_utf8_is_shown_escaped_and_the_page_works(client, repo):
+    """A committed name that is not UTF-8 made the page fail. Names go out the way read_state shows them: escaped,
+    in the areas, in their own name and in left out."""
+    (repo / os.fsdecode(b"odd\xffname.py")).write_text("x = 1\n")
+    odd_dir = repo / os.fsdecode(b"odd2\xff")
+    odd_dir.mkdir()
+    (odd_dir / "deep.py").write_text("x = 1\n")
+    (repo / os.fsdecode(b"odd\xffpic.png")).write_bytes(b"\x89PNG\r\n\x1a\n" + bytes(4))
+    run_git(repo, "add", "-A")
+    run_git(repo, "commit", "-q", "-m", "names that are not utf-8")
+    assert attach(client, repo).status_code == 201
+    got = client.get("/v1/attach/invoice-desk")
+    assert got.status_code == 200, got.text
+    body = got.json()
+    listed = {p for area in body["areas"] for p in area["files"]}
+    assert {"odd\\udcffname.py", "odd2\\udcff/deep.py"} <= listed, sorted(listed)
+    assert any("odd2\\udcff" in a["name"] for a in body["areas"]), [a["name"] for a in body["areas"]]
+    assert ["odd\\udcffpic.png", "picture"] in body["left_out"], body["left_out"]
+
+
+def test_the_note_is_kept_and_has_a_length_limit(client, repo):
+    attach(client, repo)
+    ok = client.post("/v1/attach/invoice-desk/note", json={"note": "customers should pay by card"})
+    assert ok.status_code == 200, ok.text
+    assert client.get("/v1/attach/invoice-desk").json()["note"] == "customers should pay by card"
+    too_long = client.post("/v1/attach/invoice-desk/note", json={"note": "x" * 2001})
+    assert too_long.status_code == 422
+    assert too_long.json()["error"]["code"] == "NOTE_TOO_LONG"

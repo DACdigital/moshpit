@@ -9,7 +9,7 @@ import { Confirm, ErrorBox, Loading, Modal, PageHead, Time, useAction } from '..
 const PAGES: Record<string, string> = {
   '': 'Home', approvals: 'Approvals', 'spec-review': 'Spec review', roadmap: 'Roadmap', outcomes: 'Outcomes', inbox: 'PO inbox',
   questions: 'Open questions', discovery: 'Discovery', design: 'Design', crew: 'Crew', compare: 'Compare', time: 'Time',
-  runs: 'Runs', gates: 'Gates', audit: 'Audit', notes: 'Notes',
+  runs: 'Runs', gates: 'Gates', audit: 'Audit', notes: 'Notes', attach: 'Start',
 }
 
 /** The name of the page a path of this UI shows, as its menu says it. */
