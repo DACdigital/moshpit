@@ -249,7 +249,7 @@ def test_a_start_whose_save_is_refused_shows_the_text_and_starts_nothing(browser
                           body='{"error": {"code": "NOTE_TOO_LONG", "message": "the note is over 2000 characters; write a shorter one"}}')
 
         page.route("**/attach/*/note", too_long)
-        page.get_by_label("What do you want next?").fill("customers should pay by card")
+        page.get_by_label("What do you want next?").fill("a note no other test saves, refused at Start")
         page.get_by_role("button", name="Start the project").click()
         alert = page.get_by_role("alert")
         alert.wait_for()
