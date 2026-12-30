@@ -4,10 +4,12 @@ on its proposals.
 Skipped when playwright, a browser or ui/dist is missing."""
 
 import json
+from types import SimpleNamespace
 
 import pytest
 
-from moshpit import appraisal_decide, appraisal_store, db
+from moshpit import appraisal_decide, appraisal_store, db, run_time
+from tests.test_time_api import add as add_row, at  # this file has its own add(): the row helper keeps its name
 from tests.test_ui_compare import DIST, browser  # noqa: F401 - the browser fixture
 from tests.ui_demo import DEMO_ID, seed_demo
 from tests.ui_routes import close_page
@@ -636,3 +638,125 @@ def test_an_older_review_without_these_numbers_still_shows(page, server):
     table = page.locator("table[aria-label='Numbers']")
     table.wait_for()
     assert "n/a" in table.inner_text() and page.get_by_text("Questions to a person").count() == 0
+
+
+def work(path, agent, n, when=100):
+    """`n` tasks of `agent` of the demo project, marked done at `when` seconds and the seconds after."""
+    c = db.connect(path)
+    have = c.execute("SELECT COUNT(*) FROM task WHERE project_id = ?", (DEMO_ID,)).fetchone()[0]
+    for k in range(n):
+        tid = f"U-{have + k + 1}"
+        add_row(SimpleNamespace(db=c), "task", project_id=DEMO_ID, id=tid, uid=tid, phase_id="build", title=tid,
+                status="done", branch=tid, created_by="t", created_at=at(when + k))
+        c.execute("UPDATE task SET agent_id = ?, owns = ? WHERE id = ?", (agent, '["a.py"]', tid))
+        add_row(SimpleNamespace(db=c), "audit_event", project_id=DEMO_ID, uid=f"done-{tid}", ts=at(when + k),
+                actor_type="moshpit", actor_id="moshpit", action="changed task status", object_type="task",
+                object_id=tid, detail='{"to": "done"}', created_at=at(when + k))
+    c.commit()
+    c.close()
+
+
+def test_the_review_view_suggests_a_review_at_ten_done_tasks(page, server):
+    url, path = server
+    work(path, "A-05", 10)
+    page.goto(f"{url}/reviews")
+    page.get_by_text("No review yet").wait_for()  # the view has loaded: the line is either there or not
+    lines = page.locator("p.sub", has_text="Time for a review")
+    assert lines.count() == 1
+    assert lines.first.inner_text().endswith("10 finished tasks, not reviewed yet. Time for a review.")
+    assert fits(page)
+
+
+def test_the_suggestion_counts_since_the_last_review_and_not_all(page, server):
+    url, path = server
+    work(path, "A-05", 4)  # done before the review: not counted
+    c = db.connect(path)
+    # the review ends at 500 s of the test clock: the four tasks above are before it, the ten below are after
+    appraisal_store.add(c, DEMO_ID, "A-05", "7d", run_time.seconds(at(0)), run_time.seconds(at(500)), "done", "kit", {})
+    c.commit()
+    c.close()
+    work(path, "A-05", 10, when=600)
+    page.goto(f"{url}/reviews")
+    lines = page.locator("p.sub", has_text="Time for a review")
+    lines.first.wait_for()
+    assert lines.count() == 1
+    assert lines.first.inner_text().endswith("10 finished tasks since the last review. Time for a review.")
+    assert fits(page)
+
+
+def test_clicking_the_name_in_the_line_selects_that_agent_under_who(page, server):
+    url, path = server
+    work(path, "A-05", 10)
+    page.goto(f"{url}/reviews")
+    lines = page.locator("p.sub", has_text="Time for a review")
+    lines.first.wait_for()
+    page.get_by_role("button", name="Garage Gus").click()
+    assert page.get_by_label("Who").input_value() == "A-05"
+    assert page.get_by_role("button", name="Start review").is_visible()  # a selection starts nothing
+    assert page.locator("p.sub", has_text="more").count() == 0  # one due: no count line at all
+    assert fits(page)
+
+
+def test_more_than_three_agents_due_show_three_lines_and_a_count(page, server):
+    url, path = server
+    for agent in ("A-01", "A-05", "A-06", "A-08"):
+        work(path, agent, 10)
+    page.goto(f"{url}/reviews")
+    lines = page.locator("p.sub", has_text="Time for a review")
+    lines.first.wait_for()
+    assert lines.count() == 3
+    assert page.get_by_text("and 1 more").is_visible()
+    assert fits(page)
+
+
+def test_the_line_names_no_agent_until_the_project_has_loaded(page, server):
+    url, path = server
+    work(path, "A-05", 10)
+    held = []
+    page.route(f"**/v1/projects/{DEMO_ID}", held.append)  # who A-05 is stands in the detail of the project
+    page.goto(f"{url}/reviews")
+    page.get_by_text("No review yet").wait_for()  # the reviews arrived: a line would be there if the name were known
+    assert held  # the detail had not arrived
+    assert page.locator("p.sub", has_text="Time for a review").count() == 0
+    for route in held:
+        route.continue_()
+    page.unroute(f"**/v1/projects/{DEMO_ID}")
+    page.locator("p.sub", has_text="Time for a review").first.wait_for()
+    assert fits(page)
+
+
+def test_the_name_button_in_the_line_is_tappable_on_a_phone(page, server):
+    url, path = server
+    work(path, "A-05", 10)
+    page.goto(f"{url}/reviews")
+    lines = page.locator("p.sub", has_text="Time for a review")
+    lines.first.wait_for()
+    button = page.get_by_role("button", name="Garage Gus")
+    if page.viewport_size["width"] <= 900:  # the width the touch-height media query lives under
+        assert button.bounding_box()["height"] >= 44  # the height the other controls keep on a phone
+    assert fits(page)
+
+
+def test_the_count_of_more_agents_waits_for_the_project_to_load(page, server):
+    url, path = server
+    for agent in ("A-01", "A-05", "A-06", "A-08"):
+        work(path, agent, 10)
+    held = []
+    page.route(f"**/v1/projects/{DEMO_ID}", held.append)  # the count needs the detail of the project
+    page.goto(f"{url}/reviews")
+    page.get_by_text("No review yet").wait_for()  # the reviews arrived: a count line would be there if the detail were
+    assert held  # the detail had not arrived
+    assert page.get_by_text("and 1 more").count() == 0
+    for route in held:
+        route.continue_()
+    page.unroute(f"**/v1/projects/{DEMO_ID}")
+    page.get_by_text("and 1 more").wait_for()
+    assert fits(page)
+
+
+def test_under_ten_done_tasks_the_review_view_suggests_nothing(page, server):
+    url, path = server
+    work(path, "A-05", 9)
+    page.goto(f"{url}/reviews")
+    page.get_by_text("No review yet").wait_for()
+    assert page.locator("p.sub", has_text="Time for a review").count() == 0

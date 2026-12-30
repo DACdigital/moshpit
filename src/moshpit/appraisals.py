@@ -151,7 +151,7 @@ def _writer(db_path: str, pid: str, actor: str) -> str:
 async def history(pid: str, request: Request, c: sqlite3.Connection = Conn) -> dict:
     _project(c, pid)
     _settle(c, request.app.state.runs, pid)
-    return {"items": appraisal_store.history(c, pid)}
+    return {"items": appraisal_store.history(c, pid), "suggestions": appraisal_numbers.suggestions(c, pid)}
 
 
 @router.get("/{aid}")

@@ -25,6 +25,7 @@ from moshpit import appraisal_writer, compare, run_time, time_api
 
 SIZES = ("1", "2-3", "4+")
 MIN_PER_SIDE = 3
+SUGGEST_AFTER = 10  # done tasks since the last review that make the Reviews view suggest one
 
 
 def _size(owns: str | None) -> str | None:
@@ -137,6 +138,26 @@ def numbers(c: sqlite3.Connection, pid: str, since: int | None, until: int) -> d
     pieces = time_api._pieces(c, pid, runs)
     return {"now": _period(c, pid, pieces, since or 0, until),
             "before": None if since is None else _period(c, pid, pieces, 2 * since - until, since)}
+
+
+def suggestions(c: sqlite3.Connection, pid: str) -> list[dict]:
+    """One entry per agent of the crew with SUGGEST_AFTER or more tasks done since their last review or a finished review
+    of the whole crew, or since every done task when they never had one: {"agent", "count", "since_last"}, in agent id order.
+    Retired agents and the writer are never named. The Reviews view turns these into a line; nothing starts by itself."""
+    tasks = _tasks(c, pid)
+    finished = time_api._done_tasks(c, pid)
+    out: list[dict] = []
+    for a in c.execute("SELECT id FROM agent WHERE project_id = ? AND role_id != ? AND def_status != 'retired'"
+                       " ORDER BY id", (pid, appraisal_writer.ROLE)):
+        aid = a["id"]
+        last = c.execute("SELECT until FROM appraisal WHERE project_id = ? AND subject IN (?, 'crew')"
+                         " AND state = 'done' ORDER BY rowid DESC LIMIT 1", (pid, aid)).fetchone()
+        since = last["until"] if last else None
+        count = sum(1 for tid, ts in finished.items()
+                    if tid in tasks and tasks[tid]["agent_id"] == aid and (since is None or ts >= since))
+        if count >= SUGGEST_AFTER:
+            out.append({"agent": aid, "count": count, "since_last": since is not None})
+    return out
 
 
 def _findings(stored: str) -> list[dict]:
