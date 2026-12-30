@@ -63,6 +63,7 @@ REVIEW_FIXES = {"NO_WORKTREE": "Bring the worktree folder back, then retry the r
                 "MERGE_CHECK_ERROR": "Check that the project repository is healthy, then retry the review"}
 MERGE_WAITS = ("NOT_IN_REVIEW", "REVIEW_CHANGES", "REVIEW_REQUIRED", "MERGE_CHECK_RUNNING", "ACCEPTANCE_PENDING",
                "PUSH_KEYS_UNKNOWN", scenario_change.PENDING)  # a merge request that waits, not one that failed
+ROUND_NOTE = "round_note"  # the held step that gives the analyst the note of a round sent back
 LONG_STEPS = ("_ask_again", "_auto_merge_request")  # held steps that take minutes
 # The codes whose fix is known: trying again cannot change them. The one list for both readers: the queue gives such a
 # start up at its first refusal (`_count_failure`), and the failed-step notice adds the fix text (`_known_fix`).
@@ -326,6 +327,7 @@ class FlowService:
         self._pictured: dict[tuple[str, str], tuple[str, str]] = {}  # task -> (commit, queued_at) of a pictured queued start
         self._po_restarts: dict[tuple[str, str], int] = {}
         self._notes_lock = asyncio.Lock()  # one delivery at a time: a note reaches one planner
+        self._round_note_lock = asyncio.Lock()  # and the note of a round sent back one analyst
         self._note_starts: dict[str, int] = {}
         self._build_notices: set[tuple[str, str]] = set()  # (project, words) of a Build-start notice being sent
         self.step_locks: dict[str, asyncio.Lock] = {}  # autopilot.lock, per project
@@ -1893,11 +1895,21 @@ class FlowService:
         """moshpit_change_write. The analyst's change starts the architect, or reaches the one already at work."""
         with self.conn() as c:
             p = self.project(c, pid)
-            row = rounds.write(c, p, role, run_id, change, actor_id=agent_id)
-            if role == "architect":
+            row = rounds.write(c, p, role, run_id, change, actor_id=agent_id, commit=role != "architect")
+            if role == "architect":  # the round waits for a signature and has its approval, or neither
                 title, payload, signing = rounds.signature(c, p, row)
-                approvals.raise_gate(c, self.bus, pid, "proposal", title[:200], payload=payload,
-                                     milestone_round=signing)
+                events: list = []
+                card = approvals.raise_gate(c, self.bus, pid, "proposal", title[:200], payload=payload,
+                                            milestone_round=signing, defer=events).approval
+                if card is None:
+                    c.rollback()
+                    raise GateError(409, "NO_SIGNATURE", "the policy of the project lets nobody sign this change. "
+                                                         "Nothing was kept.")
+                c.commit()
+                for event, a in events:
+                    approvals.publish(self.bus, event, a)
+                if card["status"] == "approved":
+                    self._later(self.apply_round, pid)
                 return "ok. The change is complete and waits for a signature."
             prompt = rounds.architect_prompt(c, p, row)
             at_work = self._round_at_work(c, pid, row, "architect")
@@ -1948,8 +1960,8 @@ class FlowService:
         await self.round_sent_back(pid, row["number"], f"The signed texts were not written: {why}")
 
     async def round_sent_back(self, pid: str, number: int, why: str) -> None:
-        """No signature: the round goes back to the analyst with the reason. No analyst can take it: the round is
-        dropped and the milestone may be started again."""
+        """No signature: the round goes back to the analyst with the reason. The note is kept until the analyst has
+        it (`round_note`)."""
         with self.conn() as c:
             db.begin_write(c)
             p = self.project(c, pid)
@@ -1958,30 +1970,85 @@ class FlowService:
                 return
             note = (f"Your proposal was not signed. {why}\nSend it again with moshpit_change_write, changed as this "
                     f"says.\n\n{rounds.proposal_text(row)}")
-            rounds.back(c, p, number)
-            prompt = rounds.analyst_prompt(c, p, row["milestone_id"]) + "\n\n" + note
-            at_work = self._round_at_work(c, pid, row, "analyst")
+            rounds.back(c, p, number, why)
+            stops.keep(c, pid, ROUND_NOTE, [pid, number, note])
             c.commit()
         publish(self.bus, pid, "plan", event="milestones")
-        if at_work:
-            await self._tell_asker(pid, at_work, "", note)
-            return
         try:
-            await self._start_round(pid, "analyst", prompt, number)
-        except BaseException as e:
-            with self.conn() as c:
-                db.begin_write(c)
-                rounds.drop(c, pid, number, was="questions")
-                c.commit()
-            publish(self.bus, pid, "plan", event="milestones")
-            if not isinstance(e, GateError):
+            await self.round_note(pid, number, note)
+        except GateError as e:
+            if e.code not in stops.CODES:
                 raise
-            log.warning("the analyst of a round of %s sent back could not start, the round is dropped: %s", pid, e.message)
+
+    async def round_note(self, pid: str, number: int, note: str) -> None:
+        """Give the analyst the note of a round sent back: the one at work, else a new one. A kept step: it stays
+        until the analyst has the note, and a hold (a pause, a stop, a run that is not up yet) raises, so that it is
+        tried again when the hold lifts, a run ends or a seat resumes. No analyst can start: the round is dropped."""
+        async with self._round_note_lock:
+            mgr, kept = self.get_mgr(), {"project_id": pid, "step": ROUND_NOTE, "args": db.dumps([pid, number, note])}
+            for _ in range(self.max_tries):  # a run that starts or takes over is up soon
+                with self.conn() as c:
+                    db.begin_write(c)
+                    row = rounds.get(c, pid, number)
+                    if (not c.execute("SELECT 1 FROM held_step WHERE project_id = ? AND step = ? AND args = ?",
+                                      tuple(kept.values())).fetchone()
+                            or row is None or row["status"] != "questions" or row["delivers"] is not None):
+                        stops.done(c, kept)  # told already, or the analyst wrote again, or the round is over
+                        c.commit()
+                        return
+                    at_work = self._round_at_work(c, pid, row, "analyst")
+                    prompt = rounds.analyst_prompt(c, self.project(c, pid), row["milestone_id"]) + "\n\n" + note
+                    c.commit()
+                if at_work is None or (pid, at_work) in mgr.live:
+                    break
+                await asyncio.sleep(self.poll_s)
+            if at_work:
+                try:
+                    await mgr.send_message(pid, at_work, note)  # during its turn it is queued for the turn end
+                except RunError as e:
+                    raise GateError(409, stops.HELD, f"the analyst cannot be told now: {e.message}") from e
+            else:
+                try:
+                    await self._start_round(pid, "analyst", prompt, number)
+                except BaseException as e:
+                    why = getattr(e, "message", str(e))
+                    hold = not isinstance(e, GateError) or e.code in (*stops.CODES, "AGENT_BUSY")
+                    with self.conn() as c:
+                        db.begin_write(c)
+                        if hold:
+                            rounds.note_run(c, pid, number, "analyst", row["analyst_run"])
+                        else:
+                            rounds.drop(c, pid, number, f"no analyst could start: {why}", was="questions")
+                            stops.done(c, kept)
+                        c.commit()
+                    if not isinstance(e, GateError):
+                        raise
+                    if hold:
+                        raise GateError(409, stops.HELD, why) from e
+                    publish(self.bus, pid, "plan", event="milestones")
+                    log.warning("no analyst could start for a round of %s sent back, the round is dropped: %s", pid, why)
+                    return
+            with self.conn() as c:
+                stops.done(c, kept)
+                c.commit()
+
+    async def _round_notes(self) -> None:
+        """A run ended or a seat resumed: the analyst of a round sent back may take its note now."""
+        with self.conn() as c:
+            rows = [r for r in stops.kept(c) if r["step"] == ROUND_NOTE]
+        for row in rows:
+            try:
+                await self.round_note(*json.loads(row["args"]))
+            except GateError as e:
+                if e.code not in stops.CODES:
+                    log.exception("the note of a round of %s sent back was not given", row["project_id"])
+            except Exception:  # noqa: BLE001 - one project must not stop the others
+                log.exception("the note of a round of %s sent back was not given", row["project_id"])
 
     def _round_decided(self, c, a: dict) -> dict:
         pid, number = a["project_id"], a["payload"]["milestone_round"]["number"]
         if a["status"] == "withdrawn":
-            rounds.drop(c, pid, number)
+            rounds.drop(c, pid, number, "the signature was withdrawn")
             c.commit()
             return {}
         if a["status"] == "approved":
@@ -3071,6 +3138,7 @@ class FlowService:
         stalled pass. (An agent or role added calls kick_start_queue: only the queue.)"""
         self._later(self._after_run_end)
         self._later(self._apply_all_cards)  # a plan writer ended: an accepted card may go on
+        self._later(self._round_notes)
         self._later(self.go_on)
 
     def pick_up_left_work(self) -> None:
@@ -3255,6 +3323,7 @@ class FlowService:
                 await self.deliver_planner_notes(pid)
             except Exception:  # noqa: BLE001 - one project must not stop the others
                 log.exception("the planner notes of %s could not be delivered", pid)
+        await self._round_notes()  # a seat resumed: what was kept for an analyst
 
     async def drain_start_queue(self) -> None:
         """Try every queued start once. A busy refusal stays queued and is not counted; a start that is no longer
