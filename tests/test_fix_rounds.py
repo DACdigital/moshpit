@@ -321,7 +321,9 @@ def test_a_refused_start_does_not_stop_the_note_to_the_other_role(flow, monkeypa
     async def start_run(pid, agent_id, prompt, **kw):
         if not started:
             started.append("refused")
-            raise RunError(409, "START_STOPPED", "stopped by you")
+            # a non-stops code: a stop or a pause holds the whole notice for the resume instead, and
+            # test_discovery_send_back.py proves that replay; this fake keeps the test on the kept-row path
+            raise RunError(409, "TASK_BUSY", "the task already has a run")
         started.append(prompt)
         return {"id": "r-2"}
 
@@ -338,7 +340,7 @@ def test_a_refused_start_does_not_stop_the_note_to_the_other_role(flow, monkeypa
     rows = f.sql("SELECT object_id, detail FROM audit_event WHERE action = 'fix note not delivered'")
     assert [r["object_id"] for r in rows] == ["analyst"]
     detail = json.loads(rows[0]["detail"])
-    assert "stopped by you" in detail["reason"] and "tries" not in detail  # refused at once: why, not how often
+    assert "the task already has a run" in detail["reason"] and "tries" not in detail  # refused at once: why, not how often
 
 
 def test_a_fix_note_that_cannot_be_delivered_waits_for_the_person(flow, monkeypatch):
