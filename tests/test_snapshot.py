@@ -205,6 +205,22 @@ def test_a_commit_that_cannot_be_written_as_files_is_refused_and_leaves_no_copy(
     assert not list(snapshot.root(data_dir).iterdir())
 
 
+def test_a_commit_with_a_file_that_git_does_not_have_is_refused(tmp_path, data_dir):
+    repo = _repo(tmp_path / "r", {"a.py": b"x = 1\n"})
+    tree = _git(repo, "mktree", "--missing", data=f"100644 blob {'1' * 40}\tgone.py\n".encode())
+    with pytest.raises(GateError) as e:
+        snapshot.make(repo, _commit(repo, tree), data_dir)
+    assert e.value.code == "SNAPSHOT_FAILED"
+    assert not list(snapshot.root(data_dir).iterdir())
+
+
+def test_the_copy_holds_the_commits_own_file_not_one_put_in_its_place(tmp_path, data_dir):
+    repo = _repo(tmp_path / "r", {"a.py": b"x = 1\n"})
+    other = _git(repo, "hash-object", "-w", "--stdin", data=FAKE.encode())
+    _git(repo, "replace", _git(repo, "rev-parse", "HEAD:a.py"), other)
+    assert _copied(snapshot.make(repo, _git(repo, "rev-parse", "HEAD"), data_dir)) == {"a.py": b"x = 1\n"}
+
+
 def test_the_copy_is_in_a_private_folder_of_moshpit_and_is_removed_on_request(tmp_path, data_dir):
     repo = _repo(tmp_path / "r", {"a.py": b"x = 1\n"})
     snap = snapshot.make(repo, _git(repo, "rev-parse", "HEAD"), data_dir)

@@ -4,7 +4,6 @@ The copy is made from the commit's objects, never from the files on disk, and it
 beside the data folder. It holds plain files only: no `.git`, no `.env` file, no link, no submodule, no name that
 leaves the copy or is not plain text. Nothing is written to the repository and nothing of it runs."""
 
-import re
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -20,7 +19,6 @@ from moshpit.safe_read import ReadError, write_new_under
 MAX_FILE = 1_000_000  # bytes; a larger file is left out
 BATCH = 32_000_000  # bytes of files that one git call hands over
 PREFIX = "snap-"
-_COMMIT = re.compile(r"[0-9a-f]{40}([0-9a-f]{24})?")
 _READ = ("--no-replace-objects",)  # the objects of the commit itself, not what a replace ref puts in their place
 
 
@@ -38,12 +36,8 @@ def root(data_dir: Path | str) -> Path:
 
 def _why_left_out(mode: str, path: str, size: int) -> str | None:
     parts = path.split("/")
-    if mode == "160000":
-        return "submodule"
-    if mode == "120000":
-        return "link"
-    if not mode.startswith("100"):
-        return "not a file"
+    if not mode.startswith("100"):  # only a plain file is copied
+        return {"160000": "submodule", "120000": "link"}.get(mode, "not a file")
     if any(p in ("", ".", "..") for p in parts):
         return "unsafe path"
     if any(p.lower() == ".git" for p in parts):
@@ -93,7 +87,7 @@ def make(repo: Path | str, commit: str, data_dir: Path | str, batch_bytes: int =
     """Copy the files of `commit`, a full commit id of the repository. GateError when it is none, or when the copy
     cannot be made; no folder is left then. `batch_bytes`: how much one git call hands over."""
     repo = top(repo)[0]
-    if not _COMMIT.fullmatch(commit) or head(repo, f"{commit}^{{commit}}") != commit:
+    if head(repo, f"{commit}^{{commit}}") != commit:  # git answers with the full id: a name or a short id differs
         raise GateError(409, "NOT_A_COMMIT", "the copy needs the full id of a commit of the repository")
     home = root(data_dir)
     folder = Path(tempfile.mkdtemp(prefix=PREFIX, dir=home))
@@ -119,6 +113,13 @@ def make(repo: Path | str, commit: str, data_dir: Path | str, batch_bytes: int =
         scratch.remove_in(home, folder, PREFIX)
         raise
     return Snapshot(folder, commit, left_out)
+
+
+def is_copy(data_dir: Path | str, path: Path | str) -> bool:
+    """True for a folder that `make` made for this data folder: a real folder, not a link, in the root of the copies."""
+    p = Path(path)
+    return (p.parent == scratch.beside(data_dir, "snapshots") and p.name.startswith(PREFIX)
+            and scratch.own_dir(p) is not None)
 
 
 def remove(data_dir: Path | str, path: Path | str) -> None:

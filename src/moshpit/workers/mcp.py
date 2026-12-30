@@ -9,7 +9,7 @@ from typing import Any, Protocol
 
 from claude_agent_sdk import create_sdk_mcp_server, tool
 
-from moshpit import appraisal_writer
+from moshpit import appraisal_writer, reader
 from moshpit.appraisal_report import FORM
 from moshpit.flow import discovery
 from moshpit.flow.evidence import EXAMPLE as EVIDENCE_EXAMPLE
@@ -114,6 +114,7 @@ class RunTools(Protocol):
     async def add_dependency(self, package: str, version: str, reason: str, dev: bool) -> str: ...
     async def ask_batch(self, questions: Any) -> str: ...
     async def review_write(self, report: Any) -> str: ...
+    async def reading_write(self, report: Any) -> str: ...
     async def browser(self, action: str, args: dict[str, Any]) -> str | bytes: ...
 
 
@@ -141,7 +142,7 @@ NO_PROMPT = ("fetcher",)  # reads pages anybody can write: a page must not sugge
 ALL_NAMES = ["status", "ask", "ask_po", "handoff", "done", "html_text", "add_dependency", *LEAD_TOOLS, "brief_update", "architecture_update", "estimate_write",
              "roadmap_draft_write", "discovery_ready", "challenge_write", "feasibility_write", "design_write", "plan_write", "scenarios_write", "review_report",
              "source_save", "source_failed", "propose", "advisor_report", "task_cancel", "propose_prompt", "ask_batch", "review_write",
-             "browser", "change_write"]
+             "browser", "change_write", "reading_write"]
 
 
 def build_server(tools: RunTools, lead: bool = False, role_id: str | None = None, done_only: bool = False):
@@ -166,6 +167,17 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None,
             return await guarded(tools.review_write, args.get("report"))
 
         return [review_write]
+
+    if role_id == reader.ROLE:  # alone, also for a lead: see reader
+        @tool(reader.REPORT_TOOL, f"Code reader only: report what you read. It ends your job. report = {reader.FORM}",
+              {"type": "object", "properties": {"report": {"type": "object"}}, "required": ["report"],
+               "additionalProperties": False})
+        async def reading_write(args):
+            if set(args) != {"report"}:
+                return _text("ValueError: the call takes one field, report", is_error=True)
+            return await guarded(tools.reading_write, args["report"])
+
+        return [reading_write]
 
     @tool("moshpit_status", "Report a short progress note. Shown as your current step.",
           {"text": str})
