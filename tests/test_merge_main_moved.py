@@ -5,7 +5,8 @@ import json
 
 import pytest
 
-from moshpit.flow import checks
+from moshpit import audit
+from moshpit.flow import checks, retry
 from tests.flow_env import PLAN, builder, commit_in, noop
 from tests.test_acceptance import scenario_gates, waive
 from tests.test_acceptance_earlier import KEEPS, merge_r1, two_items  # noqa: F401 - the fixture
@@ -147,13 +148,58 @@ def test_a_conflict_with_a_main_that_moved_is_said_in_plain_words(two_items, aut
         assert f.task("T-1")["status"] == "review"
 
 
-def test_the_same_conflict_again_reaches_the_limit_of_failed_runs_and_stops_the_task(two_items):  # noqa: F811
+def test_a_conflict_that_reaches_the_limit_of_failed_runs_stops_the_task(two_items):  # noqa: F811
     f = two_items
-    f.c.app.state.flow.max_test_failures = 2  # the check of the card, then the check of the next merge request
+    f.c.app.state.flow.max_test_failures = 1
     conflict_after_the_yes(f, auto=True)
     f.wait_task("T-1", "stuck")
     note = json.loads(f.sql("SELECT detail FROM audit_event WHERE action = 'changed task status' AND object_id = 'T-1'"
                             " ORDER BY id DESC LIMIT 1")[0]["detail"])["note"]
-    assert "2 merge checks that found a conflict" in note
+    assert "1 merge check that found a conflict" in note
     [stop] = f.sql("SELECT detail FROM audit_event WHERE action = 'review step failed' AND object_id = 'T-1'")
     assert json.loads(stop["detail"])["code"] == "TEST_FAILURES"  # as too many failed test runs stop it
+
+
+def test_a_red_second_check_is_acted_on_without_a_third(two_items, monkeypatch):  # noqa: F811
+    f = two_items
+    ran, real = [], checks.merged_with_main
+    gate = f.ok(merge_r1(f, KEEPS), 201)["approval"]
+    commit_in(f.repo, {"add.py": MAINS_OWN}, "main's own add.py")
+    f.script.on["backend-dev"] = noop
+    f.c.app.state.flow.auto_merge_request = True
+    monkeypatch.setattr(checks, "merged_with_main", lambda *a, **k: ran.append(1) or real(*a, **k))
+    f.ok(f.decide(gate["id"]))
+    f.wait_task("T-1", "building")
+    assert len(ran) == 1
+    assert len(f.sql("SELECT 1 FROM audit_event WHERE action = 'merge check failed' AND object_id = 'T-1'")) == 1
+
+
+def test_a_person_who_acts_on_the_task_starts_the_count_of_conflicts_again(two_items):  # noqa: F811
+    f = two_items
+    conflict_after_the_yes(f, auto=False)
+    with f.c.app.state.flow.conn() as c:
+        assert retry.conflicts(c, "demo", "T-1") == 1
+        audit.record(c, "demo", "changed task status", "task", "T-1", {}, actor_type="human", actor_id="p")
+        c.commit()
+        assert retry.conflicts(c, "demo", "T-1") == 0
+
+
+def test_a_card_approved_at_once_is_checked_again_and_merged(two_items, monkeypatch):  # noqa: F811
+    f = two_items
+    with f.c.app.state.flow.conn() as c:
+        c.execute("DELETE FROM gate_rule WHERE project_id = 'demo' AND gate = 'merge'")
+        c.execute("INSERT INTO gate_rule (project_id, uid, gate, mode, level, created_at)"
+                  " VALUES ('demo', 'auto-merge', 'merge', 'auto', 2, 't')")
+        c.commit()
+    ran, real = [], checks.merged_with_main
+
+    def moves_main_once(*args, **kwargs):
+        ran.append(1)
+        if len(ran) == 1:
+            commit_in(f.repo, {"notes.txt": "a note\n"}, "main moves")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(checks, "merged_with_main", moves_main_once)
+    said = f.ok(merge_r1(f, KEEPS), 201)
+    assert said["outcome"] == "approved" and said["effects"]["merge"]["outcome"] == "merged", said
+    assert len(ran) == 2 and merged_into_main(f, "T-1")
