@@ -14,6 +14,7 @@ from collections.abc import Callable
 from datetime import datetime
 
 from moshpit import audit
+from moshpit.events import EventBus
 from moshpit.flow import forge_flow, github_wait, plan, plan_merge, plan_pr
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import branch_sha
@@ -109,7 +110,7 @@ def first_done(conn: sqlite3.Connection, project: dict) -> bool:
 
 
 def step(conn: sqlite3.Connection, project: dict, *, memory: Memory, take_main: Callable[[], dict | None], now: datetime,
-         bus=None, merge_on_github: bool = False, runner: forge.Runner = forge.default_runner,
+         bus: EventBus | None = None, merge_on_github: bool = False, runner: forge.Runner = forge.default_runner,
          stopping: threading.Event | None = None) -> bool:
     """One step for the project, when one is due and no other runs. True when its tasks may merge. Call it with no
     transaction open: it waits for the network."""
