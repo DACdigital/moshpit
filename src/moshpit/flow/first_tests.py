@@ -19,15 +19,17 @@ from moshpit.flow import checks
 from moshpit.flow.discovery import publish
 from moshpit.gates.errors import GateError
 from moshpit.privacy import scrub_paths
-from moshpit.worktree import SetupFailed, WorktreeManager
+from moshpit.safe_read import ReadError, make_dirs_under
+from moshpit.worktree import SetupFailed, WorktreeError, WorktreeManager
 
 MAX_NAMES, MAX_NAME = 5000, 500  # a longer list or name is not stored: the run is then only red
+NO_FOLDER = "the worktree folder of the project is not a plain folder"
 
 _ANSI = re.compile(r"\x1b\[[0-9;]*m")
 # runner: a line that only its summary has, and the line of one red test
 _RUNNERS = {"pytest": (r"^=+ short test summary info =+$", r"^(?:FAILED|ERROR) (.+?)(?: - .*)?$"),
             "unittest": (r"^Ran \d+ tests? in ", r"^(?:FAIL|ERROR): (\S+) \(([^)\s]+)\)"),
-            "jest": (r"^Test Suites: ", r"^(?:FAIL +(\S+)| +\u25cf (.+))$"),
+            "jest": (r"^Test Suites: ", r"^(?:FAIL +(\S+)(?: \([\d.]+ m?s\))?| +\u25cf (.+))$"),  # a slow file has its time
             "vitest": (r"^ *Test Files +\d", r"^ *FAIL +(.+)$")}
 
 
@@ -48,7 +50,7 @@ def red_names(output: str) -> tuple[str, list[str]] | None:
             file = m[1]
         else:
             names.add(f"{file}: {m[2]}" if runner == "jest" else m[1].strip())
-    if not names or len(names) > MAX_NAMES or any(len(n) > MAX_NAME for n in names):
+    if not names or len(names) > MAX_NAMES or any(len(n) > MAX_NAME or not n.isprintable() for n in names):
         return None
     return runner, sorted(names)
 
@@ -65,7 +67,18 @@ def view(conn: sqlite3.Connection, pid: str) -> dict | None:
 def _result(project: dict, commit: str, setup: list[str] | None, test: list[str], data_dir: Path, timeout: float) -> dict:
     """Run both commands in a checkout of `commit` that is removed afterwards."""
     repo = project["repo_path"]
-    scratch = WorktreeManager(repo, project["worktree_dir"]).root / f"_first-{secrets.token_hex(4)}"
+    folders = WorktreeManager(repo, project["worktree_dir"])
+    try:  # as for a task folder: no link on the way, and the folder is kept out of the person's `git status`
+        if folders.dir_error:
+            raise WorktreeError(folders.dir_error)
+        folders._exclude_root()
+        make_dirs_under(folders.repo, folders.root.relative_to(folders.repo).parts)
+    except (WorktreeError, ReadError):
+        return {"outcome": "not_run", "reason": NO_FOLDER}
+    scratch = folders.root / f"_first-{secrets.token_hex(4)}"
+
+    def shown(text: str) -> str:
+        return scrub_paths(text.replace(str(scratch), "."))
     with checks._repo_lock(repo):
         added = gitsafe.run(repo, "worktree", "add", "--detach", str(scratch), commit)
     if added.returncode != 0:
@@ -74,14 +87,15 @@ def _result(project: dict, commit: str, setup: list[str] | None, test: list[str]
         try:
             checks.run_setup(project, scratch, setup)
         except SetupFailed as e:
-            return {"outcome": "not_run", "reason": e.said, "log_tail": e.output}
+            return {"outcome": "not_run", "reason": e.said, "log_tail": shown(e.output)}
         r = sandbox.run_project_command(test, kind="test", cwd=scratch, timeout=timeout, data_dir=data_dir, repo=repo)
         if r.limit:
-            return {"outcome": "not_run", "reason": r.reason, "log_tail": r.output}
+            return {"outcome": "not_run", "reason": r.reason, "log_tail": shown(r.output)}
         if r.returncode == 0:
-            return {"outcome": "green", "red": [], "log_tail": r.output}
+            return {"outcome": "green", "red": [], "log_tail": shown(r.output)}
         runner, red = red_names(r.output) or (None, None)
-        return {"outcome": "red", "runner": runner, "red": red, "log_tail": r.output}
+        return {"outcome": "red", "runner": runner, "red": red and sorted({shown(n) for n in red}),
+                "log_tail": shown(r.output)}
     finally:
         with checks._repo_lock(repo):
             gitsafe.run(repo, "worktree", "remove", "--force", str(scratch))
@@ -107,11 +121,18 @@ def run(db_path: Path | str, bus: Any, data_dir: Path | str, pid: str, *, timeou
         got = {"reason": None, "runner": None, "red": None, "log_tail": "",
                **_result(dict(project), commit, setup, test, Path(data_dir), timeout)}
         db.begin_write(conn)
+        try:  # a yes taken back or given for another text while the commands ran: this result is nobody's
+            still = (checks.runnable(conn, pid, "test"), checks.runnable(conn, pid, "setup")) == (test, setup)
+        except GateError:
+            still = False
+        if not still:
+            conn.rollback()
+            return None
         conn.execute("INSERT OR REPLACE INTO first_test_run (project_id, commit_sha, command, setup, outcome, reason,"
                      " runner, red_tests, log_tail, ran_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
                      (pid, commit, shlex.join(test), setup and shlex.join(setup), got["outcome"], got["reason"],
                       got["runner"], None if got["red"] is None else json.dumps(got["red"]),
-                      scrub_paths(got["log_tail"])[-checks.LOG_TAIL:], db.now()))
+                      got["log_tail"][-checks.LOG_TAIL:], db.now()))
         audit.record(conn, pid, "ran first tests", "project", pid, {"outcome": got["outcome"], "commit": commit},
                      actor_type="moshpit", actor_id="moshpit")
         conn.commit()
