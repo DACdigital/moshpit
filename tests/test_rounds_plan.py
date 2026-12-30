@@ -482,6 +482,13 @@ def test_a_rejected_round_reaches_an_analyst_whose_session_is_not_open_yet(signi
         return await send(pid, run_id, text, *a, **kw)
 
     monkeypatch.setattr(mgr, "send_message", send_message)
+    waiter, new_waiters = f.service._round_note_when_up, []
+
+    async def round_note_when_up(pid, run_id):
+        new_waiters.append(run_id)
+        await waiter(pid, run_id)
+
+    monkeypatch.setattr(f.service, "_round_note_when_up", round_note_when_up)
     with f.service.conn() as c:
         c.execute("UPDATE project SET max_parallel_agents = 5 WHERE id = 'demo'")
         c.commit()
@@ -492,6 +499,8 @@ def test_a_rejected_round_reaches_an_analyst_whose_session_is_not_open_yet(signi
         # a run without a session cannot be told: no try that fails and is not made again, the note waits for the session
         refused(lambda: f.c.portal.call(f.service.round_note, *json.loads(kept_notes(f)[0]["args"])), "START_HELD")
         assert sent == [] and kept_notes(f)
+        f.c.portal.call(asyncio.sleep, 0.2)
+        assert new_waiters == []  # the one waiter from the queue goes on: it is not made again and again
     finally:
         opens["go"] = True
     woken.result(timeout=30)
