@@ -80,6 +80,12 @@ def test_nothing_runs_before_a_person_accepted_both_commands(env, code):
     assert not list((code / ".worktrees").glob("_first-*")) and not (code / "installed.txt").exists()
 
 
+def test_a_project_with_no_test_command_has_no_run(env, code):
+    name(env, code, setup="python3 install.py")
+    accept(env, "setup")
+    assert shown(env) is None
+
+
 def test_a_changed_command_does_not_run_before_its_own_yes(env, code):
     name(env, code, test="python3 says.py old 0")
     accept(env, "test")
