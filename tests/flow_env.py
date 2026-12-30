@@ -77,6 +77,17 @@ def commit_in(path, files: dict[str, str], message="work"):
     run_git(path, "commit", "-q", "-m", message)
 
 
+def main_counts_as_checked(f, approval_id: str) -> None:
+    """Store that the merge check of this card passed on what main is now. A conflict with that main is then found by
+    the merge itself, and not by a second merge check."""
+    from moshpit.flow import merge
+    from moshpit.gates import approvals
+
+    with f.c.app.state.flow.conn() as c:
+        merge.record_checked(c, "demo", approvals.get(c, "demo", approval_id), run_git(f.repo, "rev-parse", "main").strip())
+        c.commit()
+
+
 def builder(files: dict[str, str]):
     """A builder that writes files in its worktree, commits and reports done."""
     async def fn(client, text, tools):

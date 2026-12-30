@@ -18,7 +18,7 @@ from moshpit.gates.errors import GateError
 from tests.decide_failures import (audit_of_decision_fails, check_left_clean, committed, counter_insert_fails,
                                    counter_update_fails, db_commit_fails, failure_rows, no_lock_left, recorded_rows,
                                    refuse_commit_and_break_branch, refuse_commit_of)
-from tests.flow_env import BAD_ADD, GOOD_ADD, MOCKUP, PLAN, Flow, builder, commit_in, make_api, noop
+from tests.flow_env import BAD_ADD, GOOD_ADD, MOCKUP, PLAN, Flow, builder, commit_in, main_counts_as_checked, make_api, noop
 from tests.raised_gates import approve_review
 from tests.waiting import WAIT_S, until
 
@@ -1338,7 +1338,9 @@ def test_merge_conflict_moves_task_to_stuck(manual):
     for tid in ids:  # both gates open before either merges: the clash shows only at merge time
         f.ok(f.post(f"/tasks/{tid}/checks/run"))
         gates.append(f.ok(f.post(f"/tasks/{tid}/merge-request"), 201)["approval"])
-    merged = [f.decide(a["id"]) for a in gates]
+    merged = [f.decide(gates[0]["id"])]
+    main_counts_as_checked(f, gates[1]["id"])  # else a second merge check finds the clash and withdraws the card
+    merged.append(f.decide(gates[1]["id"]))
     assert merged[0].json()["effects"]["merge"]["outcome"] == "merged"
     fx = merged[1].json()["effects"]["merge"]
     assert fx == {"outcome": "conflict", "files": ["add.py"]}
