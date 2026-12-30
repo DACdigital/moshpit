@@ -2933,8 +2933,10 @@ class FlowService:
                 return "unchanged"
             # the test task has its own count (_tests_back): its results come from the merge check
             fails = 0 if acceptance.is_test_task(c, self.project(c, pid), t) else checks.failed_runs(c, pid, tid)
-            if fails >= self.max_test_failures:
-                gave_up = f"{fails} failed test runs" + (f". {stuck_note}" if stuck_note else "")
+            clashes = retry.conflicts(c, pid, tid)  # else a branch that never fits main goes round without end
+            if fails + clashes >= self.max_test_failures:
+                gave_up = " and ".join([f"{fails} failed test runs"] * bool(fails or not clashes) + [
+                    f"{clashes} merge checks that found a conflict"] * bool(clashes)) + (f". {stuck_note}" if stuck_note else "")
         if gave_up:  # the one stuck path: the card cause, the audit row and one notice to the lead
             await self.review_step_failed(pid, tid, "TEST_FAILURES", gave_up)
             return "stuck"
@@ -4614,15 +4616,18 @@ class FlowService:
         except GateError as e:
             if not isinstance(e, MergeCheckFailed) and e.code not in CHECK_SAID_NO:
                 raise  # the check did not run to its end: the card stays, and the next merge checks again
-            closed = approvals.withdraw_merge_gates(
-                c, pid, tid, note=f"{self.project(c, pid)['main_branch']} changed since the merge check, and the new check failed")
+            why = retry.moved_main(c, pid, tid, card["payload"].get("head"), self.project(c, pid)["main_branch"])
+            why += ". The approval is withdrawn" + (
+                "" if self.auto_merge_request else "; when the branch fits, a person has to ask for the merge again")
+            closed = approvals.withdraw_merge_gates(c, pid, tid, note=why)
+            audit.record(c, pid, "merge check failed after main moved", "task", tid, {"why": why, "approval": card["id"]},
+                         actor_type="moshpit", actor_id="moshpit")
             c.commit()
             for a in closed:
                 approvals.publish(self.bus, "decided", a)
             if self.auto_merge_request:  # it sends the task back, or says what it waits for
                 self._later(self._auto_merge_request, pid, tid)
-            raise GateError(409, "MERGE_CHECK", f"task {tid}: main changed since the merge check of this branch, and "
-                            f"the check on the new main failed. The approval is withdrawn. {e.message}") from None
+            raise GateError(409, "MERGE_CHECK", f"task {tid}: {why}. {e.message}") from None
         if said.get("outcome") == "checked" and said["head"] == card["payload"].get("head"):
             merge.record_checked(c, pid, card, said["main"])
             c.commit()

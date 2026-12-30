@@ -271,7 +271,7 @@ def test_a_failed_merge_check_on_a_main_that_moved_withdraws_the_card(m, monkeyp
     monkeypatch.setattr(checks, "merged_with_main", lambda *a, **k: {"ok": False, "reason": "tests_fail"})
     with pytest.raises(GateError) as e:
         m.step()
-    assert e.value.code == "MERGE_CHECK" and "main changed" in e.value.message
+    assert e.value.code == "MERGE_CHECK" and "main has moved" in e.value.message
     assert [end for end, _ in m.calls] == ["pull"] and not m.merge_calls()
     assert [r["status"] for r in m.app.f.sql("SELECT status FROM approval WHERE gate = 'merge' ORDER BY rowid DESC LIMIT 1")] == ["withdrawn"]
 
