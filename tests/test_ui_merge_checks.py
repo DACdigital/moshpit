@@ -50,7 +50,8 @@ def test_the_card_lists_the_project_tests_and_each_item(browser, served, tmp_pat
 
 def test_the_card_renders_only_what_its_payload_tells(browser, served, tmp_path):
     """The card shows what the payload carries: item lines without a merge verdict, nothing at all when the
-    payload is empty, and no item lines when acceptance is not a list."""
+    payload is empty, no item lines when acceptance is not a list, and the project line only for the verdict
+    "tests pass"."""
     url, _ = served
     page = browser.new_page(viewport=SIZES["desktop"])
     try:
@@ -69,5 +70,10 @@ def test_the_card_renders_only_what_its_payload_tells(browser, served, tmp_path)
         checks = page.get_by_role("list", name="Checks of the merged code")
         checks.wait_for()
         assert checks.get_by_role("listitem").all_inner_texts() == ["Project tests: passed"]
+        set_payload(tmp_path, {"merged_with_main": "merged", "acceptance": []})  # a verdict that is not "tests pass"
+        page.reload()
+        checks = page.get_by_role("list", name="Checks of the merged code")
+        checks.wait_for(state="attached")  # an empty list has no box to be visible in
+        assert checks.get_by_role("listitem").all_inner_texts() == []
     finally:
         close_page(page)
