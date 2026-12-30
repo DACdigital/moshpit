@@ -213,10 +213,11 @@ def back(conn: sqlite3.Connection, project: dict, number: int) -> None:
                                            project["id"], number))
 
 
-def drop(conn: sqlite3.Connection, pid: str, number: int) -> None:
-    """A person withdrew the signature: the round is over, the milestone stays kept. No commit."""
+def drop(conn: sqlite3.Connection, pid: str, number: int, was: str = "sign") -> None:
+    """A person withdrew the signature, or a round sent back (`was` "questions") has no analyst: the round is over,
+    the milestone stays kept. No commit."""
     conn.execute("UPDATE milestone_round SET status = 'dropped', updated_at = ? WHERE project_id = ? AND number = ?"
-                 " AND status = 'sign'", (db.now(), pid, number))
+                 " AND status = ?", (db.now(), pid, number, was))
 
 
 def analyst_prompt(conn: sqlite3.Connection, project: dict, mid: str) -> str:

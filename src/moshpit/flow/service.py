@@ -1874,13 +1874,13 @@ class FlowService:
             raise GateError(409, "START_FAILED", f"the {role} could not start; look at its run")
         return run
 
-    def _architect_at_work(self, c, pid: str, row) -> str | None:
-        """The run that does the architect's part now: the one noted, or one that goes on from it."""
+    def _round_at_work(self, c, pid: str, row, role: str) -> str | None:
+        """The run that does the part of `role` now: the one noted, or one that goes on from it."""
         mgr = self.get_mgr()
         coming = mgr.coming(pid)
         live = [r for project, r in mgr.live if project == pid and not mgr.going(pid, r)]
-        return next((r for r in [*live, *coming] if rounds.is_run(c, pid, row, "architect", r)
-                     or rounds.is_run(c, pid, row, "architect", coming.get(r))), None)
+        return next((r for r in [*live, *coming] if rounds.is_run(c, pid, row, role, r)
+                     or rounds.is_run(c, pid, row, role, coming.get(r))), None)
 
     def _round_run(self, pid: str, number: int, role: str) -> Callable[[str | None], None]:
         def note(run_id: str | None) -> None:  # before the run can write
@@ -1900,7 +1900,7 @@ class FlowService:
                                      milestone_round=signing)
                 return "ok. The change is complete and waits for a signature."
             prompt = rounds.architect_prompt(c, p, row)
-            at_work = self._architect_at_work(c, pid, row)
+            at_work = self._round_at_work(c, pid, row, "architect")
             # sent at once, it is read before the next write; a queued one is shown by the refusal of that write
             if not at_work or (pid, at_work) in self.get_mgr().live and not self.get_mgr().turn_active(pid, at_work):
                 rounds.note_shown(c, row)
@@ -1948,7 +1948,8 @@ class FlowService:
         await self.round_sent_back(pid, row["number"], f"The signed texts were not written: {why}")
 
     async def round_sent_back(self, pid: str, number: int, why: str) -> None:
-        """No signature: the round goes back to the analyst with the reason."""
+        """No signature: the round goes back to the analyst with the reason. No analyst can take it: the round is
+        dropped and the milestone may be started again."""
         with self.conn() as c:
             db.begin_write(c)
             p = self.project(c, pid)
@@ -1959,12 +1960,23 @@ class FlowService:
                     f"says.\n\n{rounds.proposal_text(row)}")
             rounds.back(c, p, number)
             prompt = rounds.analyst_prompt(c, p, row["milestone_id"]) + "\n\n" + note
+            at_work = self._round_at_work(c, pid, row, "analyst")
             c.commit()
         publish(self.bus, pid, "plan", event="milestones")
-        if row["analyst_run"] and self.get_mgr().pending(pid, row["analyst_run"]):
-            await self._tell_asker(pid, row["analyst_run"], "", note)
-        else:
-            await self._start(pid, "analyst", prompt, on_run_id=self._round_run(pid, number, "analyst"))
+        if at_work:
+            await self._tell_asker(pid, at_work, "", note)
+            return
+        try:
+            await self._start_round(pid, "analyst", prompt, number)
+        except BaseException as e:
+            with self.conn() as c:
+                db.begin_write(c)
+                rounds.drop(c, pid, number, was="questions")
+                c.commit()
+            publish(self.bus, pid, "plan", event="milestones")
+            if not isinstance(e, GateError):
+                raise
+            log.warning("the analyst of a round of %s sent back could not start, the round is dropped: %s", pid, e.message)
 
     def _round_decided(self, c, a: dict) -> dict:
         pid, number = a["project_id"], a["payload"]["milestone_round"]["number"]
