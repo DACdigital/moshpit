@@ -285,6 +285,11 @@ export interface TaskEvidence {
   no_runtime_change?: string
   scenarios?: { title: string; command: string; result: string; note: string; output: string; marks: string[] }[]
 }
+/** moshpit's own pictures of a task: the record of the latest result, null when there is none. */
+export interface TaskPictures {
+  kind: string; commit: string; at: string; reason?: string | null; old_packages?: boolean
+  shots: { file: string; page: string; reached: string; size: string }[]
+}
 export interface AcceptanceItem {
   item_id: string; status: string; path?: string | null; uncovered: number[]; no_criteria: boolean; note?: string | null
   approval_id?: string | null; test_task_id?: string | null; test_task_status?: string | null; warning?: string | null; merge_waits?: boolean
@@ -466,6 +471,7 @@ export const api = {
   acceptanceItem: (pid: string, item: string) => get<AcceptanceItem>(`${P(pid)}/acceptance/items/${encodeURIComponent(item)}`),
   acceptanceTask: (pid: string, tid: string) =>
     get<AcceptanceItem & { task: { id: string; title: string; status: string; role_id: string; item_id: string }; done_summary?: string | null; evidence?: TaskEvidence | null }>(`${P(pid)}/acceptance/tasks/${encodeURIComponent(tid)}`),
+  taskPictures: (pid: string, tid: string) => get<TaskPictures | null>(`${P(pid)}/tasks/${encodeURIComponent(tid)}/pictures`),
   specReview: (pid: string) => get<{ items: SpecReviewItem[] }>(`${P(pid)}/spec-review`),
   reverse: (pid: string, aid: string, note?: string) => post<Approval>(`${P(pid)}/approvals/${aid}/reverse`, { note }),
   takeOver: (pid: string, aid: string) => post<Approval>(`${P(pid)}/approvals/${aid}/take-over`),
