@@ -98,11 +98,13 @@ function EvidenceCard({ e, pics }: { e: TaskEvidence; pics: Async<TaskPictures |
   )
 }
 
-/** The path of the address a page ended on: the record stores the full address, the reader wants the path, and the
- * query holds what was typed in. A value that is no address shows as it is, as text. */
+/** The path of the address a page ended on: the record stores the full address, the reader wants the path, the query
+ * holds what was typed in and the hash is the app's own routing, so it shows when there is one. A value that is no
+ * address shows as it is, as text. */
 function reachedPath(address: string): string {
   try {
-    return new URL(address).pathname
+    const u = new URL(address)
+    return u.pathname + u.hash
   } catch {
     return address
   }
