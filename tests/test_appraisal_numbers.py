@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from moshpit import appraisal_numbers, run_time
+from moshpit import appraisal_numbers, appraisal_store, run_time
 from tests.test_time_api import add, at, client, run, task  # noqa: F401  (client is a fixture)
 
 T = run_time.seconds(at(0))
@@ -257,6 +257,74 @@ def test_waits_that_overlap_count_once_and_end_with_the_period(client):  # noqa:
     asked(client, "AP-5", "A-05", "T-1", DAY + 2000, answered=DAY + 9000)  # answered after the period
     out = numbers(client, until=DAY + 2600)
     assert out["now"]["questions"] == {"to_person": 5, "waited_seconds": 900 + 600}
+
+
+def suggestions(c):
+    return appraisal_numbers.suggestions(c.db, "demo")
+
+
+def test_the_line_suggests_a_review_only_at_ten_done_tasks(client):  # noqa: F811
+    for n in range(9):
+        done(client, f"S-{n}", "A-05", 100 + n)
+    assert suggestions(client) == []
+    done(client, "S-9", "A-05", 200)
+    assert suggestions(client) == [{"agent": "A-05", "count": 10, "since_last": False}]
+
+
+def test_the_line_counts_since_the_last_review_and_not_all_time(client):  # noqa: F811
+    for n in range(4):
+        done(client, f"S-{n}", "A-05", 100 + n)  # before the review: not counted
+    appraisal_store.add(client.db, "demo", "A-05", "7d", T - 100, T + 100, "done", "kit", {})  # an older review
+    appraisal_store.add(client.db, "demo", "A-05", "7d", T, T + 500, "done", "kit", {})  # ends before the next nine
+    appraisal_store.add(client.db, "demo", "A-05", "7d", T + 400, T + 5000, "running", "kit", {})  # not finished
+    for n in range(9):
+        done(client, f"S-{n + 4}", "A-05", 600 + n)
+    assert suggestions(client) == []
+    done(client, "S-13", "A-05", 700)
+    assert suggestions(client) == [{"agent": "A-05", "count": 10, "since_last": True}]
+
+
+def test_a_done_task_with_no_builder_is_not_anyone_suggestion(client):  # noqa: F811
+    for n in range(10):
+        done(client, f"S-{n}", "A-05", 100 + n)
+    task(client, "S-20")  # done and with no builder: not anyone's to count
+    assert suggestions(client) == [{"agent": "A-05", "count": 10, "since_last": False}]
+
+
+def test_the_line_names_no_one_who_left_the_crew_or_writes_the_reviews(client):  # noqa: F811
+    client.db.execute("DELETE FROM agent WHERE id = 'A-06'")  # removed from the project
+    client.db.execute("UPDATE agent SET role_id = 'appraiser' WHERE id = 'A-07'")
+    for n in range(20):  # both would reach ten tasks: the writer's count must still not become a line
+        done(client, f"S-{n}", "A-06" if n < 10 else "A-07", 100 + n)
+    assert suggestions(client) == []
+
+
+def test_a_retired_agent_gets_no_line(client):  # noqa: F811
+    client.db.execute("UPDATE agent SET def_status = 'retired' WHERE id = 'A-06'")
+    for n in range(20):  # both would reach ten tasks: the retired agent's count must not become a line
+        done(client, f"S-{n}", "A-06" if n < 10 else "A-05", 100 + n)
+    assert suggestions(client) == [{"agent": "A-05", "count": 10, "since_last": False}]
+
+
+def test_a_task_done_exactly_at_the_end_of_the_last_review_counts(client):  # noqa: F811
+    done(client, "S-0", "A-05", 400)  # before the review: not counted
+    appraisal_store.add(client.db, "demo", "A-05", "7d", T - 100, T + 500, "done", "kit", {})
+    done(client, "S-1", "A-05", 500)  # exactly at the review's end: counted, the comparison is >=
+    for n in range(9):
+        done(client, f"S-{n + 2}", "A-05", 600 + n)
+    assert suggestions(client) == [{"agent": "A-05", "count": 10, "since_last": True}]
+
+
+def test_a_finished_review_of_the_whole_crew_is_each_agents_last_review(client):  # noqa: F811
+    for n in range(4):
+        done(client, f"S-{n}", "A-05", 100 + n)  # before the crew review: not counted
+    appraisal_store.add(client.db, "demo", "crew", "7d", T - 100, T + 500, "done", "kit", {})
+    appraisal_store.add(client.db, "demo", "crew", "7d", T + 400, T + 5000, "running", "kit", {})  # not finished
+    for n in range(9):
+        done(client, f"S-{n + 4}", "A-05", 600 + n)
+    assert suggestions(client) == []
+    done(client, "S-13", "A-05", 700)
+    assert suggestions(client) == [{"agent": "A-05", "count": 10, "since_last": True}]
 
 
 def test_a_question_that_nobody_waits_for_has_no_wait(client):  # noqa: F811
