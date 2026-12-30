@@ -3628,8 +3628,8 @@ class FlowService:
             return []
         return approvals.withdraw_merge_gates(c, pid, tid, note="the branch has a newer commit with its own gate")
 
-    def request_merge(self, c, pid: str, tid: str, *, auto: bool = False, again: dict | None = None) -> dict:
-        """Check the branch on main and raise its merge card. `again`: the approved card of this commit, whose check
+    def request_merge(self, c, pid: str, tid: str, *, auto: bool = False, recheck: dict | None = None) -> dict:
+        """Check the branch on main and raise its merge card. `recheck`: the approved card of this commit, whose check
         ran on another main. Then the same check runs and no card is raised: {outcome: "checked", head, main}."""
         if problem := self.get_mgr().keys_problem():
             raise GateError(409, "PUSH_KEYS_UNKNOWN", problem)
@@ -3687,7 +3687,7 @@ class FlowService:
                 return {"outcome": "pending", "approval": open_gate}
             others = acceptance.earlier_items(c, p, t, main_sha, acc_spec)
             run = checks.merge_commands(c, p, t, acc_spec, others)
-            pinned = (again["payload"].get("scenario_changes") or []) if again else scenario_change.pins(c, p, tid)
+            pinned = (recheck["payload"].get("scenario_changes") or []) if recheck else scenario_change.pins(c, p, tid)
             try:
                 merge.with_new_tests(c, p, tid, main_sha, head_sha, pinned)  # refuses before any run or gate
             except merge.TestsRefused as e:
@@ -3751,7 +3751,7 @@ class FlowService:
                 if last:
                     raise MergeCheckFailed("MERGE_CHECK", text, tid, f"The branch {fault}." if fault else said)
                 raise GateError(409, "MERGE_CHECK", text)
-            if again:  # the card has its yes: only the main it was checked on is new
+            if recheck:  # the card has its yes: only the main it was checked on is new
                 return {"outcome": "checked", "head": head_sha, "main": main_sha}
             # No recheck of the branch here: the checks ran on head_sha, the gate pins head_sha, and a commit that
             # lands later makes the merge reopen the gate (merge._approved_commit).
@@ -3821,7 +3821,7 @@ class FlowService:
         finally:
             with self._merge_lock:
                 self.checking.pop((pid, tid), None)
-        return self.request_merge(c, pid, tid, auto=auto, again=again)  # once: the test task stays done, and main is read again
+        return self.request_merge(c, pid, tid, auto=auto, recheck=recheck)  # once: the test task stays done, and main is read again
 
     # acceptance scenarios ---------------------------------------------------------
 
@@ -4610,7 +4610,7 @@ class FlowService:
         Red withdraws the card and refuses the merge; the task then takes the way of a failed merge request."""
         card = merge.approved_gate(c, pid, tid)
         try:
-            said = self.request_merge(c, pid, tid, again=card)
+            said = self.request_merge(c, pid, tid, recheck=card)
         except GateError as e:
             if not isinstance(e, MergeCheckFailed) and e.code not in CHECK_SAID_NO:
                 raise  # the check did not run to its end: the card stays, and the next merge checks again
