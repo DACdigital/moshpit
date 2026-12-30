@@ -38,7 +38,7 @@ import time
 import xml.etree.ElementTree as ET
 from datetime import datetime, UTC
 from pathlib import Path
-from typing import BinaryIO
+from typing import BinaryIO, cast
 from urllib.parse import quote
 
 import yaml
@@ -797,9 +797,8 @@ def earlier_items(conn, project: dict, task: dict, main_sha: str, own: dict | No
         item = r["item_id"]
         if own and item == own["item"]:
             continue
-        s = get_set(conn, pid, item)
+        s = cast(dict, get_set(conn, pid, item))  # never None: the query above reads the same table
         held = gitsafe.run(project["repo_path"], "ls-tree", main_sha, "--", f"tests/acceptance/{item}", check=True)
-        assert s  # the query above reads the same table
         if not held.stdout:  # a git that fails raises above: it never reads as "no tests"
             if conn.execute("SELECT 1 FROM task WHERE project_id = ? AND id = ? AND status = 'done'",
                             (pid, s["test_task_id"])).fetchone():

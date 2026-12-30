@@ -1,5 +1,6 @@
 """A card of the chat: the lead asks to change the roadmap or the brief, moshpit checks it and keeps it as a proposal
-that only a person decides. The card is made by `chat_change` from moshpit's own data. No agent tool yet."""
+that only a person decides. The card is made by `chat_change` from moshpit's own data. The lead makes one with
+moshpit_chat_propose."""
 
 import sqlite3
 from typing import cast
@@ -28,12 +29,14 @@ def _summary(card: dict) -> str:
     return "\n".join(lines + [f"new text: {b['title']}" for b in card["brief"]])
 
 
-def propose(conn: sqlite3.Connection, bus: EventBus, project: dict, *, agent_id: str, run_id: str | None,
+def propose(conn: sqlite3.Connection, bus: EventBus | None, project: dict, *, agent_id: str, run_id: str | None,
             message_id: str, title: str, why: str, cost: str, risk: str, changes: object, brief: object) -> dict:
     """Put a card for one message of the person. Returns the open approval."""
     pid = project["id"]
     title = _field("title", " ".join(title.split()), MAX_TITLE)
     why, cost, risk = _field("why", why), _field("cost", cost), _field("risk", risk)
+    # a comparison of long texts takes a moment: not while other writers wait
+    compared = chat_change.brief_part(project, brief) if isinstance(brief, dict) else None
     db.begin_write(conn)  # the checks and the new gate are one step
     if conn.execute("SELECT current_phase FROM project WHERE id = ?", (pid,)).fetchone()[0] != "build":
         raise GateError(409, "WRONG_PHASE", "a card changes the plan, and there is no plan to change before Build")
@@ -43,7 +46,7 @@ def propose(conn: sqlite3.Connection, bus: EventBus, project: dict, *, agent_id:
     if other := conn.execute("SELECT id FROM approval WHERE project_id = ? AND gate = 'proposal' AND status = 'open'"
                              " AND json_extract(payload, '$.chat') = ?", (pid, message_id)).fetchone():
         raise GateError(409, "DUPLICATE_GATE", f"{other['id']} is the card for this message; wait for its decision")
-    card = chat_change.card(conn, project, changes, brief)
+    card = chat_change.card(conn, project, changes, brief, compared)
     if any(c["kind"] == "moved" for c in card["changes"]):
         raise GateError(422, "BAD_CHANGE", "a card cannot move an item yet: leave the move out")
     seen = discovery.print_of({b["section"]: b["was"] for b in card["brief"]})

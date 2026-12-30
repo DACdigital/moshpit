@@ -23,14 +23,15 @@ from datetime import datetime
 from pathlib import Path
 from typing import AbstractSet, Any, Callable, Iterator, cast
 
-from moshpit import agent_counts, appraisal_store, appraisal_writer, audit, commands, db, gitsafe, models, run_time_store, sandbox, seats, stops, userconfig
+from moshpit import (agent_counts, appraisal_store, appraisal_writer, audit, commands, db, gitsafe, models,
+                     run_time_store, sandbox, seats, stops, userconfig)
 from moshpit import seat as seat_rule
 from moshpit.digest import READ_LIMIT, approval_text, cut_words, lead_prompt, signing_print
 from moshpit.marks import from_person, unmark
 from moshpit.events import EventBus, append_run_event
 from moshpit.flow import evidence as task_evidence
 from moshpit.flow import browser as browser_driver
-from moshpit.flow import hygiene, lead_chat, mobilecheck, retry, stall, start_queue, team_findings
+from moshpit.flow import chat_card, hygiene, lead_chat, mobilecheck, retry, stall, start_queue, team_findings
 from moshpit.flow.builder_prompt import builder_prompt, kept_note
 from moshpit.gates import tasks as gate_tasks
 from moshpit.gates import approvals
@@ -42,7 +43,7 @@ from moshpit.integrations import config
 from moshpit.integrations.config import ConfigError
 from moshpit.privacy import agent_error, scrub_paths, secret_line, short_reason
 from moshpit.runs import browsers, merge_commands, scratch, transcript, uvcache
-from moshpit.workers import runspace
+from moshpit.workers import own_restore, runspace
 from moshpit.safe_read import ReadError, read_text_safe, write_bytes_under
 from moshpit.run_time import OPEN_CALL_S, SILENT_STOP_S
 from moshpit.servergap import server_gap
@@ -61,7 +62,9 @@ from moshpit.workers.base import (
     WorkerEvent,
 )
 from moshpit.workers.claude import (
+    EDIT_TOOLS,
     HEADERS_IGNORED,
+    edit_hook_refusal,
     edit_scopes,
     in_root,
     may_commit,
@@ -482,6 +485,12 @@ def _rule_words(policy: Policy, role: str, action: str, gate: GateDecision) -> s
                 return f"the gate rule {r.action_pattern}: {r.mode}"
     of = f" of the role {role}" if gate.level == 3 else ""
     return f"the rule of the risky gate{of}: {gate.configured_mode}"
+
+
+def _may_edit(spec: RunSpec, path: str) -> bool:
+    """A restore writes the file: the role's edit tool must cover it, and no deny entry may name an edit tool."""
+    return (edit_hook_refusal(spec, "Edit", path) is None
+            and not any(entry.partition("(")[0] in EDIT_TOOLS for entry in spec.disallowed_tools))
 
 
 @dataclass
@@ -2425,9 +2434,10 @@ class RunManager:
         refusal = self._question_refusal(live.project_id) if ev.kind == "question" else None
         if refusal:
             payload["handed_back"] = True
-        unasked, rule = self._accepted_test(live, ev.data) if ev.kind == "permission_request" else (False, None)
-        if unasked:
-            payload["accepted_test"] = True  # the run page says why there is no card
+        runs, why, rule = (self._without_card(live, ev.data) if ev.kind == "permission_request"
+                           else (None, None, None))
+        if runs:
+            payload[why] = True  # the run page says why there is no card
         if rule:
             payload["asked_by"] = rule
         self._note_answer(live, ev)  # first: a reader woken by this event sees the new state
@@ -2439,7 +2449,7 @@ class RunManager:
         if ev.kind == "started":
             self._set_run(live.project_id, live.run_id, worker_version=d.get("version"))
         elif ev.kind in ("permission_request", "question"):
-            t = asyncio.create_task(self._gate_request(live, ev, refusal, unasked, rule))
+            t = asyncio.create_task(self._gate_request(live, ev, refusal, runs, rule))
             live.gate_tasks.add(t)
             t.add_done_callback(live.gate_tasks.discard)
         elif ev.kind == "usage":
@@ -2469,45 +2479,57 @@ class RunManager:
             return Decision(False, f"gate error: {type(ex).__name__}: {agent_error(ex)}")
         return Decision(False, ASK_WITH_KIND) if autonomous else None
 
-    def _accepted_test(self, live: _Live, d: dict) -> tuple[bool, str | None]:
-        """(True, None) for a builder's call that is the accepted test command, in a run nothing stops or holds, when
-        no rule somebody wrote says otherwise. Such a rule gives (False, its name). All else and any doubt is asked as
-        always: (False, None)."""
+    def _without_card(self, live: _Live, d: dict) -> tuple[str | None, str | None, str | None]:
+        """(what runs, why, None) for a builder's call that needs no card, in a run nothing stops or holds, when no
+        rule somebody wrote says otherwise: the accepted test command, or the undoing of an own change to one file.
+        Such a rule gives (None, None, its name) for the test command. All else and any doubt is asked as always."""
+        asked = None, None, None
         call, spec = d.get("input") or {}, live.spec
         command = call.get("command")
         # any other key (run in the background, sandbox off) makes it another call
         if d.get("tool") != "Bash" or not isinstance(command, str) or not set(call) <= {"command", "description", "timeout"}:
-            return False, None
+            return asked
         if spec.mode != "build" or spec.main_checkout or spec.connectors is not None:
-            return False, None
+            return asked
         if live.exit_reason or live.stopping or live.ending or live.paused or live.cut_by_person:
-            return False, None
+            return asked
         if live.entry.kills != self._kills:
-            return False, None
+            return asked
         try:
             e = live.entry  # person=False: a stop or a pause holds the run whoever started it
             if self._blocked(e.project_id, e.task_id, e.agent_id, e.lead, False):
-                return False, None
+                return asked
             with self._db() as c:
-                if not commands.runs_unasked(c, live.project_id, command):
-                    return False, None
+                line = commands.runs_unasked(c, live.project_id, command)
+                if line:
+                    runs, why, others = command, "accepted_test", [line]
+                else:
+                    path = own_restore.restored_file(command, spec.workdir)  # a task's folder: see above
+                    if not path or not _may_edit(spec, path):
+                        return asked
+                    runs, why, others = own_restore.restore_command(path), "own_restore", own_restore.spellings(path)
                 policy = load_policy(c, live.project_id)[0]
-            gate = decide_mode(policy, "risky", role=live.role_id, action=f"Bash({command})")
-            if gate.mode == "deny" or tool_allowed(spec.disallowed_tools, "Bash", call):
-                return False, None
-            # the accept replaces the default question only: the gate-wide default or nothing at all
-            if gate.configured_mode == "auto" or (gate.level in (0, 4) and gate.configured_mode == "human"):
-                return True, None
-            return False, _rule_words(policy, live.role_id, f"Bash({command})", gate)
+            # a rule holds for the call as written and for every other form: a flag or another spelling goes past none
+            forms = dict.fromkeys((command, *others))
+            gates = {f: decide_mode(policy, "risky", role=live.role_id, action=f"Bash({f})") for f in forms}
+            if any(g.mode == "deny" for g in gates.values()) or any(  # for the CLI a deny of `x *` covers a bare `x`
+                    match_action(d, f"Bash({f}{end})", whole_text=True)
+                    for d in spec.disallowed_tools for f in forms for end in ("", " ")):
+                return asked
+            for f, gate in gates.items():  # this replaces the default question only: the gate-wide default or nothing
+                if not (gate.configured_mode == "auto" or (gate.level in (0, 4) and gate.configured_mode == "human")):
+                    words = _rule_words(policy, live.role_id, f"Bash({f})", gate) if why == "accepted_test" else None
+                    return None, None, words
+            return runs, why, None
         except Exception:
             log.warning("could not check the command of %s: it is asked", live.run_id, exc_info=True)
-            return False, None
+            return asked
 
     async def _gate_request(self, live: _Live, ev: WorkerEvent, refusal: Decision | None = None,
-                            unasked: bool = False, rule: str | None = None) -> None:
+                            runs: str | None = None, rule: str | None = None) -> None:
         d = ev.data
-        if unasked:  # what was compared is what runs, from the root of the run's own folder
-            refusal = Decision(True, updated_input=in_root(d["input"], live.spec.workdir))
+        if runs:  # from the root of the run's own folder
+            refusal = Decision(True, updated_input=in_root({**d["input"], "command": runs}, live.spec.workdir))
         if refusal:
             with contextlib.suppress(UnknownRequest):
                 await self.adapter.answer(live.run_handle, d["request_id"], refusal)
@@ -4099,6 +4121,24 @@ class _Tools:
         if self.m.bus:
             self.m.bus.publish({"project_id": self.lv.project_id, "run_id": None, "kind": "chat"})
         return "ok. The person sees your answer in the chat."
+
+    async def chat_propose(self, message_id: str, title: str, why: str, cost: str, risk: str, changes: list,
+                           brief: dict) -> str:
+        self._lead_only()
+
+        def make() -> dict:  # it reads and compares files: not on the event loop
+            with self.m._db() as c:
+                row = c.execute("SELECT id, repo_path FROM project WHERE id = ?", (self.lv.project_id,)).fetchone()
+                card = chat_card.propose(c, self.m.bus, dict(row), agent_id=self.lv.agent_id, run_id=self.lv.run_id,
+                                         message_id=message_id, title=title, why=why, cost=cost, risk=risk,
+                                         changes=changes, brief=brief)
+                c.commit()
+            return card
+
+        card = await asyncio.to_thread(make)
+        return (f"ok. {card['id']} is on the person's chat page and waits for the person. Answer the message and say "
+                "what the card changes. Do not change the plan or the brief for it yourself: moshpit does that after "
+                "the person accepts.")
 
     async def approval_read(self, approval_id: str, offset: int = 0) -> str:
         self._lead_only()

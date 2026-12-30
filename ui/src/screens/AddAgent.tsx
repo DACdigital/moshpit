@@ -3,7 +3,7 @@ import { api, type Agent, type ProjectDetail } from '../api'
 import { Avatar, Icon, specFor } from '../lib/avatar'
 import { ErrorBox, Modal, useAction } from '../ui'
 
-const MODELS = ['haiku', 'sonnet', 'opus']
+export const MODELS = ['haiku', 'sonnet', 'opus']
 const newSeed = () => Math.floor(Math.random() * 10000)
 
 export function AddAgent({ d, onClose, onCreated }: { d: ProjectDetail; onClose: () => void; onCreated: (a: Agent) => void }) {

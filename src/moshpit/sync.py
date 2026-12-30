@@ -117,19 +117,21 @@ def _as_committed(repo: Path, commit: str | None, d: Definition) -> set[str]:
 
 
 def sync_project(conn: sqlite3.Connection, repo_path: Path | str, actor_id: str = "local",
-                 definition: Definition | None = None, check: Callable[[Path, str], None] | None = None) -> str:
+                 definition: Definition | None = None, check: Callable[[Path, str], None] | None = None,
+                 then: Callable[[sqlite3.Connection, str], None] | None = None) -> str:
     """Create or refresh the project rows from files. Raises LoadError and changes nothing on bad files.
 
     Runtime state (phase status, agent runtime columns, project counters) is kept.
     The database write lock is held from before the files are read, so a prompt edit (which commits a file and then its
     row under the same lock) is never undone by files that were read before it.
     `check` gets the repo and the main branch that would be stored, and raises to refuse: nothing is written then.
+    `then` gets the connection and the project id and writes more in the same transaction.
     """
     own = not conn.in_transaction
     if own:
         db.begin_write(conn)
     try:
-        return _sync(conn, repo_path, actor_id, definition, check)
+        return _sync(conn, repo_path, actor_id, definition, check, then)
     except BaseException:
         if own:
             conn.rollback()
@@ -144,7 +146,8 @@ def check_id_free(conn: sqlite3.Connection, project_id: str, repo: Path) -> None
 
 
 def _sync(conn: sqlite3.Connection, repo_path: Path | str, actor_id: str, definition: Definition | None,
-          check: Callable[[Path, str], None] | None) -> str:
+          check: Callable[[Path, str], None] | None,
+          then: Callable[[sqlite3.Connection, str], None] | None) -> str:
     repo = Path(repo_path).resolve()
     committed: list[str | None] = []  # what main holds; one entry once it was read
     known = conn.execute("SELECT main_branch FROM project WHERE repo_path = ?", (str(repo),)).fetchone()
@@ -224,6 +227,8 @@ def _sync(conn: sqlite3.Connection, repo_path: Path | str, actor_id: str, defini
                          {"file": GATES_FILE, "sha256": digest, "note": note}, actor_id=actor_id)
     audit.record(conn, p.id, "created project" if created else "synced project definition",
                  "project", p.id, {"commit": commit}, actor_id=actor_id)
+    if then:
+        then(conn, p.id)
     conn.commit()
     return p.id
 

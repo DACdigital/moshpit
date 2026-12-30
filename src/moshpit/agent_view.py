@@ -72,7 +72,8 @@ def detail(conn: sqlite3.Connection, data_dir: Path | str | None, project: sqlit
         "status": agent["def_status"],
         # the live step, as the crew card shows it: the card cuts it to two lines, the dialog shows all of it
         "step": _clean(agent["step"]) if agent["step"] else None,
-        "role": {"id": role["id"], "name": _clean(role["name"]), "purpose": _clean(role["purpose"])},
+        "role": {"id": role["id"], "name": _clean(role["name"]), "purpose": _clean(role["purpose"]),
+                 "model": _clean(role["model"])},
         "model": _clean(setup["model"]),
         "seat": _seat(data_dir, pid, setup["model"]),
         "mode": setup["mode"],

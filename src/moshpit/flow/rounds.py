@@ -3,6 +3,7 @@ in the architecture. Both are kept in the round's row: no file is written before
 
 A round is `questions`, then `sign`; `closed` and `dropped` are its ends. One round per project is open."""
 
+import hashlib
 import json
 import sqlite3
 from pathlib import Path
@@ -45,8 +46,8 @@ def forget(conn: sqlite3.Connection, pid: str, number: int) -> None:
     conn.execute("DELETE FROM milestone_round WHERE project_id = ? AND number = ?", (pid, number))
 
 
-def note_run(conn: sqlite3.Connection, pid: str, number: int, role: str, run_id: str) -> None:
-    """The run that writes for `role` (analyst or architect); an empty id when it never started. No commit."""
+def note_run(conn: sqlite3.Connection, pid: str, number: int, role: str, run_id: str | None) -> None:
+    """The run that writes for `role` (analyst or architect); None when none ever started. No commit."""
     conn.execute(f"UPDATE milestone_round SET {role}_run = ?, updated_at = ? WHERE project_id = ? AND number = ?",
                  (run_id, db.now(), pid, number))
 
@@ -59,10 +60,29 @@ def is_run(conn: sqlite3.Connection, pid: str, row: sqlite3.Row, role: str, run_
         (run_id, pid, row[f"{role}_run"])).fetchone())
 
 
-def _questions_open(conn: sqlite3.Connection, pid: str, row: sqlite3.Row) -> bool:
+def _questions_open(conn: sqlite3.Connection, pid: str, row: sqlite3.Row, writer: str) -> bool:
+    """A question that holds this writer's change: the analyst's waits for its own, the architect's for both, since the
+    proposal it writes for may still change."""
+    askers = ("analyst",) if writer == "analyst" else ("analyst", "architect")
     asked = conn.execute("SELECT run_id FROM approval WHERE project_id = ? AND gate = 'stuck' AND status = 'open' AND"
                          " json_extract(payload, '$.number') IS NOT NULL", (pid,)).fetchall()
-    return any(is_run(conn, pid, row, "analyst", a["run_id"]) for a in asked)
+    return any(is_run(conn, pid, row, role, a["run_id"]) for a in asked for role in askers)
+
+
+def _print(row: sqlite3.Row) -> str:
+    return hashlib.sha256(proposal_text(row).encode()).hexdigest()
+
+
+def note_shown(conn: sqlite3.Connection, row: sqlite3.Row) -> None:
+    """The architect has the analyst's proposal as it is in `row`. No commit."""
+    conn.execute("UPDATE milestone_round SET architect_seen = ? WHERE project_id = ? AND number = ?",
+                 (_print(row), row["project_id"], row["number"]))
+
+
+def put_back_architect(conn: sqlite3.Connection, row: sqlite3.Row) -> None:
+    """An architect that did not start: the run and what it was shown are again as in `row`. No commit."""
+    conn.execute("UPDATE milestone_round SET architect_run = ?, architect_seen = ? WHERE project_id = ? AND number = ?",
+                 (row["architect_run"], row["architect_seen"], row["project_id"], row["number"]))
 
 
 def _sections(role: str, sections: object) -> dict[str, str]:
@@ -102,15 +122,21 @@ def write(conn: sqlite3.Connection, project: dict, role: str, run_id: str, chang
     if stale := discovery.changed_since(repo, seen, list(sections)):
         now = discovery.fingerprint(repo)
         texts = discovery.read_sections(repo, discovery.DOC_OF_ROLE[role])
+        kept = {k: v for k, v in seen.items() if k not in sections}  # a section gone from the file has no print
         conn.execute("UPDATE milestone_round SET seen = ? WHERE project_id = ? AND number = ?",
-                     (db.dumps(seen | {k: now[k] for k in sections if k in now}), pid, row["number"]))
+                     (db.dumps(kept | {k: now[k] for k in sections if k in now}), pid, row["number"]))
         conn.commit()
         shown = "\n\n".join(f"## {k}\n{texts.get(k, '')}" for k in sections)
         raise GateError(409, "TEXT_CHANGED", f"changed since you were shown it: {', '.join(stale)}. Nothing was kept. "
                                              f"Read the text as it is now and send your change again.\n\n{shown}")
+    if _questions_open(conn, pid, row, role):
+        raise GateError(409, "QUESTIONS_OPEN", "a question of this round is not answered yet; wait for the answer")
+    if role == "architect" and row["architect_seen"] != _print(row):
+        note_shown(conn, row)
+        conn.commit()
+        raise GateError(409, "PROPOSAL_CHANGED", "the analyst's proposal changed since you were shown it. Nothing was "
+                        f"kept. Read it and send your change again.\n\n{proposal_text(row)}")
     if role == "analyst":
-        if _questions_open(conn, pid, row):
-            raise GateError(409, "QUESTIONS_OPEN", "your questions are not answered yet; wait for the answers")
         conn.execute("UPDATE milestone_round SET delivers = ?, screens = ?, data_access = ?, brief_changes = ?,"
                      " updated_at = ? WHERE project_id = ? AND number = ?",
                      (said, screens, access, db.dumps(sections), db.now(), pid, row["number"]))
@@ -205,7 +231,8 @@ def analyst_prompt(conn: sqlite3.Connection, project: dict, mid: str) -> str:
         "call moshpit_change_write with: delivers (what the milestone delivers), sections (the full new text of each "
         "brief section that changes, {} for none), screens_change, and data_access (does it change who may see or "
         "change data; leave it out if you do not know). Do not use moshpit_brief_update or moshpit_discovery_ready: "
-        "the signed brief is changed by a signature only."])
+        "the signed brief is changed by a signature only. If you ask again after that call, call it once more when the "
+        "answer is there."])
 
 
 def architect_prompt(conn: sqlite3.Connection, project: dict, row: sqlite3.Row) -> str:
