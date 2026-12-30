@@ -74,16 +74,17 @@ def site(tmp_path_factory):
                        Taken("4be1c079d2e5f0a1b2c3d4e5f60718293a4b5c6d", shots[:1]), AT)  # a page with only a desktop shot
     picture_store.save(app.state.runs.data_dir, DEMO_ID, "T-7",  # pictures and a reason together, as _draw leaves them
                        Taken("4be1c079d2e5f0a1b2c3d4e5f60718293a4b5c6d", shots[:2],
-                             reason="/my-bookings: the page is not the app's: open a path of the app"), AT)
+                             reason=f"{LONG}: the page is not the app's: open a path of the app"), AT)
     picture_store.save(app.state.runs.data_dir, DEMO_ID, "T-8",
                        Taken("4be1c079d2e5f0a1b2c3d4e5f60718293a4b5c6d",
                              [Shot(LONG, f"http://localhost:4173{LONG}?filter=...", "desktop", PNG)]), AT)
-    # a page asked with a query or a hash route, a page that ended elsewhere, and an address no browser could end on
+    # a page asked with a query, a hash route or a non-ASCII letter, a page that ended elsewhere, and an address no browser could end on
     picture_store.save(app.state.runs.data_dir, DEMO_ID, "T-9",
                        Taken("4be1c079d2e5f0a1b2c3d4e5f60718293a4b5c6d",
                              [Shot("/book?day=1", "http://localhost:4173/book?day=...", "desktop", PNG),
                               Shot("/#/book", "http://localhost:4173#...", "desktop", PNG),
                               Shot("/my", "http://localhost:4173/sign-in?next=...", "desktop", PNG),
+                              Shot("/café", "http://localhost:4173/caf%C3%A9", "desktop", PNG),
                               Shot("/broken", "http://localhost:99999/x", "desktop", PNG)]), AT)
     with serve(app) as base:
         yield base
@@ -173,13 +174,14 @@ def test_old_packages_is_marked_above_the_pictures(site, browser):  # noqa: F811
 
 
 def test_a_reason_with_some_pictures_says_not_every_page(site, browser):  # noqa: F811
-    page = open_task(site, browser, "T-7", DESKTOP)
+    page = open_task(site, browser, "T-7", PHONE)
     try:
         sec = page.get_by_role("region", name=SECTION)
         line = sec.get_by_text("Not every page: ")
         line.wait_for()
         assert line.bounding_box()["y"] < sec.locator("figure").first.bounding_box()["y"], "above the pictures"
         assert sec.locator("figure").count() == 2, "the pictures that were taken still show"
+        assert page.evaluate("document.documentElement.scrollWidth - innerWidth") <= 0, "the long path in the reason wraps"
     finally:
         close_page(page)
 
@@ -298,6 +300,8 @@ def test_a_page_asked_with_a_query_or_a_hash_is_not_marked_as_ended_elsewhere(si
         assert plain.count() == 1 and plain.get_attribute("class") == "detail", "the query holds what was typed in"
         hashed = sec.get_by_text("ended on /", exact=True)
         assert hashed.count() == 1 and hashed.get_attribute("class") == "detail", "the hash route is the page itself"
+        said = sec.get_by_text("ended on /caf%C3%A9", exact=True)
+        assert said.count() == 1 and said.get_attribute("class") == "detail", "the non-ASCII letter encodes the same on both sides"
         marked = sec.get_by_text("ended on /sign-in", exact=True)
         assert marked.count() == 1 and marked.get_attribute("class") == "verdict open", "a page that ended elsewhere"
     finally:
