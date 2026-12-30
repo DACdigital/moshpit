@@ -1,5 +1,5 @@
 """Merge the plan pull request that `plan_pr` opened: one step, which the caller repeats while it says "wait". One step at
-a time per project, opening included. Nothing calls it yet.
+a time per project, opening included: `plan_run` sees to it.
 
 moshpit merges it by itself only when every file the merge changes is one of its records. A settings file, the gate
 rules or a file outside the definition folder waits for a person, who merges on GitHub.
@@ -43,8 +43,9 @@ def for_a_person(changes: list[merge_guard.Change]) -> list[str]:
 
 def merge_plan_pr(conn: sqlite3.Connection, project: dict, *, memory: Memory, take_main: Callable[[], dict | None],
                   merge_on_github: bool = False, runner: forge.Runner = forge.default_runner,
-                  stopping: threading.Event | None = None) -> Step:
-    """`take_main`: `github_main.take` for this project. Call it with no transaction open: it waits for the network."""
+                  stopping: threading.Event | None = None, look_only: bool = False) -> Step:
+    """`take_main`: `github_main.take` for this project. Call it with no transaction open: it waits for the network.
+    `look_only`: take a merge that GitHub has, and send no merge call ("wait", "not_merged")."""
     pid = project["id"]
     mode = forge_flow._wanted(conn, project)
     if not merge_on_github or mode is None or not mode.on or mode.config is None:
@@ -71,6 +72,8 @@ def merge_plan_pr(conn: sqlite3.Connection, project: dict, *, memory: Memory, ta
             return Step("stop", "base")
         if pull.merged:  # by a claim whose answer was lost, or by a person: either way main has it
             return _take_back(conn, project, state, str(pull.merge_commit), take_main, ask)
+        if look_only:
+            return Step("wait", "not_merged")
         if last["outcome"] == "claimed":
             _record(conn, pid, {"outcome": "released", **state, "why": "not merged"})
         return _merge(conn, project, state, pull, host, no_checks=mode.config.no_checks,

@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from moshpit import audit, db
 from moshpit.db import now
-from moshpit.flow import discovery
+from moshpit.flow import discovery, first_tests
 from moshpit.flow.attach import commit_files, read_state, top
 from moshpit.flow.areas import cut
 from moshpit.flow.attach_fetch import fetched_state
@@ -88,14 +88,16 @@ def _refuse_moshpit(repo: Path) -> None:
         raise GateError(409, "ALREADY_HAS_MOSHPIT", "this folder already has .moshpit/: add it as a project instead")
 
 
-def _view(row: sqlite3.Row, checkout: dict) -> dict:
-    """`folder` is the folder as it is now; `first_look` what the look that made the record found about the remote."""
+def _view(conn: sqlite3.Connection, row: sqlite3.Row, checkout: dict) -> dict:
+    """`folder` is the folder as it is now; `first_look` what the look that made the record found about the remote;
+    `first_tests` the stored test run on main (flow/first_tests.py), or None when none ran."""
     # our fetch writes no FETCH_HEAD: the last fetch is the newer of ours and of one the person made
     times = [t for t in (row["fetched_at"], checkout["last_fetch"]) if t]
     folder = {k: v for k, v in checkout.items() if k != "fetch_problem"}
     folder["last_fetch"] = max(times, key=datetime.fromisoformat, default=None)
     return {**{k: row[k] for k in ("id", "name", "repo_path", "state", "branch")}, "commit": row["commit_sha"],
-            "folder": folder, "first_look": {"at": row["created_at"], "fetch_problem": row["fetch_problem"]}}
+            "folder": folder, "first_look": {"at": row["created_at"], "fetch_problem": row["fetch_problem"]},
+            "first_tests": first_tests.view(conn, row["id"])}
 
 
 def _refuse_taken(conn: sqlite3.Connection, aid: str, repo: Path) -> None:
@@ -131,7 +133,7 @@ def create(body: NewAttach, request: Request, conn: sqlite3.Connection = Conn) -
                  (aid, body.name, str(repo), branch, checkout["commit"], types, body.max_parallel_agents, body.share,
                   None if checkout["fetch_problem"] else checkout["last_fetch"], checkout["fetch_problem"], now()))
     conn.commit()
-    return _view(_row(conn, aid), checkout)
+    return _view(conn, _row(conn, aid), checkout)
 
 
 @router.get("/attach/{aid}")
@@ -140,7 +142,7 @@ def get(aid: str, request: Request, conn: sqlite3.Connection = Conn) -> dict:
     row = _row(conn, aid)
     repo = _folder(request, row["repo_path"])
     cut_areas = cut(commit_files(repo, row["commit_sha"]))
-    return {**_view(row, read_state(repo)), "note": row["note"], "areas": cut_areas["areas"],
+    return {**_view(conn, row, read_state(repo)), "note": row["note"], "areas": cut_areas["areas"],
             "left_out": cut_areas["left_out"]}
 
 
@@ -196,7 +198,7 @@ async def skip(aid: str, request: Request, conn: sqlite3.Connection = Conn) -> d
         raise GateError(422, "INVALID_DEFINITION", "the files are committed but cannot be loaded; fix what is named, "
                         "then add the folder as a project", e.problems) from None
     discovery.note_decision_owner(conn, aid, repo)
-    return {**_view(_row(conn, aid), read_state(repo)), "project_id": aid}
+    return {**_view(conn, _row(conn, aid), read_state(repo)), "project_id": aid}
 
 
 MAX_NOTE = 2000

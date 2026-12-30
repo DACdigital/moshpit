@@ -10,7 +10,7 @@ from datetime import datetime
 
 from moshpit import commands, seat
 from moshpit.flow import (acceptance, autopilot, buildstart, design, discovery, discovery_next, done, forge_flow, github_main, github_wait,
-                          plan, replan, retry, stall, waiver)
+                          plan, plan_run, replan, retry, stall, waiver)
 from moshpit.gates import approvals, routing
 from moshpit.gates.errors import GateError
 from moshpit.integrations import review_post
@@ -550,6 +550,6 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None, *, merge_on_git
             "done": finished or None,
             "stalled": stuck_or_stalled, "not_pushed": [*forge_flow.waiting(conn, dict(p)), *review_post.not_posted(conn, pid),
                                                          *github_main.on_page(conn, dict(p))],
-            "merge_waits": github_wait.on_page(conn, dict(p)) if merge_on_github else [],
+            "merge_waits": [*plan_run.on_page(conn, dict(p)), *github_wait.on_page(conn, dict(p))] if merge_on_github else [],
             "pr_note": forge_flow.supervised_note(conn, p),
             "unchecked": acceptance.unchecked(conn, p)}
