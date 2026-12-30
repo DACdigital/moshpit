@@ -487,25 +487,26 @@ def test_a_saved_note_can_be_cleared(browser, server):
         ctx.close()
 
 
-# ---- screenshots, only when MOSHPIT_SHOTS points at a folder (the evidence for the task) --------------------------
+# ---- screenshots: the tests always run; PNGs are written only when MOSHPIT_SHOTS points at a folder ----------------
 SHOTS = os.environ.get("MOSHPIT_SHOTS")
 
 
 @pytest.mark.parametrize("viewport", [PHONE, DESKTOP], ids=["phone", "desktop"])
 def test_the_evidence_screenshots(browser, server, viewport):
-    if not SHOTS:
-        pytest.skip("MOSHPIT_SHOTS is not set")
-    out = Path(SHOTS)
-    out.mkdir(parents=True, exist_ok=True)
+    out = Path(SHOTS) if SHOTS else None
+    if out:
+        out.mkdir(parents=True, exist_ok=True)
     tag = "390" if viewport["width"] < 500 else "1280"
     ctx, page = open_attach(browser, server, viewport, LOOKING)
     try:
         page.get_by_role("heading", name="Your project").wait_for()
         areas = page.get_by_role("region", name="Areas of your project")
         areas.wait_for()
-        page.screenshot(path=str(out / f"1-read-{tag}.png"), full_page=True)
+        if out:
+            page.screenshot(path=str(out / f"1-read-{tag}.png"), full_page=True)
         areas.locator("details summary").first.click()  # one area open, the rest folded
-        page.screenshot(path=str(out / f"2-area-open-{tag}.png"), full_page=True)
+        if out:
+            page.screenshot(path=str(out / f"2-area-open-{tag}.png"), full_page=True)
     finally:
         close_page(page)
         ctx.close()
@@ -513,10 +514,9 @@ def test_the_evidence_screenshots(browser, server, viewport):
 
 @pytest.mark.parametrize("viewport", [PHONE, DESKTOP], ids=["phone", "desktop"])
 def test_the_home_after_start_screenshots(browser, started_server, viewport):
-    if not SHOTS:
-        pytest.skip("MOSHPIT_SHOTS is not set")
-    out = Path(SHOTS)
-    out.mkdir(parents=True, exist_ok=True)
+    out = Path(SHOTS) if SHOTS else None
+    if out:
+        out.mkdir(parents=True, exist_ok=True)
     tag = "390" if viewport["width"] < 500 else "1280"
     ctx, page = open_attach(browser, started_server, viewport, STARTED)
     try:
@@ -524,7 +524,8 @@ def test_the_home_after_start_screenshots(browser, started_server, viewport):
         page.get_by_role("button", name="Start the project").click()
         page.wait_for_url(re.compile(r"/p/" + STARTED))
         page.get_by_role("heading", name="Old shop").wait_for()
-        page.screenshot(path=str(out / f"1-home-{tag}.png"), full_page=True)
+        if out:
+            page.screenshot(path=str(out / f"1-home-{tag}.png"), full_page=True)
     finally:
         close_page(page)
         ctx.close()
