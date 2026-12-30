@@ -269,10 +269,13 @@ def behind_a_writer(f, monkeypatch, somebody_else: str, call):
 
     monkeypatch.setattr(f.service, "conn", watched)
     try:
-        return f.c.portal.call(go)
+        got = f.c.portal.call(go)
     finally:
         monkeypatch.setattr(f.service, "conn", connect)
-        assert not other, "the call never asked for the lock"
+        for writer in other:  # the call never asked for the lock: nobody else may wait for this one
+            writer.close()
+    assert not other, "the call never asked for the lock"
+    return got
 
 
 def test_a_round_sent_back_waits_for_the_write_lock_before_it_reads_the_round(round_, monkeypatch):

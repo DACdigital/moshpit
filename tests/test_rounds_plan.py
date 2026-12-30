@@ -286,14 +286,13 @@ def test_the_card_stays_while_a_run_that_took_over_works(signing):
 
 def test_a_planner_start_waits_for_the_write_lock_before_it_looks_for_another(signing, monkeypatch):
     f = signing
-    planning(f)
-    stop(f, "planner")
-    with f.service.conn() as c:
-        c.execute("UPDATE milestone_round SET planner_run = NULL")
+    card(f)
+    with f.service.conn() as c:  # signed, and no planner yet
+        c.execute("UPDATE milestone_round SET status = 'plan'")
         c.commit()
     behind_a_writer(f, monkeypatch, "UPDATE milestone_round SET planner_run = 'somebody-else'",
                     lambda: f.service.plan_round("demo"))
-    assert rounds(f)[0]["planner_run"] == "somebody-else" and len(f.planner) == 1
+    assert rounds(f)[0]["planner_run"] == "somebody-else" and f.planner == []
 
 
 def test_a_retry_waits_for_the_write_lock_before_it_reads_the_round(signing, monkeypatch):
