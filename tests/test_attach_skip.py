@@ -4,8 +4,10 @@ import threading
 
 import pytest
 
-from moshpit import audit, sync, template
+from moshpit import audit, db, sync, template
+from moshpit.attach_routes import Note, save_note
 from moshpit.flow import advisor
+from moshpit.gates.errors import GateError
 from moshpit.loader import LoadError
 from tests.conftest import init_repo, run_git
 from tests.flow_env import make_api
@@ -362,8 +364,55 @@ def test_a_folder_that_starts_without_a_note_writes_no_note(env, code):
 
 def test_a_note_saved_after_the_folder_started_is_refused_and_reaches_no_notes(env, code):
     """A tab left open can save after another tab started the folder, and the note would go nowhere. Start saves the
-    note first, so a save that lands after the start is late: refuse it and say where the note already is."""
+    note first, so a save that lands after the start is late: refuse it and say where the note already is, in the
+    person's own words."""
     aid = attached(env, code)
     env.ok(skip(env), 201)
-    assert refused(env.c.post(f"/v1/attach/{aid}/note", json={"note": "a late note"}), "ATTACH_STATE")
+    message = refused(env.c.post(f"/v1/attach/{aid}/note", json={"note": "a late note"}), "ATTACH_STATE")
+    assert "already started" in message and "skipped" not in message, message
     assert env.sql("SELECT text FROM feedback_note WHERE project_id = ?", aid) == []
+
+
+def test_a_save_racing_the_start_is_refused_not_answered_as_saved(env, code):
+    """Start holds the write lock while it changes the state. A save that read the state before the lock and wrote
+    after it would answer "Note saved" and miss the project's notes: the row is read again under the lock, so a save
+    that arrives while Start holds the lock is refused."""
+    aid = attached(env, code)
+    db_path = env.c.app.state.db_path
+    holder = db.connect(db_path)
+    holder.execute("BEGIN IMMEDIATE")
+    holder.execute("UPDATE attach SET state = 'skipped' WHERE id = ?", (aid,))  # Start's change, under its lock
+    at_lock = threading.Event()
+    release = threading.Event()
+
+    def trace(statement: str) -> None:  # runs just before each statement on the save's connection
+        if statement.startswith("BEGIN IMMEDIATE"):
+            at_lock.set()  # the save read the row already; it now waits at the lock
+            release.wait(30)  # bounded: the test releases below, or the run fails here
+
+    outcome = []
+    conn = db.connect(db_path)
+    conn.set_trace_callback(trace)
+
+    def run_save():
+        try:
+            outcome.append(save_note(aid, Note(note="a late note"), conn))
+        except GateError as e:
+            outcome.append(e)
+
+    t = threading.Thread(target=run_save)
+    t.start()
+    try:
+        assert at_lock.wait(30), "the save never reached the write lock"
+        holder.commit()  # Start's transaction finishes while the save waits at the lock
+    finally:
+        release.set()
+    t.join(30)
+    conn.close()
+    holder.close()
+    assert not t.is_alive()
+    assert len(outcome) == 1, outcome
+    refusal = outcome[0]
+    assert isinstance(refusal, GateError) and (refusal.status, refusal.code) == (409, "ATTACH_STATE"), refusal
+    assert "already started" in refusal.message and "skipped" not in refusal.message, refusal.message
+    assert env.sql("SELECT note FROM attach WHERE id = ?", aid)[0]["note"] is None
