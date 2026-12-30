@@ -6,6 +6,7 @@ import json
 import re
 import sqlite3
 import tempfile
+from collections.abc import Iterator
 from pathlib import Path
 from typing import NoReturn
 
@@ -423,7 +424,8 @@ def record_merged(conn: sqlite3.Connection, project: dict, tid: str, pinned: lis
 
 
 def _tests_in(repo: str, commit: str, path: str) -> dict[str, str]:
-    """The test functions of a Python file at `commit`, by name. A file that is not Python text has one entry, its blob."""
+    """The test functions of a Python file at `commit`, by name, with the blocks each is in: a test put under an `if`
+    changes too. A file that is not Python text has one entry, its blob."""
     r = gitsafe.run(repo, "cat-file", "blob", f"{commit}:{path}", cwd=repo)
     if r.returncode != 0:
         return {}
@@ -431,9 +433,45 @@ def _tests_in(repo: str, commit: str, path: str) -> dict[str, str]:
         tree = ast.parse(r.stdout)
     except (SyntaxError, ValueError):
         return {"(not read as Python)": r.stdout}
-    scopes = [("", tree), *((f"{c.name}.", c) for c in ast.walk(tree) if isinstance(c, ast.ClassDef))]
-    return {f"{prefix}{n.name}": ast.dump(n) for prefix, scope in scopes for n in scope.body
-            if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef) and n.name.startswith("test_")}
+    found: dict[str, str] = {}
+    for prefix, scope, around in [("", tree, ""), *_classes(tree)]:
+        for n, blocks in _functions(scope, around):
+            if n.name.startswith("test_"):  # two of one name, as in the branches of an `if`: both count
+                found[f"{prefix}{n.name}"] = found.get(f"{prefix}{n.name}", "") + blocks + ast.dump(n)
+    return found
+
+
+def _classes(node: ast.AST, blocks: str = "") -> Iterator[tuple[str, ast.ClassDef, str]]:
+    """Every class of a module, as (its prefix in a test name, the class, the text of the blocks around it and
+    its decorators: a skip mark on a class changes its tests."""
+    for field, value in ast.iter_fields(node):
+        here = blocks if isinstance(node, ast.Module | ast.ClassDef) else blocks + _head(node) + field
+        for child in value if isinstance(value, list) else [value]:
+            inside = here
+            if isinstance(child, ast.ClassDef):
+                inside += "".join(map(ast.dump, child.decorator_list))
+                yield f"{child.name}.", child, inside
+            if isinstance(child, ast.stmt | ast.excepthandler | ast.match_case):
+                yield from _classes(child, inside)
+
+
+def _functions(node: ast.AST, blocks: str = "") -> Iterator[tuple[ast.FunctionDef | ast.AsyncFunctionDef, str]]:
+    """The functions of a module or class, also those inside `if`, `try`, `with` or a loop, each with a text of the
+    blocks around it. What a class or a function holds is its own."""
+    for field, value in ast.iter_fields(node):
+        here = blocks if isinstance(node, ast.Module | ast.ClassDef) else blocks + _head(node) + field
+        for child in value if isinstance(value, list) else [value]:
+            if isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef):
+                yield child, here
+            elif isinstance(child, ast.stmt | ast.excepthandler | ast.match_case) and not isinstance(child, ast.ClassDef):
+                yield from _functions(child, here)
+
+
+def _head(node: ast.AST) -> str:
+    """What decides whether a block runs: its condition and the like, without the statements in it."""
+    parts = [x for _, v in ast.iter_fields(node) for x in (v if isinstance(v, list) else [v])
+             if isinstance(x, ast.AST) and not isinstance(x, ast.stmt | ast.excepthandler | ast.match_case)]
+    return type(node).__name__ + "".join(map(ast.dump, parts))
 
 
 def beyond(repo: str, main: str, item: str, commit: str, ids: list[str], named: list[str]) -> dict:

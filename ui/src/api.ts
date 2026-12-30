@@ -108,12 +108,15 @@ export interface Done {
 
 export interface TryIt { command: string; address: string | null; folder: string }
 
+/** Why an approved task is not merged on GitHub; `try_again`: moshpit stopped and a person can ask once more. */
+export interface MergeWait { text: string; try_again: boolean }
+
 export interface Next {
   phase: string; phases: PhaseInfo[]; progress: Progress; action: NextAction; waiting_on?: string
   done?: Done | null
   stalled?: StalledTask[]
   not_pushed?: { id: string; title: string; text: string }[]  // the last push of the task branch did not happen
-  merge_waits?: { id: string; title: string; text: string }[]  // approved tasks that are not merged on GitHub yet
+  merge_waits?: ({ id: string; title: string } & MergeWait)[]  // approved tasks that are not merged on GitHub yet
   pr_note?: string | null  // supervised, and autonomous mode would open pull requests
   unchecked?: Unchecked[]  // merges without an acceptance check
   github_main?: { ahead: number | null; looked?: boolean } | null  // null: the project is not on GitHub
@@ -145,7 +148,7 @@ export interface Agent {
   status: string; silent?: string | null; step?: string | null; task_id?: string | null; started_at?: string | null; ended_at?: string | null; model?: string | null; runs_on?: string; worker?: string | null
 }
 export interface AgentDetail {
-  id: string; stage_name: string; status: string; step: string | null; role: { id: string; name: string; purpose: string }
+  id: string; stage_name: string; status: string; step: string | null; role: { id: string; name: string; purpose: string; model: string }
   model: string; seat: string; mode: string; tools: { allow: string[]; deny: string[]; added: string[] }
   mcp_servers: string[]; limits: Record<string, number>
   worktree: { task_id: string; branch: string; path: string | null } | null
@@ -220,6 +223,7 @@ export interface Approval {
   effects?: Record<string, unknown>  // only in the reply to a decision
   decision_warning?: string | null  // a step after the decision failed (note, cover entry, accepted file) or its merge did not happen; no path
   merge_retry?: boolean  // the approved merge did not happen and can be tried again
+  merge_wait?: MergeWait  // the merge on GitHub waits or stopped
   asker_gone?: boolean  // an open question whose asking run has ended
   card?: ChatCardView  // a proposal that is a card of the chat, in the PO inbox
 }
@@ -280,6 +284,11 @@ export interface TaskEvidence {
   no_pictures?: boolean
   no_runtime_change?: string
   scenarios?: { title: string; command: string; result: string; note: string; output: string; marks: string[] }[]
+}
+/** moshpit's own pictures of a task: the record of the latest result, null when there is none. */
+export interface TaskPictures {
+  kind: string; commit: string; at: string; reason?: string | null; old_packages?: boolean
+  shots: { file: string; page: string; reached: string; size: string }[]
 }
 export interface AcceptanceItem {
   item_id: string; status: string; path?: string | null; uncovered: number[]; no_criteria: boolean; note?: string | null
@@ -405,6 +414,7 @@ export const api = {
   chooseFolder: () => post<{ cancelled: boolean; path: string | null }>('/v1/fs/choose-folder'),
   createAgent: (pid: string, b: CreateAgentBody) => post<Agent>(`${P(pid)}/agents`, b),
   agent: (pid: string, aid: string) => get<AgentDetail>(`${P(pid)}/agents/${encodeURIComponent(aid)}`),
+  setModel: (pid: string, aid: string, model: string | null) => put<AgentDetail>(`${P(pid)}/agents/${encodeURIComponent(aid)}/model`, { model }),
   prompt: (pid: string, kind: PromptKind, id: string) => get<PromptView>(promptPath(pid, kind, id)),
   previewPrompt: (pid: string, kind: PromptKind, id: string, text: string) => post<{ diff: string }>(`${promptPath(pid, kind, id)}/preview`, { text }),
   savePrompt: (pid: string, kind: PromptKind, id: string, b: { text: string; base: string; reason: string }) => put<PromptView>(promptPath(pid, kind, id), b),
@@ -415,6 +425,7 @@ export const api = {
     post<unknown>(`${P(pid)}/roadmap/item/${encodeURIComponent(item)}/done`, { note }),
   mergeTask: (pid: string, tid: string) => post<unknown>(`${P(pid)}/tasks/${encodeURIComponent(tid)}/merge`, {}),
   waiveAcceptance: (pid: string, item: string, note: string) => post<unknown>(`${P(pid)}/acceptance/items/${encodeURIComponent(item)}/waive`, { note }),
+  tryMergeAgain: (pid: string, tid: string) => post<unknown>(`${P(pid)}/tasks/${encodeURIComponent(tid)}/merge/try-again`, {}),
   waiveScenarios: (pid: string, tid: string, what: Waivable, note: string) =>
     post<unknown>(`${P(pid)}/tasks/${encodeURIComponent(tid)}/acceptance-waiver`, { ...what, note }),
   retryScenarios: (pid: string, item: string) => post<unknown>(`${P(pid)}/acceptance/items/${encodeURIComponent(item)}/retry`, {}),
@@ -460,6 +471,7 @@ export const api = {
   acceptanceItem: (pid: string, item: string) => get<AcceptanceItem>(`${P(pid)}/acceptance/items/${encodeURIComponent(item)}`),
   acceptanceTask: (pid: string, tid: string) =>
     get<AcceptanceItem & { task: { id: string; title: string; status: string; role_id: string; item_id: string }; done_summary?: string | null; evidence?: TaskEvidence | null }>(`${P(pid)}/acceptance/tasks/${encodeURIComponent(tid)}`),
+  taskPictures: (pid: string, tid: string) => get<TaskPictures | null>(`${P(pid)}/tasks/${encodeURIComponent(tid)}/pictures`),
   specReview: (pid: string) => get<{ items: SpecReviewItem[] }>(`${P(pid)}/spec-review`),
   reverse: (pid: string, aid: string, note?: string) => post<Approval>(`${P(pid)}/approvals/${aid}/reverse`, { note }),
   takeOver: (pid: string, aid: string) => post<Approval>(`${P(pid)}/approvals/${aid}/take-over`),

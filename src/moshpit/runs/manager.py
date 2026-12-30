@@ -31,7 +31,7 @@ from moshpit.marks import from_person, unmark
 from moshpit.events import EventBus, append_run_event
 from moshpit.flow import evidence as task_evidence
 from moshpit.flow import browser as browser_driver
-from moshpit.flow import hygiene, lead_chat, mobilecheck, retry, stall, start_queue, team_findings
+from moshpit.flow import chat_card, hygiene, lead_chat, mobilecheck, retry, stall, start_queue, team_findings
 from moshpit.flow.builder_prompt import builder_prompt, kept_note
 from moshpit.gates import tasks as gate_tasks
 from moshpit.gates import approvals
@@ -4148,6 +4148,24 @@ class _Tools:
             self.m.bus.publish({"project_id": self.lv.project_id, "run_id": None, "kind": "chat"})
         return "ok. The person sees your answer in the chat."
 
+    async def chat_propose(self, message_id: str, title: str, why: str, cost: str, risk: str, changes: list,
+                           brief: dict) -> str:
+        self._lead_only()
+
+        def make() -> dict:  # it reads and compares files: not on the event loop
+            with self.m._db() as c:
+                row = c.execute("SELECT id, repo_path FROM project WHERE id = ?", (self.lv.project_id,)).fetchone()
+                card = chat_card.propose(c, self.m.bus, dict(row), agent_id=self.lv.agent_id, run_id=self.lv.run_id,
+                                         message_id=message_id, title=title, why=why, cost=cost, risk=risk,
+                                         changes=changes, brief=brief)
+                c.commit()
+            return card
+
+        card = await asyncio.to_thread(make)
+        return (f"ok. {card['id']} is on the person's chat page and waits for the person. Answer the message and say "
+                "what the card changes. Do not change the plan or the brief for it yourself: moshpit does that after "
+                "the person accepts.")
+
     async def approval_read(self, approval_id: str, offset: int = 0) -> str:
         self._lead_only()
         with self.m._db() as c:
@@ -4387,6 +4405,14 @@ class _Tools:
         self._architect_only()
         return await self._flow().doc_update(self.lv.project_id, self.lv.agent_id, "architecture", section, text, complete,
                                              test_command, start_command)
+
+    async def change_write(self, sections: dict | None = None, delivers: str | None = None,
+                           screens_change: bool | None = None, data_access: bool | None = None) -> str:
+        if self.lv.role_id not in ("analyst", "architect"):
+            raise PermissionError("only the analyst and the architect write a milestone change")
+        return await self._flow().change_write(
+            self.lv.project_id, self.lv.agent_id, self.lv.run_id, self.lv.role_id,
+            {"sections": sections, "delivers": delivers, "screens_change": screens_change, "data_access": data_access})
 
     def _architect_only(self) -> None:
         if self.lv.role_id != "architect":

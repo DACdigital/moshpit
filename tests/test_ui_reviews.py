@@ -96,6 +96,8 @@ def test_the_history_lists_every_review_and_one_opens(page, server):
 
 
 def test_the_button_says_that_a_review_is_running_and_about_whom(page, server):
+    from playwright.sync_api import expect
+
     url, path = server
     aid = add(path, "running", "A-05")
     detail, held = f"**/v1/projects/{DEMO_ID}", []
@@ -123,8 +125,7 @@ def test_the_button_says_that_a_review_is_running_and_about_whom(page, server):
     c.commit()
     c.close()
     page.reload()
-    page.get_by_role("button", name="Start review").wait_for()
-    assert page.get_by_role("button", name="Start review").is_enabled()
+    expect(page.get_by_role("button", name="Start review")).to_be_enabled()  # off until the page has its data
 
 
 def test_a_review_of_the_whole_crew_is_named_before_the_detail_of_the_project(page, server):
@@ -412,13 +413,51 @@ def test_an_accepted_mix_of_tasks_is_recorded_without_a_gate(page, server):
     assert page.get_by_role("link", name="gate AP-").count() == 0
 
 
-def test_a_change_of_model_can_only_be_rejected(page, server):
+@pytest.mark.parametrize("model, shown", [("opus", "opus"), ("local:box/qwen", "qwen (local, on box)")])
+def test_a_change_of_model_shows_the_old_and_the_new_one_before_the_yes(page, server, model, shown):
     url, path = server
-    aid = propose(path, "model", "a-larger-model")
+    aid = propose(path, "model", model)
     page.goto(f"{url}/reviews/{aid}")
-    button(page, "Reject").wait_for()
-    assert button(page, "Accept").count() == 0 and button(page, "Change").count() == 0
-    assert page.get_by_text("moshpit cannot change an agent's model yet").is_visible()
+    line = page.get_by_text(f"Model: sonnet -> {shown}", exact=True)
+    line.wait_for()
+    assert page.locator(".card", has=line).locator("pre").count() == 0  # no raw setting beside it
+    button(page, "Change").click()
+    page.get_by_label("New model").fill("haiku")
+    page.get_by_text("Model: sonnet -> haiku", exact=True).wait_for()
+    assert fits(page)
+    button(page, "Cancel").click()
+    line.wait_for()
+
+
+def test_the_model_line_names_no_old_model_before_the_agents_are_known(page, server):
+    url, path = server
+    aid = propose(path, "model", "opus")
+    held = []
+    page.route(f"**/v1/projects/{DEMO_ID}", held.append)  # the project's detail, with its agents
+    page.goto(f"{url}/reviews/{aid}")
+    page.get_by_text("Proposed model: opus", exact=True).wait_for()
+    assert page.get_by_text("Model: ", exact=False).filter(has_text="->").count() == 0
+
+
+def test_an_accepted_change_of_model_is_shown_as_done(page, server):
+    url, path = server
+    aid = propose(path, "model", "opus")
+    page.goto(f"{url}/reviews/{aid}")
+    assert decided(page, button(page, "Accept").click).post_data_json == {"action": "accept"}
+    page.get_by_text("accepted, the model is changed").wait_for()
+    # what was written is not kept with the proposal (a person may have changed it), so the card says what was proposed
+    assert page.get_by_text("Proposed model: opus", exact=True).is_visible()
+    assert page.get_by_text("Model: sonnet").count() == 0 and button(page, "Accept").count() == 0
+
+
+def test_an_open_proposal_says_no_state_and_a_reason_that_repeats_the_problem_once(page, server):
+    url, path = server
+    aid = propose(path)  # its reason is the problem's own text
+    page.goto(f"{url}/reviews/{aid}")
+    button(page, "Accept").wait_for()
+    card = page.locator(".card", has=button(page, "Accept"))
+    assert card.get_by_text("Two checks failed.", exact=True).count() == 1
+    assert card.get_by_text("open", exact=True).count() == 0
 
 
 def test_a_refused_decision_says_why_and_shows_how_it_stands(page, server):

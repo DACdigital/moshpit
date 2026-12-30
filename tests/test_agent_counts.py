@@ -26,7 +26,8 @@ def env(tmp_path, repo, monkeypatch):
 
 
 def counts(e) -> dict[str, int]:
-    app = SimpleNamespace(state=SimpleNamespace(runs=e.mgr))
+    # overview_data reads app.state.flow.merge_on_github; Env configures no GitHub merge, so the flag is off.
+    app = SimpleNamespace(state=SimpleNamespace(runs=e.mgr, flow=SimpleNamespace(merge_on_github=False)))
     project = overview_data(app, e.conn)["projects"][0]
     return {k: project[f"agents_{k}"] for k in KINDS}
 

@@ -1,15 +1,17 @@
 """A person's decision on one proposal of a review: accept (perhaps with a changed text) or reject.
 
 A proposal was written by a run that read agent text. Nothing of it takes effect without this decision, which only the
-moshpit page can send. A text change is added to the present text and still waits at a `role` gate.
+moshpit page can send. A text change is added to the present text and still waits at a `role` gate. A model change is
+written to the agent's file at once (model_edit).
 """
 
 import hashlib
 import json
 import sqlite3
+from pathlib import Path
 from typing import cast
 
-from moshpit import audit, db, prompt_edit
+from moshpit import audit, db, model_edit, prompt_edit
 from moshpit.appraisal_report import KINDS, TEXT_KINDS
 from moshpit.events import EventBus
 from moshpit.flow import po
@@ -21,11 +23,20 @@ def _hash(text: str) -> str:
     return hashlib.sha256(prompt_edit._lines(text).encode()).hexdigest()
 
 
+def _model(c: sqlite3.Connection, pid: str, agent: str) -> str:
+    """The model the agent's definition gives it: its own setting, else its role's. A hand-off's note in the row is
+    not a choice, so it does not count."""
+    row = c.execute("SELECT a.setup, r.model FROM agent a JOIN role r ON r.project_id = a.project_id AND r.id ="
+                    " a.role_id WHERE a.project_id = ? AND a.id = ?", (pid, agent)).fetchone()
+    return json.loads(row["setup"] or "{}").get("model") or row["model"]
+
+
 def at_start(c: sqlite3.Connection, pid: str, agents: frozenset[str]) -> dict[str, dict[str, str]]:
-    """What a proposal about these agents goes by, as it is when the review starts: the role of each agent, and the
-    hash of each text that could change."""
+    """What a proposal about these agents goes by, as it is when the review starts: the role of each agent, its model
+    and the hash of each text that could change."""
     found: dict[str, str] = {}
     roles: dict[str, str] = {}
+    models: dict[str, str] = {}
     for agent in agents:
         row = c.execute("SELECT a.prompt_additions, r.id, r.prompt FROM agent a JOIN role r ON r.project_id ="
                         " a.project_id AND r.id = a.role_id WHERE a.project_id = ? AND a.id = ?", (pid, agent)).fetchone()
@@ -33,7 +44,8 @@ def at_start(c: sqlite3.Connection, pid: str, agents: frozenset[str]) -> dict[st
             found[f"agent:{agent}"] = _hash(row["prompt_additions"] or "")
             found[f"role:{row['id']}"] = _hash(row["prompt"] or "")
             roles[agent] = row["id"]
-    return {"texts": found, "roles": roles}
+            models[agent] = _model(c, pid, agent)
+    return {"texts": found, "roles": roles, "models": models}
 
 
 def _role_gate(c: sqlite3.Connection, bus: EventBus, pid: str, p: sqlite3.Row, agent: sqlite3.Row, added: str,
@@ -76,7 +88,7 @@ def _checked_text(kind: str, text: str) -> str:
 
 
 def decide(c: sqlite3.Connection, bus: EventBus, pid: str, aid: str, section: str, item: int, accept: bool,
-           text: str | None, actor: str) -> None:
+           text: str | None, actor: str, data_dir: Path | str | None) -> None:
     """Commits. One decision per proposal."""
     events: list = []
     db.begin_write(c)
@@ -92,14 +104,19 @@ def decide(c: sqlite3.Connection, bus: EventBus, pid: str, aid: str, section: st
             raise GateError(409, "PROPOSAL_DECIDED", f"This proposal is already {p['state']}.")
         approval, applied = None, None
         if accept:
-            if p["kind"] == "model":
-                raise GateError(409, "MODEL_NOT_YET", "moshpit cannot change an agent's model yet.")
             agent = c.execute("SELECT role_id, prompt_additions, def_status FROM agent WHERE project_id = ? AND id = ?",
                               (pid, p["agent"])).fetchone()
             if not agent or p["kind"] == "task_mix" and agent["def_status"] == "retired":  # no tasks for it
                 raise GateError(409, "AGENT_GONE", f"Agent {p['agent']} is no longer in the crew. Reject the proposal.")
             added = _checked_text(p["kind"], p["text"] if text is None else text)
-            if p["kind"] in TEXT_KINDS:
+            if p["kind"] == "model":
+                if json.loads(p["evidence"]).get("models", {}).get(p["agent"]) != _model(c, pid, p["agent"]):
+                    raise GateError(409, "MODEL_CHANGED", "The model changed since the review, so nothing was changed. "
+                                    "Reject the proposal, or start a new review.")
+                model_edit.set_model(c, prompt_edit._project(c, pid), p["agent"], added, data_dir, actor_id=actor,
+                                     review=aid)
+                applied = db.now()
+            elif p["kind"] in TEXT_KINDS:
                 approval = _role_gate(c, bus, pid, p, agent, added, events)
             else:
                 _task_mix(c, pid, p["agent"], added)

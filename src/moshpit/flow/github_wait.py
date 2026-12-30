@@ -4,11 +4,13 @@ is told: at once when a person has to decide, else after two hours."""
 
 import json
 import sqlite3
+from dataclasses import dataclass
 from datetime import datetime
 
 from moshpit import audit
 from moshpit.flow import forge_flow
 from moshpit.flow.github_merge import Step
+from moshpit.integrations import config
 
 ACTION = "github merge wait"
 EVERY_S = 60  # a green check list has to last two minutes, so this reads it often enough
@@ -77,11 +79,17 @@ def due(conn: sqlite3.Connection, pid: str | None = None) -> list[dict]:
     return [{**dict(r), "payload": json.loads(r["payload"] or "{}")} for r in rows]
 
 
-def on_its_way(conn: sqlite3.Connection, project: dict, tid: str) -> bool:
-    """The merge step merges this task now: it waits for that, and moshpit merges on GitHub for the project as it is set up.
-    Not so in supervised mode or with a forge section that is off; the gate's card then says that nothing was merged."""
+def _merges(conn: sqlite3.Connection, project: dict) -> bool:
+    """moshpit merges on GitHub for the project as it is set up now: not in supervised mode or with a forge section that
+    is off."""
     mode = forge_flow._wanted(conn, project)
-    return bool(mode and mode.on) and any(t["id"] == tid for t in due(conn, project["id"]))
+    return bool(mode and mode.on)
+
+
+def on_its_way(conn: sqlite3.Connection, project: dict, tid: str) -> bool:
+    """The merge step merges this task now: it waits for that, and moshpit merges on GitHub for the project. Else the
+    gate's card says that nothing was merged."""
+    return _merges(conn, project) and any(t["id"] == tid for t in due(conn, project["id"]))
 
 
 def last(conn: sqlite3.Connection, pid: str, tid: str, gate: str) -> dict:
@@ -91,7 +99,8 @@ def last(conn: sqlite3.Connection, pid: str, tid: str, gate: str) -> dict:
     return json.loads(row["detail"]) if row else {}
 
 
-def record(conn: sqlite3.Connection, task: dict, outcome: str, why: str, names: tuple[str, ...], now: datetime) -> bool:
+def record(conn: sqlite3.Connection, task: dict, outcome: str, why: str, names: tuple[str, ...], now: datetime,
+           *, merged: bool = False) -> bool:
     """Keep the answer of a step when it is not the one kept already. True when a row was written; the caller commits."""
     pid, tid, gate = task["project_id"], task["id"], task["gate"]
     was = last(conn, pid, tid, gate)
@@ -100,6 +109,8 @@ def record(conn: sqlite3.Connection, task: dict, outcome: str, why: str, names: 
     told = (why in _AT_ONCE or bool(was.get("told") and was.get("why") not in _AT_ONCE)
             or (outcome == "wait" and why != "settling" and waited >= TELL_AFTER_S))
     now_said = {"gate": gate, "outcome": outcome, "why": why, "names": list(names), "told": told}
+    if merged:  # a person merged it and it could not be taken over: not tried again by itself
+        now_said["merged"] = True
     if was == now_said:
         return False
     audit.record(conn, pid, ACTION, "task", tid, now_said, actor_type="moshpit", actor_id="moshpit")
@@ -125,11 +136,61 @@ def text(said: dict) -> str:
             f"{_WAITS.get(why, 'moshpit is still waiting.').format(names=names)}")
 
 
+def again(conn: sqlite3.Connection, task: dict, actor: str) -> None:
+    """A person asks for another try: the answer that was kept no longer stands. The caller commits."""
+    audit.record(conn, task["project_id"], ACTION, "task", task["id"],
+                 {"gate": task["gate"], "outcome": "again", "why": "", "names": [], "told": False},
+                 actor_type="human", actor_id=actor)
+
+
+def shown(said: dict, merges: bool) -> dict | None:
+    """What the person sees of the last answer, or None: nothing to know yet. `merges`: moshpit still merges on GitHub
+    for the project; if not, there is nothing to try again."""
+    if not (said.get("told") or said.get("outcome") == "stop"):
+        return None
+    if merges:
+        return {"text": text(said), "try_again": said["outcome"] == "stop"}
+    start = "It is merged on GitHub, but not finished." if said["why"] in _ON_GITHUB else "Not merged on GitHub."
+    return {"text": f"{start} {_WAITS['off']}", "try_again": False}
+
+
+@dataclass
+class Card:
+    wait: dict | None  # what `shown` gave
+    moving: bool  # the merge step has it and did not stop: an earlier reason why it was not merged no longer holds
+
+
+def cards(conn: sqlite3.Connection, project_id: str) -> dict[str, Card]:
+    """Each merge gate that waits to be merged on GitHub."""
+    waiting = due(conn, project_id)
+    if not waiting:
+        return {}
+    merges = _merges(conn, dict(conn.execute("SELECT * FROM project WHERE id = ?", (project_id,)).fetchone()))
+    out = {}
+    for task in waiting:
+        said = last(conn, project_id, task["id"], task["gate"])
+        out[task["gate"]] = Card(shown(said, merges), merges and said.get("outcome") != "stop")
+    return out
+
+
+def _posting_off(conn: sqlite3.Connection, pid: str) -> bool:
+    try:
+        return not config.review_posting_enabled(config.data_dir_of(conn), pid)
+    except config.ConfigError:  # nothing is posted then either
+        return True
+
+
 def on_page(conn: sqlite3.Connection, project: dict) -> list[dict]:
-    """The waiting merges the person has to know of, for the project page."""
+    """The waiting merges the person has to know of, and the missing setup step, for the project page."""
+    pid = project["id"]
+    waiting = due(conn, pid)
+    merges = bool(waiting) and _merges(conn, project)
     out = []
-    for task in due(conn, project["id"]):
-        said = last(conn, project["id"], task["id"], task["gate"])
-        if said.get("told") or said.get("outcome") == "stop":
-            out.append({"id": task["id"], "title": task["title"], "text": text(said)})
+    if merges and _posting_off(conn, pid):
+        out.append({"id": "", "title": "Review posting is off", "try_again": False,
+                    "text": "Nothing is merged on GitHub while review posting is off (review_posting in "
+                            "integrations.yaml): moshpit's approving review has to be on the pull request."})
+    for task in waiting:
+        if wait := shown(last(conn, pid, task["id"], task["gate"]), merges):
+            out.append({"id": task["id"], "title": task["title"], **wait})
     return out
