@@ -1,6 +1,7 @@
 """The test run of an attached project on main, before its first task: only the commands a person accepted run, in a
 fresh checkout of one commit, and what comes back is stored for the page. Real bubblewrap and kernel; no network."""
 
+import subprocess
 import threading
 from pathlib import Path
 
@@ -211,6 +212,21 @@ def test_a_project_whose_main_branch_is_gone_has_no_run(env, code):
     accept(env, "test")
     with env.c.app.state.flow.conn() as c:
         assert c.execute("SELECT COUNT(*) FROM first_test_run").fetchone()[0] == 0
+
+
+def test_a_commit_of_main_that_cannot_be_checked_out_is_not_run(env, code):
+    name(env, code, test="python3 says.py ran 0")
+    # main now points at a commit whose files are not in the repository
+    text = f"tree {'1' * 40}\nauthor A <a@example.com> 0 +0000\ncommitter A <a@example.com> 0 +0000\n\nno files\n"
+    broken = subprocess.run(["git", "hash-object", "-t", "commit", "-w", "--stdin"], cwd=code, input=text, text=True,
+                            capture_output=True, check=True).stdout.strip()
+    run_git(code, "update-ref", "refs/heads/main", broken)
+    accept(env, "test")
+    with env.c.app.state.flow.conn() as c:
+        ran = first_tests.view(c, AID)
+    assert (ran["outcome"], ran["reason"], ran["commit"], ran["log_tail"]) == (
+        "not_run", "git could not make a checkout of main", broken, "")
+    assert not list((code / ".worktrees").glob("_first-*"))
 
 
 def test_only_the_end_of_a_long_output_is_stored(env, code):
