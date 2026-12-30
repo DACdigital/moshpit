@@ -518,6 +518,7 @@ class _Entry:
     dropped: bool = False  # moshpit no longer wants this run: it stops as soon as it is up
     stopped: bool = False  # a stop came while it was starting, before it was live: the start is refused
     done_only: bool = False  # its prompt is untrusted text: moshpit_done is its only tool and one turn is the run
+    kept_note: dict | None = None  # the kept note claimed at launch, riding the prompt: a failed launch keeps it again
 
     def order(self) -> tuple:
         return (0 if self.lead else 1, 0 if self.resuming else 1, self.task_created, self.seq)
@@ -1942,6 +1943,28 @@ class RunManager:
 
     # launch ----------------------------------------------------------------------------------
 
+    def _claim_kept_note(self, e: _Entry) -> None:
+        """A discovery role that launches claims the note kept for it: the text rides the prompt and the entry carries
+        the claim, so a launch that fails keeps the note again. The flow says which roles have a kept note, and the row
+        stays kept until this claim, so a cancel, a stop or a restart before it needs no hook here."""
+        if self.flow is None or e.role_id is None:
+            return
+        held = self.flow.kept_note_at_launch(e.project_id, e.role_id)
+        if held is None:
+            return
+        e.prompt = f"{e.prompt}\n\n{held['text']}"
+        e.kept_note = held
+
+    def _rekeep_kept_note(self, e: _Entry, reason: str) -> None:
+        """A launch that failed after it claimed a kept note keeps it again, in its first place. The re-keep never
+        masks the failure that ended the launch: a problem writing it is logged, not raised."""
+        if self.flow is None or e.kept_note is None or e.role_id is None:
+            return
+        try:
+            self.flow.launch_failed_kept(e.project_id, e.role_id, e.kept_note, reason)
+        except Exception:  # noqa: BLE001 - the original failure is what the caller must see
+            log.warning("a failed launch could not keep its note again", exc_info=True)
+
     async def _launch(self, e: _Entry) -> None:
         self._launching += 1
         self._starting[id(e)] = e  # out of the queue, not live yet: its chat refs stay held
@@ -1950,8 +1973,10 @@ class RunManager:
             self._launching_tasks[key] = self._launching_tasks.get(key, 0) + 1  # no await before this
         try:
             await self._launch_inner(e)
-        except RunError:
-            if e.stopped:
+        except BaseException as ex:
+            if e.kept_note is not None:  # it claimed a note: a launch that failed keeps it again, in its place
+                self._rekeep_kept_note(e, _start_failure(ex))
+            if isinstance(ex, RunError) and e.stopped:
                 self._no_review(e)
             raise
         finally:
@@ -2042,6 +2067,7 @@ class RunManager:
         tools = _Tools(self, live)
         budget = setup["budget"]
         self._refuse_stopped(e)  # again, after the last await: a stop may have come while this start waited
+        self._claim_kept_note(e)  # the role's kept note rides this start's prompt, claimed once at the launch moment
         programs, programs_problem = load_programs(self.data_dir)
         live.spec = RunSpec(
             run_id=e.run_id, agent_id=e.agent_id,
