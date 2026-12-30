@@ -135,7 +135,7 @@ def make(repo: Path | str, commit: str, data_dir: Path | str, limits: Limits = L
             else:
                 kept.append((sha, path, size))
     except RunnerError as e:
-        raise _failed(str(e)) from None
+        raise _failed(type(e).__name__) from None  # also when the listing is over its time or size limit
     if sum(size for _, _, size in kept) > limits.total_bytes:
         raise _failed(f"its files are more than {limits.total_bytes} bytes")
     folder = Path(tempfile.mkdtemp(prefix=PREFIX, dir=home))
