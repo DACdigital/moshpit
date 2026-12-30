@@ -67,7 +67,9 @@ def test_attaching_says_what_is_there_and_changes_nothing(client, repo):
     checkout = body["folder"]
     assert (checkout["changed"], checkout["untracked"]) == (["README.md"], ["notes.txt"])
     assert body["first_look"]["fetch_problem"] == "there is no remote to fetch from"
-    assert client.get("/v1/attach/invoice-desk").json() == body
+    got = client.get("/v1/attach/invoice-desk").json()
+    assert {k: got[k] for k in body} == body, "the look changes between the create and the GET"
+    assert {"note", "areas", "left_out"} <= set(got), "the page reads the areas, the left-out and the note from the GET"
     assert checksum(repo) == before
 
 
@@ -99,7 +101,8 @@ def test_the_attachment_is_still_there_after_a_restart(database, repo):
     with TestClient(create_app(database)) as first:
         made = attach(first, repo).json()
     with TestClient(create_app(database)) as second:
-        assert second.get(f"/v1/attach/{made['id']}").json() == made
+        got = second.get(f"/v1/attach/{made['id']}").json()
+        assert {k: got[k] for k in made} == made, "the attachment changes across a restart"
 
 
 def test_an_unknown_attachment_is_not_found(client):
