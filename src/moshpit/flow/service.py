@@ -61,8 +61,11 @@ REVIEW_FIXES = {"NO_WORKTREE": "Bring the worktree folder back, then retry the r
                 "COMMAND_NOT_ACCEPTED": "Then retry the review",  # the refusal itself says where to accept it
                 "COMMAND_UNUSABLE": "Then retry the review",
                 "MERGE_CHECK_ERROR": "Check that the project repository is healthy, then retry the review"}
+RECHECKS = 2  # merge checks for one merge whose main moved, before it is refused
+CHECK_SAID_NO = ("MERGE_CHECK", "MERGE_HYGIENE", "ACCEPTANCE_RED_ON_MAIN", "ACCEPTANCE_NOT_RUN")  # with MergeCheckFailed
 MERGE_WAITS = ("NOT_IN_REVIEW", "REVIEW_CHANGES", "REVIEW_REQUIRED", "MERGE_CHECK_RUNNING", "ACCEPTANCE_PENDING",
                "PUSH_KEYS_UNKNOWN", scenario_change.PENDING)  # a merge request that waits, not one that failed
+ROUND_NOTE = "round_note"  # the held step that gives the analyst the note of a round sent back
 LONG_STEPS = ("_ask_again", "_auto_merge_request")  # held steps that take minutes
 # The codes whose fix is known: trying again cannot change them. The one list for both readers: the queue gives such a
 # start up at its first refusal (`_count_failure`), and the failed-step notice adds the fix text (`_known_fix`).
@@ -71,7 +74,7 @@ PUSH_STOP_S = 10  # how long a stop of the server waits for its pushes to end
 PO_RESTARTS = 3  # restarts of a po-agent that ended without writing scenarios
 PO_SKIPPED = "skipped"  # _start_po: the item was skipped, nothing started
 # background steps that bring Discovery something: while one is there, nothing is reported missing
-ON_WAY = ("start challenge", "start verdict", "open fix round", "send message", "send reminder", "_reject_notice")
+ON_WAY = ("start challenge", "start verdict", "_fix_notice", "send message", "send reminder", "_reject_notice")
 VERDICT_ASKS = 3  # times the lead is asked for a Discovery verdict before the person has to act
 LEAD_SILENT = "LEAD_SILENT"  # GateError code: moshpit no longer starts the silent lead by itself
 LEAD_WAITS = "LEAD_WAITS"  # GateError code: the lead's start still waits, so what is for it waits too
@@ -316,6 +319,7 @@ class FlowService:
         self.forge_for: Callable[[dict, str], forge.Forge | None] = self._default_forge_for
         self.pr_runner = forge.default_runner  # runs `gh` and `glab`; tests inject a fake
         self.checking: dict[tuple[str, str], str] = {}  # (project, task) -> "tests" or "merge check" running
+        self._checker: dict[tuple[str, str], int] = {}  # (project, task) -> the thread of its merge check
         self._acc_lock = asyncio.Lock()  # one acceptance step at a time
         self._stopping = threading.Event()  # the server stops
         # One push at a time per project: the commits of a task leave in order.
@@ -326,6 +330,8 @@ class FlowService:
         self._pictured: dict[tuple[str, str], tuple[str, str]] = {}  # task -> (commit, queued_at) of a pictured queued start
         self._po_restarts: dict[tuple[str, str], int] = {}
         self._notes_lock = asyncio.Lock()  # one delivery at a time: a note reaches one planner
+        self._round_note_lock = asyncio.Lock()  # and the note of a round sent back one analyst
+        self._round_note_waits: set[tuple[str, str]] = set()  # the runs whose start a kept note waits for
         self._note_starts: dict[str, int] = {}
         self._build_notices: set[tuple[str, str]] = set()  # (project, words) of a Build-start notice being sent
         self.step_locks: dict[str, asyncio.Lock] = {}  # autopilot.lock, per project
@@ -470,10 +476,11 @@ class FlowService:
         if block:
             prompt += "\n\n" + block
         try:
-            return await self.get_mgr().start_phase_run(pid, agent, prompt, actor_id=self.actor,
-                                                        refs=[ref] if ref else None, on_run_id=on_run_id)
+            run = await self.get_mgr().start_phase_run(pid, agent, prompt, actor_id=self.actor,
+                                                       refs=[ref] if ref else None, on_run_id=on_run_id)
         except RunError as e:
             raise GateError(e.status, e.code, e.message)
+        return run
 
     async def _wait_run_end(self, pid: str, run_id: str) -> bool:
         """Wait until the run is gone, and stop it when it takes too long: a builder that said done may go on.
@@ -750,6 +757,89 @@ class FlowService:
                     raise
                 await asyncio.sleep(self.poll_s)
         return None
+
+    def _kept_row(self, c, pid: str, role: str):
+        """The newest kept note of a role that no delivered or dropped row has consumed yet: newest by the notice's
+        own creation (the made rowid a kept row carries), so a notice that fails late does not outrank a newer one.
+        A row without its text is never claimed and never dropped: the mark stays, so a later round can still carry
+        it."""
+        return c.execute("SELECT id, detail FROM audit_event WHERE project_id = ? AND action = 'fix note not"
+                         " delivered' AND object_id = ? AND json_extract(detail, '$.text') IS NOT NULL AND id >"
+                         " COALESCE((SELECT MAX(id) FROM audit_event WHERE project_id = ? AND object_id = ? AND"
+                         " action IN ('fix note delivered', 'fix note dropped')), 0) ORDER BY COALESCE(json_extract"
+                         "(detail, '$.made'), id) DESC, id DESC LIMIT 1",
+                         (pid, role, pid, role)).fetchone()
+
+    def _claim_kept(self, pid: str, role: str) -> dict | None:
+        """The newest kept note of a role, claimed: the check and the delivered row are one write lock, so a second
+        start at the same time finds the note delivered. None when there is nothing to send, or the note is stale:
+        it is dropped, not sent. Staleness is judged from the notice's own creation when the row carries it, else
+        from the first kept row, so a re-kept note keeps its place against what happened since."""
+        with self.conn() as c:
+            db.begin_write(c)
+            row = self._kept_row(c, pid, role)
+            out = None
+            if row is not None:
+                kept = json.loads(row["detail"])
+                origin = kept.get("kept") or row["id"]
+                made = kept.get("made")
+                stale = self._kept_stale(c, pid, made or origin)
+                if stale:
+                    audit.record(c, pid, "fix note dropped", "discovery", role, {"reason": stale, "kept": row["id"]},
+                                 actor_type="moshpit", actor_id="moshpit")
+                else:
+                    audit.record(c, pid, "fix note delivered", "discovery", role,
+                                 {"kept": row["id"], "kind": kept.get("kind")}, actor_type="moshpit", actor_id="moshpit")
+                    out = {"text": kept["text"], "person": bool(kept.get("person")), "kind": kept.get("kind"),
+                           "kept": origin, **({"made": made} if made else {})}
+            c.commit()
+            return out
+
+    def _kept_stale(self, c, pid: str, kept_rowid: int) -> str | None:
+        """Why a kept note is stale: a newer sign, send-back, rejection or fix round, or the rows it belonged to are
+        gone."""
+        ev = c.execute("SELECT action FROM audit_event WHERE project_id = ? AND object_id = ? AND rowid > ? AND"
+                       " action IN ('signed documents', 'sent back discovery', 'discovery rejected', 'opened fix"
+                       " round') ORDER BY rowid LIMIT 1", (pid, pid, kept_rowid)).fetchone()
+        if ev:
+            return {"signed documents": "Discovery is signed", "sent back discovery": "Discovery was sent back again",
+                    "discovery rejected": "Discovery was rejected", "opened fix round": "a newer fix round is open"
+                    }[ev["action"]]
+        if not c.execute("SELECT 1 FROM project WHERE id = ?", (pid,)).fetchone():
+            return "the project is gone"
+        if not c.execute("SELECT 1 FROM discovery WHERE project_id = ?", (pid,)).fetchone():
+            return "discovery is gone"
+        return None
+
+    def kept_note_at_launch(self, pid: str, role_id: str) -> dict | None:
+        """The kept note of the role that is really launching, at the moment it launches. The manager asks this
+        synchronously before its run row exists and rides the text on the start prompt. The row stays kept until this
+        claim, so a cancel, a stop, a kill or a restart between the queue and the launch needs no hook: the row is
+        still there at the launch, or gone with the project."""
+        if role_id not in discovery.DOC_OF_ROLE:
+            return None
+        return self._claim_kept(pid, role_id)
+
+    def launch_failed_kept(self, pid: str, role_id: str, held: dict, reason: str) -> None:
+        """A claimed note did not go out with its run: keep it again, in its original place. The re-kept row carries
+        the first kept row's id and the notice's own creation, so staleness is judged from when the note was first
+        written, not from the retry. This is the one place a failed launch re-keeps."""
+        with self.conn() as c:
+            audit.record(c, pid, "fix note not delivered", "discovery", role_id,
+                         {"kind": held.get("kind"), "text": held["text"],
+                          **({"person": True} if held.get("person") else {}), "reason": reason,
+                          "kept": held.get("kept"), **({"made": held["made"]} if held.get("made") else {})},
+                         actor_type="moshpit", actor_id="moshpit")
+            c.commit()
+            discovery.publish(self.bus, pid, "discovery", stage=discovery.state(c, self.project(c, pid))["stage"])
+
+    def _drop_kept_notes(self, c, pid: str, reason: str) -> None:
+        """Every kept note of the project is stale now: each drop is an audit row of its own. The caller commits."""
+        for role in discovery.DOC_OF_ROLE:
+            row = self._kept_row(c, pid, role)
+            if row is not None:
+                audit.record(c, pid, "fix note dropped", "discovery", role, {"reason": reason, "kept": row["id"]},
+                             actor_type="moshpit", actor_id="moshpit")
 
     def _new_crew_round(self, c, p: dict, by: tuple[str, str] | None = None, **note: str) -> None:
         """`by` None: the person at the screen."""
@@ -1133,7 +1223,7 @@ class FlowService:
             c.commit()
 
     async def verdict_write(self, pid: str, agent_id: str, best: bool, summary: str, tradeoffs: list[str]) -> str:
-        opened: list[tuple[int, str]] = []  # (round, note) of the fix round this verdict opens
+        opened: list[tuple[int, str, int]] = []  # (round, note, made) of the fix round this verdict opens
         with self.conn() as c:
             p = self.project(c, pid)
             self.require_phase(p, "discovery")
@@ -1155,16 +1245,17 @@ class FlowService:
                 note = scrub_paths("\n".join([v["summary"], *(f"- {t}" for t in v["tradeoffs"])]))[:discovery.NOTE_MAX]
                 audit.record(c, pid, "opened fix round", "discovery", pid, {"round": n, "note": note},
                              actor_type="agent", actor_id=agent_id)
+                made = c.execute("SELECT last_insert_rowid()").fetchone()[0]  # the notice's own creation
                 self._new_crew_round(c, p, ("agent", agent_id), note=note)
-                opened.append((n, note))
+                opened.append((n, note, made))
                 return {"stage": "working", "ba_ready": False, "architect_ready": False,
                         "ba_challenged": False, "architect_challenged": False}
 
             discovery.write_verdict(c, self.bus, p, best, summary, tradeoffs, actor_id=agent_id, then=then)
             auto = p["autonomy"] == "autonomous"
         if opened:
-            n, note = opened[0]
-            self._bg(self._fix_notice(pid, n, note), "open fix round", pid)
+            n, note, made = opened[0]
+            self._later(self._fix_notice, pid, n, note, made)  # a kept step: a pause or a stop holds it for the resume
             with self.conn() as c:
                 line = self.next_line(c, pid, tuple(discovery.DOC_OF_ROLE))  # both get the note now
             return f"ok. The verdict is saved. Fix round {n} is open. {line}"
@@ -1179,24 +1270,41 @@ class FlowService:
         saved = "Discovery is ready to sign." if discovery.ready_verdict(st) else "The human decides: send back or sign."
         return f"ok. The verdict is saved. {saved} {line}"
 
-    async def _fix_notice(self, pid: str, n: int, note: str) -> None:
+    async def _note_to_roles(self, pid: str, text: str, base: dict[str, object], *, kind: str,
+                             person: bool = False, made: int = 0) -> None:
+        """One Discovery note to both roles, one at a time. A role that cannot take it gets an audit row of its own,
+        kept with its text: the loss is never silent, the other role still gets the note, and the kept one goes out
+        when that role next starts. `made` is the rowid of the event that asked for the notice: when a newer notice
+        was already made while this one was starting or held, this one is dropped instead of going out stale."""
+        if made:
+            with self.conn() as c:
+                if self._kept_stale(c, pid, made):
+                    return  # a newer send-back or fix round is already out or held: this notice is outdated
+        for role in discovery.DOC_OF_ROLE:
+            why: dict[str, object] = {"tries": self.max_tries}
+            try:
+                run = await self._deliver(pid, role, text, person=person)
+            except (RunError, GateError) as e:  # refused for this role: the other one still gets the note
+                if getattr(e, "code", None) in stops.CODES:  # a stop or a pause: the held step carries it, not a row
+                    raise
+                run, why = None, {"reason": short_reason(e.message)}
+            if run is None:  # not delivered: the row keeps the note, the stage line says so and the human decides
+                with self.conn() as c:
+                    audit.record(c, pid, "fix note not delivered", "discovery", role,
+                                 {**base, "text": text, "kind": kind,
+                                  **({"person": True} if person else {}),
+                                  **({"made": made} if made else {}), **why},
+                                 actor_type="moshpit", actor_id="moshpit")
+                    c.commit()
+                    discovery.publish(self.bus, pid, "discovery", stage=discovery.state(c, self.project(c, pid))["stage"])
+
+    async def _fix_notice(self, pid: str, n: int, note: str, made: int = 0) -> None:
         text = (f"The lead says not yet. Fix round {n} of {discovery.LEAD_ROUNDS - 1}. Note from the lead:\n\n{note}\n\n"
                 "Update your document, then call moshpit_discovery_ready again. The challenge round runs again when"
                 " both documents are ready.")
         with self.conn() as c:
             text += " " + self.next_line(c, pid, tuple(discovery.DOC_OF_ROLE))  # both get this note now
-        for role in discovery.DOC_OF_ROLE:
-            why: dict[str, object] = {"tries": self.max_tries}
-            try:
-                run = await self._deliver(pid, role, text)
-            except (RunError, GateError) as e:  # refused for this role: the other one still gets the note
-                run, why = None, {"reason": short_reason(e.message)}
-            if run is None:  # not delivered: the stage line says so and the human decides
-                with self.conn() as c:
-                    audit.record(c, pid, "fix note not delivered", "discovery", role,
-                                 {"round": n, **why}, actor_type="moshpit", actor_id="moshpit")
-                    c.commit()
-                    discovery.publish(self.bus, pid, "discovery", stage=discovery.state(c, self.project(c, pid))["stage"])
+        await self._note_to_roles(pid, text, {"round": n}, kind="fix round", made=made)
 
     def sign_discovery(self, c, pid: str) -> dict:
         """Raise the phase gate 'Sign the brief, architecture and estimate'. Allowed once both documents have their required sections."""
@@ -1237,6 +1345,7 @@ class FlowService:
         if not discovery_next.accepts("send_back", discovery.state(c, p)["stage"]):
             raise GateError(409, "NOT_STARTED", "Discovery has not started")
         audit.record(c, pid, "sent back discovery", "discovery", pid, {"note": note[:2000]}, actor_id=self.actor)
+        made = c.execute("SELECT last_insert_rowid()").fetchone()[0]  # the notice's own creation, before later steps insert
         autopilot.clear(c, pid, "discovery_gate")
         self._new_crew_round(c, p, note=note[:2000])
         gate = c.execute("SELECT id FROM approval WHERE project_id = ? AND gate = 'phase' AND status = 'open'"
@@ -1245,18 +1354,18 @@ class FlowService:
             approvals.show_verdict(c, pid, gate["id"], None, "no verdict yet")
         discovery.set_state(c, p, self.bus, stage="working", ba_ready=False, architect_ready=False,
                             ba_challenged=False, architect_challenged=False, verdict=None)  # commits all
-        self._later(self._reject_notice, pid, note, "The human", True)
+        self._later(self._reject_notice, pid, note, "The human", True, made)
         return {"discovery": "back to working"}
 
-    async def _reject_notice(self, pid: str, note: str | None, who: str = "The human", person: bool = False) -> None:
+    async def _reject_notice(self, pid: str, note: str | None, who: str = "The human", person: bool = False,
+                             made: int = 0) -> None:
         text = (f"{who} sent Discovery back to fix."
                 + (f" Note: {note}" if note else "") +
                 " Update your document, then call moshpit_discovery_ready again. The challenge round runs again"
                 " when both documents are ready.")
         with self.conn() as c:
             text += " " + self.next_line(c, pid, tuple(discovery.DOC_OF_ROLE))  # both get this note now
-        for role in discovery.DOC_OF_ROLE:  # a person's own goes on after a turn they cut, the lead's does not
-            await self._deliver(pid, role, text, person=person)
+        await self._note_to_roles(pid, text, {}, kind="send back", person=person, made=made)  # a person's own goes on after a turn they cut
 
     def discovery_rejected(self, c, a: dict) -> dict:
         p = self.project(c, a["project_id"])
@@ -1264,6 +1373,11 @@ class FlowService:
             with audit.approved(None, None):  # the person's own act, not a step that follows it
                 audit.record(c, p["id"], "sent back discovery", "discovery", p["id"],
                              {"note": (a.get("decision_note") or "")[:2000], "approval": a["id"]}, actor_id=self.actor)
+                made = c.execute("SELECT last_insert_rowid()").fetchone()[0]  # the notice's own creation
+        else:  # a program's rejection: a newer event than an older kept note, but the fix rounds keep their count
+            audit.record(c, p["id"], "discovery rejected", "discovery", p["id"],
+                         {"note": (a.get("decision_note") or "")[:2000], "approval": a["id"]}, actor_id=self.actor)
+            made = c.execute("SELECT last_insert_rowid()").fetchone()[0]  # the notice's own creation
         self._new_crew_round(c, p, note=(a.get("decision_note") or "")[:2000])
         discovery.set_state(c, p, self.bus, stage="working", ba_ready=False, architect_ready=False,
                             ba_challenged=False, architect_challenged=False, verdict=None)
@@ -1271,7 +1385,8 @@ class FlowService:
             self._later(self._stop_rounds, p["id"])  # no new round: moshpit says why and waits for a person
         else:
             who = self._who(a, "The human")
-            self._later(self._reject_notice, a["project_id"], a.get("decision_note"), who, a.get("decider_kind") == "human")
+            self._later(self._reject_notice, a["project_id"], a.get("decision_note"), who,
+                        a.get("decider_kind") == "human", made)
         return {"discovery": "back to working"}
 
     async def _stop_rounds(self, pid: str) -> None:
@@ -1874,13 +1989,8 @@ class FlowService:
             raise GateError(409, "START_FAILED", f"the {role} could not start; look at its run")
         return run
 
-    def _architect_at_work(self, c, pid: str, row) -> str | None:
-        """The run that does the architect's part now: the one noted, or one that goes on from it."""
-        mgr = self.get_mgr()
-        coming = mgr.coming(pid)
-        live = [r for project, r in mgr.live if project == pid and not mgr.going(pid, r)]
-        return next((r for r in [*live, *coming] if rounds.is_run(c, pid, row, "architect", r)
-                     or rounds.is_run(c, pid, row, "architect", coming.get(r))), None)
+    def _round_at_work(self, c, pid: str, row, role: str) -> str | None:
+        return rounds.at_work(c, self.get_mgr(), pid, row, role)
 
     def _round_run(self, pid: str, number: int, role: str) -> Callable[[str | None], None]:
         def note(run_id: str | None) -> None:  # before the run can write
@@ -1893,11 +2003,24 @@ class FlowService:
         """moshpit_change_write. The analyst's change starts the architect, or reaches the one already at work."""
         with self.conn() as c:
             p = self.project(c, pid)
-            row = rounds.write(c, p, role, run_id, change, actor_id=agent_id)
-            if role == "architect":
+            row = rounds.write(c, p, role, run_id, change, actor_id=agent_id, commit=role != "architect")
+            if role == "architect":  # the round waits for a signature and has its approval, or neither
+                title, payload, signing = rounds.signature(c, p, row)
+                events: list = []
+                card = approvals.raise_gate(c, self.bus, pid, "proposal", title[:200], payload=payload,
+                                            milestone_round=signing, defer=events).approval
+                if card is None:
+                    c.rollback()
+                    raise GateError(409, "NO_SIGNATURE", "the policy of the project lets nobody sign this change. "
+                                                         "Nothing was kept.")
+                c.commit()
+                for event, a in events:
+                    approvals.publish(self.bus, event, a)
+                if card["status"] == "approved":
+                    self._later(self.apply_round, pid)
                 return "ok. The change is complete and waits for a signature."
             prompt = rounds.architect_prompt(c, p, row)
-            at_work = self._architect_at_work(c, pid, row)
+            at_work = self._round_at_work(c, pid, row, "architect")
             # sent at once, it is read before the next write; a queued one is shown by the refusal of that write
             if not at_work or (pid, at_work) in self.get_mgr().live and not self.get_mgr().turn_active(pid, at_work):
                 rounds.note_shown(c, row)
@@ -1915,6 +2038,276 @@ class FlowService:
             return (f"Kept, but the architect could not start: {e.message}. Call moshpit_change_write again later "
                     "with the same change.")
         return "ok. The architect now writes what changes in the architecture."
+
+    async def apply_round(self, pid: str) -> None:
+        """Write the texts of a signed round and move it on. Safe to call at any time and again."""
+        with self.conn() as c:
+            db.begin_write(c)
+            p = self.project(c, pid)
+            row = rounds.open_round(c, pid)
+            if row is None or row["status"] != "sign":
+                return
+            card = rounds.approval_of(c, pid, row["number"])
+            if card is None or card["status"] != "approved":
+                return
+            payload = approvals.get(c, pid, card["id"])["payload"]
+            try:
+                if payload["brief"]:
+                    discovery.apply_brief_changes(c, self.bus, p, {b["section"]: b["text"] for b in payload["brief"]},
+                                                  payload["seen"], card["id"], actor_type="moshpit",
+                                                  actor_id="moshpit")
+            except (GateError, OSError, ReadError) as e:
+                c.rollback()
+                log.warning("the texts of the round %s were not written", card["id"], exc_info=e)
+                why = getattr(e, "message", None) or "the documents could not be written"
+            else:
+                rounds.signed(c, pid, row)
+                c.commit()
+                publish(self.bus, pid, "plan", event="milestones")
+                self._later(self.plan_round, pid)
+                return
+        await self.round_sent_back(pid, row["number"], f"The signed texts were not written: {why}")
+
+    async def round_sent_back(self, pid: str, number: int, why: str) -> None:
+        """No signature: the round goes back to the analyst with the reason. The note is kept until the analyst has
+        it (`round_note`)."""
+        with self.conn() as c:
+            db.begin_write(c)
+            p = self.project(c, pid)
+            row = rounds.get(c, pid, number)
+            if row["status"] != "sign":
+                return
+            note = (f"Your proposal was not signed. {why}\nSend it again with moshpit_change_write, changed as this "
+                    f"says.\n\n{rounds.proposal_text(row)}")
+            rounds.back(c, p, number, why)
+            stops.keep(c, pid, ROUND_NOTE, [pid, number, note])
+            c.commit()
+        publish(self.bus, pid, "plan", event="milestones")
+        try:
+            await self.round_note(pid, number, note)
+        except GateError as e:
+            if e.code not in stops.CODES:
+                raise
+
+    async def round_note(self, pid: str, number: int, note: str) -> None:
+        """Give the analyst the note of a round sent back: the one at work, else a new one. A kept step: it stays
+        until the analyst has the note, and a hold (a pause, a stop, a run that is not up yet) raises, so that it is
+        tried again when the hold lifts, a run ends or a seat resumes. No analyst can start: the round is dropped."""
+        async with self._round_note_lock:
+            mgr, kept = self.get_mgr(), {"project_id": pid, "step": ROUND_NOTE, "args": db.dumps([pid, number, note])}
+            with self.conn() as c:
+                db.begin_write(c)
+                row = rounds.get(c, pid, number)
+                if (not c.execute("SELECT 1 FROM held_step WHERE project_id = ? AND step = ? AND args = ?",
+                                  tuple(kept.values())).fetchone()
+                        or row is None or row["status"] != "questions" or row["delivers"] is not None):
+                    stops.done(c, kept)  # told already, or the analyst wrote again, or the round is over
+                    c.commit()
+                    return
+                at_work = self._round_at_work(c, pid, row, "analyst")
+                prompt = rounds.analyst_prompt(c, self.project(c, pid), row["milestone_id"]) + "\n\n" + note
+                c.commit()
+            if at_work and not mgr.hears(pid, at_work):  # queued, starting or taking over: no wait under the lock
+                if (pid, at_work) not in self._round_note_waits:
+                    self._round_note_waits.add((pid, at_work))
+                    self._spawn(self._round_note_when_up(pid, at_work), name=f"round note {pid}")
+                raise GateError(409, stops.HELD, "the analyst is not up yet")
+            if at_work:
+                try:
+                    await mgr.send_message(pid, at_work, note)  # during its turn it is queued for the turn end
+                except RunError as e:
+                    raise GateError(409, stops.HELD, f"the analyst cannot be told now: {e.message}") from e
+            else:
+                try:
+                    await self._start_round(pid, "analyst", prompt, number)
+                except GateError as e:
+                    hold = e.code in (*stops.CODES, "AGENT_BUSY")
+                    with self.conn() as c:
+                        db.begin_write(c)
+                        if hold:
+                            rounds.note_run(c, pid, number, "analyst", row["analyst_run"])
+                        else:
+                            rounds.drop(c, pid, number, f"no analyst could start: {e.message}", was="questions")
+                            stops.done(c, kept)
+                        c.commit()
+                    if hold:
+                        raise GateError(409, stops.HELD, e.message) from e
+                    publish(self.bus, pid, "plan", event="milestones")
+                    log.warning("no analyst could start for a round of %s sent back, the round is dropped: %s", pid, e.message)
+                    return
+            with self.conn() as c:
+                stops.done(c, kept)
+                c.commit()
+
+    async def _round_note_when_up(self, pid: str, run_id: str) -> None:
+        """Try the kept notes again once the run can be told (live is not enough: its session opens after that), or
+        will not come."""
+        mgr = self.get_mgr()
+        try:
+            while not mgr.hears(pid, run_id) and ((pid, run_id) in mgr.live or run_id in mgr.coming(pid)):
+                await asyncio.sleep(self.poll_s)
+        finally:
+            self._round_note_waits.discard((pid, run_id))
+        await self._round_notes()
+
+    async def _round_notes(self) -> None:
+        """A run ended or a seat resumed: the analyst of a round sent back may take its note now."""
+        with self.conn() as c:
+            rows = [r for r in stops.kept(c) if r["step"] == ROUND_NOTE]
+        for row in rows:
+            try:
+                await self.round_note(*json.loads(row["args"]))
+            except GateError as e:
+                if e.code not in stops.CODES:
+                    log.exception("the note of a round of %s sent back was not given", row["project_id"])
+            except Exception:  # noqa: BLE001 - one project must not stop the others
+                log.exception("the note of a round of %s sent back was not given", row["project_id"])
+
+    async def plan_round(self, pid: str) -> None:
+        """Start the planner of a signed round, once. Another plan writer at work: the next run end tries again. A
+        planner that could not start is a stopped run: a person starts it again."""
+        try:
+            await self._plan_round(pid)
+        except GateError as e:
+            if e.code in stops.CODES:  # a pause or a stop: kept as a held step, and made when the hold lifts
+                raise
+            log.warning("the planner of a milestone round of %s could not be started: %s", pid, e.message)
+
+    async def _plan_round(self, pid: str) -> None:
+        with self.conn() as c:
+            db.begin_write(c)
+            row = rounds.open_round(c, pid)
+            if row is None or row["status"] != "plan" or row["planner_run"] is not None or self.plan_writer(c, pid):
+                return
+            number, prompt = row["number"], rounds.planner_prompt(c, self.project(c, pid), row)
+            rounds.claim_planner(c, pid, number)
+            c.commit()
+        try:
+            await self._start_round(pid, "planner", prompt, number)
+        except BaseException as e:
+            with self.conn() as c:
+                if getattr(e, "code", None) == "START_FAILED":  # there is a run, and it failed: a person's to retry
+                    rounds.free_planner(c, pid, number)
+                else:  # refused or cut off: no run, whatever id was noted for it
+                    rounds.reset_run(c, pid, number, "planner")
+                c.commit()
+            raise
+
+    async def go_on_rounds(self) -> None:
+        """After a run ended or the server started: the step a signature or a crash left undone. A run that stopped
+        is not started again by itself; a person does that."""
+        with self.conn() as c:
+            open_ = [(r["project_id"], r["number"]) for r in c.execute(
+                f"SELECT project_id, number FROM milestone_round WHERE {rounds.OPEN} ORDER BY project_id")]
+        for pid, number in open_:
+            try:
+                await self._go_on_round(pid, number)
+            except GateError as e:
+                if e.code not in stops.CODES:
+                    log.exception("the round of %s could not go on", pid)
+            except Exception:  # noqa: BLE001 - one project must not stop the others
+                log.exception("the round of %s could not go on", pid)
+
+    async def _go_on_round(self, pid: str, number: int) -> None:
+        with self.conn() as c:
+            db.begin_write(c)
+            rounds.planned(c, pid, number)  # the plan was written and the server stopped before the round closed
+            c.commit()
+            status = rounds.get(c, pid, number)["status"]
+            card = rounds.approval_of(c, pid, number) if status == "sign" else None
+            note = approvals.get(c, pid, card["id"])["decision_note"] if card and card["status"] == "rejected" else ""
+        if card and card["status"] == "rejected":
+            await self.round_sent_back(pid, number, f"Reason: {note or 'none given'}")
+        elif card and card["status"] == "withdrawn":
+            with self.conn() as c:
+                db.begin_write(c)
+                rounds.drop(c, pid, number, "the signature was withdrawn")
+                c.commit()
+            publish(self.bus, pid, "plan", event="milestones")
+        await self.apply_round(pid)
+        try:
+            await self.plan_round(pid)
+        except GateError as e:
+            if e.code in stops.CODES:  # nobody keeps a step that was not started with `_later`
+                with self.conn() as c:
+                    stops.keep(c, pid, "plan_round", [pid])
+                    c.commit()
+            raise
+
+    async def _rounds_at_boot(self) -> None:
+        with self.conn() as c:
+            for r in c.execute("SELECT project_id FROM milestone_round WHERE planner_run = ''").fetchall():
+                rounds.free_planner(c, r["project_id"])
+            c.commit()
+        await self.go_on_rounds()
+
+    async def retry_round(self, pid: str) -> None:
+        """A person's: the run of the open round stopped, start it again. A start that fails leaves the round as it
+        was and says so. No route calls it yet."""
+        with self.conn() as c:
+            db.begin_write(c)
+            p = self.project(c, pid)
+            row = rounds.open_round(c, pid)
+            role = None if row is None else self._round_stopped(c, pid, row)
+            if row is None or role is None:
+                raise GateError(409, "NO_ROUND", "no run of an open round has stopped")
+            rounds.reset_run(c, pid, row["number"], role)
+            if role == "analyst":  # one of a round sent back: with the reason, which the last one may have had alone
+                prompt = "\n\n".join(filter(None, [rounds.analyst_prompt(c, p, row["milestone_id"]),
+                                                    rounds.sent_back_note(c, pid, row)]))
+            elif role == "architect":
+                prompt = rounds.architect_prompt(c, p, row)
+                rounds.note_shown(c, row)
+            c.commit()
+        try:
+            if role == "planner":
+                await self._plan_round(pid)
+            else:
+                await self._start_round(pid, role, prompt, row["number"])
+        except BaseException:
+            with self.conn() as c:
+                rounds.put_back_run(c, row, role)
+                c.commit()
+            raise
+        if role == "analyst":  # its prompt had the note
+            with self.conn() as c:
+                c.execute("DELETE FROM held_step WHERE project_id = ? AND step = ? AND json_extract(args, '$[1]') = ?",
+                          (pid, ROUND_NOTE, row["number"]))
+                c.commit()
+
+    def _round_stopped(self, c, pid: str, row) -> str | None:
+        """The role whose run the round waits for and that is gone: no run goes on from it, and none is starting."""
+        if row["status"] == "plan":
+            role = "planner"
+        elif row["status"] == "questions":
+            role = "analyst" if row["delivers"] is None else "architect"
+        else:
+            return None
+        return None if row[f"{role}_run"] == "" or self._round_at_work(c, pid, row, role) else role
+
+    async def drop_round(self, pid: str) -> None:
+        """A person's: the milestone stays kept, nothing of the brief changed. No route calls it yet."""
+        with self.conn() as c:
+            db.begin_write(c)
+            row = rounds.abandon(c, pid, self.actor)
+            at_work = [role for role in ("analyst", "architect") if self._round_at_work(c, pid, row, role)]
+            c.commit()
+        publish(self.bus, pid, "plan", event="milestones")
+        for role in at_work:
+            await self.get_mgr().stop_role(pid, role)
+
+    def _round_decided(self, c, a: dict) -> dict:
+        pid, number = a["project_id"], a["payload"]["milestone_round"]["number"]
+        if a["status"] == "withdrawn":
+            rounds.drop(c, pid, number, "the signature was withdrawn")
+            c.commit()
+            return {}
+        if a["status"] == "approved":
+            self._later(self.apply_round, pid)
+        else:
+            self._later(self.round_sent_back, pid, number,
+                        f"Reason: {a['decision_note'] or 'none given'}")
+        return {}
 
     def _asked_and_open(self, c, pid: str) -> list[str]:
         rows = c.execute("SELECT payload FROM approval WHERE project_id = ? AND gate = 'stuck' AND status = 'open' AND"
@@ -1975,11 +2368,17 @@ class FlowService:
             card = chat_apply.card_of_run(c, pid, run_id)
             if card:
                 chat_apply.refuse_beyond(c, pid, card[1], plan_doc)
-            res = plan.write_plan(c, self.bus, self.project(c, pid), plan_doc, agent_id=agent_id,
-                                  scope=chat_apply.scope(card[1]) if card else None,
-                                  fill={m["id"]: m["name"] for m in future.told(c, pid, run_id)})
+            signed = rounds.planner_scope(c, pid, run_id)
+            scope = (plan_scope.Scope(items=rounds.items_of(c, pid, signed["id"]), new_in=frozenset({signed["id"]}))
+                     if signed else chat_apply.scope(card[1]) if card else None)
+            res = plan.write_plan(c, self.bus, self.project(c, pid), plan_doc, agent_id=agent_id, scope=scope,
+                                  fill={signed["id"]: signed["name"]} if signed else
+                                  {m["id"]: m["name"] for m in future.told(c, pid, run_id)})
             if card:
                 chat_apply.note_tasks(c, pid, card[0], [t["task_id"] for t in res["tasks"]])
+            if signed:
+                rounds.planned(c, pid, signed["number"])
+                c.commit()
         return (f"ok. Created {len(res['tasks'])} task(s): " + ", ".join(t["task_id"] for t in res["tasks"]) +
                 ". Each has a spec gate; the human approves the specs."
                 + (f" Cancelled the replaced task(s): {', '.join(res['cancelled'])}." if res["cancelled"] else ""))
@@ -2945,8 +3344,10 @@ class FlowService:
                 return "unchanged"
             # the test task has its own count (_tests_back): its results come from the merge check
             fails = 0 if acceptance.is_test_task(c, self.project(c, pid), t) else checks.failed_runs(c, pid, tid)
-            if fails >= self.max_test_failures:
-                gave_up = f"{fails} failed test runs" + (f". {stuck_note}" if stuck_note else "")
+            clashes = retry.conflicts(c, pid, tid)  # else a branch that never fits main goes round without end
+            if fails + clashes >= self.max_test_failures:
+                gave_up = " and ".join([f"{fails} failed test runs"] * bool(fails or not clashes) + [
+                    f"{clashes} merge check{'s' * (clashes > 1)} that found a conflict"] * bool(clashes)) + (f". {stuck_note}" if stuck_note else "")
         if gave_up:  # the one stuck path: the card cause, the audit row and one notice to the lead
             await self.review_step_failed(pid, tid, "TEST_FAILURES", gave_up)
             return "stuck"
@@ -3037,6 +3438,8 @@ class FlowService:
         stalled pass. (An agent or role added calls kick_start_queue: only the queue.)"""
         self._later(self._after_run_end)
         self._later(self._apply_all_cards)  # a plan writer ended: an accepted card may go on
+        self._later(self.go_on_rounds)
+        self._later(self._round_notes)
         self._later(self.go_on)
 
     def pick_up_left_work(self) -> None:
@@ -3087,6 +3490,7 @@ class FlowService:
     async def start_queue_at_boot(self) -> None:
         self._later(self._after_boot)
         self._later(self._apply_all_cards)
+        self._later(self._rounds_at_boot)
         self._later(self._look_at_every_main)
         self._later(self.go_on)
         self._later(self.retry_posts)
@@ -3221,6 +3625,7 @@ class FlowService:
                 await self.deliver_planner_notes(pid)
             except Exception:  # noqa: BLE001 - one project must not stop the others
                 log.exception("the planner notes of %s could not be delivered", pid)
+        await self._round_notes()  # a seat resumed: what was kept for an analyst
 
     async def drain_start_queue(self) -> None:
         """Try every queued start once. A busy refusal stays queued and is not counted; a start that is no longer
@@ -3576,34 +3981,49 @@ class FlowService:
                     await self._wait_for_keys()  # the checks take minutes: the next request must not be dropped
         except merge.CredentialFound as e:  # not back to the builder: no new commit takes it out of the branch
             await self.review_step_failed(pid, tid, e.code, e.message, kind="credential")
-        except MergeCheckFailed as e:
+        except GateError as e:
+            await self._merge_refused(pid, tid, e)
+        except Exception as e:  # noqa: BLE001 - a git or gate error of the merge check must show, never end in a log
+            await self.review_step_failed(pid, tid, type(e).__name__, self._cause_of(pid, e), kind="merge_request")
+        finally:  # here and not in `work`: `_later` does not reach the loop from that thread
+            self.ready_held(pid, tid)
+
+    async def _merge_refused(self, pid: str, tid: str, e: GateError) -> None:
+        """What a refused merge request of moshpit leads to: a send-back, a stuck task, or a note of what it waits for."""
+        if isinstance(e, MergeCheckFailed):
             if e.stops:
                 await self.review_step_failed(
                     pid, tid, "MERGE_CHECK", e.why, kind=e.stops, notice=" If a test does not say what its scenario "
                     f"says, send the tests of {e.tests} back with moshpit_tests_send_back." if e.tests else "")
             else:
                 await self._tests_back(pid, e.task, e.why)
-        except GateError as e:
-            if e.code in stops.CODES:
-                raise  # held, not failed: the step is kept
-            if e.code in ("MERGE_CHECK", "MERGE_HYGIENE"):
-                await self._send_back(pid, tid, f"The review approved the task, but the merge request failed "
-                                      f"({e.code}):\n\n{e.message}\n\nFix it, rerun the tests, and call moshpit_done again.")
-                return
-            with self.conn() as c:  # one card on the home page says what is missing, so no task is stuck for it
-                for_command = e.code in acceptance.COMMAND_WAITS and acceptance.command_wait(c, self.project(c, pid)) is not None
-            if e.code in MERGE_WAITS or for_command:  # nothing failed: someone is on it, or something is still to come
-                with self.conn() as c:
-                    audit.record(c, pid, acceptance.WAITS_ACTION, "task", tid, {"code": e.code, "error": e.message},
-                                 actor_type="moshpit", actor_id="moshpit")
-                    c.commit()
-                if e.code == "REVIEW_REQUIRED":  # its approval asks for the merge again
-                    await self._review_unread_tests(pid)
-                return
-            await self.review_step_failed(pid, tid, e.code, self._cause_of(pid, e), kind="merge_request")
-        except Exception as e:  # noqa: BLE001 - a git or gate error of the merge check must show, never end in a log
-            await self.review_step_failed(pid, tid, type(e).__name__, self._cause_of(pid, e), kind="merge_request")
-        finally:  # here and not in `work`: `_later` does not reach the loop from that thread
+            return
+        if e.code in stops.CODES:
+            raise e  # held, not failed: the step is kept
+        if e.code in ("MERGE_CHECK", "MERGE_HYGIENE"):
+            await self._send_back(pid, tid, f"The review approved the task, but the merge request failed "
+                                  f"({e.code}):\n\n{e.message}\n\nFix it, rerun the tests, and call moshpit_done again.")
+            return
+        with self.conn() as c:  # one card on the home page says what is missing, so no task is stuck for it
+            for_command = e.code in acceptance.COMMAND_WAITS and acceptance.command_wait(c, self.project(c, pid)) is not None
+        if e.code in MERGE_WAITS or for_command:  # nothing failed: someone is on it, or something is still to come
+            with self.conn() as c:
+                audit.record(c, pid, acceptance.WAITS_ACTION, "task", tid, {"code": e.code, "error": e.message},
+                             actor_type="moshpit", actor_id="moshpit")
+                c.commit()
+            if e.code == "REVIEW_REQUIRED":  # its approval asks for the merge again
+                await self._review_unread_tests(pid)
+            return
+        await self.review_step_failed(pid, tid, e.code, self._cause_of(pid, e), kind="merge_request")
+
+    async def _recheck_refused(self, pid: str, tid: str, failed: dict[str, Any]) -> None:
+        """The red second check of an approved card, acted on as it is, without another check. A pause or a stop of the
+        task does not hold this: the task moves on at once, and a builder start that is refused waits. `failed`: the
+        refusal as plain values, so a refused step can be stored."""
+        e = MergeCheckFailed(**failed) if "task" in failed else GateError(409, failed["code"], failed["message"])
+        try:
+            await self._merge_refused(pid, tid, e)
+        finally:
             self.ready_held(pid, tid)
 
     def review_of(self, c, pid: str, tid: str) -> list[dict]:
@@ -3640,7 +4060,9 @@ class FlowService:
             return []
         return approvals.withdraw_merge_gates(c, pid, tid, note="the branch has a newer commit with its own gate")
 
-    def request_merge(self, c, pid: str, tid: str, *, auto: bool = False) -> dict:
+    def request_merge(self, c, pid: str, tid: str, *, auto: bool = False, recheck: dict | None = None) -> dict:
+        """Check the branch on main and raise its merge card. `recheck`: the approved card of this commit, whose check
+        ran on another main. Then the same check runs and no card is raised: {outcome: "checked", head, main}."""
         if problem := self.get_mgr().keys_problem():
             raise GateError(409, "PUSH_KEYS_UNKNOWN", problem)
         p, t = self.project(c, pid), tasks.get(c, pid, tid)
@@ -3682,10 +4104,14 @@ class FlowService:
             return {"outcome": "pending", "approval": open_gate}
         checks.require_worktree(p, t, "the merge check did not run")  # no gate without the check
         with self._merge_lock:  # request_merge runs in worker threads: check and set must be one step
-            if self.checking.get((pid, tid)) == "merge check":
+            running = self.checking.get((pid, tid)) == "merge check"
+            # a card approved at once is merged while its own request holds the marker: its second check runs under it
+            nested = running and recheck is not None and self._checker.get((pid, tid)) == threading.get_ident()
+            if running and not nested:
                 raise GateError(409, "MERGE_CHECK_RUNNING", f"task {tid}: a merge check is already running; "
                                 "wait for it to end, then look at the merge gate or ask again")
             self.checking[(pid, tid)] = "merge check"
+            self._checker[(pid, tid)] = threading.get_ident()
         try:  # the marker stays until the gate is raised, so a second request cannot raise a second gate
             acc_spec = acceptance.should_run(c, p, t)  # decided once this request has the marker
             if wait := acceptance.merge_wait(c, p, t):  # asked again: the test task may have been sent back since
@@ -3697,7 +4123,7 @@ class FlowService:
                 return {"outcome": "pending", "approval": open_gate}
             others = acceptance.earlier_items(c, p, t, main_sha, acc_spec)
             run = checks.merge_commands(c, p, t, acc_spec, others)
-            pinned = scenario_change.pins(c, p, tid)
+            pinned = (recheck["payload"].get("scenario_changes") or []) if recheck else scenario_change.pins(c, p, tid)
             try:
                 merge.with_new_tests(c, p, tid, main_sha, head_sha, pinned)  # refuses before any run or gate
             except merge.TestsRefused as e:
@@ -3761,6 +4187,8 @@ class FlowService:
                 if last:
                     raise MergeCheckFailed("MERGE_CHECK", text, tid, f"The branch {fault}." if fault else said)
                 raise GateError(409, "MERGE_CHECK", text)
+            if recheck:  # the card has its yes: only the main it was checked on is new
+                return {"outcome": "checked", "head": head_sha, "main": main_sha}
             # No recheck of the branch here: the checks ran on head_sha, the gate pins head_sha, and a commit that
             # lands later makes the merge reopen the gate (merge._approved_commit).
             payload = {"branch": t["branch"], "head": head_sha, "main_head": main_sha, "reviewed": reviewed.approved(c, pid, tid),
@@ -3827,9 +4255,11 @@ class FlowService:
                 approvals.publish(self.bus, "decided", a)
             raise
         finally:
-            with self._merge_lock:
-                self.checking.pop((pid, tid), None)
-        return self.request_merge(c, pid, tid, auto=auto)  # once: the test task stays done, and main is read again
+            if not nested:  # else the outer request still raises its gate
+                with self._merge_lock:
+                    self.checking.pop((pid, tid), None)
+                    self._checker.pop((pid, tid), None)
+        return self.request_merge(c, pid, tid, auto=auto, recheck=recheck)  # once: the test task stays done, and main is read again
 
     # acceptance scenarios ---------------------------------------------------------
 
@@ -4483,7 +4913,8 @@ class FlowService:
                             f"{REOPEN_LIMIT} times in a row for one commit: {why}", "merge_request")
                 return None
         payload: dict[str, Any] = {"branch": t["branch"], "head": head_sha, "main_head": main_sha, "reopened": True,
-                                   "same_commit": True, "lead_may": lead_may, "note": f"{why}."}
+                                   "same_commit": True, "lead_may": lead_may, "note": f"{why}.",
+                                   "checked_main": merge.kept_check(c, pid, tid, head_sha)}  # no check ran for this card
         seen = merge_guard.preview(repo, main_sha, head_sha)
         payload |= merge_guard.config_changes(repo, main_sha, seen).payload()
         if rules:
@@ -4598,12 +5029,52 @@ class FlowService:
             c.rollback()
             log.exception("audit row for the merge of %s not written", aid)
 
+    def _merge_on_checked_main(self, c, pid: str, tid: str, how: Callable[[], dict] | None) -> dict:
+        """The merge, on a main that the card's merge check passed on. When main is another commit, the check runs
+        again first. Main can move during that check too: after RECHECKS checks the merge is refused, the card stays."""
+        for n in range(RECHECKS + 1):
+            try:
+                return how() if how else merge.merge_task(
+                    c, self.bus, self.project(c, pid), tasks.get(c, pid, tid), actor_type="human", actor_id=self.actor,
+                    auto_review=self.auto_review, merge_on_github=self.merge_on_github)
+            except merge.MainMoved:  # no lock is held here, and nothing was merged
+                if n == RECHECKS:
+                    raise
+                self._check_again(c, pid, tid)
+        raise AssertionError("not reached")
+
+    def _check_again(self, c, pid: str, tid: str) -> None:
+        """The merge check of an approved card, on what main is now. Green is stored for the card, which keeps its yes.
+        Red withdraws the card and refuses the merge; the task then takes the way of a failed merge request."""
+        card = merge.approved_gate(c, pid, tid)
+        try:
+            said = self.request_merge(c, pid, tid, recheck=card)
+        except GateError as e:
+            if not isinstance(e, MergeCheckFailed) and e.code not in CHECK_SAID_NO:
+                raise  # the check did not run to its end: the card stays, and the next merge checks again
+            why = retry.moved_main(c, pid, tid, card["payload"].get("head"), self.project(c, pid)["main_branch"])
+            why += ". The approval is withdrawn" + (
+                "" if self.auto_merge_request else "; when the branch fits, a person has to ask for the merge again")
+            closed = approvals.withdraw_merge_gates(c, pid, tid, note=why)
+            audit.record(c, pid, "merge check failed after main moved", "task", tid, {"why": why, "approval": card["id"]},
+                         actor_type="moshpit", actor_id="moshpit")
+            c.commit()
+            for a in closed:
+                approvals.publish(self.bus, "decided", a)
+            if self.auto_merge_request:  # it sends the task back, or says what it waits for
+                failed: dict[str, Any] = {"code": e.code, "message": e.message}
+                if isinstance(e, MergeCheckFailed):
+                    failed |= {"task": e.task, "why": e.why, "stops": e.stops, "tests": e.tests}
+                self._later(self._recheck_refused, pid, tid, failed)
+            raise GateError(409, "MERGE_CHECK", f"task {tid}: {why}. {e.message}") from None
+        if said.get("outcome") == "checked" and said["head"] == card["payload"].get("head"):
+            merge.record_checked(c, pid, card, said["main"])
+            c.commit()
+
     def _merge(self, c, pid: str, tid: str, how: Callable[[], dict] | None = None) -> dict:
         """Merge here, or run `how` (the step of a merge on GitHub), and do what its refusal asks for."""
         try:
-            r = how() if how else merge.merge_task(c, self.bus, self.project(c, pid), tasks.get(c, pid, tid),
-                                 actor_type="human", actor_id=self.actor, auto_review=self.auto_review,
-                                 merge_on_github=self.merge_on_github)
+            r = self._merge_on_checked_main(c, pid, tid, how)
         except merge.NewGateNeeded as moved:  # nothing was merged: a new gate shows what the branch is now
             if moved.commit != branch_sha(self.project(c, pid)["repo_path"], tasks.get(c, pid, tid)["branch"]):
                 self._later(self._auto_merge_request, pid, tid)  # checks the new commit first, if none ran on it
@@ -5068,6 +5539,8 @@ class FlowService:
         with self.conn() as c:
             planner = c.execute("SELECT 1 FROM run r JOIN agent a ON a.project_id = r.project_id AND a.id = r.agent_id"
                                 " WHERE r.project_id = ? AND r.id = ? AND a.role_id = 'planner'", (pid, run_id)).fetchone()
+        if planner and await self._to_round_planner(pid, run_id, text, changes):
+            return
         if planner:  # its run may be over: the answer is kept for the next planner
             if not changes and (not lv or mgr.going(pid, run_id)):
                 return
@@ -5089,6 +5562,38 @@ class FlowService:
                 if e.code not in ("TURN_RUNNING", "SEAT_PAUSED", "RUN_NOT_ACTIVE"):
                     raise
                 await asyncio.sleep(self.poll_s)
+
+    async def _to_round_planner(self, pid: str, run_id: str, text: str, changes: bool) -> bool:
+        """The answer for the planner of a signed round: to the one at work, else a new planner of that round is started
+        with it, never one for the whole plan. False: the run plans no open round."""
+        with self.conn() as c:
+            db.begin_write(c)
+            row = rounds.open_round(c, pid)
+            if row is None or row["status"] != "plan" or not rounds.is_run(c, pid, row, "planner", run_id):
+                return False
+            at_work = self._round_at_work(c, pid, row, "planner")
+            if not at_work:
+                if not changes:
+                    return True
+                if self.plan_writer(c, pid):
+                    raise GateError(409, stops.HELD, "another planner writes the plan now")
+                prompt = rounds.planner_prompt(c, self.project(c, pid), row) + "\n\nYou asked, and the answer is:\n" + text
+                rounds.claim_planner(c, pid, row["number"])
+            c.commit()
+        if at_work:
+            try:
+                await self.get_mgr().send_message(pid, at_work, text)  # during its turn it is queued for the turn end
+            except RunError as e:
+                raise GateError(409, stops.HELD, f"the planner cannot be told now: {e.message}") from e
+            return True
+        try:
+            await self._start_round(pid, "planner", prompt, row["number"])
+        except BaseException:
+            with self.conn() as c:
+                rounds.put_back_run(c, row, "planner")  # still the run that asked: the answer finds the round again
+                c.commit()
+            raise
+        return True
 
     def decisions_view(self, c, pid: str, repo) -> list[dict]:
         """The decisions; the ones of a proposal whose replan is running say so in `replan` (the proposal id). One the
@@ -5426,6 +5931,8 @@ class FlowService:
             raise GateError(409, "PROPOSAL_NOT_APPROVED", f"{aid} is not an approved proposal")
         if "card" in a["payload"]:
             raise GateError(409, "CARD", f"{aid} is a card of the chat: moshpit applies it, you change nothing for it")
+        if "milestone_round" in a["payload"]:
+            raise GateError(409, "CARD", f"{aid} signs a milestone round: moshpit applies it, you change nothing for it")
         if advisor.applied(c, pid, aid):
             raise GateError(409, "PROPOSAL_APPLIED", f"{aid} is already applied")
         return a
@@ -5648,6 +6155,8 @@ class FlowService:
             return out
         if a["gate"] == "question" and a["status"] in ("answered", "rejected"):
             return self.question_decided(c, a)
+        if a["gate"] == "proposal" and "milestone_round" in a["payload"]:
+            return self._round_decided(c, a)
         if a["gate"] == "proposal" and a["status"] in ("approved", "rejected"):
             return self.proposal_decided(c, a)
         if approvals.is_prompt_change(a) and a["status"] in ("approved", "rejected"):
@@ -5725,6 +6234,11 @@ class FlowService:
                         c.commit()
                 except StepFailed as e:
                     fx["signed_error"] = e.message
+                try:  # signing closes Discovery: every kept note is stale now; the sign stands whatever comes of it
+                    self._drop_kept_notes(c, pid, "Discovery is signed")
+                    c.commit()
+                except Exception:  # a note not dropped here is dropped when its role next starts: the claim checks staleness
+                    log.exception("kept notes not dropped at the sign of %s", pid)
             if phase == "design":
                 try:  # the gate is decided; say the file was not updated instead of failing the decide
                     with self._step_guard(c, pid, a, "accepted", "the accepted design file was not updated",

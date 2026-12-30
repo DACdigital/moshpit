@@ -1,6 +1,8 @@
 """Merge a reviewed task branch into main, then a guarded push if configured. Conflicts park the task as stuck."""
 
+import json
 import os
+import re
 import sqlite3
 from pathlib import Path
 from typing import NoReturn
@@ -179,6 +181,64 @@ def _approved_commit(repo: str, main: str, task: dict, approval: dict, worktree_
     if any(payload.get(k) != v for k, v in found.items()):
         raise BranchMoved(tid, "the gate did not show this change of the project setup", sha)
     return sha
+
+
+class MainMoved(GateError):
+    """Main is not the commit the merge check of this card ran on. Nothing was merged: the check runs again first."""
+
+    def __init__(self, tid: str, main: str):
+        super().__init__(409, "MAIN_MOVED", f"task {tid}: {main} changed since the merge check of this branch")
+
+
+CHECKED_AGAIN = "merge checked again"  # the audit row of a green check made for a card that had its yes or waited for it
+_COMMIT = re.compile(r"[0-9a-f]{40,64}")
+
+
+def record_checked(conn, pid: str, approval: dict, main_sha: str) -> None:
+    """The merge check of the card's commit passed on `main_sha`. No commit here."""
+    audit.record(conn, pid, CHECKED_AGAIN, "approval", approval["id"],
+                 {"head": approval["payload"].get("head"), "main": main_sha}, actor_type="moshpit", actor_id="moshpit")
+
+
+def checked_main(conn, pid: str, approval: dict) -> str | None:
+    """The main commit on which the last green merge check of the card's commit ran: a later check's, else the card's
+    own. A card raised again ran none: it has the one of the card before it, or None."""
+    payload = approval["payload"]
+    for r in conn.execute("SELECT detail FROM audit_event WHERE project_id = ? AND action = ? AND object_type = 'approval'"
+                          " AND object_id = ? ORDER BY id DESC", (pid, CHECKED_AGAIN, approval["id"])):
+        detail = json.loads(r["detail"])
+        if detail.get("head") == payload.get("head"):
+            return detail.get("main")
+    return payload.get("checked_main") if payload.get("reopened") else payload.get("main_head")
+
+
+def kept_check(conn, pid: str, tid: str, head_sha: str) -> str | None:
+    """For a card raised again: the main of the last green check of `head_sha`, from the task's newest merge card."""
+    last = conn.execute("SELECT id FROM approval WHERE project_id = ? AND task_id = ? AND gate = 'merge'"
+                        " ORDER BY rowid DESC LIMIT 1", (pid, tid)).fetchone()
+    card = approvals.get(conn, pid, last["id"]) if last else None
+    return checked_main(conn, pid, card) if card and card["payload"].get("head") == head_sha else None
+
+
+def _same_for_a_check(repo: str, checked: str, main_sha: str) -> bool:
+    """Main moved from `checked` to `main_sha` only in files of `.moshpit/`, and not in the project settings: the
+    check would run the same code and tests."""
+    r = git_bytes(repo, "diff", "--name-only", "--no-renames", "-z", checked, main_sha, "--")
+    if r.returncode != 0:
+        return False
+    return all(name.startswith(b".moshpit/") and name.lower() != b".moshpit/project.yaml"
+               for name in r.stdout.split(b"\0") if name)
+
+
+def require_checked_main(conn, project: dict, task: dict, approval: dict) -> None:
+    """Only a main on which the card's merge check passed takes the merge. Call it under REPO_LOCK, so the main read
+    here is the main that is merged into."""
+    repo, main = project["repo_path"], project["main_branch"]
+    main_sha, checked = branch_sha(repo, main), checked_main(conn, project["id"], approval)
+    if checked == main_sha:
+        return
+    if not isinstance(checked, str) or not _COMMIT.fullmatch(checked) or not _same_for_a_check(repo, checked, main_sha):
+        raise MainMoved(task["id"], main)
 
 
 def require_review(conn, pid: str, tid: str, *, auto_review: bool) -> None:
@@ -386,6 +446,7 @@ def _merge_task(conn, bus, project: dict, task: dict, *, actor_type: str, actor_
     main = project["main_branch"]
     sha, keep = approved_to_merge(conn, project, task, approval, actor_type=actor_type, actor_id=actor_id,
                                   auto_review=auto_review)
+    require_checked_main(conn, project, task, approval)
     main_sha, pinned = branch_sha(repo, main), approval["payload"].get("scenario_changes")
     sha = with_new_tests(conn, project, tid, main_sha, sha, pinned)
     seen = merge_guard.check(repo, main_sha, sha, project["worktree_dir"], tid)

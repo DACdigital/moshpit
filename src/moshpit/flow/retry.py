@@ -154,6 +154,27 @@ def broke_earlier(c: sqlite3.Connection, pid: str, tid: str) -> str | None:
     return next((name for name, n in seen.items() if n >= CHECKS_CAP), None)
 
 
+def conflicts(c: sqlite3.Connection, pid: str, tid: str) -> int:
+    """Merge checks of the task that found a conflict with main, since a person acted on the task or its review was
+    retried. They count with its failed test runs."""
+    n = 0
+    for r in _since_a_person(c, pid, tid):
+        if r["action"] == "review retried":
+            break
+        n += r["action"] == "merge check failed" and json.loads(r["detail"]).get("reason") == "conflict"
+    return n
+
+
+def moved_main(c: sqlite3.Connection, pid: str, tid: str, head: str | None, main: str) -> str:
+    """In plain words, why the newest merge check of this commit failed after main moved."""
+    r = c.execute("SELECT detail FROM audit_event WHERE project_id = ? AND object_type = 'task' AND object_id = ?"
+                  " AND action = 'merge check failed' ORDER BY id DESC LIMIT 1", (pid, tid)).fetchone()
+    d = json.loads(r["detail"]) if r else {}
+    if d.get("head") == head and d.get("reason") == "conflict":
+        return f"{main} has moved, conflict in {', '.join(d.get('files') or []) or 'some files'}"
+    return f"{main} has moved, and the merge check on it failed"
+
+
 def tests_sent_back(c: sqlite3.Connection, pid: str, tid: str) -> int:
     """Times moshpit or the lead sent the test task back since a person acted on it."""
     return sum(r["action"] == TESTS_BACK for r in _since_a_person(c, pid, tid))

@@ -105,8 +105,8 @@ FORGE_COLUMNS = {"pr_number": "INTEGER", "pr_url": "TEXT", "forge_state": "TEXT"
                  "forge_claimed_at": "TEXT"}
 
 
-def test_schema_version_is_52():
-    assert db.SCHEMA_VERSION == 52
+def test_schema_version_is_53():
+    assert db.SCHEMA_VERSION == 53
 
 
 def test_v39_database_gets_the_merge_way_and_its_tasks_merge_here(tmp_path):

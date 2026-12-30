@@ -782,3 +782,17 @@ CREATE TABLE IF NOT EXISTS first_test_run (
   log_tail TEXT NOT NULL,
   ran_at TEXT NOT NULL
 );
+
+-- The lines of "What's built" (schema 53, built_store.py). Append-only: a correction is a new row whose corrects
+-- names the line it replaces in the view; the named row stays. Ids are L-1, L-2, ... per project.
+CREATE TABLE IF NOT EXISTS built_line (
+  project_id TEXT NOT NULL REFERENCES project(id),
+  id TEXT NOT NULL,
+  area TEXT NOT NULL,
+  text TEXT NOT NULL,
+  author TEXT NOT NULL CHECK (author IN ('reader','person')),
+  commit_sha TEXT NOT NULL,
+  corrects TEXT,  -- the line this one replaces in the view; NULL when it corrects nothing
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (project_id, id)
+);

@@ -2,6 +2,7 @@
 
 import os
 import sqlite3
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -10,7 +11,7 @@ from moshpit.flow import merge as flow_merge
 from moshpit.flow import scenario_change
 from moshpit.gates.errors import GateError
 from tests.conftest import init_repo, run_git
-from tests.flow_env import commit_in
+from tests.flow_env import commit_in, main_counts_as_checked
 from tests.scenario_change_env import f, order  # noqa: F401 - the fixture
 from tests.test_acceptance_earlier import two_items  # noqa: F401 - the fixture it needs
 from tests.test_scenario_change_merge import (
@@ -149,6 +150,7 @@ def test_a_conflict_that_came_after_the_gate_never_reaches_main(f):
     change(f)
     gate = f.ok(request(f), 201)["approval"]
     commit_in(f.repo, {"add.py": "def add(a, b):\n    return 0\n"}, "add.py changes on main")
+    main_counts_as_checked(f, gate["id"])  # else a second merge check finds the clash and withdraws the card
     f.decide(gate["id"])
     f.wait_task("T-1", "stuck")
     assert "<<<<<<<" not in f.git("show", "main:add.py")
@@ -294,3 +296,9 @@ def test_a_class_moved_into_a_block_that_may_not_run_is_listed(tmp_path, after):
 def test_a_skip_mark_on_a_class_lists_its_tests(tmp_path):
     plain = "import pytest\n\n\nclass T:\n    def test_a(self):\n        assert 1\n"
     assert others(tmp_path, plain, plain.replace("class T:", "@pytest.mark.skip\nclass T:")) == ["T.test_a (changed)"]
+
+
+def test_a_file_git_fails_to_read_counts_as_no_tests_whatever_it_printed(monkeypatch):
+    part = subprocess.CompletedProcess([], 128, stdout="def test_cut_off():\n    pass\n", stderr="fatal: bad object")
+    monkeypatch.setattr(scenario_change.gitsafe, "run", lambda *a, **kw: part)
+    assert scenario_change._tests_in("repo", "commit", "test_it.py") == {}
