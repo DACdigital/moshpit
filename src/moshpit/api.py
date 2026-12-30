@@ -330,7 +330,8 @@ def overview_data(app: FastAPI, conn: sqlite3.Connection) -> dict:
     mgr = app.state.runs
     out = []
     for p in conn.execute("SELECT id, name, autonomy FROM project ORDER BY id").fetchall():
-        nxt = next_action.compute(conn, p["id"], mgr)
+        on_github = app.state.flow.merge_on_github
+        nxt = next_action.compute(conn, p["id"], mgr, merge_on_github=on_github)
         pending = conn.execute("SELECT COUNT(*) FROM approval WHERE project_id = ? AND status = 'open'"
                                " AND mode = 'human'", (p["id"],)).fetchone()[0]
         total = conn.execute("SELECT COUNT(*) FROM agent WHERE project_id = ? AND def_status = 'active'",
@@ -338,7 +339,7 @@ def overview_data(app: FastAPI, conn: sqlite3.Connection) -> dict:
         agents = agent_counts.count(conn, p["id"], mgr.stale_agents(conn, p["id"]))
         out.append({"id": p["id"], "name": p["name"], "autonomy": p["autonomy"], "phase": nxt["phase"],
                     "phases": nxt["phases"], "progress": nxt["progress"], "pending_approvals": pending,
-                    **{f"waiting_{kind}": n for kind, n in approvals.waiting_for_person(conn, p["id"]).items()},
+                    **{f"waiting_{kind}": n for kind, n in approvals.waiting_for_person(conn, p["id"], merge_on_github=on_github).items()},
                     **{f"agents_{kind}": n for kind, n in agents.items()},
                     "agents_total": total, "next": nxt["action"], "waiting_on": nxt.get("waiting_on"),
                     "stopped": mgr.stopped_line(p["id"]) or give_up_line(conn, p["id"], mgr)})
@@ -647,7 +648,9 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
         """inbox=false leaves out PO questions and proposals (the PO inbox shows them), inbox=true gives only those.
         waiting=true gives only the open ones and the approved merges to retry."""
         _project(conn, pid)
-        return {"items": approvals.list_approvals(conn, pid, status, inbox, waiting),
+        items = approvals.list_approvals(conn, pid, status, inbox, waiting,
+                                         merge_on_github=app.state.flow.merge_on_github)
+        return {"items": items,
                 "crew_answered": approvals.crew_answered(conn, pid)}
 
     @app.get("/v1/projects/{pid}/audit")

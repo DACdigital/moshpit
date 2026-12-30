@@ -93,6 +93,26 @@ def step(conn: sqlite3.Connection, project: dict, tid: str, *, bus: EventBus, me
         return Step("wait", "github")
 
 
+def merged_there(conn: sqlite3.Connection, project: dict, tid: str, *, runner: forge.Runner = forge.default_runner,
+                 stopping: threading.Event | None = None) -> bool:
+    """Is the task's pull request merged on GitHub? One read, no change. False when nobody can tell."""
+    mode = forge_flow._wanted(conn, project)
+    number = tasks.get(conn, project["id"], tid)["pr_number"]
+    if mode is None or not mode.on or mode.config is None or not number:
+        return False
+
+    def ask() -> None:
+        if (stopping is not None and stopping.is_set()) or stops.holds_posts(conn, project["id"], tid):
+            raise forge.Stopped
+
+    try:
+        host = forge_merge.GitHubMerge(mode.config.owner_repo, mode.config.token(), forge.asked_first(runner, ask),
+                                       mode.config.data_dir)
+        return host.pull(int(number)).merged
+    except (forge.Stopped, forge.ForgeError, forge_config.TokenFileError):
+        return False
+
+
 def _merge(run: _Run) -> Step:
     conn, project, pid, tid = run.conn, run.project, run.project["id"], run.tid
     task = tasks.get(conn, pid, tid)

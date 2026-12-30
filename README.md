@@ -247,6 +247,19 @@ Before you start you need a GitHub repository with a `main` branch that has at l
 
 13. **Switch to autonomous.** On the project's Gates page press "Let it rip". This also lets the lead agent decide most gates for you. moshpit pushes task branches and opens one draft pull request per task, from `task/<id>` to main; it marks the pull request ready when the task's merge gate opens. After the task is merged in moshpit the pull request is still open on GitHub: merge it there, then press "Look at GitHub now" on the project home page to bring GitHub's main back into the project. A task branch also carries moshpit's plan files and earlier approved work that GitHub's main does not have yet; the pull request shows them, and that is normal.
 
+### Merging on GitHub (not switched on yet)
+
+moshpit can merge an approved task by its pull request, so that you do not merge it on GitHub yourself. The code is there but switched off, so step 13 above is what happens today. When it is on, a project also needs:
+
+- **A token that may merge.** Contents and Pull requests: Read and write. Commit statuses: Read-only. moshpit also reads check runs; a fine-grained token may not be able to read them, and then moshpit says that it cannot read the checks and merges nothing. Whether a fine-grained token is enough is not tested against GitHub yet.
+- **Review posting on** (`review_posting`, on by default). moshpit merges only a pull request that carries its approving review.
+- **No rule on the main branch that asks for an approval on GitHub.** moshpit cannot approve its own pull request.
+- **Merge commits allowed** in the repository's settings.
+- **Checks, or your word that there are none.** An empty check list is never green. If the repository has no checks, a person adds this to the `forge` section: `no_checks: {by: your name, at: 2026-12-29}`.
+- Optional: "Automatically delete head branches" on GitHub. moshpit does not delete the task branch there yet.
+
+Once the merge gate is approved, moshpit waits until the checks are green and unchanged for two minutes, merges, and brings GitHub's main back into the project. After two hours of waiting, or at once when it stops (a check failed, GitHub refused, a local rule refused), the project page and the gate's card say why. If you merge the pull request on GitHub yourself after such a stop, moshpit notices it within a minute and takes the merge over. "Try again" works on the computer that runs moshpit only, not from a phone.
+
 ## Main concepts
 
 **Project.** A git repo with a `.moshpit/` folder: `project.yaml`, `roles/`, `agents/`, `rules/` and `gates.yaml`. `moshpit init` writes the default template. moshpit loads the folder into its database and reloads it on `POST /v1/projects/{id}/sync`.
