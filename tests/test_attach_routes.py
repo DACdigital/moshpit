@@ -393,3 +393,26 @@ def test_an_older_database_gets_the_table(database, repo):
     conn.close()
     with TestClient(create_app(database)) as client:
         assert attach(client, repo).status_code == 201
+
+
+def test_the_look_names_the_areas_and_what_is_left_out(client, repo):
+    (repo / "package-lock.json").write_text("{}\n")
+    (repo / "logo.png").write_bytes(b"\x89PNG\r\n\x1a\n" + bytes(10))
+    run_git(repo, "add", "package-lock.json", "logo.png")
+    run_git(repo, "commit", "-q", "-m", "add a lock file and a picture")
+    attach(client, repo)
+    got = client.get("/v1/attach/invoice-desk").json()
+    assert got["areas"], "the files of the commit are cut into areas"
+    named = {p for area in got["areas"] for p in area["files"]} | {p for p, _ in got["left_out"]}
+    assert named == set(run_git(repo, "ls-tree", "-r", "--name-only", "HEAD").splitlines())
+    assert {"lock file", "picture"} <= {reason for _, reason in got["left_out"]}
+
+
+def test_the_note_is_kept_and_has_a_length_limit(client, repo):
+    attach(client, repo)
+    ok = client.post("/v1/attach/invoice-desk/note", json={"note": "customers should pay by card"})
+    assert ok.status_code == 200, ok.text
+    assert client.get("/v1/attach/invoice-desk").json()["note"] == "customers should pay by card"
+    too_long = client.post("/v1/attach/invoice-desk/note", json={"note": "x" * 2001})
+    assert too_long.status_code == 422
+    assert too_long.json()["error"]["code"] == "NOTE_TOO_LONG"
