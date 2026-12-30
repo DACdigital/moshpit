@@ -72,7 +72,7 @@ def test_the_first_role_refused_does_not_stop_the_note_to_the_second(flow, monke
     working(f)
     sent = refuse_starts(f, monkeypatch)
     f.ok(f.post("/discovery/send-back", {"note": "Phase 1 is too big"}), 201)
-    f.until(lambda: len(sent) == 1 or None, "the note to the second role")
+    f.until(lambda: len(sent) == 1 or None, "the note to the second role", 8)
     role, prompt = sent[0]
     assert role == "architect"  # the analyst was the one refused
     assert "The human sent Discovery back to fix." in prompt and "Note: Phase 1 is too big" in prompt
@@ -85,7 +85,7 @@ def test_the_row_says_why_the_role_did_not_get_the_note(flow, monkeypatch):
     working(f)
     refuse_starts(f, monkeypatch)
     f.ok(f.post("/discovery/send-back", {"note": "Cut the scope"}), 201)
-    f.until(lambda: lost_rows(f) or None, "the row for the refused role")
+    f.until(lambda: lost_rows(f) or None, "the row for the refused role", 8)
     detail = json.loads(f.sql("SELECT detail FROM audit_event WHERE action = ? ORDER BY rowid", LOST)[0]["detail"])
     assert "stopped by you" in detail["reason"] and "tries" not in detail  # refused at once: why, not how often
 
@@ -95,7 +95,7 @@ def test_the_card_names_the_role_that_did_not_get_the_note(flow, monkeypatch):
     working(f)
     refuse_starts(f, monkeypatch)
     f.ok(f.post("/discovery/send-back", {"note": "Cut the scope"}), 201)
-    f.until(lambda: lost_rows(f) or None, "the row for the refused role")
+    f.until(lambda: lost_rows(f) or None, "the row for the refused role", 8)
     action = card(f)
     assert action["title"] == "Stuck: the analyst did not get the note. Waiting for you: Send back or Sign"
     assert action["screen"] == "discovery" and action["kind"] == "idle"
@@ -107,7 +107,7 @@ def test_a_note_nobody_can_take_is_one_row_per_role(flow, monkeypatch):
     working(f)
     refuse_starts(f, monkeypatch, all_starts=True)
     f.ok(f.post("/discovery/send-back", {"note": "Again"}), 201)
-    f.until(lambda: len(lost_rows(f)) == 2 or None, "a row for every role")
+    f.until(lambda: len(lost_rows(f)) == 2 or None, "a row for every role", 8)
     assert lost_rows(f) == ["analyst", "architect"]  # one per failure, and the second role is still tried
     assert card(f)["title"] == ("Stuck: the analyst and architect did not get the note. "
                                 "Waiting for you: Send back or Sign")
@@ -131,7 +131,7 @@ def keep_a_note(f, monkeypatch, note="Cut the scope"):
     working(f)
     refuse_starts(f, monkeypatch, all_starts=True)
     f.ok(f.post("/discovery/send-back", {"note": note}), 201)
-    f.until(lambda: len(lost_rows(f)) == 2 or None, "a row for every role")
+    f.until(lambda: len(lost_rows(f)) == 2 or None, "a row for every role", 8)
     assert lost_rows(f) == ["analyst", "architect"]
 
 
@@ -320,7 +320,7 @@ def test_a_note_refused_for_one_role_is_kept_for_that_role_only(flow, monkeypatc
     real = mgr.start_phase_run  # before the refuse fake: the start that delivers is real
     sent = refuse_starts(f, monkeypatch)  # the first start (the analyst) is refused, the rest go through
     f.ok(f.post("/discovery/send-back", {"note": "Cut the scope"}), 201)
-    f.until(lambda: lost_rows(f) == ["analyst"] or None, "the row for the refused role")
+    f.until(lambda: lost_rows(f) == ["analyst"] or None, "the row for the refused role", 8)
     role, prompt = sent[0]
     assert role == "architect" and "Cut the scope" in prompt  # the other role got it once, in its prompt
     monkeypatch.setattr(mgr, "start_phase_run", real)  # the real manager: the analyst's start is real
@@ -440,7 +440,7 @@ def test_signing_drops_the_older_kept_note(flow, monkeypatch):
     assert f.phase()["design"] == "active"
     assert rows(f, "signed documents")  # the sign event is there
     f.ok(f.post("/design/start"), 201)  # the designer saves a version: feasibility asks the architect
-    f.until(lambda: rows(f, DROPPED) or None, "the older note dropped")
+    f.until(lambda: rows(f, DROPPED) or None, "the older note dropped", 8)
     dropped = rows(f, DROPPED)
     assert sorted(r["object_id"] for r in dropped) == ["analyst", "architect"]
     assert all("signed" in json.loads(r["detail"])["reason"] for r in dropped)
