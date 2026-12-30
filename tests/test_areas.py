@@ -160,6 +160,17 @@ def test_tests_do_not_count_against_the_size_of_an_area():
     assert (area["source"], area["tests"]) == (100, 200)
 
 
+def test_past_the_join_bound_the_cut_merges_by_size_not_by_sibling_folder():
+    """The neighbour join scans every group at every step: seconds on thousands of folders. Past a bound it is skipped
+    and the smallest groups are merged by size until the area limit holds, so sibling folders can land apart."""
+    files = (_many("p/one", 2) | _many("p/two", 140) | _many("p/three", 145)
+             | {f"z{n}/x.py": ("100644", 10) for n in range(450)})
+    result = cut(files)
+    assert len(result["areas"]) == MAX_AREAS
+    assert sorted(f for a in result["areas"] for f in a["files"]) == sorted(files)
+    assert _area_of(result, "p/one/f0.py") != _area_of(result, "p/two/f0.py")
+
+
 def test_the_same_files_in_another_order_give_the_same_areas():
     files = _many("a/x", 100) | _many("a/y", 80) | _many("b", 30) | _files("tests/test_f1.py")
     assert cut(files) == cut(dict(reversed(list(files.items()))))

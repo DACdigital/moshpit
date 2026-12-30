@@ -335,3 +335,26 @@ def test_two_skips_at_once_write_one_project(env, code):
         t.join()
     assert sorted(answers) == [201, 409]
     assert run_git(code, "log", "--format=%s").splitlines().count("Add moshpit project definition") == 1
+
+
+@pytest.mark.parametrize("close_with", ["skip", "wizard"])
+def test_the_note_goes_to_the_projects_notes_when_the_folder_starts(env, code, close_with):
+    """The page said the note is kept, but nothing showed it and Start dropped an unsaved one. Closing copies the
+    saved note to the project's notes, however the folder starts."""
+    aid = attached(env, code)
+    env.ok(env.c.post(f"/v1/attach/{aid}/note", json={"note": "customers should pay by card"}), 200)
+    if close_with == "wizard":
+        template.write_template(code, "Another name", main_branch="master", phase="build")
+        env.ok(add(env, code, "Another name"), 201)
+        pid = "another-name"
+    else:
+        env.ok(skip(env), 201)
+        pid = aid
+    rows = env.sql("SELECT text, page FROM feedback_note WHERE project_id = ?", pid)
+    assert [(r["text"], r["page"]) for r in rows] == [("customers should pay by card", "/attach")]
+
+
+def test_a_folder_that_starts_without_a_note_writes_no_note(env, code):
+    aid = attached(env, code)
+    env.ok(skip(env), 201)
+    assert env.sql("SELECT text FROM feedback_note WHERE project_id = ?", aid) == []

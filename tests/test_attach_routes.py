@@ -411,6 +411,37 @@ def test_the_look_names_the_areas_and_what_is_left_out(client, repo):
     assert {"lock file", "picture"} <= {reason for _, reason in got["left_out"]}
 
 
+def test_the_page_caps_what_it_lists_and_keeps_the_counts(client, repo):
+    """Every path was sent and listed; on a phone that buries the note and Start. The page lists at most so many
+    paths, and the counts and the left-out total stay true so the page can say how many more there are."""
+    for n in range(260):
+        (repo / "src").mkdir(exist_ok=True)
+        (repo / "src" / f"part{n}.py").write_text(f"def part{n}(): pass\n")
+    (repo / "img").mkdir()
+    for n in range(250):
+        (repo / "img" / f"pic{n}.png").write_bytes(b"\x89PNG\r\n\x1a\n" + bytes(4))
+    run_git(repo, "add", ".")
+    run_git(repo, "commit", "-q", "-m", "many files and many pictures")
+    attach(client, repo)
+    got = client.get("/v1/attach/invoice-desk").json()
+    big = max(got["areas"], key=lambda a: a["source"])
+    assert (big["source"], len(big["files"])) == (260, 200), "an area lists at most 200 paths and counts them all"
+    assert (len(got["left_out"]), got["left_out_total"]) == (200, 250), "left out is capped and its total is kept"
+
+
+def test_a_file_name_that_is_not_utf8_is_shown_escaped_and_the_page_works(client, repo):
+    """A committed name that is not UTF-8 made the page fail. Names go out the way read_state shows them: escaped."""
+    with open(os.fsencode(repo) + b"/odd\xffname.py", "wb") as f:
+        f.write(b"x = 1\n")
+    run_git(repo, "add", "-A")
+    run_git(repo, "commit", "-q", "-m", "a name that is not utf-8")
+    assert attach(client, repo).status_code == 201
+    got = client.get("/v1/attach/invoice-desk")
+    assert got.status_code == 200, got.text
+    listed = {p for area in got.json()["areas"] for p in area["files"]}
+    assert "odd\\udcffname.py" in listed, sorted(listed)
+
+
 def test_the_note_is_kept_and_has_a_length_limit(client, repo):
     attach(client, repo)
     ok = client.post("/v1/attach/invoice-desk/note", json={"note": "customers should pay by card"})
