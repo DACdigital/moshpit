@@ -5,12 +5,12 @@ import contextlib
 import sqlite3
 from collections.abc import Callable
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, BackgroundTasks, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from moshpit import commands, db
-from moshpit.flow import testline
+from moshpit.flow import first_tests, testline
 from moshpit.flow.discovery import publish
 from moshpit.fs_routes import refuse_unless_operator_ui
 
@@ -81,8 +81,9 @@ def _change(pid: str, name: str, request: Request,
 
 
 @router.post("/adopt", response_model=None)
-def adopt(pid: str, body: Adopt, request: Request) -> dict | JSONResponse:
-    """Accept the waiting proposal. `line` is what the person typed in place of the architect's command."""
+def adopt(pid: str, body: Adopt, request: Request, background: BackgroundTasks) -> dict | JSONResponse:
+    """Accept the waiting proposal. `line` is what the person typed in place of the architect's command. The yes for
+    a setup or test command of an attached project is followed by the test run on its main (flow/first_tests.py)."""
     flow = request.app.state.flow
 
     def change(conn: sqlite3.Connection) -> dict:
@@ -97,6 +98,8 @@ def adopt(pid: str, body: Adopt, request: Request) -> dict | JSONResponse:
     if not isinstance(out, JSONResponse):
         if body.name in ("test", "setup"):  # a retry that setup held back is as much waiting for this yes
             flow.test_command_accepted(pid)
+            app = request.app.state  # after the answer, in a thread: the run takes as long as the commands do
+            background.add_task(first_tests.run, app.db_path, app.bus, app.runs.data_dir, pid)
         if body.name in ("acceptance", "test"):
             flow.release_command_waiting(pid)
     return out

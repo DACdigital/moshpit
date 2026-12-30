@@ -280,8 +280,10 @@ _SECRET_NAME = re.compile(r"^(SSH_AUTH_SOCK$|GIT_|GH_|GITHUB_|GITLAB_|AWS_|GOOGL
                           re.ASCII)
 # The one list of private home files, for the agent runs and the project commands (see private_home_paths).
 HIDDEN_IN_CONFIG_HOME = ("gh", "glab-cli", "gcloud", "git/credentials")  # below ~/.config and $XDG_CONFIG_HOME
-HIDDEN_IN_HOME = (".ssh", ".claude.json", ".netrc", ".git-credentials", ".aws", ".azure", ".docker/config.json",
-                  ".kube", ".npmrc", ".pypirc", ".gnupg", *(f".config/{n}" for n in HIDDEN_IN_CONFIG_HOME))
+KEY_FILES = (".netrc", ".git-credentials", ".npmrc", ".pypirc")  # also left out of a copy of a commit (flow/snapshot)
+HIDDEN_FOLDERS = (".ssh", ".aws", ".azure", ".kube", ".gnupg")  # also left out of a copy, as any part of a path
+HIDDEN_IN_HOME = (*HIDDEN_FOLDERS, ".claude.json", *KEY_FILES, ".docker/config.json",
+                  *(f".config/{n}" for n in HIDDEN_IN_CONFIG_HOME))
 GH_FILES = ("hosts.yml", "config.yml")  # in $GH_CONFIG_DIR
 # What no agent may see in any Claude config dir: the session store (full transcripts), the login file, .claude.json (MCP
 # settings and env values) and its copies in backups, and the prompt

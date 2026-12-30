@@ -1,5 +1,5 @@
 """Open the plan pull request: the head of the project's main, as `plan/<number>`, when it has what GitHub's main lacks.
-Nothing calls it yet. One step at a time per project: the caller sees to it.
+One step at a time per project: the caller, `plan_run`, sees to it.
 
 The commit is read here from the project repo and never given by the caller. What it changes does not matter for opening:
 a person can merge any of it. What moshpit may merge by itself is for the merge step to decide."""

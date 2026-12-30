@@ -23,7 +23,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import AbstractSet, Any, Callable, Iterator, cast
 
-from moshpit import (agent_counts, appraisal_store, appraisal_writer, audit, commands, db, gitsafe, models,
+from moshpit import (agent_counts, appraisal_store, appraisal_writer, audit, commands, db, gitsafe, models, reader,
                      run_time_store, sandbox, seats, stops, userconfig)
 from moshpit import seat as seat_rule
 from moshpit.digest import READ_LIMIT, approval_text, cut_words, lead_prompt, signing_print
@@ -32,6 +32,7 @@ from moshpit.events import EventBus, append_run_event
 from moshpit.flow import evidence as task_evidence
 from moshpit.flow import browser as browser_driver
 from moshpit.flow import chat_card, hygiene, lead_chat, mobilecheck, retry, stall, start_queue, team_findings
+from moshpit.flow import snapshot as commit_copy
 from moshpit.flow.builder_prompt import builder_prompt, kept_note
 from moshpit.gates import tasks as gate_tasks
 from moshpit.gates import approvals
@@ -83,7 +84,8 @@ HANDOFF_PROMPT = (
     "Keep it under 1,000 words. Do not do other work."
 )
 # Roles that work on the project, not on a task: they run in the project repo, read only (mode "plan": no edit tools).
-TASKLESS_ROLES = ("analyst", "architect", "designer", "planner", "fetcher", "advisor", "po-agent", appraisal_writer.ROLE)
+TASKLESS_ROLES = ("analyst", "architect", "designer", "planner", "fetcher", "advisor", "po-agent", appraisal_writer.ROLE,
+                  reader.ROLE)
 DONE_ONLY = ("mcp__moshpit__moshpit_done",)
 # What is stored of a note run's worker events, as an allow list: the other kinds, and every other field, can hold
 # what the model wrote.
@@ -169,7 +171,7 @@ def rule_bodies(c, pid: str, rule_sets: list[str]) -> list[tuple[str, str]]:
 
 def system_append(role: dict, agent: dict, setup: dict, rules: list[tuple[str, str]]) -> str:
     """Everything a run of this agent appends to the system prompt. A launch and the agent view both use it."""
-    if role.get("id") == appraisal_writer.ROLE:  # the footer and the hints name tools this run does not have
+    if role.get("id") in (appraisal_writer.ROLE, reader.ROLE):  # the footer and the hints name tools this run does not have
         own = build_system_prompt(role["prompt"], agent["prompt_additions"], [body for _, body in rules])
         return own.removesuffix(RULES_FOOTER)
     allow = list(setup["tools"].get("allow", []))
@@ -518,6 +520,7 @@ class _Entry:
     dropped: bool = False  # moshpit no longer wants this run: it stops as soon as it is up
     stopped: bool = False  # a stop came while it was starting, before it was live: the start is refused
     done_only: bool = False  # its prompt is untrusted text: moshpit_done is its only tool and one turn is the run
+    snapshot: str | None = None  # the copy of a commit (flow/snapshot) that a reader works in, and only a reader
     kept_note: dict | None = None  # the kept note claimed at launch, riding the prompt: a failed launch keeps it again
 
     def order(self) -> tuple:
@@ -1002,10 +1005,12 @@ class RunManager:
 
     async def start_phase_run(self, project_id: str, agent_id: str, prompt: str, actor_id: str = "moshpit",
                               refs: list[str] | None = None,
-                              on_run_id: Callable[[str], None] | None = None, done_only: bool = False) -> dict:
+                              on_run_id: Callable[[str], None] | None = None, done_only: bool = False,
+                              snapshot: str | None = None) -> dict:
         """Start an analyst, architect, designer or planner run: no task, the project repo is its workdir.
         `on_run_id` is told the id before the run can start. With `done_only` the prompt holds untrusted text: the run
-        has no tool but moshpit_done, ends with its first turn and is never handed off or resumed."""
+        has no tool but moshpit_done, ends with its first turn and is never handed off or resumed. `snapshot`: the
+        copy of a commit that a reader works in; a reader starts only with one, and no other role does."""
         with self._db() as c:
             _, agent, _, role = self._load(c, project_id, agent_id, None, phase=True)
             if role["id"] not in TASKLESS_ROLES:
@@ -1017,6 +1022,7 @@ class RunManager:
         entry = self._entry(project_id, agent_id, run_id, prompt, None, False, agent)
         entry.refs = list(refs or ())
         entry.done_only = done_only
+        entry.snapshot = snapshot
         if on_run_id:
             on_run_id(run_id)
         return await self._enqueue(entry, resolve_setup(role, agent)["mode"])
@@ -1994,11 +2000,18 @@ class RunManager:
             if e.role_id == appraisal_writer.ROLE and role["id"] != e.role_id:
                 # its prompt holds what agents wrote: another role's tools must not come with it
                 raise RunError(409, "REVIEW_WRITER_ROLE_CHANGED", f"agent '{e.agent_id}' is no longer the review writer")
+            writer, reading = role["id"] == appraisal_writer.ROLE, role["id"] == reader.ROLE
+            # Every start comes through here: a resume or a start on a task brings no copy. A reader starts only in
+            # a copy that moshpit made, and no other role starts in one.
+            if reading != (e.snapshot is not None) or (e.snapshot is not None
+                                                        and not commit_copy.is_copy(self.run_dir, e.snapshot)):
+                raise RunError(409, "READER_WITHOUT_COPY", reader.COPY_MESSAGE)
             e.seat_key = self._seat_key(c, agent)
             setup = resolve_setup(role, agent)
-            writer = role["id"] == appraisal_writer.ROLE
-            if writer or e.done_only:  # no server its files name is looked up: none is loaded, and none can stop it
+            if writer or reading or e.done_only:  # no server its files name is looked up: none is loaded, and none can stop it
                 setup = {**setup, "mcp_servers": []}
+            if reading:  # whatever its files say: a run that only reads, so no edit rule reaches the CLI
+                setup = {**setup, "mode": "plan"}
             target = local_target(setup["model"], e.project_id, self.data_dir, role["id"])
             seat = self._seat(c, agent) if not target else Seat(
                 e.seat_key, str(self.data_dir / "local-config" / target[0].name), "none")
@@ -2050,10 +2063,13 @@ class RunManager:
         if task and self.flow is not None:  # first: the filter check and the run read the task branch
             await asyncio.to_thread(self._take_over, project, task)
         await asyncio.to_thread(self._refuse_filters, project, task)  # every start and resume, also a queued one
-        await asyncio.to_thread(give_identity, repo, e.project_id)
+        if reading:  # it works in the copy: nothing is written to the repository, and the repository is closed to it
+            denied += (str(repo.resolve()),)
+        else:
+            await asyncio.to_thread(give_identity, repo, e.project_id)
         if not task:
             denied += await asyncio.to_thread(ignored_env_files, repo, project["worktree_dir"], task_folders)
-        workdir = task["worktree_path"] if task else project["repo_path"]
+        workdir = cast(str, e.snapshot) if reading else task["worktree_path"] if task else project["repo_path"]
         if task and role["id"] == "reviewer":  # after the take-over: its folder is made at the task branch
             workdir = await asyncio.to_thread(self._reviewer_workdir, project, task)
         extra = self._named_servers(setup["mcp_servers"])
@@ -2082,9 +2098,10 @@ class RunManager:
             moshpit_server=build_server(tools, e.lead, role["id"], **({"done_only": True} if e.done_only else {})),
             mcp_servers=extra, cost_baseline_usd=baseline,
             connectors=source_rules(repo) if role["id"] in CONNECTOR_ROLES else None, deny_read=denied,
-            only_tools=DONE_ONLY if e.done_only else appraisal_writer.ONLY_TOOLS if writer else None,
+            only_tools=(DONE_ONLY if e.done_only else appraisal_writer.ONLY_TOOLS if writer
+                        else reader.ONLY_TOOLS if reading else None),
             sandbox_hosts=None if hosts is None else tuple(hosts),
-            main_checkout=task is None, read_programs=programs, repo=str(repo), read_paths=read_paths,
+            main_checkout=task is None and not reading, read_programs=programs, repo=str(repo), read_paths=read_paths,
             task_root=_task_root(project), main_branch=project["main_branch"],
             ai_attribution=hygiene.ai_attribution_on(project))
         with self._db() as c:
@@ -2878,7 +2895,7 @@ class RunManager:
         if live.outbox and not live.handoff_wanted and not live.exit_reason:
             await self._flush_outbox(live)
             return
-        if live.role_id == appraisal_writer.ROLE or live.entry.done_only:  # a turn is the whole run: no handoff
+        if live.role_id in (appraisal_writer.ROLE, reader.ROLE) or live.entry.done_only:  # a turn is the whole run: no handoff
             await self.close(live)
             return
         if live.handoff_wanted:
@@ -4450,6 +4467,12 @@ class _Tools:
         with self.m._db() as c:
             appraisal_store.take_report(c, self.lv.project_id, self.lv.run_id, report)
         return "The review is stored."
+
+    async def reading_write(self, report: Any) -> str:
+        if self.lv.role_id != reader.ROLE:
+            raise PermissionError("only the code reader reports a reading")
+        reader.check_report(report)
+        raise ValueError("no reading is waiting for this report")  # nothing asks for one yet
 
     def _fetcher_only(self) -> None:
         if self.lv.role_id != "fetcher":
