@@ -15,8 +15,8 @@ Not every merge gets a tag. GitHub keeps one waiting run per concurrency group, 
 together the middle one is dropped while the first runs, and its commit stays untagged. The version numbers have no
 gaps: the next tag is always the highest tag plus one feat step or one patch step.
 
-The rules are pure functions (parse_tag, latest_tag, title_type, next_tag, plan). run() is the thin caller: every git
-and gh command goes through one runner function, so tests give it a fake."""
+The rules are pure functions (parse_tag, latest_tag, title_type, next_tag, skip_reason, plan). run() is the thin
+caller: every git and gh command goes through one runner function, so tests give it a fake."""
 
 import os
 import re
@@ -55,21 +55,23 @@ def latest_tag(names) -> str | None:
 
 def title_type(title: str) -> str | None:
     """The type of a pull request title, or None when it has none. The type is the anchored first token before the
-    colon: the word "feat" inside a sentence is not one, and a capital is not the type."""
+    colon: the word "feat" inside a sentence is not one, a capital is not the type, and only the bare form counts:
+    "feat(ui):" and "feat!:" have no type and raise the last number."""
     m = TYPE_RE.match(title)
     return m.group(1) if m else None
 
 
 def merge_titles(runner: Runner, since: str, head: str) -> list[str]:
     """Pull request titles of all merge commits in since..head. Records are NUL-separated, so no record is cut by a
-    newline inside a message. Only a record whose subject starts "Merge pull request #" has a title of its own: a
-    "Merge remote-tracking branch" commit carries no pull request title and is skipped."""
+    newline inside a message; git writes a newline after every NUL, so each record is stripped before its lines are
+    read. Only a record whose subject starts "Merge pull request #" has a title of its own: a "Merge remote-tracking
+    branch" commit carries no pull request title and is skipped."""
     code, out, _ = runner(["git", "log", "--merges", f"{since}..{head}", "--format=%B%x00"])
     if code != 0:
         raise RuntimeError("could not read the merge titles")
     titles = []
     for record in out.split("\0"):
-        lines = record.splitlines()
+        lines = record.strip().splitlines()
         if not lines or not lines[0].startswith("Merge pull request #"):
             continue
         title = next((ln.strip() for ln in lines[1:] if ln.strip()), "")
@@ -87,21 +89,32 @@ def next_tag(latest: str | None, has_feat: bool = False) -> str:
     return f"v{v[0]}.{v[1]}.{v[2] + 1}"
 
 
+def skip_reason(tags: dict[str, str], head: str, is_ancestor: Callable[[str, str], bool],
+                on_main: bool) -> str | None:
+    """Why this commit gets no tag, or None when it gets one. These checks need no titles: the caller reads them
+    first, so a failing git log can never turn a skip into a failure."""
+    if not on_main:
+        return "the commit is not on main"
+    versions = {n: c for n, c in tags.items() if parse_tag(n)}
+    for n, c in versions.items():
+        if c == head:
+            return f"the commit already has the tag {n}"
+    latest = latest_tag(versions)
+    if latest is not None and not is_ancestor(versions[latest], head):
+        return f"the commit does not descend from {latest}: a newer run already tagged"
+    return None
+
+
 def plan(tags: dict[str, str], head: str, is_ancestor: Callable[[str, str], bool], on_main: bool,
          titles: Sequence[str] = ()) -> Plan:
     """tags: name -> commit. is_ancestor(a, b): a is b or a is reachable from b. titles: the pull request titles of
     all merge commits since the latest tag; one of them a "feat" raises the minor number."""
-    if not on_main:
-        return Plan(None, "the commit is not on main")
+    reason = skip_reason(tags, head, is_ancestor, on_main)
+    if reason is not None:
+        return Plan(None, reason)
     versions = {n: c for n, c in tags.items() if parse_tag(n)}
-    for n, c in versions.items():
-        if c == head:
-            return Plan(None, f"the commit already has the tag {n}")
-    latest = latest_tag(versions)
-    if latest is not None and not is_ancestor(versions[latest], head):
-        return Plan(None, f"the commit does not descend from {latest}: a newer run already tagged")
     has_feat = any(title_type(t) == "feat" for t in titles)
-    return Plan(next_tag(latest, has_feat))
+    return Plan(next_tag(latest_tag(versions), has_feat))
 
 
 def list_tags(repo: str, runner: Runner) -> dict[str, str]:
@@ -146,11 +159,14 @@ def run(head: str, repo: str, runner: Runner, log: Callable[[str], None]) -> int
             check = _is_ancestor(runner)
             versions = {n: c for n, c in tags.items() if parse_tag(n)}
             latest = latest_tag(versions)
-            titles = merge_titles(runner, versions[latest], head) if latest else []
-            p = plan(tags, head, check, on_main=check(head, MAIN_REF), titles=titles)
-            if p.tag is None:
-                log(f"release-tag skipped: {p.reason}")
+            on_main = check(head, MAIN_REF)
+            reason = skip_reason(tags, head, check, on_main)
+            if reason is not None:
+                log(f"release-tag skipped: {reason}")
                 return 0
+            # the titles are read only after the skip checks: a git log error must not fail a run that would skip
+            titles = merge_titles(runner, versions[latest], head) if latest else []
+            p = plan(tags, head, check, on_main=on_main, titles=titles)
             code, _, err = runner(["gh", "api", f"repos/{repo}/git/refs", "-f", f"ref=refs/tags/{p.tag}",
                                    "-f", f"sha={head}"])
             if code == 0:
