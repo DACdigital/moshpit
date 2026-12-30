@@ -388,10 +388,11 @@ export interface FeedbackNote { id: string; project_id: string; project: string;
 /** One area of an attached folder: the files the cut put together, and how many of them are source and tests. */
 export interface AttachArea { name: string; source: number; tests: number; files: string[] }
 /** An attached folder as the page shows it: the state, the areas its files cut into and what is left out with the
- * reason. `note` is what the person wrote while waiting. */
+ * reason, and the folder as it is now. `note` is what the person wrote while waiting. */
 export interface AttachView {
   id: string; name: string; state: string; branch: string; commit: string;
   note: string | null; areas: AttachArea[]; left_out: [string, string][];
+  folder: { upstream: string | null; ahead: number | null; behind: number | null; changed: string[]; untracked: string[] };
 }
 
 export const api = {
