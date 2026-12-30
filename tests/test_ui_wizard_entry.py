@@ -180,6 +180,7 @@ def test_a_refused_look_shows_its_text_and_keeps_the_offer(browser, app, size):
         open_step1(page, base, code)
         press_next(page)
         page.get_by_text(OFFER).wait_for()
+        expect(page.locator(".note").get_by_role("alert")).to_have_count(0)  # no error text before the refusal
         page.get_by_role("button", name="Look at it first").click()
         page.get_by_role("alert").filter(has_text=REFUSED).wait_for()
         assert page.get_by_text(OFFER).count() == 1
