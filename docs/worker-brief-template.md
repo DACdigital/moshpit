@@ -44,8 +44,11 @@ something else (the check command, who opens the PR, where the Self-check goes),
 ## 3. No tracker ids
 
 A tracker id is `MOSH-n`, `MOCK-n` or `L-n`. It goes only in commit messages, branch names and
-the PR title, which starts with the issue id ("MOSH-123: Short sentence"). Never in code,
-tests, comments, config, docs or the PR body. `scripts/check-tracker-ids.sh` (CI and
+the PR title, which has the form `feat: Short sentence (XXX-123)`: a type prefix — feat, fix,
+chore, docs, test, refactor, perf, ci — and the issue id always at the end in brackets. `feat`
+only when a person can newly do or see something; a part that is switched off or has no page yet
+is `chore`. The top title of a stack is `feat` when any pull request in the stack is `feat`.
+Never an id in code, tests, comments, config, docs or the PR body. `scripts/check-tracker-ids.sh` (CI and
 pre-commit) scans `src/`, `tests/`, `ui/src/`, `scripts/`, `.github/` and config, and catches
 `MOSH-n`, `MOCK-n`, `(L-n)` and `L-n:`. The rule also covers `docs/`, `README.md` and the
 forms the script does not catch.
