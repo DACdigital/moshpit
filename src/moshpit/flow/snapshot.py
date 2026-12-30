@@ -72,7 +72,10 @@ def _why_left_out(mode: str, path: str, size: int) -> str | None:
         return "git folder"
     if is_env_file(path.lower()):
         return "env file"
-    if parts[-1].lower() in KEY_NAMES or parts[-1].lower().endswith(KEY_ENDINGS):
+    low = [p.lower() for p in parts]
+    if (low[-1] in KEY_NAMES or low[-1].endswith(KEY_ENDINGS) or not KEY_FOLDERS.isdisjoint(low)
+            or low[-2:] == [".docker", "config.json"]
+            or (low[-1].startswith(KEY_STARTS) and not low[-1].endswith(".pub"))):
         return "key file"
     if not path.isprintable():  # a control or direction character, or bytes that are not text
         return "odd name"
