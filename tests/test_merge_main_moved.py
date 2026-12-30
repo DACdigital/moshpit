@@ -6,7 +6,7 @@ import json
 import pytest
 
 from moshpit.flow import checks
-from tests.flow_env import PLAN, builder, commit_in
+from tests.flow_env import PLAN, builder, commit_in, noop
 from tests.test_acceptance import scenario_gates, waive
 from tests.test_acceptance_earlier import KEEPS, merge_r1, two_items  # noqa: F401 - the fixture
 
@@ -56,7 +56,7 @@ def test_the_second_of_two_green_cards_is_refused_when_the_first_merge_makes_it_
     assert f.ok(f.decide(first["id"]))["effects"]["merge"]["outcome"] == "merged"
     said = f.ok(f.decide(second["id"]))["effects"]["merge"]
     assert said["outcome"] == "failed" and said["code"] == "MERGE_CHECK", said
-    for words in ("T-2", "R-0 S1", "Negative numbers", "main changed"):
+    for words in ("T-2", "R-0 S1", "Negative numbers", "main has moved"):
         assert words in said["message"]
     assert status_of(f, second) == "withdrawn" and f.task("T-2")["status"] == "review"
     assert merged_into_main(f, "T-1") and not merged_into_main(f, "T-2")
@@ -116,3 +116,44 @@ def test_a_main_that_moves_during_every_check_is_not_merged_into(two_items, monk
     said = f.ok(f.decide(gate["id"]))["effects"]["merge"]
     assert said["outcome"] == "failed" and said["code"] == "MAIN_MOVED", said
     assert len(ran) == 2 and status_of(f, gate) == "approved" and not merged_into_main(f, "T-1")
+
+
+MAINS_OWN = "def add(a, b):\n    return b + a  # main\n"  # the same lines as the branch of T-1 changes
+
+
+def conflict_after_the_yes(f, *, auto):
+    """The card of T-1 has its yes, then main gets its own add.py. What the merge answers."""
+    gate = f.ok(merge_r1(f, KEEPS), 201)["approval"]
+    commit_in(f.repo, {"add.py": MAINS_OWN}, "main's own add.py")
+    f.script.on["backend-dev"] = noop  # sent back, it changes nothing
+    f.c.app.state.flow.auto_merge_request = auto
+    return gate, f.ok(f.decide(gate["id"]))["effects"]["merge"]
+
+
+@pytest.mark.parametrize("auto", [False, True], ids=["a person asks for merges", "moshpit asks for merges"])
+def test_a_conflict_with_a_main_that_moved_is_said_in_plain_words(two_items, auto):  # noqa: F811
+    f = two_items
+    gate, said = conflict_after_the_yes(f, auto=auto)
+    assert said["outcome"] == "failed" and said["code"] == "MERGE_CHECK", said
+    card = f.sql("SELECT status, decision_note FROM approval WHERE id = ?", gate["id"])[0]
+    [row] = f.sql("SELECT detail FROM audit_event WHERE action = 'merge check failed after main moved' AND object_id = 'T-1'")
+    for text in (said["message"], card["decision_note"], json.loads(row["detail"])["why"]):
+        assert "main has moved, conflict in add.py" in text
+        assert ("ask for the merge again" in text) == (not auto), text
+    assert card["status"] == "withdrawn" and not merged_into_main(f, "T-1")
+    if auto:
+        f.wait_task("T-1", "building")  # below the limit: back to the builder
+    else:
+        assert f.task("T-1")["status"] == "review"
+
+
+def test_the_same_conflict_again_reaches_the_limit_of_failed_runs_and_stops_the_task(two_items):  # noqa: F811
+    f = two_items
+    f.c.app.state.flow.max_test_failures = 2  # the check of the card, then the check of the next merge request
+    conflict_after_the_yes(f, auto=True)
+    f.wait_task("T-1", "stuck")
+    note = json.loads(f.sql("SELECT detail FROM audit_event WHERE action = 'changed task status' AND object_id = 'T-1'"
+                            " ORDER BY id DESC LIMIT 1")[0]["detail"])["note"]
+    assert "2 merge checks that found a conflict" in note
+    [stop] = f.sql("SELECT detail FROM audit_event WHERE action = 'review step failed' AND object_id = 'T-1'")
+    assert json.loads(stop["detail"])["code"] == "TEST_FAILURES"  # as too many failed test runs stop it
