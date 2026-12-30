@@ -76,6 +76,20 @@ def test_which_item_gets_a_line_that_its_tests_are_not_due(two_items, change, it
         c.rollback()
 
 
+def test_the_card_names_no_acceptance_when_nothing_ran(two_items):  # noqa: F811
+    f = two_items
+    y = f.repo / ".moshpit" / "project.yaml"
+    y.write_text(y.read_text() + "acceptance: false\n")  # nothing runs, no scenario gate is opened
+    f.script.on["backend-dev"] = builder({"add.py": KEEPS})
+    f.plan_and_approve_specs()  # no test-agent task without acceptance
+    f.ok(f.post("/tasks/T-1/assign"), 201)
+    f.wait_task("T-1", "review")
+    f.until(lambda: f.get("/tasks/T-1/checks").json()["reviews"], "review of T-1")
+    p = card_of(f, f.post("/tasks/T-1/merge-request"))
+    assert p["merged_with_main"] == "tests pass"
+    assert "acceptance" not in p
+
+
 def test_a_project_without_acceptance_tests_gets_no_line(two_items):  # noqa: F811
     f = two_items
     y = f.repo / ".moshpit" / "project.yaml"
