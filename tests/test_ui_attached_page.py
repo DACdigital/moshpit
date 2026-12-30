@@ -46,8 +46,10 @@ def server(tmp_path_factory):
     path = tmp / "db" / "m.db"
     path.parent.mkdir(parents=True, exist_ok=True)
     db.init_db(path)
-    # over the source limit in the top folder, so the cut splits it into the three folders: three areas.
+    # over the source limit in the top folder, so the cut splits it into the three folders: three areas. The
+    # repository's own README is removed first: a top-level file would join an area and name it after the top folder.
     repo = init_repo(tmp / "code")
+    run_git(repo, "rm", "-q", "README.md")
     for folder in AREAS:
         _many_files(repo, folder, 55)
     (repo / "logo.png").write_bytes(b"\x89PNG\r\n\x1a\n" + bytes(8))
@@ -59,7 +61,7 @@ def server(tmp_path_factory):
     run_git(tmp, "init", "-q", "--bare", "-b", "main", str(origin))
     run_git(repo, "remote", "add", "origin", str(origin))
     run_git(repo, "push", "-q", "-u", "origin", "main")
-    (repo / "README.md").write_text("hello again\n")
+    (repo / "src" / "pay" / "part0.py").write_text("def part0(): pass  # newer\n")
     run_git(repo, "add", ".")
     run_git(repo, "commit", "-q", "-m", "one commit ahead")
     (repo / "draft.txt").write_text("not committed\n")  # a file the working tree holds and the commit does not
@@ -83,9 +85,10 @@ def server(tmp_path_factory):
         yield base
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture
 def started_server(tmp_path_factory):
-    """A folder that has not started yet, so a test can press "Start the project" for real and land on the project."""
+    """A folder that has not started yet, so a test can press "Start the project" for real and land on the project.
+    Function scope: starting a folder is a write, and the next test needs a folder that has not started."""
     if not (DIST / "index.html").exists():
         pytest.skip("ui/dist is not built (cd ui && npm run build)")
     from moshpit.api import create_app
@@ -166,9 +169,9 @@ def test_the_note_is_kept_and_a_refusal_shows_as_text(browser, server, viewport)
     ctx, page = open_attach(browser, server, viewport, LOOKING)
     try:
         page.get_by_role("heading", name="Your project").wait_for()
-        assert "Write down what you want. It is kept in your notes." in (page.locator("body").text_content() or ""), "the note card text"
         box = page.get_by_label("What do you want next?")
-        box.wait_for()
+        box.wait_for()  # the card is there only once the look arrived
+        assert "Write down what you want. It is kept in your notes." in (page.locator("body").text_content() or ""), "the note card text"
         assert box.get_attribute("maxlength") == "2000", "the note box has no length limit"
         box.fill("customers should pay by card")
         page.get_by_role("button", name="Save note").click()
