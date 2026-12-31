@@ -259,9 +259,12 @@ function MoveButton({ pid, act, onDone, onSaid, folded, beside }: { pid: string;
   const write = (text: string) => { drafts.set(pid, text); setNote(text) }
   const more = act.do === 'plan_more'
   const plan = act.do === 'plan'
+  // the first planning carries the wish; a replan card on an existing plan starts as on main
+  const first = plan && (act.kind === 'plan' || act.kind === 'setup')
   const { notesSaved, notesChanged } = useProject()
-  const notes = useAsync(() => (more || plan ? api.notes() : Promise.resolve(null)), [more, plan], notesSaved)
+  const notes = useAsync(() => (more || first ? api.notes() : Promise.resolve(null)), [more, first], notesSaved)
   const open = notes.data?.items.filter((n) => n.project_id === pid && !n.taken_at) ?? []
+  const wish = open.filter((n) => n.page === '/attach')  // the note written on the start page; nothing else rides
   const [ticked, setTicked] = useState<string[]>([])
   const taken = open.filter((n) => ticked.includes(n.id)).map((n) => n.id)  // only what is still listed
   const tick = (id: string, on: boolean) => setTicked((t) => (on ? [...t, id] : t.filter((x) => x !== id)))
@@ -270,7 +273,7 @@ function MoveButton({ pid, act, onDone, onSaid, folded, beside }: { pid: string;
     onSaid(''); setAsks('')
     const done = await run.run(async () => {
       if (act.do === 'plan' || more) {
-        const started = await api.planningStart(pid, more ? note.trim() : undefined, more ? taken : plan ? open.map((n) => n.id) : []).catch((e) => { notesChanged(); setAsks((e instanceof ApiError && { PLANNER_ASKS_PO: 'inbox', PLANNER_ASKS: 'approvals' }[e.code]) || ''); throw e })
+        const started = await api.planningStart(pid, more ? note.trim() : undefined, more ? taken : first ? wish.map((n) => n.id) : []).catch((e) => { notesChanged(); setAsks((e instanceof ApiError && { PLANNER_ASKS_PO: 'inbox', PLANNER_ASKS: 'approvals' }[e.code]) || ''); throw e })
         if (started.status === 'failed') throw new Error(startFailText(started.exit_reason))  // a failed start says so and keeps what was typed
       }
       if (act.do === 'sync') { await api.syncProject(pid); onSaid('The project was synced.') }
@@ -288,13 +291,14 @@ function MoveButton({ pid, act, onDone, onSaid, folded, beside }: { pid: string;
     })
     if (done) { write(''); setTicked([]); notesChanged(); onDone() }
   }
-  const button = <button className="btn btn-go btn-big" disabled={run.busy || (more && !note.trim() && !taken.length)} onClick={go}>{act.primary}<Icon name="chevron" /></button>
+  const button = <button className="btn btn-go btn-big" disabled={run.busy || (more && !note.trim() && !taken.length) || (first && (notes.loading || !!notes.error))} onClick={go}>{act.primary}<Icon name="chevron" /></button>
   if (more && folded && !opened) return <div className="move-acts"><button className="btn btn-go btn-big" onClick={() => setOpened(true)}>{act.primary}</button>{beside}</div>
   return (
     <>
-      {plan && open.length > 0 && (
-        <p style={{ gridColumn: '1 / -1' }}>Your wish{open.length > 1 ? 'es' : ''}: {open.map((n) => n.text).join('; ')}</p>
+      {first && wish.length > 0 && (
+        <p style={{ gridColumn: '1 / -1' }}>Your wish{wish.length > 1 ? 'es' : ''}: {wish.map((n) => n.text).join('; ')}</p>
       )}
+      {first && notes.error && <div style={{ gridColumn: '1 / -1' }}><ErrorBox error={notes.error} /></div>}
       {!more && button}
       {more && (  // one block under the card's text: alone, the button would widen the icon's column
         <div style={{ gridColumn: '1 / -1' }}>
