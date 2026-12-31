@@ -678,6 +678,8 @@ details.scn[open] > summary::after { content: '−'; }
 /* reviews of the crew: one column */
 .reviews { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; overflow-wrap: anywhere; }
 .reviews .row { flex-wrap: wrap; }
+.reviews .changes { display: grid; gap: 5px; }  /* the last-change lines sit close together as one list under their heading */
+.reviews .changes p { margin: 0; }
 .reviews ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; }
 .reviews pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .reviews .box { overflow-x: auto; }
