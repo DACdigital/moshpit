@@ -397,7 +397,7 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None, *, merge_on_git
         if setup and not stuck_or_stalled:
             if not busy and not auto and not planned() and commands.WHERE not in setup:
                 # nothing to accept yet, and the planner needs no test command: its start is the way on
-                a, w = act("setup", "Build cannot check its work yet", setup, "home", "Start planning", do="plan")
+                a, w = act("setup", "Start with your wish", setup, "home", "Start planning", do="plan")
                 if line := _failed_planning(conn, pid):  # the card says too when the last planner run failed
                     a["detail"] = f"{a['detail']} {line}"
             else:

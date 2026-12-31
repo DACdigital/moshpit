@@ -290,7 +290,9 @@ function MoveButton({ pid, act, onDone, onSaid, folded, beside }: { pid: string;
     })
     if (done) { write(''); setTicked([]); notesChanged(); onDone() }
   }
-  const button = <button className="btn btn-go btn-big" disabled={run.busy || (more && !note.trim() && !taken.length) || (first && (notes.loading || !!notes.error))} onClick={go}>{act.primary}<Icon name="chevron" /></button>
+  // the gold is for the button that starts the work; Sync, shown once planning started, is outlined
+  const cls = act.do === 'sync' ? 'btn btn-line btn-big' : 'btn btn-go btn-big'
+  const button = <button className={cls} disabled={run.busy || (more && !note.trim() && !taken.length) || (first && (notes.loading || !!notes.error))} onClick={go}>{act.primary}<Icon name="chevron" /></button>
   if (more && folded && !opened) return <div className="move-acts"><button className="btn btn-go btn-big" onClick={() => setOpened(true)}>{act.primary}</button>{beside}</div>
   return (
     <>
