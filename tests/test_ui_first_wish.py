@@ -300,7 +300,8 @@ def test_plan_more_does_not_resend_the_taken_wish(browser, wish_server):
 @pytest.mark.parametrize("viewport", [DESKTOP, PHONE], ids=["desktop", "phone"])
 def test_a_long_wish_reaches_the_first_planning_in_full(browser, wish_server, viewport):
     base, e, _app = wish_server
-    wish = "pay by card " * 160  # 1920 characters: under the box's 2000, far over one screen
+    wish = "pay by card " * 159 + "pay by card."  # 1920 characters: under the box's 2000, far over one screen;
+    # no trailing space, because the start page strips the note before it stores it
     prompts = []
 
     async def planner(client, text):
@@ -376,7 +377,8 @@ def test_the_wish_card_screenshots(browser, wish_server, viewport):
             page.screenshot(path=str(out / f"1-home-wish-{tag}.png"), full_page=True)
         move(page).get_by_role("button", name="Start planning").click()
         until(lambda: prompts, "the planner got its prompt", pump=pump(page))
-        move(page).get_by_text("1 agent is on it").wait_for()
+        until(lambda: WISH_TEXT not in (move(page).text_content() or ""), "the wish leaves the card once taken",
+              pump=pump(page))  # the start took it: the card no longer shows a wish it will plan
         if out:
             page.screenshot(path=str(out / f"2-home-started-{tag}.png"), full_page=True)
     finally:
