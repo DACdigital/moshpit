@@ -134,6 +134,36 @@ def test_the_first_planning_takes_the_wish_from_the_start_page(browser, wish_ser
         ctx.close()
 
 
+def test_the_build_start_notice_does_not_mask_the_wish(browser, wish_server):
+    """Starting the planner on a project without a test command also tells the lead agent, and that notice is a
+    prompt of its own: it can land before the planner's. This test forces the notice to land first, so a test that
+    reads the first prompt of any agent fails on demand instead of at random."""
+    base, e, _app = wish_server
+    prompts = []
+    notice = asyncio.Event()
+
+    async def planner(client, text):
+        if "You are the planner" in text:
+            await notice.wait()  # the planner's prompt waits until the notice has landed
+        prompts.append(text)
+        if "Build cannot check its work" in text:
+            notice.set()
+        yield init_msg()
+        await asyncio.Event().wait()  # both agents stay at work
+
+    e.sdk.behavior = planner
+    ctx, page = start_project(browser, base, DESKTOP)
+    try:
+        wish_line(page).wait_for()
+        move(page).get_by_role("button", name="Start planning").click()
+        until(lambda: prompts, "the planner got its prompt", pump=pump(page))
+        assert WISH_TEXT in prompts[0], f"the wish is not in the planner's first message: {prompts[0]!r}"
+        assert "The person's notes:" in prompts[0], "the wish does not go with the start as the person's note"
+    finally:
+        close_page(page)
+        ctx.close()
+
+
 def test_starting_planning_without_a_wish_is_as_before(browser, wish_server):
     """No wish was written: the card shows none, the start sends no note and no ids, and the planner gets its
     prompt as before."""
