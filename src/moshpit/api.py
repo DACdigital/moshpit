@@ -326,7 +326,8 @@ async def create_project_from(app: FastAPI, conn: sqlite3.Connection, body: Crea
 
 
 def overview_data(app: FastAPI, conn: sqlite3.Connection) -> dict:
-    """All projects: phase, progress, waiting approvals, agents and the next action of each."""
+    """All projects: phase, progress, waiting approvals, agents and the next action of each, and the folders
+    that were looked at and have not started yet."""
     mgr = app.state.runs
     out = []
     for p in conn.execute("SELECT id, name, autonomy FROM project ORDER BY id").fetchall():
@@ -343,9 +344,16 @@ def overview_data(app: FastAPI, conn: sqlite3.Connection) -> dict:
                     **{f"agents_{kind}": n for kind, n in agents.items()},
                     "agents_total": total, "next": nxt["action"], "waiting_on": nxt.get("waiting_on"),
                     "stopped": mgr.stopped_line(p["id"]) or give_up_line(conn, p["id"], mgr)})
+    # Folders that were looked at and have not started, and are not a project yet: the All projects screen lists
+    # them with their state. A folder that became a project keeps its row (a definition starting in Discovery, a
+    # CLI add): it is left out, by id and by repo_path, so it is not listed beside its own project card.
+    not_started = [{"id": r["id"], "name": r["name"]}
+                   for r in conn.execute("SELECT id, name FROM attach WHERE state = 'looking'"
+                                         " AND NOT EXISTS (SELECT 1 FROM project WHERE project.id = attach.id"
+                                         " OR project.repo_path = attach.repo_path) ORDER BY id")]
     q = mgr.overview_queue()
-    return {"projects": out, "settings_problem": mgr.keys_problem(), "meter": mgr.meter(), "queue": {"cap": q["cap"], "running": q["running"],
-                                                            "queued": len(q["queued"]), "split": q["split"]},
+    return {"projects": out, "not_started": not_started, "settings_problem": mgr.keys_problem(), "meter": mgr.meter(),
+            "queue": {"cap": q["cap"], "running": q["running"], "queued": len(q["queued"]), "split": q["split"]},
             "sandbox": sandbox_status(), "disk": mgr.disk_status(), "version": moshpit.__version__}
 
 

@@ -134,6 +134,7 @@ export interface MeterSeat { seat: string; five_hour?: MeterWindow | number | nu
 export interface SandboxStatus { ok: boolean; missing: string[]; notes?: string[]; message: string | null }
 export interface Overview {
   projects: OverviewProject[]; meter?: MeterSeat[]; queue?: { cap: number | null; running: number; split?: { project_id: string; running: number; of: number; share: number }[] }; sandbox?: SandboxStatus; version?: string; settings_problem?: string | null
+  not_started?: { id: string; name: string }[]  // folders that were looked at and have not started yet
 }
 export interface ProjectRow { id: string; name: string; repo_path: string; current_phase: string; synced_commit?: string }
 

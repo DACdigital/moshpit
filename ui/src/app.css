@@ -92,8 +92,9 @@ h2.sec small { font: 700 12px/1 var(--cond); letter-spacing: .14em; text-transfo
 
 .pcard { display: flex; flex-direction: column; gap: 12px; transition: transform .15s ease; }
 .pcard:hover { transform: translateY(-2px) rotate(-.3deg); }
-.pcard h3 { margin: 0; font: 400 26px/1 var(--display); color: var(--text); text-shadow: 0 2px 0 var(--ink-hard); }
-.pcard h3 a { text-decoration: none; }
+.pcard h3, .fcard h3 { margin: 0; font: 400 26px/1 var(--display); color: var(--text); text-shadow: 0 2px 0 var(--ink-hard); }
+.pcard h3 a, .fcard h3 a { text-decoration: none; }
+.fcard { align-self: start; }
 .pcard .stats { display: flex; gap: 14px; flex-wrap: wrap; font: 700 13px/1 var(--cond); letter-spacing: .08em; text-transform: uppercase; color: var(--text-2); }
 .pcard .stats b { color: var(--text); font-size: 15px; }
 .pcard .next { display: flex; flex-direction: column; gap: 4px; padding-top: 10px; border-top: 1.5px dashed var(--seam-soft); }
