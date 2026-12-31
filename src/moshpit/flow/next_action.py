@@ -234,8 +234,10 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None, *, merge_on_git
         busy_leads = set(leads) & mgr.busy_agents(pid)
         lead_on = len(busy_leads & stall.working(mgr, pid)) if busy_leads else 0
 
-    def act(kind, title, detail, screen, primary, count=None, waiting_on="you", do=None):
-        """`do`: what the card's button does itself (the page knows: plan, plan_more, dispatch, sync, spec_gate)."""
+    def act(kind, title, detail, screen, primary, count=None, waiting_on="you", do=None, on_break=False):
+        """`do`: what the card's button does itself (the page knows: plan, plan_more, dispatch, sync, spec_gate).
+        `on_break`: the wait is a pause — nothing runs and the project goes on by itself; the home page's small line
+        above the heading says "On a break"."""
         if screen == "home":  # the card is shown on home: a button to it goes nowhere, so it has one only to `do`
             screen, primary = None, primary if do else None
         a = {"kind": kind, "title": title, "detail": detail, "screen": screen, "primary": primary}
@@ -243,6 +245,8 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None, *, merge_on_git
             a["do"] = do
         if count is not None:
             a["count"] = count
+        if on_break:
+            a["on_break"] = True
         return a, waiting_on
 
     # the autonomous flow: who has the step, and why when nobody has
@@ -550,11 +554,12 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None, *, merge_on_git
                         times.append(max(later))
                 detail = ("Goes on by itself on " + _day_time(min(times)) + ".") if times \
                     else "Goes on by itself when the usage limit resets."
-                return act("wait", "Waiting for the usage limit.", detail, "home", "Open", queued, "agents")
+                return act("wait", "Waiting for the usage limit", detail, "home", "Open", queued, "agents",
+                           on_break=True)
             # queued but the limit does not hold it: a stale reading, a full cap or the wake has not come yet —
             # the dispatcher lets the queue go on by itself, there is no date to promise
-            return act("wait", "Waiting to start.", "The dispatcher lets the queue go on by itself.",
-                       "home", "Open", queued, "agents")
+            return act("wait", "Waiting to start", "It starts by itself as soon as there is room.",
+                       "home", "Open", queued, "agents", on_break=True)
         if running:
             return act("wait", f"Nothing for you. {_plural(running, 'agent is', 'agents are')} on it.",
                        "You will see a card here when the crew needs you.", "home", "Open", running, "agents")

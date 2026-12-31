@@ -94,6 +94,7 @@ export const WAIVE_REASON: Record<WaiveReason, string> = { broke: 'broken by thi
 export interface NextAction {
   kind: string; title: string; detail?: string; screen: string | null; count?: number; primary: string | null; item?: string; retry_task?: string; restart_task?: string; replan?: boolean; waivable?: Waivable[]; retry_item?: string; waive_item?: string
   do?: 'plan' | 'plan_more' | 'dispatch' | 'sync' | 'spec_gate'  // what the card's button does itself
+  on_break?: boolean  // a wait while nothing runs: the home page's small line says "On a break", not "The band is playing"
 }
 export interface StalledTask { id: string; title: string; status: string; minutes: number; hint: string }
 export type Unchecked = { text: string; crew: boolean }
