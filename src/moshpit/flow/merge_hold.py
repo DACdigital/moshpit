@@ -40,6 +40,7 @@ def _cannot_start_before(c: sqlite3.Connection, pid: str, until: str, tid: str) 
     same files), a task not yet started that owns files `tid` holds in review, or tests that run on `tid`'s code."""
     from moshpit.flow import acceptance, plan  # lazy: they import the approvals, which import this module
     held = dict(c.execute("SELECT * FROM task WHERE project_id = ? AND id = ?", (pid, tid)).fetchone())
+    holds = dict(c.execute("SELECT task_id, waits_for FROM merge_hold WHERE project_id = ?", (pid,)).fetchall())
     todo, seen = [until], set()
     while todo:
         at = todo.pop()
@@ -56,9 +57,14 @@ def _cannot_start_before(c: sqlite3.Connection, pid: str, until: str, tid: str) 
         t = dict(row)
         if t["status"] in ("done", "cancelled"):
             continue
-        if t["status"] not in ("building", "review") and plan.overlaps(
-                json.loads(t["owns"] or "[]"), json.loads(held["owns"] or "[]")):
-            return {tid}
+        if at in holds:  # a held task waits for the task its hold names, too
+            todo.append(holds[at])
+        if t["status"] not in ("building", "review"):  # not started: it waits for the files of a task in review
+            mine = json.loads(t["owns"] or "[]")
+            if plan.overlaps(mine, json.loads(held["owns"] or "[]")):
+                return {tid}
+            todo += [r["id"] for r in c.execute("SELECT id, owns FROM task WHERE project_id = ? AND status = 'review'",
+                                                (pid,)) if r["id"] in holds and plan.overlaps(mine, json.loads(r["owns"] or "[]"))]
         project = dict(c.execute("SELECT * FROM project WHERE id = ?", (pid,)).fetchone())
         if t["item_id"] == held["item_id"] and acceptance.is_test_task(c, project, t):
             return {tid}

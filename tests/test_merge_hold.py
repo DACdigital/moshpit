@@ -21,11 +21,11 @@ def _other_task(f, tid: str, status: str = "ready") -> str:
     return "T-99"
 
 
-async def _copy(f, tid: str, status: str) -> None:
+async def _copy(f, tid: str, status: str, new: str = "T-99") -> None:
     with f.c.app.state.flow.conn() as c:
         cols = [r[1] for r in c.execute("PRAGMA table_info(task)")]
         row = dict(c.execute("SELECT * FROM task WHERE id = ?", (tid,)).fetchone())
-        row |= {"id": "T-99", "status": status, "agent_id": None, "branch": "task/t-99", "uid": "other", "owns": "[]"}
+        row |= {"id": new, "status": status, "agent_id": None, "branch": "task/t-99", "uid": f"uid-{new}", "owns": "[]"}
         c.execute(f"INSERT INTO task ({','.join(cols)}) VALUES ({','.join('?' * len(cols))})", [row[k] for k in cols])
         c.commit()
 
@@ -213,3 +213,25 @@ def test_a_move_back_to_building_ends_the_hold(build_flow):
     f.ok(_hold(f, other))
     f.ok(f.post(f"/tasks/{tid}/transition", json={"to": "building"}))
     assert not f.sql("SELECT 1 FROM merge_hold")
+
+
+def test_a_deadlock_through_a_hold_and_the_plan_order_is_refused(build_flow):
+    f = build_flow
+    tid, other, _ = _held_task(f)
+    f.c.portal.call(_copy, f, tid, "building", "T-98")  # T-98 waits for T-99 by the plan, T-99 is held for tid
+    with f.c.app.state.flow.conn() as c:
+        c.execute("UPDATE task SET owns = '[\"x.py\"]' WHERE id IN (?, 'T-98')", (other,))
+        c.execute("INSERT INTO merge_hold (project_id, task_id, waits_for, gate_id, by, created_at) VALUES"
+                  " ('demo', ?, ?, 'AP-0', 'x', 'now')", (other, tid))
+        c.commit()
+    assert _hold(f, "T-98").json().get("error", {}).get("code") == "HOLD_DEADLOCK"
+
+
+def test_a_review_retry_keeps_the_hold(build_flow):
+    f = build_flow
+    tid, other, _ = _held_task(f)
+    f.ok(_hold(f, other))
+    flow = f.c.app.state.flow
+    f.c.portal.call(flow.review_step_failed, "demo", tid, "X", "it broke")
+    f.ok(f.post(f"/tasks/{tid}/retry-review"))
+    assert f.sql("SELECT 1 FROM merge_hold")
