@@ -5,7 +5,6 @@ import json
 import sqlite3
 
 from moshpit import db
-from moshpit.flow import acceptance, plan
 from moshpit.gates.errors import GateError
 
 
@@ -39,6 +38,7 @@ def check(c: sqlite3.Connection, pid: str, tid: str, until: str | None) -> str:
 def _cannot_start_before(c: sqlite3.Connection, pid: str, until: str, tid: str) -> set[str]:
     """{tid} when the task `until` cannot merge before the task `tid` has: the plan order (items to finish first, the
     same files), a task not yet started that owns files `tid` holds in review, or tests that run on `tid`'s code."""
+    from moshpit.flow import acceptance, plan  # lazy: they import the approvals, which import this module
     held = dict(c.execute("SELECT * FROM task WHERE project_id = ? AND id = ?", (pid, tid)).fetchone())
     todo, seen = [until], set()
     while todo:
