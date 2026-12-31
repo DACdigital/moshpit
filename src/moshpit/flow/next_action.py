@@ -402,16 +402,18 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None, *, merge_on_git
         setup = setup or unrun
         # a stuck task already carries the same words
         if setup and not stuck_or_stalled:
-            # a command that waits for its acceptance is named in the words, and the page shows it
-            a, w = act("setup", "Build cannot check its work yet", setup, "home", "Sync the project",
-                       do=None if commands.WHERE in setup else "sync")
+            if not busy and not auto and not planned() and commands.WHERE not in setup:
+                # nothing to accept yet, and the planner needs no test command: its start is the way on
+                a, w = act("setup", "Build cannot check its work yet", setup, "home", "Start planning", do="plan")
+                if line := _failed_planning(conn, pid):  # the card says too when the last planner run failed
+                    a["detail"] = f"{a['detail']} {line}"
+            else:
+                # a command that waits for its acceptance is named in the words, and the page shows it
+                a, w = act("setup", "Build cannot check its work yet", setup, "home", "Sync the project",
+                           do=None if commands.WHERE in setup else "sync")
             # a person who cannot give the command may let an item merge without its check
             if unrun and (items := acceptance.items_to_check(conn, pid)):  # read again: the last task may have ended
                 a["waive_item"] = items[0]
-            if not busy and not auto and not planned():  # the planner needs no test command
-                a["also"] = {"do": "plan", "primary": "Start planning"}
-                if line := _failed_planning(conn, pid):  # the card says too when the last planner run failed
-                    a["detail"] = f"{a['detail']} {line}"
             return a, w
         if phase == "build" and not busy and not planned():
             if auto:

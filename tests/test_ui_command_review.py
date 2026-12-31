@@ -248,7 +248,7 @@ def test_repository_texts_that_cannot_be_a_command_are_named_as_skipped(server, 
     skipped = card.get_by_role("group", name="Skipped command test")
     assert "pytest {nope}[U+200B]" in skipped.inner_text()
     assert "unknown placeholder {nope}" in skipped.inner_text()
-    assert card.get_by_role("button").count() == 0
+    assert skipped.get_by_role("button").count() == 0  # the field to type a test command stands beside it, with its own button
 
 
 def test_a_list_that_cannot_be_loaded_is_said_not_hidden(server, open_home):
@@ -262,6 +262,7 @@ def test_a_list_that_cannot_be_loaded_is_said_not_hidden(server, open_home):
 
 def test_with_nothing_to_review_there_is_no_card(server, open_home):
     change(server[1])
+    accept(server[1], "test", "pytest")  # accepted: nothing to review, and no field to type one
     page, card = open_home()
     page.get_by_role("heading", name="Dispatcher").wait_for()
     with page.expect_response("**/commands"):
@@ -435,6 +436,7 @@ def test_a_card_about_something_else_has_no_button_to_the_commands(server, open_
 def test_the_card_of_an_accepted_command_that_cannot_run_leads_to_it(server, open_home):
     change(server[1])
     accept(server[1], "setup", "make", "{port}")
+    accept(server[1], "test", "pytest")  # nothing waits: the field to type a test command is not there either
     conn = db.connect(server[1])
     said = commands.refusal(conn, DEMO_ID, "setup")
     conn.close()

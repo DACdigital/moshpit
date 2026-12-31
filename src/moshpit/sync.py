@@ -3,6 +3,7 @@
 import hashlib
 import json
 import logging
+import re
 import sqlite3
 from collections.abc import Callable
 from pathlib import Path
@@ -308,12 +309,39 @@ def _propose_commands(conn: sqlite3.Connection, d: Definition, commit: str | Non
     wanted = _commands_of(d.project, list(d.roles.values()))
     _suggest_setup(conn, pid, wanted, repo, f"refs/heads/{main_branch}")
     for p in commands.pending(conn, pid):
-        if p["name"] not in wanted and p["reason"] != commands.ARCHITECT:  # that one waits for a file to hold it
+        if p["name"] not in wanted and p["reason"] not in (commands.ARCHITECT, commands.FOUND):
+            # those wait for a file to hold the text, or for the person to accept the found command
             commands.withdraw(conn, pid, p["name"])
     conn.execute("DELETE FROM repo_command WHERE project_id = ?", (pid,))
     for name, (text, source) in wanted.items():
         read = source in committed_files or source in commands.LOCK_FILES
         _offer_command(conn, pid, name, text, source, commit if read else None)
+    _suggest_test(conn, pid, repo, f"refs/heads/{main_branch}", commit)
+
+
+_TEST_FILE = re.compile(r"^test.*\.py$")  # a file whose name says it is a test
+
+
+def _suggest_test(conn: sqlite3.Connection, pid: str, repo: Path, ref: str, commit: str | None) -> None:
+    """Offer the test command the repository's test files can run, when the repository file names no test command and
+    the person has not accepted one: the first file whose name starts with `test`, with `python3 -m unittest`. Nothing
+    runs before the person accepts it under "Commands to review"."""
+    if conn.execute("SELECT 1 FROM repo_command WHERE project_id = ? AND name = 'test'", (pid,)).fetchone():
+        return  # the repository's own test_command line waits or was refused; that offer is the one
+    # bytes: a file name need not be UTF-8
+    listed = git_bytes(repo, "ls-tree", "-r", "-z", "--name-only", ref).stdout.decode("utf-8", "replace").split("\0")
+    tests = sorted(p for p in listed if _TEST_FILE.match(p.rsplit("/", 1)[-1]))
+    if not tests:
+        offer = next((p for p in commands.pending(conn, pid) if p["name"] == "test"
+                      and p["reason"] == commands.FOUND and p["text"] == commands.FOUND_COMMAND), None)
+        if offer:
+            commands.withdraw(conn, pid, "test")  # the files that led to the offer are gone; a typed offer stays
+        return
+    commands.note_repo(conn, pid, "test", commands.FOUND_COMMAND, tests[0], commit)  # keeps `dropped` honest
+    if commands.get(conn, pid, "test") is not None:
+        return  # accepted: nothing is offered
+    if not any(p["name"] == "test" for p in commands.pending(conn, pid)):
+        commands.propose(conn, pid, "test", commands.FOUND_COMMAND, tests[0], commit, commands.FOUND)
 
 
 def _offer_command(conn: sqlite3.Connection, pid: str, name: str, text: str, source: str, at: str | None) -> None:
