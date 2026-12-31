@@ -185,6 +185,7 @@ def test_a_command_already_set_is_not_offered_again(home):
     sync(home, page)
     page.reload()
     page.get_by_role("heading", name="Dispatcher").wait_for()  # the reloaded page has its data
+    page.get_by_role("heading", name="Accepted commands").wait_for()  # the commands have arrived: the accepted one is shown
     card = page.get_by_role("region", name="Commands to review")
     assert card.count() == 0  # the accepted command wins: a sync offers nothing next to it
     assert stored(home.path, "test") == ["pytest"]
