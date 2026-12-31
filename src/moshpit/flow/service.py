@@ -6247,7 +6247,8 @@ class FlowService:
         return fx
 
     def _gate_effects(self, c, a: dict) -> dict:
-        if a["gate"] == "merge" and a.get("status") == "withdrawn":
+        if a["gate"] == "merge" and a.get("status") == "withdrawn" and c.execute(
+                "SELECT 1 FROM merge_hold WHERE project_id = ? AND gate_id = ?", (a["project_id"], a["id"])).fetchone():
             self._later(self.release_holds, a["project_id"])  # the named task can have merged already
             return {}
         if a["gate"] == scenario_change.GATE:
