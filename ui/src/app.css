@@ -92,8 +92,9 @@ h2.sec small { font: 700 12px/1 var(--cond); letter-spacing: .14em; text-transfo
 
 .pcard { display: flex; flex-direction: column; gap: 12px; transition: transform .15s ease; }
 .pcard:hover { transform: translateY(-2px) rotate(-.3deg); }
-.pcard h3 { margin: 0; font: 400 26px/1 var(--display); color: var(--text); text-shadow: 0 2px 0 var(--ink-hard); }
-.pcard h3 a { text-decoration: none; }
+.pcard h3, .fcard h3 { margin: 0; font: 400 26px/1 var(--display); color: var(--text); text-shadow: 0 2px 0 var(--ink-hard); }
+.pcard h3 a, .fcard h3 a { text-decoration: none; }
+.fcard { align-self: start; }
 .pcard .stats { display: flex; gap: 14px; flex-wrap: wrap; font: 700 13px/1 var(--cond); letter-spacing: .08em; text-transform: uppercase; color: var(--text-2); }
 .pcard .stats b { color: var(--text); font-size: 15px; }
 .pcard .next { display: flex; flex-direction: column; gap: 4px; padding-top: 10px; border-top: 1.5px dashed var(--seam-soft); }
@@ -216,6 +217,9 @@ h2.sec small { font: 700 12px/1 var(--cond); letter-spacing: .14em; text-transfo
 .pass .top2 .age { margin-left: auto; white-space: nowrap; overflow-wrap: normal; }
 .pass .t { font-weight: 700; font-size: 16px; margin: 6px 0 8px; }
 .pass .detail { font-size: 13px; color: var(--card-text-2); margin: 0 0 8px; white-space: pre-wrap; }
+.pass .merge-checks { list-style: none; padding: 0; margin: 0 0 8px; font-size: 13px; color: var(--card-text-2); }
+.pass .merge-checks li { margin: 2px 0; overflow-wrap: anywhere; }
+.pass .merge-checks a { color: var(--card-text); }
 .pass .acts { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .pass .btn-no { color: var(--card-text); border-color: var(--card-text); }
 .pass.done { opacity: .85; }
@@ -716,4 +720,38 @@ details.scn[open] > summary::after { content: '−'; }
   .qrbox { grid-template-columns: minmax(0, 1fr); }
   .linkrow { flex-wrap: wrap; }
   .phones .btn { min-height: 44px; }
+}
+
+/* attached-folder page: two columns on the computer, one on a phone */
+.attach { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+.attach-col { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.attach section { background: var(--panel); border: 1.5px dashed var(--seam-soft); border-radius: 6px; padding: 16px 18px; min-width: 0; }
+.attach section h2 { margin: 0 0 10px; font: 700 13px/1 var(--cond); letter-spacing: .14em; text-transform: uppercase; color: var(--text-2); }
+.attach section p { margin: 0 0 10px; font-size: 14px; color: var(--text-2); }
+.attach section textarea { margin-top: 4px; }
+.attach section .btn { margin-top: 12px; }
+.attach-areas { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 12px; }
+.attach-area-row { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; font: 700 15px/1.2 var(--body); color: var(--text); }
+.attach-area-row span { margin-left: auto; font: 600 12px/1 var(--cond); letter-spacing: .1em; text-transform: uppercase; color: var(--text-2); white-space: nowrap; }
+.attach-files { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 12px; }
+.attach-files code, .attach-left code { font: 600 12.5px/1.4 var(--body); color: var(--text-2); overflow-wrap: anywhere; }
+.attach-left { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; font-size: 14px; color: var(--text-2); }
+.attach-saved { margin: 8px 0 0; font: 700 13px/1 var(--cond); letter-spacing: .1em; text-transform: uppercase; color: var(--text); }
+/* folded file lists: the summary opens them, with the app's fold marker, + closed and − open */
+.attach details > summary { cursor: pointer; list-style: none; }
+.attach details > summary::-webkit-details-marker { display: none; }
+.attach details > summary::after { content: '+'; font-size: 18px; color: var(--text-2); }
+.attach details[open] > summary::after { content: '−'; }
+.attach-left-fold > summary { display: flex; align-items: baseline; gap: 8px; font-size: 14px; color: var(--text-2); }
+.attach-left-fold > summary::after { margin-left: auto; }
+.attach section .attach-more { margin: 6px 0 0; font: 600 12.5px/1.4 var(--body); color: var(--text-2); }
+@media (max-width: 900px) {
+  .attach { grid-template-columns: minmax(0, 1fr); }
+  /* on a phone the sections keep their order across the columns: found, note and start come before the file lists */
+  .attach-col { display: contents; }
+  .attach-found { order: 1; }
+  .attach-note { order: 2; }
+  .attach-start { order: 3; }
+  .attach-areas-panel { order: 4; }
+  .attach-left-panel { order: 5; }
 }

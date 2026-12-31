@@ -67,7 +67,9 @@ def test_attaching_says_what_is_there_and_changes_nothing(client, repo):
     checkout = body["folder"]
     assert (checkout["changed"], checkout["untracked"]) == (["README.md"], ["notes.txt"])
     assert body["first_look"]["fetch_problem"] == "there is no remote to fetch from"
-    assert client.get("/v1/attach/invoice-desk").json() == body
+    got = client.get("/v1/attach/invoice-desk").json()
+    assert {k: got[k] for k in body} == body, "the look changes between the create and the GET"
+    assert {"note", "areas", "left_out"} <= set(got), "the page reads the areas, the left-out and the note from the GET"
     assert checksum(repo) == before
 
 
@@ -99,7 +101,8 @@ def test_the_attachment_is_still_there_after_a_restart(database, repo):
     with TestClient(create_app(database)) as first:
         made = attach(first, repo).json()
     with TestClient(create_app(database)) as second:
-        assert second.get(f"/v1/attach/{made['id']}").json() == made
+        got = second.get(f"/v1/attach/{made['id']}").json()
+        assert {k: got[k] for k in made} == made, "the attachment changes across a restart"
 
 
 def test_an_unknown_attachment_is_not_found(client):
@@ -166,6 +169,57 @@ def test_a_folder_that_cannot_be_attached_is_refused(client, repo, make, status,
     assert (refused.status_code, refused.json()["error"]["code"]) == (status, code), refused.text
     assert checksum(repo) == before
     assert client.get("/v1/attach/invoice-desk").status_code == 404
+
+
+@pytest.mark.parametrize(("kind", "status", "holds"), [
+    ("repo", 200, True),
+    ("plain", 200, False),
+    ("moshpit", 200, False),
+    ("outside", 403, None),
+    ("missing", 404, None),
+])
+def test_check_folder_answers_what_holds_code(client, repo, kind, status, holds):
+    """The wizard's Next asks before it advances: does the typed folder already hold code? A repository answers true.
+    A plain folder and a folder that is already a project answer false. A path that is not there or is outside the
+    roots answers as every route answers it."""
+    if kind == "repo":
+        path = repo
+    elif kind == "plain":
+        path = _plain_folder(repo)
+    elif kind == "moshpit":
+        path = _has_moshpit(repo)
+    elif kind == "outside":
+        path = "/etc"
+    else:
+        path = repo / "missing"
+    got = client.get("/v1/check-folder", params={"path": str(path)})
+    assert got.status_code == status, got.text
+    if holds is None:
+        code = {"outside": "PATH_OUTSIDE_ROOTS", "missing": "PATH_NOT_FOUND"}[kind]
+        assert got.json()["error"]["code"] == code
+    else:
+        assert got.json() == {"holds_code": holds}
+
+
+def test_check_folder_names_only_a_waiting_attach_row(client, database, repo):
+    """The check names the attach row that still waits for its folder, so the wizard opens that page instead of
+    trying to make a second row for the folder. A row that is not waiting is not named: the skip path writes
+    .moshpit/ before it closes the row, and the check refuses such a folder before it looks at rows, so the waiting
+    state is all that stands between a closed row and an offer that opens it."""
+    made = attach(client, repo)
+    assert made.status_code == 201
+    got = client.get("/v1/check-folder", params={"path": str(repo)})
+    assert got.status_code == 200
+    assert got.json() == {"holds_code": True, "attach_id": made.json()["id"]}
+    conn = db.connect(database)  # the row the skip path leaves: closed, and no .moshpit/ for the check to refuse on
+    try:
+        conn.execute("UPDATE attach SET state = 'skipped' WHERE id = ?", (made.json()["id"],))
+        conn.commit()
+    finally:
+        conn.close()
+    got = client.get("/v1/check-folder", params={"path": str(repo)})
+    assert got.status_code == 200
+    assert got.json() == {"holds_code": True}
 
 
 def test_a_folder_in_moshpits_own_data_is_refused(client, database):
@@ -393,3 +447,114 @@ def test_an_older_database_gets_the_table(database, repo):
     conn.close()
     with TestClient(create_app(database)) as client:
         assert attach(client, repo).status_code == 201
+
+
+def test_the_look_names_the_areas_and_what_is_left_out(client, repo):
+    (repo / "package-lock.json").write_text("{}\n")
+    (repo / "logo.png").write_bytes(b"\x89PNG\r\n\x1a\n" + bytes(10))
+    run_git(repo, "add", "package-lock.json", "logo.png")
+    run_git(repo, "commit", "-q", "-m", "add a lock file and a picture")
+    attach(client, repo)
+    got = client.get("/v1/attach/invoice-desk").json()
+    assert got["areas"], "the files of the commit are cut into areas"
+    assert [a["name"] for a in got["areas"]] == ["Project files"], "a top-level file only: no folder to name it by"
+    named = {p for area in got["areas"] for p in area["files"]} | {p for p, _ in got["left_out"]}
+    assert named == set(run_git(repo, "ls-tree", "-r", "--name-only", "HEAD").splitlines())
+    assert {"lock file", "picture"} <= {reason for _, reason in got["left_out"]}
+
+
+def test_the_page_caps_what_it_lists_and_keeps_the_counts(client, repo):
+    """Every path was sent and listed; on a phone that buries the note and Start. The page lists at most so many
+    paths, and the counts and the left-out total stay true so the page can say how many more there are."""
+    for n in range(260):
+        (repo / "src").mkdir(exist_ok=True)
+        (repo / "src" / f"part{n}.py").write_text(f"def part{n}(): pass\n")
+    (repo / "img").mkdir()
+    for n in range(250):
+        (repo / "img" / f"pic{n}.png").write_bytes(b"\x89PNG\r\n\x1a\n" + bytes(4))
+    run_git(repo, "add", ".")
+    run_git(repo, "commit", "-q", "-m", "many files and many pictures")
+    attach(client, repo)
+    got = client.get("/v1/attach/invoice-desk").json()
+    big = max(got["areas"], key=lambda a: a["source"])
+    assert (big["source"], len(big["files"])) == (260, 200), "an area lists at most 200 paths and counts them all"
+    assert (len(got["left_out"]), got["left_out_total"]) == (200, 250), "left out is capped and its total is kept"
+
+
+def test_a_name_that_is_not_utf8_is_shown_escaped_and_the_page_works(client, repo):
+    """A committed name that is not UTF-8 made the page fail. Names go out the way read_state shows them: escaped,
+    in the areas, in their own name and in left out."""
+    (repo / os.fsdecode(b"odd\xffname.py")).write_text("x = 1\n")
+    odd_dir = repo / os.fsdecode(b"odd2\xff")
+    odd_dir.mkdir()
+    (odd_dir / "deep.py").write_text("x = 1\n")
+    (repo / os.fsdecode(b"odd\xffpic.png")).write_bytes(b"\x89PNG\r\n\x1a\n" + bytes(4))
+    run_git(repo, "add", "-A")
+    run_git(repo, "commit", "-q", "-m", "names that are not utf-8")
+    assert attach(client, repo).status_code == 201
+    got = client.get("/v1/attach/invoice-desk")
+    assert got.status_code == 200, got.text
+    body = got.json()
+    listed = {p for area in body["areas"] for p in area["files"]}
+    assert {"odd\\udcffname.py", "odd2\\udcff/deep.py"} <= listed, sorted(listed)
+    assert any("odd2\\udcff" in a["name"] for a in body["areas"]), [a["name"] for a in body["areas"]]
+    assert ["odd\\udcffpic.png", "picture"] in body["left_out"], body["left_out"]
+
+
+def test_the_note_is_kept_and_has_a_length_limit(client, repo):
+    attach(client, repo)
+    ok = client.post("/v1/attach/invoice-desk/note", json={"note": "customers should pay by card"})
+    assert ok.status_code == 200, ok.text
+    assert client.get("/v1/attach/invoice-desk").json()["note"] == "customers should pay by card"
+    too_long = client.post("/v1/attach/invoice-desk/note", json={"note": "x" * 2001})
+    assert too_long.status_code == 422
+    assert too_long.json()["error"]["code"] == "NOTE_TOO_LONG"
+
+
+def test_overview_lists_a_folder_that_has_not_started(client, repo):
+    """The All projects screen reads the overview: a folder that was looked at and has not started is
+    listed with its id and name, and is not a project."""
+    assert attach(client, repo).status_code == 201
+    body = client.get("/v1/overview").json()
+    assert body["not_started"] == [{"id": "invoice-desk", "name": "Invoice desk"}]
+    assert body["projects"] == []
+
+
+def test_overview_leaves_out_a_folder_that_has_started(client, repo, database):
+    """After the yes the folder is a project, not a folder that has not started. The skip machinery is
+    tested in test_attach_skip.py; here the row is moved to its started state directly."""
+    assert attach(client, repo).status_code == 201
+    conn = db.connect(database)
+    try:
+        conn.execute("UPDATE attach SET state = 'skipped' WHERE id = 'invoice-desk'")
+        conn.commit()
+    finally:
+        conn.close()
+    assert client.get("/v1/overview").json()["not_started"] == []
+
+
+def test_overview_without_folders_has_an_empty_not_started_list(client):
+    assert client.get("/v1/overview").json()["not_started"] == []
+
+
+def test_overview_leaves_out_a_folder_that_is_already_a_project(client, repo, database, tmp_path):
+    """A folder that is already a project keeps its 'looking' row: an attached definition that starts in Discovery
+    is added as usual and the row stays, and a CLI add never closes it. The overview must not list such a folder
+    beside its project card. One project matches a row by id alone (its own repo_path points elsewhere), one
+    matches by repo_path alone (its id differs); a folder of its own stays listed."""
+    other = init_repo(tmp_path.parent / f"{tmp_path.name}-other")
+    conn = db.connect(database)
+    try:
+        conn.execute("INSERT INTO project (id, uid, name, repo_path, created_at, current_phase)"
+                     " VALUES ('same-id', 'u-same', 'Same id', ?, '2026-12-31T00:00:00+00:00', 'build')", (str(tmp_path),))
+        conn.execute("INSERT INTO project (id, uid, name, repo_path, created_at, current_phase)"
+                     " VALUES ('other-id', 'u-other', 'Other id', ?, '2026-12-31T00:00:00+00:00', 'discovery')", (str(other),))
+        sha = run_git(repo, "rev-parse", "HEAD").strip()
+        for aid, name, path in (("same-id", "Same id", str(repo)), ("other-repo", "Other repo", str(other)),
+                                ("keep-looking", "Kept", str(repo.parent))):
+            conn.execute("INSERT INTO attach (id, name, repo_path, state, branch, commit_sha, created_at)"
+                         " VALUES (?,?,?, 'looking', 'main', ?, '2026-12-31T00:00:00+00:00')", (aid, name, path, sha))
+        conn.commit()
+    finally:
+        conn.close()
+    assert client.get("/v1/overview").json()["not_started"] == [{"id": "keep-looking", "name": "Kept"}]

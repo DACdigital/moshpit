@@ -135,6 +135,7 @@ export interface MeterSeat { seat: string; five_hour?: MeterWindow | number | nu
 export interface SandboxStatus { ok: boolean; missing: string[]; notes?: string[]; message: string | null }
 export interface Overview {
   projects: OverviewProject[]; meter?: MeterSeat[]; queue?: { cap: number | null; running: number; split?: { project_id: string; running: number; of: number; share: number }[] }; sandbox?: SandboxStatus; version?: string; settings_problem?: string | null
+  not_started?: { id: string; name: string }[]  // folders that were looked at and have not started yet
 }
 export interface ProjectRow { id: string; name: string; repo_path: string; current_phase: string; synced_commit?: string }
 
@@ -398,6 +399,18 @@ export interface Phones { address: string | null; items: Phone[] }
 /** `qr` is the picture of the link, as an image address. */
 export interface PhoneCode { link: string; qr: string; ends_at: number }
 export interface FeedbackNote { id: string; project_id: string; project: string; text: string; page: string; author: string; created_at: string; taken_at: string | null }
+/** One area of an attached folder: the files the cut put together, and how many of them are source and tests. */
+export interface AttachArea { name: string; source: number; tests: number; files: string[] }
+/** An attached folder as the page shows it: the state, the areas its files cut into and what is left out with the
+ * reason and its true total, and the folder as it is now. `note` is what the person wrote while waiting.
+ * `first_look.fetch_problem` is what the look that made the record found about the remote: when it is set, the
+ * GitHub state is not known and the page does not show the lines. */
+export interface AttachView {
+  id: string; name: string; state: string; branch: string; commit: string;
+  note: string | null; areas: AttachArea[]; left_out: [string, string][]; left_out_total: number;
+  first_look: { at: string; fetch_problem: string | null };
+  folder: { upstream: string | null; ahead: number | null; behind: number | null; github: boolean; changed: string[]; untracked: string[] };
+}
 
 export const api = {
   thisPhone: () => get<{ phone: Phone | null }>('/v1/phone'),
@@ -415,6 +428,16 @@ export const api = {
   deleteNote: (id: string) => req<unknown>('DELETE', `/v1/notes/${id}`),
   putNoteBack: (id: string) => post<unknown>(`/v1/notes/${id}/put-back`),
   writeNote: (pid: string, text: string, page: string) => post<FeedbackNote>(`${P(pid)}/notes`, { text, page }),
+  /** Does the typed folder already hold code? A folder whose attach row still waits answers that row's id. */
+  checkFolder: (path: string) => get<{ holds_code: boolean; attach_id?: string }>(`/v1/check-folder${q({ path })}`),
+  /** The attached folder and its areas. GET only; nothing is read from disk or written. */
+  attach: (aid: string) => get<AttachView>(`/v1/attach/${encodeURIComponent(aid)}`),
+  /** Make the attach row for an existing folder: the wizard's "Look at it first". */
+  createAttach: (b: { name: string; repo_path: string }) => post<{ id: string }>('/v1/attach', b),
+  /** Skip reading the folder and start the project anyway. */
+  skipAttach: (aid: string) => post<{ project_id: string; state: string }>(`/v1/attach/${encodeURIComponent(aid)}/skip`),
+  /** The note the person writes while waiting, kept on the attach row. */
+  saveAttachNote: (aid: string, note: string) => post<{ id: string; note: string | null; state: string }>(`/v1/attach/${encodeURIComponent(aid)}/note`, { note }),
   projects: (signal?: AbortSignal) => get<{ items: ProjectRow[] }>('/v1/projects', signal),
   project: (pid: string) => get<ProjectDetail>(P(pid)),
   createProject: (b: CreateProjectBody, signal?: AbortSignal) => post<ProjectDetail>('/v1/projects', b, signal),

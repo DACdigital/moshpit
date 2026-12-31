@@ -19,6 +19,7 @@ from moshpit.flow import discovery
 from moshpit.flow.codemap import shown
 from moshpit.flow.gitio import git, git_bytes, head
 from moshpit.gates.errors import GateError
+from moshpit.integrations import forge_config
 from moshpit.privacy import safe_text
 
 PART_CHARS = 30_000  # one part fits one tool result
@@ -71,6 +72,17 @@ def _name(repo: Path, *args: str) -> str | None:
     return shown(ref.removeprefix("refs/heads/").removeprefix("refs/remotes/")) or None
 
 
+def _on_github(repo: Path, name: str | None) -> bool:
+    """True only where the upstream's remote names a GitHub host, so a page can say so and not guess: no upstream,
+    a remote without a GitHub URL, or any other host is False. A remote git cannot read prints nothing: the host
+    stays empty and the answer is False."""
+    if not name:
+        return False
+    url = git_bytes(repo, "remote", "get-url", name.partition("/")[0]).stdout.decode("utf-8", "surrogateescape").strip()
+    host = (forge_config.split_remote(url) or ("",))[0]  # the same parser the forge uses: it knows a URL's userinfo
+    return host == "github.com" or host.endswith(".github.com")
+
+
 def read_state(repo: Path | str) -> dict[str, Any]:
     """What a person sees before anything is read. `ahead` and `behind` come from the refs already there (nothing is
     fetched), so `last_fetch` says how old they can be; all three are None when there is nothing to tell them from."""
@@ -93,7 +105,8 @@ def read_state(repo: Path | str) -> dict[str, Any]:
                        "--untracked-files=normal", "--ignore-submodules=dirty",
                        settings=("-c", f"lfs.storage={scratch}", "--work-tree=."))
     return {"branch": branch, "commit": commit, "upstream": name, "ahead": ahead, "behind": behind,
-            "last_fetch": last_fetch, "changed": sorted(shown(e[3:]) for e in entries if not e.startswith("??")),
+            "last_fetch": last_fetch, "github": _on_github(repo, name),
+            "changed": sorted(shown(e[3:]) for e in entries if not e.startswith("??")),
             "untracked": sorted(shown(e[3:]) for e in entries if e.startswith("??"))}
 
 
@@ -166,6 +179,11 @@ def _tree(repo: Path, commit: str) -> dict[str, tuple[str, str, int]]:
         mode, _, sha, size = meta.split()
         out[path] = (mode, sha, int(size) if size.isdigit() else 0)
     return out
+
+
+def commit_files(repo: Path, commit: str) -> dict[str, tuple[str, int]]:
+    """path -> (mode, size) of every file of the commit: what the area cut of flow/areas takes."""
+    return {path: (mode, size) for path, (mode, _sha, size) in _tree(repo, commit).items()}
 
 
 def _line_counts(repo: Path, commit: str) -> dict[str, str]:

@@ -74,7 +74,7 @@ PUSH_STOP_S = 10  # how long a stop of the server waits for its pushes to end
 PO_RESTARTS = 3  # restarts of a po-agent that ended without writing scenarios
 PO_SKIPPED = "skipped"  # _start_po: the item was skipped, nothing started
 # background steps that bring Discovery something: while one is there, nothing is reported missing
-ON_WAY = ("start challenge", "start verdict", "open fix round", "send message", "send reminder", "_reject_notice")
+ON_WAY = ("start challenge", "start verdict", "_fix_notice", "send message", "send reminder", "_reject_notice")
 VERDICT_ASKS = 3  # times the lead is asked for a Discovery verdict before the person has to act
 LEAD_SILENT = "LEAD_SILENT"  # GateError code: moshpit no longer starts the silent lead by itself
 LEAD_WAITS = "LEAD_WAITS"  # GateError code: the lead's start still waits, so what is for it waits too
@@ -476,10 +476,11 @@ class FlowService:
         if block:
             prompt += "\n\n" + block
         try:
-            return await self.get_mgr().start_phase_run(pid, agent, prompt, actor_id=self.actor,
-                                                        refs=[ref] if ref else None, on_run_id=on_run_id)
+            run = await self.get_mgr().start_phase_run(pid, agent, prompt, actor_id=self.actor,
+                                                       refs=[ref] if ref else None, on_run_id=on_run_id)
         except RunError as e:
             raise GateError(e.status, e.code, e.message)
+        return run
 
     async def _wait_run_end(self, pid: str, run_id: str) -> bool:
         """Wait until the run is gone, and stop it when it takes too long: a builder that said done may go on.
@@ -756,6 +757,89 @@ class FlowService:
                     raise
                 await asyncio.sleep(self.poll_s)
         return None
+
+    def _kept_row(self, c, pid: str, role: str):
+        """The newest kept note of a role that no delivered or dropped row has consumed yet: newest by the notice's
+        own creation (the made rowid a kept row carries), so a notice that fails late does not outrank a newer one.
+        A row without its text is never claimed and never dropped: the mark stays, so a later round can still carry
+        it."""
+        return c.execute("SELECT id, detail FROM audit_event WHERE project_id = ? AND action = 'fix note not"
+                         " delivered' AND object_id = ? AND json_extract(detail, '$.text') IS NOT NULL AND id >"
+                         " COALESCE((SELECT MAX(id) FROM audit_event WHERE project_id = ? AND object_id = ? AND"
+                         " action IN ('fix note delivered', 'fix note dropped')), 0) ORDER BY COALESCE(json_extract"
+                         "(detail, '$.made'), id) DESC, id DESC LIMIT 1",
+                         (pid, role, pid, role)).fetchone()
+
+    def _claim_kept(self, pid: str, role: str) -> dict | None:
+        """The newest kept note of a role, claimed: the check and the delivered row are one write lock, so a second
+        start at the same time finds the note delivered. None when there is nothing to send, or the note is stale:
+        it is dropped, not sent. Staleness is judged from the notice's own creation when the row carries it, else
+        from the first kept row, so a re-kept note keeps its place against what happened since."""
+        with self.conn() as c:
+            db.begin_write(c)
+            row = self._kept_row(c, pid, role)
+            out = None
+            if row is not None:
+                kept = json.loads(row["detail"])
+                origin = kept.get("kept") or row["id"]
+                made = kept.get("made")
+                stale = self._kept_stale(c, pid, made or origin)
+                if stale:
+                    audit.record(c, pid, "fix note dropped", "discovery", role, {"reason": stale, "kept": row["id"]},
+                                 actor_type="moshpit", actor_id="moshpit")
+                else:
+                    audit.record(c, pid, "fix note delivered", "discovery", role,
+                                 {"kept": row["id"], "kind": kept.get("kind")}, actor_type="moshpit", actor_id="moshpit")
+                    out = {"text": kept["text"], "person": bool(kept.get("person")), "kind": kept.get("kind"),
+                           "kept": origin, **({"made": made} if made else {})}
+            c.commit()
+            return out
+
+    def _kept_stale(self, c, pid: str, kept_rowid: int) -> str | None:
+        """Why a kept note is stale: a newer sign, send-back, rejection or fix round, or the rows it belonged to are
+        gone."""
+        ev = c.execute("SELECT action FROM audit_event WHERE project_id = ? AND object_id = ? AND rowid > ? AND"
+                       " action IN ('signed documents', 'sent back discovery', 'discovery rejected', 'opened fix"
+                       " round') ORDER BY rowid LIMIT 1", (pid, pid, kept_rowid)).fetchone()
+        if ev:
+            return {"signed documents": "Discovery is signed", "sent back discovery": "Discovery was sent back again",
+                    "discovery rejected": "Discovery was rejected", "opened fix round": "a newer fix round is open"
+                    }[ev["action"]]
+        if not c.execute("SELECT 1 FROM project WHERE id = ?", (pid,)).fetchone():
+            return "the project is gone"
+        if not c.execute("SELECT 1 FROM discovery WHERE project_id = ?", (pid,)).fetchone():
+            return "discovery is gone"
+        return None
+
+    def kept_note_at_launch(self, pid: str, role_id: str) -> dict | None:
+        """The kept note of the role that is really launching, at the moment it launches. The manager asks this
+        synchronously before its run row exists and rides the text on the start prompt. The row stays kept until this
+        claim, so a cancel, a stop, a kill or a restart between the queue and the launch needs no hook: the row is
+        still there at the launch, or gone with the project."""
+        if role_id not in discovery.DOC_OF_ROLE:
+            return None
+        return self._claim_kept(pid, role_id)
+
+    def launch_failed_kept(self, pid: str, role_id: str, held: dict, reason: str) -> None:
+        """A claimed note did not go out with its run: keep it again, in its original place. The re-kept row carries
+        the first kept row's id and the notice's own creation, so staleness is judged from when the note was first
+        written, not from the retry. This is the one place a failed launch re-keeps."""
+        with self.conn() as c:
+            audit.record(c, pid, "fix note not delivered", "discovery", role_id,
+                         {"kind": held.get("kind"), "text": held["text"],
+                          **({"person": True} if held.get("person") else {}), "reason": reason,
+                          "kept": held.get("kept"), **({"made": held["made"]} if held.get("made") else {})},
+                         actor_type="moshpit", actor_id="moshpit")
+            c.commit()
+            discovery.publish(self.bus, pid, "discovery", stage=discovery.state(c, self.project(c, pid))["stage"])
+
+    def _drop_kept_notes(self, c, pid: str, reason: str) -> None:
+        """Every kept note of the project is stale now: each drop is an audit row of its own. The caller commits."""
+        for role in discovery.DOC_OF_ROLE:
+            row = self._kept_row(c, pid, role)
+            if row is not None:
+                audit.record(c, pid, "fix note dropped", "discovery", role, {"reason": reason, "kept": row["id"]},
+                             actor_type="moshpit", actor_id="moshpit")
 
     def _new_crew_round(self, c, p: dict, by: tuple[str, str] | None = None, **note: str) -> None:
         """`by` None: the person at the screen."""
@@ -1139,7 +1223,7 @@ class FlowService:
             c.commit()
 
     async def verdict_write(self, pid: str, agent_id: str, best: bool, summary: str, tradeoffs: list[str]) -> str:
-        opened: list[tuple[int, str]] = []  # (round, note) of the fix round this verdict opens
+        opened: list[tuple[int, str, int]] = []  # (round, note, made) of the fix round this verdict opens
         with self.conn() as c:
             p = self.project(c, pid)
             self.require_phase(p, "discovery")
@@ -1161,16 +1245,17 @@ class FlowService:
                 note = scrub_paths("\n".join([v["summary"], *(f"- {t}" for t in v["tradeoffs"])]))[:discovery.NOTE_MAX]
                 audit.record(c, pid, "opened fix round", "discovery", pid, {"round": n, "note": note},
                              actor_type="agent", actor_id=agent_id)
+                made = c.execute("SELECT last_insert_rowid()").fetchone()[0]  # the notice's own creation
                 self._new_crew_round(c, p, ("agent", agent_id), note=note)
-                opened.append((n, note))
+                opened.append((n, note, made))
                 return {"stage": "working", "ba_ready": False, "architect_ready": False,
                         "ba_challenged": False, "architect_challenged": False}
 
             discovery.write_verdict(c, self.bus, p, best, summary, tradeoffs, actor_id=agent_id, then=then)
             auto = p["autonomy"] == "autonomous"
         if opened:
-            n, note = opened[0]
-            self._bg(self._fix_notice(pid, n, note), "open fix round", pid)
+            n, note, made = opened[0]
+            self._later(self._fix_notice, pid, n, note, made)  # a kept step: a pause or a stop holds it for the resume
             with self.conn() as c:
                 line = self.next_line(c, pid, tuple(discovery.DOC_OF_ROLE))  # both get the note now
             return f"ok. The verdict is saved. Fix round {n} is open. {line}"
@@ -1185,24 +1270,41 @@ class FlowService:
         saved = "Discovery is ready to sign." if discovery.ready_verdict(st) else "The human decides: send back or sign."
         return f"ok. The verdict is saved. {saved} {line}"
 
-    async def _fix_notice(self, pid: str, n: int, note: str) -> None:
+    async def _note_to_roles(self, pid: str, text: str, base: dict[str, object], *, kind: str,
+                             person: bool = False, made: int = 0) -> None:
+        """One Discovery note to both roles, one at a time. A role that cannot take it gets an audit row of its own,
+        kept with its text: the loss is never silent, the other role still gets the note, and the kept one goes out
+        when that role next starts. `made` is the rowid of the event that asked for the notice: when a newer notice
+        was already made while this one was starting or held, this one is dropped instead of going out stale."""
+        if made:
+            with self.conn() as c:
+                if self._kept_stale(c, pid, made):
+                    return  # a newer send-back or fix round is already out or held: this notice is outdated
+        for role in discovery.DOC_OF_ROLE:
+            why: dict[str, object] = {"tries": self.max_tries}
+            try:
+                run = await self._deliver(pid, role, text, person=person)
+            except (RunError, GateError) as e:  # refused for this role: the other one still gets the note
+                if getattr(e, "code", None) in stops.CODES:  # a stop or a pause: the held step carries it, not a row
+                    raise
+                run, why = None, {"reason": short_reason(e.message)}
+            if run is None:  # not delivered: the row keeps the note, the stage line says so and the human decides
+                with self.conn() as c:
+                    audit.record(c, pid, "fix note not delivered", "discovery", role,
+                                 {**base, "text": text, "kind": kind,
+                                  **({"person": True} if person else {}),
+                                  **({"made": made} if made else {}), **why},
+                                 actor_type="moshpit", actor_id="moshpit")
+                    c.commit()
+                    discovery.publish(self.bus, pid, "discovery", stage=discovery.state(c, self.project(c, pid))["stage"])
+
+    async def _fix_notice(self, pid: str, n: int, note: str, made: int = 0) -> None:
         text = (f"The lead says not yet. Fix round {n} of {discovery.LEAD_ROUNDS - 1}. Note from the lead:\n\n{note}\n\n"
                 "Update your document, then call moshpit_discovery_ready again. The challenge round runs again when"
                 " both documents are ready.")
         with self.conn() as c:
             text += " " + self.next_line(c, pid, tuple(discovery.DOC_OF_ROLE))  # both get this note now
-        for role in discovery.DOC_OF_ROLE:
-            why: dict[str, object] = {"tries": self.max_tries}
-            try:
-                run = await self._deliver(pid, role, text)
-            except (RunError, GateError) as e:  # refused for this role: the other one still gets the note
-                run, why = None, {"reason": short_reason(e.message)}
-            if run is None:  # not delivered: the stage line says so and the human decides
-                with self.conn() as c:
-                    audit.record(c, pid, "fix note not delivered", "discovery", role,
-                                 {"round": n, **why}, actor_type="moshpit", actor_id="moshpit")
-                    c.commit()
-                    discovery.publish(self.bus, pid, "discovery", stage=discovery.state(c, self.project(c, pid))["stage"])
+        await self._note_to_roles(pid, text, {"round": n}, kind="fix round", made=made)
 
     def sign_discovery(self, c, pid: str) -> dict:
         """Raise the phase gate 'Sign the brief, architecture and estimate'. Allowed once both documents have their required sections."""
@@ -1243,6 +1345,7 @@ class FlowService:
         if not discovery_next.accepts("send_back", discovery.state(c, p)["stage"]):
             raise GateError(409, "NOT_STARTED", "Discovery has not started")
         audit.record(c, pid, "sent back discovery", "discovery", pid, {"note": note[:2000]}, actor_id=self.actor)
+        made = c.execute("SELECT last_insert_rowid()").fetchone()[0]  # the notice's own creation, before later steps insert
         autopilot.clear(c, pid, "discovery_gate")
         self._new_crew_round(c, p, note=note[:2000])
         gate = c.execute("SELECT id FROM approval WHERE project_id = ? AND gate = 'phase' AND status = 'open'"
@@ -1251,18 +1354,18 @@ class FlowService:
             approvals.show_verdict(c, pid, gate["id"], None, "no verdict yet")
         discovery.set_state(c, p, self.bus, stage="working", ba_ready=False, architect_ready=False,
                             ba_challenged=False, architect_challenged=False, verdict=None)  # commits all
-        self._later(self._reject_notice, pid, note, "The human", True)
+        self._later(self._reject_notice, pid, note, "The human", True, made)
         return {"discovery": "back to working"}
 
-    async def _reject_notice(self, pid: str, note: str | None, who: str = "The human", person: bool = False) -> None:
+    async def _reject_notice(self, pid: str, note: str | None, who: str = "The human", person: bool = False,
+                             made: int = 0) -> None:
         text = (f"{who} sent Discovery back to fix."
                 + (f" Note: {note}" if note else "") +
                 " Update your document, then call moshpit_discovery_ready again. The challenge round runs again"
                 " when both documents are ready.")
         with self.conn() as c:
             text += " " + self.next_line(c, pid, tuple(discovery.DOC_OF_ROLE))  # both get this note now
-        for role in discovery.DOC_OF_ROLE:  # a person's own goes on after a turn they cut, the lead's does not
-            await self._deliver(pid, role, text, person=person)
+        await self._note_to_roles(pid, text, {}, kind="send back", person=person, made=made)  # a person's own goes on after a turn they cut
 
     def discovery_rejected(self, c, a: dict) -> dict:
         p = self.project(c, a["project_id"])
@@ -1270,6 +1373,11 @@ class FlowService:
             with audit.approved(None, None):  # the person's own act, not a step that follows it
                 audit.record(c, p["id"], "sent back discovery", "discovery", p["id"],
                              {"note": (a.get("decision_note") or "")[:2000], "approval": a["id"]}, actor_id=self.actor)
+                made = c.execute("SELECT last_insert_rowid()").fetchone()[0]  # the notice's own creation
+        else:  # a program's rejection: a newer event than an older kept note, but the fix rounds keep their count
+            audit.record(c, p["id"], "discovery rejected", "discovery", p["id"],
+                         {"note": (a.get("decision_note") or "")[:2000], "approval": a["id"]}, actor_id=self.actor)
+            made = c.execute("SELECT last_insert_rowid()").fetchone()[0]  # the notice's own creation
         self._new_crew_round(c, p, note=(a.get("decision_note") or "")[:2000])
         discovery.set_state(c, p, self.bus, stage="working", ba_ready=False, architect_ready=False,
                             ba_challenged=False, architect_challenged=False, verdict=None)
@@ -1277,7 +1385,8 @@ class FlowService:
             self._later(self._stop_rounds, p["id"])  # no new round: moshpit says why and waits for a person
         else:
             who = self._who(a, "The human")
-            self._later(self._reject_notice, a["project_id"], a.get("decision_note"), who, a.get("decider_kind") == "human")
+            self._later(self._reject_notice, a["project_id"], a.get("decision_note"), who,
+                        a.get("decider_kind") == "human", made)
         return {"discovery": "back to working"}
 
     async def _stop_rounds(self, pid: str) -> None:
@@ -4085,6 +4194,11 @@ class FlowService:
             payload = {"branch": t["branch"], "head": head_sha, "main_head": main_sha, "reviewed": reviewed.approved(c, pid, tid),
                        "merged_with_main": "tests pass",
                        "results": {k: v["outcome"] for k, v in checks.latest(c, pid, tid).items()}}
+            ran = merged.get("acceptance", [])
+            if line := acceptance.not_due_line(c, p, t, ran):
+                ran = ran + [line]
+            if ran:
+                payload["acceptance"] = ran
             if merged.get("warnings"):  # not configured, or no browser: shown, not blocking
                 payload["warnings"] = merged["warnings"]
                 audit.record(c, pid, "merge check warning", "task", tid, {"warnings": merged["warnings"]},
@@ -6125,6 +6239,11 @@ class FlowService:
                         c.commit()
                 except StepFailed as e:
                     fx["signed_error"] = e.message
+                try:  # signing closes Discovery: every kept note is stale now; the sign stands whatever comes of it
+                    self._drop_kept_notes(c, pid, "Discovery is signed")
+                    c.commit()
+                except Exception:  # a note not dropped here is dropped when its role next starts: the claim checks staleness
+                    log.exception("kept notes not dropped at the sign of %s", pid)
             if phase == "design":
                 try:  # the gate is decided; say the file was not updated instead of failing the decide
                     with self._step_guard(c, pid, a, "accepted", "the accepted design file was not updated",

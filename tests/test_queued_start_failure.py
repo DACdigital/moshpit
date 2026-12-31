@@ -541,7 +541,7 @@ def test_short_reason_keeps_short_sk_words_and_scrubs_real_keys():
 
 def test_a_launch_cancelled_midway_leaves_the_counter_at_zero(env, monkeypatch):
     from types import SimpleNamespace
-    e = SimpleNamespace(project_id="demo", task_id="T-1")
+    e = SimpleNamespace(project_id="demo", task_id="T-1", kept_note=None)  # the except path reads it: nothing claimed
 
     async def go():
         started = asyncio.Event()
