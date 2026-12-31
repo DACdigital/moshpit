@@ -98,6 +98,7 @@ def test_a_sync_offers_the_command_it_found_under_commands_to_review(home):
     sync(home, page)
     offer = card.get_by_role("group", name="Proposed command test")
     offer.wait_for()  # the offer comes by itself: the page was never reloaded
+    assert card.get_by_role("group", name="Type a test command").count() == 0  # the offer takes the field's place
     assert FOUND_NOTE in offer.inner_text()  # the words say moshpit found it and nothing runs until the yes
     assert offer.locator(".cmd-line").inner_text() == FOUND_COMMAND
     assert offer.get_by_role("textbox").count() == 1  # a word can be typed in its place, as for the architect's
@@ -119,6 +120,8 @@ def test_adopting_the_found_command_stores_it_and_writes_no_project_file(home):
 
 def test_a_typed_command_replaces_the_found_one(home):
     page, card, offer = found(home)
+    offer.get_by_role("textbox").fill("")
+    assert offer.get_by_role("button", name="Adopt").is_disabled()  # an emptied word is not a command
     offer.get_by_role("textbox").fill("python3 -m pytest tests")
     offer.get_by_role("button", name="Adopt").click()
     card.get_by_text("Saved test command.").wait_for()

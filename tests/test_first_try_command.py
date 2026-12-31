@@ -139,6 +139,43 @@ def test_a_typed_command_with_a_stale_sha_is_refused(f):
     assert err["details"] == ["reload the project commands and review the new text"]
 
 
+def test_a_typed_line_with_the_sha_of_no_pending_proposal_is_refused(f):
+    offer = offer_found(f)
+    with f.c.app.state.flow.conn() as c:
+        commands.withdraw(c, "demo", "test")  # the offer the sha was of is gone
+        c.commit()
+    r = adopt(f, name="test", sha256=offer["sha256"], line="python3 -m pytest")
+    assert r.status_code == 409
+    err = r.json()["error"]
+    assert err["code"] == "PROPOSAL_CHANGED"
+
+
+def test_a_blank_typed_line_is_refused(f):
+    r = adopt(f, name="test", line="   ")
+    assert r.status_code == 422
+    err = r.json()["error"]
+    assert err["code"] == "VALIDATION_ERROR"  # not a stored empty command: the field alone needs a word
+    assert accepted_test(f) is None
+
+
+def test_a_typed_line_on_another_command_is_not_stored_as_a_test_command(f):
+    r = adopt(f, name="mobile_start", line="python3 -m http.server {port}")  # no sha256: refused, not proposed as test
+    assert r.status_code == 422
+    err = r.json()["error"]
+    assert err["code"] == "VALIDATION_ERROR"
+    assert pending_test(f) is None
+
+
+def test_a_typed_line_already_in_force_says_it_is_adopted(f):
+    offer = offer_found(f)
+    with f.c.app.state.flow.conn() as c:
+        set_command(c, "test", "python3 -m pytest")  # the store holds the typed line already
+    r = adopt(f, name="test", sha256=offer["sha256"], line="python3 -m pytest")
+    assert r.status_code == 409
+    err = r.json()["error"]
+    assert err["code"] == "PROPOSAL_ADOPTED"
+
+
 def test_a_typed_command_that_is_not_one_line_says_plain_words(f):
     r = adopt(f, name="test", line="python3 -m unittest\npython3 -m pytest")
     assert r.status_code == 422

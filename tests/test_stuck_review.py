@@ -243,13 +243,16 @@ def test_a_lead_that_is_running_is_said_to_be_deciding(conn, pid):
     assert (card["action"]["title"], card["waiting_on"]) == ("The lead is deciding", "agents")
 
 
-@pytest.mark.parametrize("command", ["none", "waits for acceptance", "planned", "autonomous"])
+@pytest.mark.parametrize("command", ["none", "waits for acceptance", "planned", "autonomous", "busy"])
 def test_the_setup_card_button_follows_what_is_missing(conn, pid, monkeypatch, command):
     clear(conn, "test")
     if command == "waits for acceptance":
         commands.propose(conn, "demo", "test", "make test", None, None, "from the repository")
     if command == "planned":
         _task(conn, "done")
+    if command == "busy":
+        conn.execute("UPDATE agent SET status = 'running' WHERE project_id = 'demo' AND role_id <> 'lead'")
+        # moshpit is working: the planner start waits for the quiet
     if command == "autonomous":
         monkeypatch.setattr("moshpit.flow.autopilot.AUTOPILOT", True)
         conn.execute("UPDATE project SET autonomy = 'autonomous' WHERE id = 'demo'")
@@ -261,7 +264,7 @@ def test_the_setup_card_button_follows_what_is_missing(conn, pid, monkeypatch, c
         assert (act["primary"], act["do"]) == ("Start planning", "plan")
     elif command == "waits for acceptance":  # the words name the command; the page shows it under Commands to review
         assert act["primary"] is None and "do" not in act
-    else:  # planned or autonomous: the button that was already there
+    else:  # planned, autonomous or busy: the button that was already there
         assert (act["primary"], act["do"]) == ("Sync the project", "sync")
 
 
