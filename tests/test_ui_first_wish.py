@@ -4,8 +4,8 @@ planner's first message holds it and the note is marked taken. No wish means the
 goes as the new text; a start made twice sends it once; a start that fails takes nothing and keeps it on the card; a
 later "Plan more work" does not resend it; a long or an odd wish arrives as written; a note written on another page
 and a replan card on a planned project carry nothing; the button waits for the notes and stops when they cannot be
-read. A real server and browser, fake SDK, at phone and desktop width. Skipped when playwright, a browser or
-ui/dist is missing."""
+read; the lead's build-start notice lands before the planner's prompt and does not mask the wish. A real server
+and browser, fake SDK, at phone and desktop width. Skipped when playwright, a browser or ui/dist is missing."""
 
 import asyncio
 import os
@@ -104,6 +104,14 @@ def taken_count(e):
     return len(e.q("SELECT 1 FROM feedback_note WHERE project_id = ? AND taken_at IS NOT NULL", WISH))
 
 
+def planner_prompts(prompts):
+    """The planner's own messages, in the order they arrived. Starting planning on a project without a test command
+    also tells the lead agent (service.check_build_start), and that notice is a prompt of its own: it can land
+    before or after the planner's, so a test reads the planner's messages by their opening words, never the first
+    prompt in the list."""
+    return [p for p in prompts if "You are the planner" in p]
+
+
 @pytest.mark.parametrize("viewport", [DESKTOP, PHONE], ids=["desktop", "phone"])
 def test_the_first_planning_takes_the_wish_from_the_start_page(browser, wish_server, viewport):
     base, e, _app = wish_server
@@ -122,9 +130,9 @@ def test_the_first_planning_takes_the_wish_from_the_start_page(browser, wish_ser
         if viewport == PHONE:
             assert sideways(page) <= 0, f"the wish scrolls the phone page sideways at {viewport['width']} px"
         move(page).get_by_role("button", name="Start planning").click()
-        until(lambda: prompts, "the planner got its prompt", pump=pump(page))
-        assert WISH_TEXT in prompts[0], f"the wish is not in the planner's first message: {prompts[0]!r}"
-        assert "The person's notes:" in prompts[0], "the wish does not go with the start as the person's note"
+        first = until(lambda: planner_prompts(prompts), "the planner got its prompt", pump=pump(page))
+        assert WISH_TEXT in first[0], f"the wish is not in the planner's first message: {first[0]!r}"
+        assert "The person's notes:" in first[0], "the wish does not go with the start as the person's note"
         row = until(lambda: taken(e), "the wish is marked taken with its run", pump=pump(page))
         assert row["text"] == WISH_TEXT, f"the taken wish is not the text from the start page: {row['text']!r}"
         until(lambda: WISH_TEXT not in (move(page).text_content() or ""), "the wish leaves the card once taken",
@@ -136,8 +144,8 @@ def test_the_first_planning_takes_the_wish_from_the_start_page(browser, wish_ser
 
 def test_the_build_start_notice_does_not_mask_the_wish(browser, wish_server):
     """Starting the planner on a project without a test command also tells the lead agent, and that notice is a
-    prompt of its own: it can land before the planner's. This test forces the notice to land first, so a test that
-    reads the first prompt of any agent fails on demand instead of at random."""
+    prompt of its own: it can land before the planner's. This test forces the notice to land first, so the wish is
+    read from the planner's own message even when the notice races it."""
     base, e, _app = wish_server
     prompts = []
     notice = asyncio.Event()
@@ -156,9 +164,12 @@ def test_the_build_start_notice_does_not_mask_the_wish(browser, wish_server):
     try:
         wish_line(page).wait_for()
         move(page).get_by_role("button", name="Start planning").click()
-        until(lambda: prompts, "the planner got its prompt", pump=pump(page))
-        assert WISH_TEXT in prompts[0], f"the wish is not in the planner's first message: {prompts[0]!r}"
-        assert "The person's notes:" in prompts[0], "the wish does not go with the start as the person's note"
+        until(lambda: prompts, "the lead's notice landed before the planner's", pump=pump(page))
+        assert "Build cannot check its work" in prompts[0], \
+            f"the notice did not land first: the race is not exercised: {prompts[0]!r}"
+        first = until(lambda: planner_prompts(prompts), "the planner got its prompt", pump=pump(page))
+        assert WISH_TEXT in first[0], f"the wish is not in the planner's first message: {first[0]!r}"
+        assert "The person's notes:" in first[0], "the wish does not go with the start as the person's note"
     finally:
         close_page(page)
         ctx.close()
@@ -190,8 +201,8 @@ def test_starting_planning_without_a_wish_is_as_before(browser, wish_server):
         assert '"note_ids"' not in (held[0].request.post_data or ""), \
             f"a start without a wish carries note ids: {held[0].request.post_data!r}"
         held[0].continue_()
-        until(lambda: prompts, "the planner got its prompt", pump=pump(page))
-        assert "The person's notes:" not in prompts[0], "a start without a wish carries a note section"
+        first = until(lambda: planner_prompts(prompts), "the planner got its prompt", pump=pump(page))
+        assert "The person's notes:" not in first[0], "a start without a wish carries a note section"
     finally:
         close_page(page)
         ctx.close()
@@ -224,9 +235,9 @@ def test_an_edited_wish_reaches_the_first_planning(browser, wish_server):
         wish_line(page).wait_for()
         assert WISH_TEXT in (wish_line(page).text_content() or ""), "the card shows the wish before the edit"
         move(page).get_by_role("button", name="Start planning").click()
-        until(lambda: prompts, "the planner got its prompt", pump=pump(page))
-        assert WISH_TEXT in prompts[0], f"the edited wish is not in the planner's first message: {prompts[0]!r}"
-        assert "add the old text" not in prompts[0], "the wish before the edit reaches the planner"
+        first = until(lambda: planner_prompts(prompts), "the planner got its prompt", pump=pump(page))
+        assert WISH_TEXT in first[0], f"the edited wish is not in the planner's first message: {first[0]!r}"
+        assert "add the old text" not in first[0], "the wish before the edit reaches the planner"
         row = until(lambda: taken(e), "the wish is marked taken with its run", pump=pump(page))
         assert row["text"] == WISH_TEXT, f"the stored wish is not the edited text: {row['text']!r}"
     finally:
@@ -268,8 +279,8 @@ def test_the_wish_is_sent_once_when_planning_starts_twice(browser, wish_server):
         assert '"note_ids"' not in (held[1].request.post_data or ""), \
             f"the wish is sent a second time: {held[1].request.post_data!r}"
         held[1].continue_()
-        until(lambda: len(prompts) > 1, "the second planner run got its prompt", pump=pump(page))
-        assert "The person's notes:" not in prompts[1], "the wish is resent as a current note"
+        until(lambda: len(planner_prompts(prompts)) > 1, "the second planner run got its prompt", pump=pump(page))
+        assert "The person's notes:" not in planner_prompts(prompts)[1], "the wish is resent as a current note"
         second = e.q("SELECT taken_run FROM feedback_note WHERE project_id = ?", WISH)[0]["taken_run"]
         assert second == first, f"the second start took the wish again: {first} then {second}"
     finally:
@@ -321,7 +332,7 @@ def test_plan_more_does_not_resend_the_taken_wish(browser, wish_server):
     try:
         wish_line(page).wait_for()
         move(page).get_by_role("button", name="Start planning").click()
-        until(lambda: prompts, "the first planner run got its prompt", pump=pump(page))
+        until(lambda: planner_prompts(prompts), "the first planner run got its prompt", pump=pump(page))
         until(lambda: taken(e), "the wish is taken by the first planning", pump=pump(page))
         next_with(page, "plan_more")
         assert WISH_TEXT not in (move(page).text_content() or ""), "the taken wish is still offered as an open note"
@@ -334,8 +345,8 @@ def test_plan_more_does_not_resend_the_taken_wish(browser, wish_server):
         assert '"note_ids"' not in (held[0].request.post_data or ""), \
             f"the taken wish is sent again: {held[0].request.post_data!r}"
         held[0].continue_()
-        until(lambda: len(prompts) > 1, "the second planner run got its prompt", pump=pump(page))
-        assert "The person's notes:" not in prompts[1], "the taken wish is resent as a current note"
+        until(lambda: len(planner_prompts(prompts)) > 1, "the second planner run got its prompt", pump=pump(page))
+        assert "The person's notes:" not in planner_prompts(prompts)[1], "the taken wish is resent as a current note"
     finally:
         close_page(page)
         ctx.close()
@@ -360,8 +371,8 @@ def test_a_long_wish_reaches_the_first_planning_in_full(browser, wish_server, vi
         if viewport == PHONE:
             assert sideways(page) <= 0, f"the long wish scrolls the phone page sideways at {viewport['width']} px"
         move(page).get_by_role("button", name="Start planning").click()
-        until(lambda: prompts, "the planner got its prompt", pump=pump(page))
-        assert wish in prompts[0], "the long wish is cut on the way to the planner"
+        first = until(lambda: planner_prompts(prompts), "the planner got its prompt", pump=pump(page))
+        assert wish in first[0], "the long wish is cut on the way to the planner"
         row = until(lambda: taken(e), "the long wish is marked taken", pump=pump(page))
         assert row["text"] == wish, "the stored wish is not the whole text"
     finally:
@@ -393,8 +404,8 @@ def test_two_wishes_show_as_wishes_and_reach_the_planning(browser, wish_server):
         assert "Your wishes:" in card, f"two wishes do not read as plural on the card: {card!r}"
         assert WISH_TEXT in card and "the stage lights need a cable" in card, "the card does not list both wishes"
         move(page).get_by_role("button", name="Start planning").click()
-        until(lambda: prompts, "the planner got its prompt", pump=pump(page))
-        assert WISH_TEXT in prompts[0] and "the stage lights need a cable" in prompts[0], \
+        first = until(lambda: planner_prompts(prompts), "the planner got its prompt", pump=pump(page))
+        assert WISH_TEXT in first[0] and "the stage lights need a cable" in first[0], \
             "the start does not send both wishes"
         took = until(lambda: taken_count(e) or None, "the start takes both wishes", pump=pump(page))
         assert took == 2, f"the start took {took} of the two wishes"
@@ -428,9 +439,9 @@ def test_a_feedback_note_does_not_ride_the_first_planning(browser, wish_server):
         assert "Your wishes:" not in card, f"a feedback note reads as a wish on the card: {card!r}"
         assert "the stage lights need a cable" not in card, "the card lists a note written on another page"
         move(page).get_by_role("button", name="Start planning").click()
-        until(lambda: prompts, "the planner got its prompt", pump=pump(page))
-        assert WISH_TEXT in prompts[0], f"the wish is not in the planner's first message: {prompts[0]!r}"
-        assert "the stage lights need a cable" not in prompts[0], "a feedback note rides the first planning"
+        first = until(lambda: planner_prompts(prompts), "the planner got its prompt", pump=pump(page))
+        assert WISH_TEXT in first[0], f"the wish is not in the planner's first message: {first[0]!r}"
+        assert "the stage lights need a cable" not in first[0], "a feedback note rides the first planning"
         until(lambda: taken(e), "the wish is marked taken", pump=pump(page))
         assert e.q("SELECT taken_at FROM feedback_note WHERE project_id = ? AND id = 'n2'", WISH)[0]["taken_at"] is None, \
             "the feedback note was taken although the start carries the wish alone"
@@ -464,8 +475,8 @@ def test_the_plain_plan_card_carries_the_wish(browser, wish_server):
         move(page).get_by_role("heading", name="Start planning").wait_for()
         assert WISH_TEXT in (wish_line(page).text_content() or ""), "the plain plan card drops the wish"
         move(page).get_by_role("button", name="Start planning").click()
-        until(lambda: prompts, "the planner got its prompt", pump=pump(page))
-        assert WISH_TEXT in prompts[0], "the plain plan card starts without the wish"
+        first = until(lambda: planner_prompts(prompts), "the planner got its prompt", pump=pump(page))
+        assert WISH_TEXT in first[0], "the plain plan card starts without the wish"
         until(lambda: taken(e), "the wish is marked taken", pump=pump(page))
     finally:
         close_page(page)
@@ -511,8 +522,8 @@ def test_a_replan_card_sends_no_notes(browser, wish_server):
         assert '"note_ids"' not in (held[0].request.post_data or ""), \
             f"the replan card sends note ids: {held[0].request.post_data!r}"
         held[0].continue_()
-        until(lambda: prompts, "the planner got its prompt", pump=pump(page))
-        assert WISH_TEXT not in prompts[0], "the wish rides a replan card's start"
+        first = until(lambda: planner_prompts(prompts), "the planner got its prompt", pump=pump(page))
+        assert WISH_TEXT not in first[0], "the wish rides a replan card's start"
         assert e.q("SELECT taken_at FROM feedback_note WHERE project_id = ? AND page = '/attach'", WISH)[0]["taken_at"] is None, \
             "the wish was taken although a replan card started planning"
     finally:
@@ -583,9 +594,9 @@ def test_an_odd_wish_reaches_the_planning_unchanged(browser, wish_server):
         wish_line(page).wait_for()
         assert "<b>wire</b>" in (move(page).text_content() or ""), "the markup does not show as words on the card"
         move(page).get_by_role("button", name="Start planning").click()
-        until(lambda: prompts, "the planner got its prompt", pump=pump(page))
-        assert '"card" & <b>wire</b>' in prompts[0], "quotes or markup do not reach the planner as they are"
-        assert "éàü 中文" in prompts[0], "the wish does not reach the planner in its script"
+        first = until(lambda: planner_prompts(prompts), "the planner got its prompt", pump=pump(page))
+        assert '"card" & <b>wire</b>' in first[0], "quotes or markup do not reach the planner as they are"
+        assert "éàü 中文" in first[0], "the wish does not reach the planner in its script"
         row = until(lambda: taken(e), "the odd wish is marked taken", pump=pump(page))
         assert row["text"] == wish, f"the stored wish is not the text as written: {row['text']!r}"
     finally:
