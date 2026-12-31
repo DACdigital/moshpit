@@ -73,7 +73,7 @@ def start_project(browser, base, viewport, wish=WISH_TEXT):
         page.get_by_label("What do you want next?").fill(wish)
     page.get_by_role("button", name="Start the project").click()
     page.wait_for_url(re.compile(r"/p/" + WISH))
-    page.get_by_role("heading", name="Old shop").wait_for()
+    home_heading(page).wait_for()
     return ctx, page
 
 
@@ -83,6 +83,12 @@ def move(page):
 
 def wish_line(page):
     return move(page).get_by_text("Your wish")
+
+
+def home_heading(page):
+    """The home page's own "Old shop" heading. The sidebar shows the project name as an h4 of its own once the
+    overview loads, so a page-wide heading locator can match both and fail in strict mode."""
+    return page.locator(".main").get_by_role("heading", name="Old shop")
 
 
 def taken(e):
@@ -176,7 +182,7 @@ def test_an_edited_wish_reaches_the_first_planning(browser, wish_server):
         box.fill(WISH_TEXT)  # the wish is edited before the planning starts
         page.get_by_role("button", name="Start the project").click()
         page.wait_for_url(re.compile(r"/p/" + WISH))
-        page.get_by_role("heading", name="Old shop").wait_for()
+        home_heading(page).wait_for()
         wish_line(page).wait_for()
         assert WISH_TEXT in (wish_line(page).text_content() or ""), "the card shows the wish before the edit"
         move(page).get_by_role("button", name="Start planning").click()
@@ -343,7 +349,7 @@ def test_two_wishes_show_as_wishes_and_reach_the_planning(browser, wish_server):
                        ("n2", WISH))
         e.conn.commit()
         page.reload()  # the person opens the page again: the card lists both notes
-        page.get_by_role("heading", name="Old shop").wait_for()
+        home_heading(page).wait_for()
         wish_line(page).wait_for()
         card = move(page).text_content() or ""
         assert "Your wishes:" in card, f"two wishes do not read as plural on the card: {card!r}"
