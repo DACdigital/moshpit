@@ -29,14 +29,21 @@ def verdict(c: sqlite3.Connection, pid: str, tid: str) -> str | None:
 def _round_began(c: sqlite3.Connection, pid: str, tid: str) -> int:
     """The audit row that ended the round before: the last reject of a merge or send-back by somebody. 0: none."""
     same = ", ".join("?" * len(SAME_WORK))
+    # a rejection whose merge was asked again does not end the round, while the branch is at the refused commit
+    head = None
+    if c.execute("SELECT 1 FROM audit_event k JOIN approval a ON a.project_id = k.project_id AND a.id = k.object_id WHERE"
+                 " k.project_id = ? AND a.task_id = ? AND k.action = ?", (pid, tid, retry.ASKED_AGAIN)).fetchone():
+        at = c.execute("SELECT p.repo_path, t.branch FROM task t JOIN project p ON p.id = t.project_id WHERE"
+                       " t.project_id = ? AND t.id = ?", (pid, tid)).fetchone()
+        head = approvals.branch_commit(at["repo_path"], at["branch"])
     return c.execute(
         "SELECT COALESCE(MAX(e.id), 0) FROM audit_event e WHERE e.project_id = ? AND ((e.object_id = ? AND e.action ="
         f" 'changed task status' AND e.actor_type != 'moshpit' AND {_in_detail('from')} IN ('review', 'stuck')"
         f" AND {_in_detail('to')} IN ('building', 'ready') AND {_in_detail('via')} NOT IN ({same}))"
         " OR (e.action = 'rejected approval' AND EXISTS (SELECT 1 FROM approval a WHERE a.project_id = e.project_id AND"
-        " a.id = e.object_id AND a.task_id = ? AND a.gate = 'merge') AND NOT EXISTS (SELECT 1 FROM audit_event k WHERE"
-        " k.project_id = e.project_id AND k.object_id = e.object_id AND k.action = ?)))",
-        (pid, tid, *SAME_WORK, tid, retry.ASKED_AGAIN)).fetchone()[0]
+        " a.id = e.object_id AND a.task_id = ? AND a.gate = 'merge' AND NOT (json_extract(a.payload, '$.head') IS ?"
+        " AND EXISTS (SELECT 1 FROM audit_event k WHERE k.project_id = a.project_id AND k.object_id = a.id AND"
+        " k.action = ?)))))", (pid, tid, *SAME_WORK, tid, head, retry.ASKED_AGAIN)).fetchone()[0]
 
 
 def _started(c: sqlite3.Connection, pid: str, tid: str, run: str) -> tuple[int, str | None]:

@@ -3954,8 +3954,9 @@ class FlowService:
                                             " LIMIT 1", (pid, tid, head)).fetchone()
 
     async def _rejected_unchanged(self, pid: str, tid: str) -> bool:
-        """A task in review on the approved commit whose merge was rejected gets no new review. When main moved, the merge
-        is asked again; else the task stops and the lead is told. True when this took the step."""
+        """A task in review on the approved commit whose merge was rejected gets no new review. After the lead's rejection,
+        when main moved, the merge is asked again; else the task stops and the lead is told. A person's rejection is never
+        asked again. True when this took the step."""
         with self.conn() as c:
             p, t = self.project(c, pid), tasks.get(c, pid, tid)
             if t["status"] != "review" or not t["branch"]:
@@ -3964,7 +3965,7 @@ class FlowService:
             gate = head and retry.rejected_unchanged(c, pid, tid, head)
             if not gate:
                 return False
-            moved = branch_sha(p["repo_path"], p["main_branch"]) != json.loads(gate["payload"]).get("main_head")
+            moved = gate["decider_kind"] == "lead" and branch_sha(p["repo_path"], p["main_branch"]) != json.loads(gate["payload"]).get("main_head")
             if moved:
                 audit.record(c, pid, retry.ASKED_AGAIN, "approval", gate["id"], {"task": tid},
                              actor_type="moshpit", actor_id="moshpit")
@@ -3978,7 +3979,7 @@ class FlowService:
                              secrets=True)
             await self.review_step_failed(
                 pid, tid, "MERGE_REJECTED_UNCHANGED", "its merge was rejected and the commit has not changed, so no new "
-                "review starts. A review retry asks for the merge again", notice=said[:2000])
+                "review starts. A review retry reviews it again and then asks for the merge", notice=said[:2000])
         return True
 
     async def _stop_rejected_merges(self, pid: str, tid: str, gate: dict) -> None:

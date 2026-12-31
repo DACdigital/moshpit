@@ -5,6 +5,7 @@ import pytest
 
 from moshpit.flow import retry
 from moshpit.gates import approvals
+from moshpit.gates.errors import GateError
 from tests.flow_env import GOOD_ADD, PLAN, commit_in
 
 STOP_AFTER = 14  # the fake lead goes silent, so a flow without a limit still ends the test
@@ -166,3 +167,47 @@ def test_a_send_back_left_by_a_restart_keeps_the_limit(build_flow):
     flow._later = later
     f.c.portal.call(flow._finish_send_back, "demo", tid)
     assert f.task(tid)["status"] == "stuck"
+
+
+def _main_moves_while_the_builder_answers(f, n: dict, changes_after: int = 0) -> None:
+    """main gets a commit while the builder answers the first rejection; from build `changes_after` it commits again."""
+    build = f.script.on["backend-dev"]
+
+    async def builder(client, text, tools):
+        if n["builds"] == 1:
+            commit_in(f.repo, {"other.py": "x = 1\n"})
+        if changes_after and n["builds"] + 1 >= changes_after:
+            commit_in(client.options.cwd, {"add.py": GOOD_ADD + "# after the check\n"})
+        await build(client, text, tools)
+
+    f.script.on["backend-dev"] = builder
+
+
+def test_a_person_rejection_is_not_asked_again_when_main_moved(build_flow):
+    f = build_flow
+    tid, n = _start(f, changes_each_time=False)
+    _main_moves_while_the_builder_answers(f, n)
+    _reject_next(f, tid, "human")
+    f.until(lambda: f.task(tid)["status"] == "stuck" or len(_merge_gates(f, tid)) > 1, "stuck or a second gate")
+    assert f.task(tid)["status"] == "stuck" and len(_merge_gates(f, tid)) == 1
+
+
+def test_a_commit_after_the_merge_was_asked_again_is_reviewed(build_flow):
+    f = build_flow
+    tid, n = _start(f, changes_each_time=False)
+    flow = f.c.app.state.flow
+    _main_moves_while_the_builder_answers(f, n, changes_after=3)
+    f.until(lambda: f.approvals("merge"), "the merge gate")
+    failed: list = []
+    request = flow.request_merge
+
+    def clash(c, pid, task, **kw):
+        if not failed:  # the merge check of the asked-again merge fails once
+            failed.append(task)
+            raise GateError(409, "MERGE_HYGIENE", f"task {task}: something the builder can fix")
+        return request(c, pid, task, **kw)
+
+    flow.request_merge = clash
+    _lead_rejects(f, f.approvals("merge")[0]["id"])
+    f.until(lambda: f.approvals("merge"), "a gate on the new commit")
+    assert n["builds"] == 3 and n["reviews"] == 2

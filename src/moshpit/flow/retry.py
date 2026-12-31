@@ -12,7 +12,7 @@ from moshpit import stops
 from moshpit.flow import replan
 
 TESTS_BACK = "sent the acceptance tests back"  # audit action
-ASKED_AGAIN = "merge asked again"  # audit action on a rejected merge gate: the approval of its commit still counts
+ASKED_AGAIN = "merge asked again"  # audit action on a rejected merge gate: the approval still counts, for its commit only
 VIA = "review step"  # what review_step_failed writes on the transition
 PERSON_VIA = "acceptance tests"  # the test task went back too often: only a person retries it
 RED_VIA = "tests on merged code"  # the acceptance tests fail on the merged code: they wait for a new code task
@@ -211,7 +211,7 @@ def merge_rejections_in_a_row(c: sqlite3.Connection, pid: str, tid: str) -> int:
 def rejected_unchanged(c: sqlite3.Connection, pid: str, tid: str, head: str) -> sqlite3.Row | None:
     """The newest merge gate of the task, when it was rejected, `head` is still its commit, that commit was approved,
     and since the rejection nobody retried the review or acted on the task."""
-    gate = c.execute("SELECT id, status, decision_note, payload FROM approval WHERE project_id = ? AND task_id = ?"
+    gate = c.execute("SELECT id, status, decider_kind, decision_note, payload FROM approval WHERE project_id = ? AND task_id = ?"
                      " AND gate = 'merge' ORDER BY rowid DESC LIMIT 1", (pid, tid)).fetchone()
     if not gate or gate["status"] != "rejected" or json.loads(gate["payload"]).get("head") != head:
         return None
