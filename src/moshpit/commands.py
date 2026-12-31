@@ -596,11 +596,13 @@ def remove(conn: sqlite3.Connection, project_id: str, name: str, by: str) -> Non
     row = conn.execute("SELECT * FROM repo_command WHERE project_id = ? AND name = ? AND code IS NULL",
                        (project_id, name)).fetchone()
     if row:
+        from moshpit.sync import PROJECT_FILE  # sync imports this module, so it is imported here
         adopted = conn.execute("SELECT reason FROM command_proposal WHERE project_id = ? AND name = ? AND state ="
                                " 'adopted' ORDER BY id DESC LIMIT 1", (project_id, name)).fetchone()
         # what the person accepted decides how it is offered again: a found command comes back as found, and the page
-        # shows its typed field beside it; anything else keeps its reason
-        reason = FOUND if adopted is not None and adopted["reason"] == FOUND else (
-            SUGGESTED if row["source_file"] in LOCK_FILES else "from the repository")
+        # shows its typed field beside it; anything else keeps its reason. The row's own source file has the last word:
+        # a project.yaml line was not found in test files, so it never comes back as found either
+        reason = (FOUND if adopted is not None and adopted["reason"] == FOUND and row["source_file"] != PROJECT_FILE
+                  else SUGGESTED if row["source_file"] in LOCK_FILES else "from the repository")
         propose(conn, project_id, name, row["text"], row["source_file"], row["source_commit"], reason,
                 actor_type="human", actor_id=by)
