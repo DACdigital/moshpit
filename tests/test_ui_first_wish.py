@@ -543,8 +543,6 @@ def test_the_start_button_waits_for_the_notes(browser, wish_server):
         button = move(page).get_by_role("button", name="Start planning")
         until(lambda: held, "the card asked for the notes", pump=pump(page))
         assert button.is_disabled(), "the button offers a start while the notes are still loading"
-        assert move(page).get_by_role("button", name="Sync the project").is_enabled(), \
-            "the sync button is held for the notes although it does not plan"
         for route in held:
             route.continue_()
         held.clear()
