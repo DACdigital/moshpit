@@ -350,18 +350,23 @@ def skipped(conn: sqlite3.Connection, project_id: str) -> list[dict[str, str]]:
 
 def accepted(conn: sqlite3.Connection, project_id: str) -> list[dict]:
     """The operator's commands (`argv`) and settings (`value`); the other key is None. `dropped`: the repository no
-    longer has it, and it stays in force until removed."""
-    rows = conn.execute("SELECT c.name, c.argv, c.value, c.set_by, c.set_at, r.name IS NULL AS gone FROM"
+    longer has it, and it stays in force until removed. A command typed in the page was never in the repository: its
+    adoption (reason FOUND, no source file) says so, and nothing about it is dropped."""
+    rows = conn.execute("SELECT c.name, c.argv, c.value, c.set_by, c.set_at, r.name IS NULL AS gone,"
+                        " p.reason AS adopted_reason, p.source_file AS adopted_from FROM"
                         " (SELECT project_id, name, argv, NULL AS value, set_by, set_at FROM project_command UNION ALL"
                         " SELECT project_id, key, NULL, value, set_by, set_at FROM project_setting) c"
                         " LEFT JOIN repo_command r ON r.project_id = c.project_id AND r.name = c.name"
+                        " LEFT JOIN command_proposal p ON p.id = (SELECT MAX(id) FROM command_proposal cp"
+                        " WHERE cp.project_id = c.project_id AND cp.name = c.name AND cp.state = 'adopted')"
                         " WHERE c.project_id = ? ORDER BY c.value IS NOT NULL, c.name", (project_id,)).fetchall()
     line = _unasked_line(conn, project_id)
     unasked = bool(line and _allowed_unasked(conn, project_id))
     test = {"unasked": unasked, "offer": None if unasked or _declined(conn, project_id) else line}
     return [{**(test if r["name"] == "test" else {}), "name": r["name"], "argv": r["argv"] and json.loads(r["argv"]),
              "value": None if r["value"] is None else json.loads(r["value"]), "set_by": r["set_by"], "set_at": r["set_at"],
-             "dropped": bool(r["gone"])} for r in rows]
+             "dropped": bool(r["gone"]) and not (r["adopted_reason"] == FOUND and r["adopted_from"] is None)}
+            for r in rows]
 
 
 _PLAIN_WORD = re.compile(r"[A-Za-z0-9_.,:/@%+=-]+\Z")  # a shell reads such a word as it is written
@@ -591,6 +596,11 @@ def remove(conn: sqlite3.Connection, project_id: str, name: str, by: str) -> Non
     row = conn.execute("SELECT * FROM repo_command WHERE project_id = ? AND name = ? AND code IS NULL",
                        (project_id, name)).fetchone()
     if row:
-        reason = SUGGESTED if row["source_file"] in LOCK_FILES else "from the repository"
+        adopted = conn.execute("SELECT reason FROM command_proposal WHERE project_id = ? AND name = ? AND state ="
+                               " 'adopted' ORDER BY id DESC LIMIT 1", (project_id, name)).fetchone()
+        # what the person accepted decides how it is offered again: a found command comes back as found, and the page
+        # shows its typed field beside it; anything else keeps its reason
+        reason = FOUND if adopted is not None and adopted["reason"] == FOUND else (
+            SUGGESTED if row["source_file"] in LOCK_FILES else "from the repository")
         propose(conn, project_id, name, row["text"], row["source_file"], row["source_commit"], reason,
                 actor_type="human", actor_id=by)

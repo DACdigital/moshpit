@@ -36,7 +36,10 @@ def name_it(conn: sqlite3.Connection, pid: str, agent_id: str, text: str) -> str
     person's own text wins and nothing is offered. Returns the words for the architect."""
     if commands.get(conn, pid, "test") is not None:
         return "The project has an accepted test command already, so yours was not offered."
-    if conn.execute("SELECT 1 FROM repo_command WHERE project_id = ? AND name = 'test'", (pid,)).fetchone():
+    # only the project file's own row counts: a command moshpit found in the test files is noted under the file's
+    # name, and that is no test_command line of project.yaml
+    if conn.execute("SELECT 1 FROM repo_command WHERE project_id = ? AND name = 'test' AND source_file = ?",
+                    (pid, PROJECT_FILE)).fetchone():
         return ("project.yaml has a test_command line already, so yours was not offered. A change goes into that"
                 " line.")
     return _offer(conn, pid, "test", agent_id, text)
