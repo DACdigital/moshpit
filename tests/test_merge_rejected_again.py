@@ -63,11 +63,20 @@ def test_no_new_round_on_an_approved_commit_that_is_unchanged(build_flow):
     f = build_flow
     tid, n = _start(f, changes_each_time=False)
     f.until(lambda: f.approvals("merge"), "the merge gate")
+    flow, checked = f.c.app.state.flow, []
+    run_checks = flow.run_checks
+
+    async def counted(*a, **k):
+        checked.append(a)
+        return await run_checks(*a, **k)
+
+    flow.run_checks = counted
     _lead_rejects(f, f.approvals("merge")[0]["id"])
     f.until(lambda: n["builds"] == 2, "the builder's answer")
     f.until(lambda: n["reviews"] > 1 or f.task(tid)["status"] == "stuck", "a second review, or the task waits",
             wait_s=20)
     assert n["reviews"] == 1
+    assert checked == []
     assert len(_merge_gates(f, tid)) == 1
 
 

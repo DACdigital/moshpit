@@ -202,7 +202,7 @@ def merge_rejections_in_a_row(c: sqlite3.Connection, pid: str, tid: str) -> int:
         d = json.loads(r["detail"] or "{}")
         if r["decider_kind"] == "lead":
             n += 1
-        elif r["decider_kind"] or r["action"] == "review retried" or _by_a_person(r) \
+        elif r["action"] == "review retried" or _by_a_person(r) \
                 or (r["id"] in first and item in d.get("items", [])):
             break
     return n
