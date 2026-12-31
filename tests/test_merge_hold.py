@@ -25,7 +25,7 @@ async def _copy(f, tid: str, status: str) -> None:
     with f.c.app.state.flow.conn() as c:
         cols = [r[1] for r in c.execute("PRAGMA table_info(task)")]
         row = dict(c.execute("SELECT * FROM task WHERE id = ?", (tid,)).fetchone())
-        row |= {"id": "T-99", "status": status, "agent_id": None, "branch": "task/t-99", "uid": "other"}
+        row |= {"id": "T-99", "status": status, "agent_id": None, "branch": "task/t-99", "uid": "other", "owns": "[]"}
         c.execute(f"INSERT INTO task ({','.join(cols)}) VALUES ({','.join('?' * len(cols))})", [row[k] for k in cols])
         c.commit()
 
@@ -177,3 +177,39 @@ def test_only_a_merge_is_held(build_flow):
         gate = c.execute("SELECT id FROM approval WHERE gate = 'risky'").fetchone()["id"]
     r = f.post(f"/approvals/{gate}/decide", json={"outcome": "hold", "until": other})
     assert r.json()["error"]["code"] == "HOLD_MERGE_ONLY"
+
+
+@pytest.mark.parametrize("why", ["the same files", "an earlier item"])
+def test_a_named_task_that_waits_for_this_one_is_refused(build_flow, why):
+    f = build_flow
+    tid, other, _ = _held_task(f)
+    with f.c.app.state.flow.conn() as c:
+        if why == "the same files":
+            c.execute("UPDATE task SET owns = (SELECT owns FROM task WHERE id = ?) WHERE id = ?", (tid, other))
+        else:
+            cols = [r[1] for r in c.execute("PRAGMA table_info(roadmap_item)")]
+            item = dict(c.execute("SELECT * FROM roadmap_item WHERE id = (SELECT item_id FROM task WHERE id = ?)",
+                                  (tid,)).fetchone())
+            item |= {"id": "R-99", "position": 99, "after_items": f'["{item["id"]}"]'}
+            item |= {"uid": "later"} if "uid" in item else {}
+            c.execute(f"INSERT INTO roadmap_item ({','.join(cols)}) VALUES ({','.join('?' * len(cols))})",
+                      [item[k] for k in cols])
+            c.execute("UPDATE task SET item_id = 'R-99', owns = '[]' WHERE id = ?", (other,))
+        c.commit()
+    assert _hold(f, other).json().get("error", {}).get("code") == "HOLD_DEADLOCK"
+
+
+def test_cancelling_the_named_task_releases_at_once(build_flow):
+    f = build_flow
+    tid, other, _ = _held_task(f)
+    f.ok(_hold(f, other))
+    f.ok(f.post(f"/tasks/{other}/transition", json={"to": "cancelled"}))
+    f.until(lambda: len(_merge_gates(f, tid)) == 2 and f.approvals("merge"), "the merge is asked again")
+
+
+def test_a_move_back_to_building_ends_the_hold(build_flow):
+    f = build_flow
+    tid, other, _ = _held_task(f)
+    f.ok(_hold(f, other))
+    f.ok(f.post(f"/tasks/{tid}/transition", json={"to": "building"}))
+    assert not f.sql("SELECT 1 FROM merge_hold")

@@ -3361,7 +3361,6 @@ class FlowService:
             out = tasks.apply_transition(c, pid, tid, "building", actor_type="agent" if by else "moshpit",
                                          actor_id=by or "moshpit",  # the lead begins a new round: see `reviewed`
                                          note="sent back to the builder", via="checks")
-            merge_hold.end(c, pid, tid)
             if tests_back:
                 audit.record(c, pid, retry.TESTS_BACK, "task", tid, {"reason": tests_back},
                              actor_type="agent" if by else "moshpit", actor_id=by or "moshpit")
@@ -5798,6 +5797,8 @@ class FlowService:
                 await self._drop_kept_tips(pid, ev["task_id"])
                 if ev.get("status") == "cancelled":
                     self._later(self._withdraw_changes, pid, ev["task_id"])
+            if pid and ev.get("kind") == "task" and ev.get("status") in ("cancelled", "stuck"):
+                self._later(self.release_holds, pid)  # a hold that names this task acts now
             if pid and ev.get("kind") == "task" and ev.get("status") not in (None, *plan_scope.RUNNING):
                 self._later(self.deliver_planner_notes, pid)  # a build that ended frees the notes that wait for it
             if not pid or not self.advisor_auto:

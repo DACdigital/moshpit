@@ -1,9 +1,11 @@
 """A merge held until another task has merged: the answer for a merge that must wait while its builder has nothing to
 change. The gate closes without a rejection, so the approval of the commit keeps counting and no new round begins."""
 
+import json
 import sqlite3
 
 from moshpit import db
+from moshpit.flow import acceptance, plan
 from moshpit.gates.errors import GateError
 
 
@@ -21,6 +23,8 @@ def check(c: sqlite3.Connection, pid: str, tid: str, until: str | None) -> str:
         raise GateError(422, "HOLD_UNKNOWN_TASK", f"a hold names the task to wait for; there is no task '{until}'")
     if row["status"] == "cancelled" or until == tid:
         raise GateError(422, "HOLD_NEVER_ENDS", f"{tid} cannot wait for {until}: it is cancelled or the same task")
+    if tid in _cannot_start_before(c, pid, until, tid):
+        raise GateError(422, "HOLD_DEADLOCK", f"{until} cannot merge before {tid}: it waits for it in the plan")
     waits = dict(c.execute("SELECT task_id, waits_for FROM merge_hold WHERE project_id = ?", (pid,)).fetchall())
     seen: set[str] = set()
     at = until
@@ -30,6 +34,36 @@ def check(c: sqlite3.Connection, pid: str, tid: str, until: str | None) -> str:
         if at == tid:
             raise GateError(422, "HOLD_CYCLE", f"the task named already waits for {tid}")
     return until
+
+
+def _cannot_start_before(c: sqlite3.Connection, pid: str, until: str, tid: str) -> set[str]:
+    """{tid} when the task `until` cannot merge before the task `tid` has: the plan order (items to finish first, the
+    same files), a task not yet started that owns files `tid` holds in review, or tests that run on `tid`'s code."""
+    held = dict(c.execute("SELECT * FROM task WHERE project_id = ? AND id = ?", (pid, tid)).fetchone())
+    todo, seen = [until], set()
+    while todo:
+        at = todo.pop()
+        if at == tid or at == held["item_id"]:
+            return {tid}
+        if at in seen:
+            continue
+        seen.add(at)
+        row = c.execute("SELECT * FROM task WHERE project_id = ? AND id = ?", (pid, at)).fetchone()
+        if not row:  # an item: it is done when its tasks are
+            todo += [r["id"] for r in c.execute("SELECT id FROM task WHERE project_id = ? AND item_id = ? AND status"
+                                                " NOT IN ('done', 'cancelled')", (pid, at))]
+            continue
+        t = dict(row)
+        if t["status"] in ("done", "cancelled"):
+            continue
+        if t["status"] not in ("building", "review") and plan.overlaps(
+                json.loads(t["owns"] or "[]"), json.loads(held["owns"] or "[]")):
+            return {tid}
+        project = dict(c.execute("SELECT * FROM project WHERE id = ?", (pid,)).fetchone())
+        if t["item_id"] == held["item_id"] and acceptance.is_test_task(c, project, t):
+            return {tid}
+        todo += plan.task_hold(c, pid, t)
+    return set()
 
 
 def store(c: sqlite3.Connection, pid: str, tid: str, until: str, *, gate_id: str, by: str, note: str | None) -> None:
