@@ -523,22 +523,35 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None, *, merge_on_git
             return act("wait", f"moshpit sends {_plural(len(by_itself), 'ready task', 'ready tasks')} to the crew",
                        by_itself[0]["reason"] or "You will see a card here when the crew needs you.", "home", "Open",
                        len(by_itself), "agents")
-        if busy and not running + queued:
+        if checking and not running:
             return act("wait", "Nothing for you. moshpit is running " + ", ".join(f"the {k} for {t}" for t, k in checking)
-                       + ".", "You will see a card here when the crew needs you.", "home", "Open", busy, "agents")
-        if queued and not running:  # every queued run waits for the usage limit: the card says so and when it goes on
+                       + ".", "You will see a card here when the crew needs you.", "home", "Open", len(checking), "agents")
+        if queued and not running and not checking:  # every queued run waits for the usage limit: the card says so and when it goes on
             limit = p["queue_at"]
             paused = conn.execute("SELECT 1 FROM dispatch_state WHERE project_id = ? AND paused_at IS NOT NULL",
                                   (pid,)).fetchone()
-            if not paused and all(mgr.seat_paused(e.seat_key) or mgr.utilization(e.seat_key) >= limit for e in queued_entries):
-                resets = [w["resets_at"] for e in queued_entries for w in mgr.seats.get(e.seat_key, {}).get("windows", {}).values()
-                          if w.get("resets_at") and w["resets_at"] > _now()]
-                detail = ("Goes on by itself on " + _day_time(min(resets)) + ".") if resets \
+            if paused:  # the dispatcher waits for a person to resume it, not for the limit
+                return act("wait", "Dispatcher is paused.", "Resume the dispatcher to let the queue go on.",
+                           "home", "Open", queued, "you")
+            if all(mgr.seat_paused(e.seat_key) or mgr.utilization(e.seat_key) >= limit for e in queued_entries):
+                # the run goes on at the latest reset of the windows over the limit of its seat (and the pause of the
+                # seat, if it is paused): the earliest of those across the seats of the queue
+                times = []
+                for entry in queued_entries:
+                    seat = mgr.seats.get(entry.seat_key, {})
+                    later = [w["resets_at"] for w in seat.get("windows", {}).values()
+                             if w.get("utilization") is not None and w["utilization"] >= limit
+                             and w.get("resets_at") and w["resets_at"] > _now()]
+                    if mgr.seat_paused(entry.seat_key):
+                        later.append(seat["paused_until"])
+                    if later:
+                        times.append(max(later))
+                detail = ("Goes on by itself on " + _day_time(min(times)) + ".") if times \
                     else "Goes on by itself when the usage limit resets."
                 return act("wait", "Waiting for the usage limit.", detail, "home", "Open", queued, "agents")
-        if busy:
-            return act("wait", f"Nothing for you. {_plural(busy, 'agent is', 'agents are')} on it.",
-                       "You will see a card here when the crew needs you.", "home", "Open", busy, "agents")
+        if running:
+            return act("wait", f"Nothing for you. {_plural(running, 'agent is', 'agents are')} on it.",
+                       "You will see a card here when the crew needs you.", "home", "Open", running, "agents")
         if phase == "discovery" and st["stage"] in ("working", "challenge", "verdict"):
             # supervised now, after the lead's last reject: the crew got no note
             if autopilot.rejected_out(conn, pid) and (why := _gave_up(conn, pid, phase)):
