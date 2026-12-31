@@ -170,7 +170,7 @@ def test_a_limit_that_passed_lets_the_run_go_and_the_busy_line_counts_it(api):
     assert f.get("/next").json()["action"]["title"] == "Waiting for the usage limit."
     mgr.seats["default"]["windows"]["five_hour"]["utilization"] = 0.10  # a fresh reading after the reset
     n = f.get("/next").json()
-    assert n["action"]["title"] != "Waiting for the usage limit."  # under the limit and not woken yet: the run goes on, the card does not promise
+    assert n["action"]["title"] == "Waiting to start."  # under the limit and not woken yet: a wait card names the start, the idle cards stay away
     f.c.portal.call(mgr.wake_queue)  # the reset wakes the dispatcher: the queued run starts
     f.until(lambda: "1 agent is on it" in f.get("/next").json()["action"]["title"], "the run starts")
     n = f.get("/next").json()
