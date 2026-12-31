@@ -509,3 +509,29 @@ def test_the_note_is_kept_and_has_a_length_limit(client, repo):
     too_long = client.post("/v1/attach/invoice-desk/note", json={"note": "x" * 2001})
     assert too_long.status_code == 422
     assert too_long.json()["error"]["code"] == "NOTE_TOO_LONG"
+
+
+def test_overview_lists_a_folder_that_has_not_started(client, repo):
+    """The All projects screen reads the overview: a folder that was looked at and has not started is
+    listed with its id and name, and is not a project."""
+    assert attach(client, repo).status_code == 201
+    body = client.get("/v1/overview").json()
+    assert body["not_started"] == [{"id": "invoice-desk", "name": "Invoice desk"}]
+    assert body["projects"] == []
+
+
+def test_overview_leaves_out_a_folder_that_has_started(client, repo, database):
+    """After the yes the folder is a project, not a folder that has not started. The skip machinery is
+    tested in test_attach_skip.py; here the row is moved to its started state directly."""
+    assert attach(client, repo).status_code == 201
+    conn = db.connect(database)
+    try:
+        conn.execute("UPDATE attach SET state = 'skipped' WHERE id = 'invoice-desk'")
+        conn.commit()
+    finally:
+        conn.close()
+    assert client.get("/v1/overview").json()["not_started"] == []
+
+
+def test_overview_without_folders_has_an_empty_not_started_list(client):
+    assert client.get("/v1/overview").json()["not_started"] == []
