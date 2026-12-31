@@ -64,7 +64,7 @@ export default function Home() {
           )
         })}
         {notStarted.map((f) => (
-          <article key={f.id} className="card">
+          <article key={f.id} className="card fcard">
             <div className="row">
               <h3><Link to={`/attach/${f.id}`}>{f.name}</Link></h3>
               <span className="grow" />
