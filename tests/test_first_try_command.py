@@ -24,7 +24,7 @@ def f(build_api):
     client, flow = build_api()
     with client:
         y = flow.repo / ".moshpit" / "project.yaml"
-        y.write_text("\n".join(l for l in y.read_text().splitlines() if not l.startswith("test_command:")) + "\n")
+        y.write_text("\n".join(line for line in y.read_text().splitlines() if not line.startswith("test_command:")) + "\n")
         flow.git("commit", "-qam", "no test command yet")
         with flow.c.app.state.flow.conn() as c:
             clear(c, "test")
