@@ -70,7 +70,7 @@ export function ToCommands({ detail, listed }: { detail?: string; listed: boolea
     card?.scrollIntoView({ block: 'start' })
     card?.focus({ preventScroll: true })
   }
-  return <button className="btn btn-go btn-big" disabled={!listed} onClick={go}>Show the command<Icon name="chevron" /></button>
+  return <button className="btn btn-line btn-big" disabled={!listed} onClick={go}>Show the command<Icon name="chevron" /></button>
 }
 
 /** The commands in force. Removing one takes a second click, about the words that were on screen at the first. */

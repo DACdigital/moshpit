@@ -426,9 +426,17 @@ def test_remove_is_off_while_a_removal_is_on_its_way(server, open_home):
 
 
 def test_a_card_about_something_else_has_no_button_to_the_commands(server, open_home):
+    """The setup card's words name the commands section, so the card here is faked: a card whose text names no
+    section shows no button to the commands."""
     change(server[1], propose=[("setup", "uv sync")])
     page, review = open_home()
     review.wait_for()
+    page.get_by_role("region", name="Your move").wait_for()
+    page.route("**/next", lambda route: route.fulfill(json={
+        "phase": "build", "phases": [], "progress": {"done": 0, "total": 0}, "waiting_on": "you",
+        "action": {"kind": "stuck", "title": "A task is stuck", "detail": "The review step could not run.",
+                   "screen": None, "primary": None}}))
+    page.reload()
     page.get_by_role("region", name="Your move").wait_for()
     assert page.get_by_role("button", name="Show the command").count() == 0
 
