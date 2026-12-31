@@ -171,7 +171,6 @@ export default function ProjectHome() {
           </div>
           {act.do && <MoveButton key={act.do} folded={!!next?.done} beside={next?.done && <button className="btn btn-line btn-big" onClick={addNote}>Give feedback</button>} pid={pid} act={act} onDone={nextQ.reload} onSaid={(text, left = 1) => setSaid({ pid, text, card: drawn, left })} />}
           {!act.do && act.kind !== 'human_done' && target && act.primary && <button className="btn btn-go btn-big" onClick={() => nav(screenPath(pid, target))}>{act.primary}<Icon name="chevron" /></button>}
-          {act.also && <MoveButton key="also" pid={pid} act={{ ...act, ...act.also }} onDone={nextQ.reload} onSaid={(text, left = 1) => setSaid({ pid, text, card: drawn, left })} />}
           <ToCommands detail={act.detail} listed={listed} />
           {said.pid === pid && said.text && <p role="status" style={{ gridColumn: '1 / -1' }}>{said.text}</p>}
         </section>

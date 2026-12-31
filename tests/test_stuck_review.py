@@ -180,7 +180,7 @@ def test_the_table_lists_every_card_kind_next_action_can_return():
 
 
 # cards of the home screen whose button does the thing itself: kind -> what it does
-DOES = {"plan": "plan", "dispatch": "dispatch", "idle": "plan_more", "setup": "sync", "draft_spec": "spec_gate"}
+DOES = {"plan": "plan", "dispatch": "dispatch", "idle": "plan_more", "setup": "plan", "draft_spec": "spec_gate"}
 
 
 def assert_the_card_can_be_acted_on(act):
@@ -243,21 +243,29 @@ def test_a_lead_that_is_running_is_said_to_be_deciding(conn, pid):
     assert (card["action"]["title"], card["waiting_on"]) == ("The lead is deciding", "agents")
 
 
-@pytest.mark.parametrize("command", ["none", "waits for acceptance", "planned", "autonomous"])
-def test_the_setup_card_also_starts_the_planner_while_nothing_is_planned(conn, pid, monkeypatch, command):
+@pytest.mark.parametrize("command", ["none", "waits for acceptance", "planned", "autonomous", "busy"])
+def test_the_setup_card_button_follows_what_is_missing(conn, pid, monkeypatch, command):
     clear(conn, "test")
     if command == "waits for acceptance":
         commands.propose(conn, "demo", "test", "make test", None, None, "from the repository")
     if command == "planned":
         _task(conn, "done")
+    if command == "busy":
+        conn.execute("UPDATE agent SET status = 'running' WHERE project_id = 'demo' AND role_id <> 'lead'")
+        # moshpit is working: the planner start waits for the quiet
     if command == "autonomous":
         monkeypatch.setattr("moshpit.flow.autopilot.AUTOPILOT", True)
         conn.execute("UPDATE project SET autonomy = 'autonomous' WHERE id = 'demo'")
     conn.commit()
     act = next_action.compute(conn, pid)["action"]
     assert act["kind"] == "setup"
-    offered = command in ("none", "waits for acceptance")
-    assert act.get("also") == ({"do": "plan", "primary": "Start planning"} if offered else None)
+    assert_the_card_can_be_acted_on(act)
+    if command == "none":  # nothing to accept yet, and the planner needs no test command: its start is the way on
+        assert (act["primary"], act["do"]) == ("Start planning", "plan")
+    elif command == "waits for acceptance":  # the words name the command; the page shows it under Commands to review
+        assert act["primary"] is None and "do" not in act
+    else:  # planned, autonomous or busy: the button that was already there
+        assert (act["primary"], act["do"]) == ("Sync the project", "sync")
 
 
 def test_planning_that_moshpit_gave_up_on_can_be_started_by_a_person(conn, pid, monkeypatch):
