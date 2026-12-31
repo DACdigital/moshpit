@@ -97,6 +97,11 @@ def taken(e):
     return rows[0] if rows and rows[0]["taken_at"] and rows[0]["taken_run"] else None
 
 
+def taken_count(e):
+    """How many of the project's notes a start has taken: both wishes go in as one commit, so this reads 0 or 2."""
+    return len(e.q("SELECT 1 FROM feedback_note WHERE project_id = ? AND taken_at IS NOT NULL", WISH))
+
+
 @pytest.mark.parametrize("viewport", [DESKTOP, PHONE], ids=["desktop", "phone"])
 def test_the_first_planning_takes_the_wish_from_the_start_page(browser, wish_server, viewport):
     base, e, _app = wish_server
@@ -358,8 +363,8 @@ def test_two_wishes_show_as_wishes_and_reach_the_planning(browser, wish_server):
         until(lambda: prompts, "the planner got its prompt", pump=pump(page))
         assert WISH_TEXT in prompts[0] and "the stage lights need a cable" in prompts[0], \
             "the start does not send both wishes"
-        took = e.q("SELECT text FROM feedback_note WHERE project_id = ? AND taken_at IS NOT NULL", WISH)
-        assert len(took) == 2, f"the start took {len(took)} of the two wishes"
+        took = until(lambda: taken_count(e) or None, "the start takes both wishes", pump=pump(page))
+        assert took == 2, f"the start took {took} of the two wishes"
     finally:
         close_page(page)
         ctx.close()
