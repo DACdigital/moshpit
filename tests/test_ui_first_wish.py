@@ -325,6 +325,40 @@ def test_a_long_wish_reaches_the_first_planning_in_full(browser, wish_server, vi
         ctx.close()
 
 
+def test_two_wishes_show_as_wishes_and_reach_the_planning(browser, wish_server):
+    """Two untaken notes: the card reads "Your wishes" and lists both, and the start sends both with it."""
+    base, e, _app = wish_server
+    prompts = []
+
+    async def planner(client, text):
+        prompts.append(text)
+        yield init_msg()
+        await asyncio.Event().wait()
+
+    e.sdk.behavior = planner
+    ctx, page = start_project(browser, base, DESKTOP)
+    try:
+        e.conn.execute("INSERT INTO feedback_note (id, project_id, text, page, author, created_at)"
+                       " VALUES (?,?,'the stage lights need a cable','/notes','operator','2026-12-30T00:00:00+00:00')",
+                       ("n2", WISH))
+        e.conn.commit()
+        page.reload()  # the person opens the page again: the card lists both notes
+        page.get_by_role("heading", name="Old shop").wait_for()
+        wish_line(page).wait_for()
+        card = move(page).text_content() or ""
+        assert "Your wishes:" in card, f"two wishes do not read as plural on the card: {card!r}"
+        assert WISH_TEXT in card and "the stage lights need a cable" in card, "the card does not list both wishes"
+        move(page).get_by_role("button", name="Start planning").click()
+        until(lambda: prompts, "the planner got its prompt", pump=pump(page))
+        assert WISH_TEXT in prompts[0] and "the stage lights need a cable" in prompts[0], \
+            "the start does not send both wishes"
+        took = e.q("SELECT text FROM feedback_note WHERE project_id = ? AND taken_at IS NOT NULL", WISH)
+        assert len(took) == 2, f"the start took {len(took)} of the two wishes"
+    finally:
+        close_page(page)
+        ctx.close()
+
+
 def test_an_odd_wish_reaches_the_planning_unchanged(browser, wish_server):
     """Quotes, markup and another script in the wish: the card shows them as words, the planner gets them as
     written, and the stored note is the text as typed."""
