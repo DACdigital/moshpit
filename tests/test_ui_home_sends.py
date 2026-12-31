@@ -2,6 +2,8 @@
 dispatcher and a browser, fake SDK. Skipped when playwright, a browser or ui/dist is missing (CI builds the UI and
 installs chromium)."""
 
+from datetime import UTC, datetime, timedelta
+
 import httpx
 import pytest
 
@@ -163,3 +165,24 @@ def test_a_refused_start_leaves_the_send_to_you_until_a_start_works(browser, sen
         move(page).get_by_role("heading", name="Nothing for you. 1 agent is on it.").wait_for()
     finally:
         close_page(page)
+
+
+@pytest.mark.parametrize("viewport", [PHONE, {"width": 1280, "height": 800}], ids=["phone", "wide"])
+def test_the_limit_card_shows_the_reset_on_home(browser, sends, viewport, tmp_path):  # noqa: F811
+    base, e, app = sends
+    reset = (datetime.now(UTC) + timedelta(hours=30)).timestamp()  # a real instant: the card's clock is the real one
+    app.state.runs.seats["default"] = {"windows": {"five_hour": {"utilization": 0.99, "resets_at": reset}}}
+    page = browser.new_page()
+    try:
+        answer = page.request.post(f"{base}/v1/projects/demo/planning/start")
+        assert answer.status == 201, answer.text()
+    finally:
+        close_page(page)
+    assert app.state.runs.queued(), "the planner waits for the limit, it does not start"
+    home = open_home(browser, base, viewport)
+    try:
+        move(home).get_by_role("heading", name="Waiting for the usage limit.").wait_for()
+        move(home).get_by_text("Goes on by itself on").wait_for()
+        home.screenshot(path=tmp_path / f"limit-{viewport['width']}.png", full_page=True)
+    finally:
+        close_page(home)
