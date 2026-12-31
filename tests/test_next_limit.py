@@ -86,10 +86,11 @@ def test_the_card_says_the_limit_holds_the_queue_and_when_it_goes_on(api):
     assert mgr.queued()
     n = f.get("/next").json()
     assert n["action"]["kind"] == "wait"
-    assert n["action"]["title"] == "Waiting for the usage limit."
+    assert n["action"]["title"] == "Waiting for the usage limit"
     assert n["action"]["detail"] == f"Goes on by itself on {day_of(reset)}."
     assert n["action"]["count"] == 1
     assert n["waiting_on"] == "agents"
+    assert n["action"].get("on_break") is True  # the small line above the heading: the project waits, nothing plays
 
 
 def test_one_running_and_one_queued_at_the_limit_reads_one_agent(two):
@@ -150,7 +151,7 @@ def test_a_limit_with_no_reset_time_promises_no_date(api):
     assert mgr.queued()
     n = f.get("/next").json()
     assert n["action"]["kind"] == "wait"
-    assert n["action"]["title"] == "Waiting for the usage limit."
+    assert n["action"]["title"] == "Waiting for the usage limit"
     assert n["action"]["detail"] == "Goes on by itself when the usage limit resets."
     assert n["action"]["count"] == 1
 
@@ -167,10 +168,12 @@ def test_a_limit_that_passed_lets_the_run_go_and_the_busy_line_counts_it(api):
     seed_limit(mgr)
     f.ok(f.post("/planning/start"), 201)
     assert mgr.queued()
-    assert f.get("/next").json()["action"]["title"] == "Waiting for the usage limit."
+    assert f.get("/next").json()["action"]["title"] == "Waiting for the usage limit"
     mgr.seats["default"]["windows"]["five_hour"]["utilization"] = 0.10  # a fresh reading after the reset
     n = f.get("/next").json()
-    assert n["action"]["title"] == "Waiting to start."  # under the limit and not woken yet: a wait card names the start, the idle cards stay away
+    assert n["action"]["title"] == "Waiting to start"  # under the limit and not woken yet: a wait card names the start, the idle cards stay away
+    assert n["action"]["detail"] == "It starts by itself as soon as there is room."
+    assert n["action"].get("on_break") is True
     f.c.portal.call(mgr.wake_queue)  # the reset wakes the dispatcher: the queued run starts
     f.until(lambda: "1 agent is on it" in f.get("/next").json()["action"]["title"], "the run starts")
     n = f.get("/next").json()
@@ -178,6 +181,7 @@ def test_a_limit_that_passed_lets_the_run_go_and_the_busy_line_counts_it(api):
     assert n["action"]["title"] == "Nothing for you. 1 agent is on it."
     assert n["action"]["count"] == 1
     assert "usage limit" not in n["action"]["detail"]
+    assert "on_break" not in n["action"]  # the break mark stays on the two wait cards, not on the busy line
     release.set()
 
 
@@ -207,7 +211,7 @@ def test_a_reset_that_already_passed_is_not_the_promised_one(api):
     assert mgr.queued()
     n = f.get("/next").json()
     assert n["action"]["kind"] == "wait"
-    assert n["action"]["title"] == "Waiting for the usage limit."
+    assert n["action"]["title"] == "Waiting for the usage limit"
     assert n["action"]["detail"] == f"Goes on by itself on {day_of(future)}."
 
 
@@ -220,7 +224,7 @@ def test_a_window_under_the_limit_is_not_the_promised_one(api):
     f.ok(f.post("/planning/start"), 201)
     assert mgr.queued()
     n = f.get("/next").json()
-    assert n["action"]["title"] == "Waiting for the usage limit."
+    assert n["action"]["title"] == "Waiting for the usage limit"
     assert n["action"]["detail"] == f"Goes on by itself on {day_of(late)}."  # the early one is under the limit
 
 
@@ -233,7 +237,7 @@ def test_two_windows_over_the_limit_promises_the_later_reset(api):
     f.ok(f.post("/planning/start"), 201)
     assert mgr.queued()
     n = f.get("/next").json()
-    assert n["action"]["title"] == "Waiting for the usage limit."
+    assert n["action"]["title"] == "Waiting for the usage limit"
     assert n["action"]["detail"] == f"Goes on by itself on {day_of(late)}."  # the run waits for both to reset
 
 
@@ -246,7 +250,7 @@ def test_an_under_limit_late_reset_does_not_delay_the_promised_early_one(api):
     f.ok(f.post("/planning/start"), 201)
     assert mgr.queued()
     n = f.get("/next").json()
-    assert n["action"]["title"] == "Waiting for the usage limit."
+    assert n["action"]["title"] == "Waiting for the usage limit"
     assert n["action"]["detail"] == f"Goes on by itself on {day_of(early)}."  # the late one is under the limit
 
 
@@ -259,7 +263,7 @@ def test_a_window_without_a_utilization_reading_is_not_the_promised_one(api):
     f.ok(f.post("/planning/start"), 201)
     assert mgr.queued()
     n = f.get("/next").json()
-    assert n["action"]["title"] == "Waiting for the usage limit."
+    assert n["action"]["title"] == "Waiting for the usage limit"
     assert n["action"]["detail"] == f"Goes on by itself on {day_of(reset)}."  # the unread window promises nothing
 
 
@@ -277,7 +281,7 @@ def test_two_seats_promises_the_earliest_of_the_latest_resets(two):
     f.ok(f.post("/runs", {"agent_id": "A-06", "task_id": t2}))
     assert len(mgr.queued()) == 2  # both seats are over the limit: neither run starts
     n = f.get("/next").json()
-    assert n["action"]["title"] == "Waiting for the usage limit."
+    assert n["action"]["title"] == "Waiting for the usage limit"
     # the default seat's latest reset is the late one, the local seat's is the middle one: the earliest goes on first
     assert n["action"]["detail"] == f"Goes on by itself on {day_of(middle)}."
 
@@ -319,7 +323,7 @@ def test_a_paused_seat_promises_its_pause_when_the_pause_is_the_later_one(api):
     f.ok(f.post("/planning/start"), 201)
     assert mgr.queued()
     n = f.get("/next").json()
-    assert n["action"]["title"] == "Waiting for the usage limit."
+    assert n["action"]["title"] == "Waiting for the usage limit"
     assert n["action"]["detail"] == f"Goes on by itself on {day_of(pause)}."  # the seat goes on at the later of the two
 
 

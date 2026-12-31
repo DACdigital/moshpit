@@ -181,8 +181,14 @@ def test_the_limit_card_shows_the_reset_on_home(browser, sends, viewport, tmp_pa
     assert app.state.runs.queued(), "the planner waits for the limit, it does not start"
     home = open_home(browser, base, viewport)
     try:
-        move(home).get_by_role("heading", name="Waiting for the usage limit.").wait_for()
+        move(home).get_by_role("heading", name="Waiting for the usage limit", exact=True).wait_for()
         move(home).get_by_text("Goes on by itself on").wait_for()
+        move(home).get_by_text("On a break").wait_for()  # the small line above the heading: nothing runs, the project waits
+        assert move(home).get_by_text("The band is playing").count() == 0
         home.screenshot(path=tmp_path / f"limit-{viewport['width']}.png", full_page=True)
+        home.goto(f"{base}/#/")
+        card = home.get_by_role("article").filter(has_text="Demo")
+        card.get_by_text("On a break").wait_for()  # the overview card carries the same line for the same state
+        assert card.get_by_text("The band is playing").count() == 0
     finally:
         close_page(home)
