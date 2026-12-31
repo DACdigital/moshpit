@@ -102,6 +102,7 @@ def test_a_sync_offers_the_command_it_found_under_commands_to_review(home):
     assert FOUND_NOTE in offer.inner_text()  # the words say moshpit found it and nothing runs until the yes
     assert offer.locator(".cmd-line").inner_text() == FOUND_COMMAND
     assert offer.get_by_role("textbox").count() == 1  # a word can be typed in its place, as for the architect's
+    assert "project.yaml" not in offer.inner_text()  # storing the found command writes no file, so it does not claim one
     assert stored(home.path, "test") is None  # nothing is stored before the yes
     shot(page, "first-try-found-1280.png")
 
@@ -158,6 +159,7 @@ def test_a_typed_command_that_cannot_be_a_command_says_plain_words(home):
     group.get_by_role("button", name="Adopt test command").click()
     card.get_by_role("alert").filter(has_text="unknown placeholder {nope}").wait_for()
     assert stored(home.path, "test") is None  # the refusal stores nothing
+    assert group.get_by_role("textbox").input_value() == "pytest {nope}"  # the refusal keeps the word: another try starts from it
     group.wait_for()  # the field stays: another word can be typed
 
 
