@@ -211,3 +211,4 @@ def test_a_commit_after_the_merge_was_asked_again_is_reviewed(build_flow):
     _lead_rejects(f, f.approvals("merge")[0]["id"])
     f.until(lambda: f.approvals("merge"), "a gate on the new commit")
     assert n["builds"] == 3 and n["reviews"] == 2
+    assert f.sql("SELECT 1 FROM audit_event WHERE action = ?", retry.ASKED_AGAIN)  # this way was taken
