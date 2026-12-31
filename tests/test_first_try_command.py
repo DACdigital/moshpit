@@ -347,6 +347,24 @@ def test_removing_the_found_command_offers_it_again_as_found(f):
     assert p["text"] == commands.FOUND_COMMAND
 
 
+def test_removing_a_typed_command_whose_line_is_now_in_project_yaml_does_not_offer_it_as_found(f):
+    r = adopt(f, name="test", line="pytest -q")  # the stand-alone field: typed, adopted, reason found
+    assert r.status_code == 200, r.text
+    y = f.repo / ".moshpit" / "project.yaml"
+    lines = [line for line in y.read_text().splitlines() if not line.startswith("test_command:")]
+    y.write_text("\n".join(lines + ["test_command: pytest -q"]) + "\n")
+    f.git("commit", "-qam", "the project names the command")
+    f.ok(f.post("/sync"))
+    assert accepted_test(f)["argv"] == ["pytest", "-q"]
+    assert pending_test(f) is None  # the store already says the file's line: nothing to review until the remove
+    assert f.post("/commands/remove", json={"name": "test"}, headers=UI).status_code == 200
+    assert accepted_test(f) is None
+    p = pending_test(f)
+    assert p["reason"] == "from the repository"  # not found in test files: the row is the project file's, no typed field
+    assert p["text"] == "pytest -q"
+    assert p["source_file"] == ".moshpit/project.yaml"
+
+
 def test_a_found_row_does_not_refuse_the_architects_command(f):
     offer_found(f)  # the sync notes the found command under the test file's name
     rows = f.sql("SELECT source_file FROM repo_command WHERE project_id = 'demo' AND name = 'test'")
