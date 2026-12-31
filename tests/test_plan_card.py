@@ -88,7 +88,7 @@ def test_the_setup_card_that_offers_the_planner_says_the_last_run_failed(conn, p
     planner_run(conn, pid, message="the planner fell over")
     act = next_action.compute(conn, pid)["action"]
     assert act["kind"] == "setup"
-    assert act["also"] == {"do": "plan", "primary": "Start planning"}
+    assert (act["primary"], act["do"]) == ("Start planning", "plan")
     assert "Planning failed: the planner fell over." in act["detail"]
 
 
@@ -96,5 +96,5 @@ def test_the_setup_card_says_nothing_about_a_planner_that_never_ran(conn, pid):
     clear(conn, "test")
     act = next_action.compute(conn, pid)["action"]
     assert act["kind"] == "setup"
-    assert act["also"] == {"do": "plan", "primary": "Start planning"}
+    assert (act["primary"], act["do"]) == ("Start planning", "plan")
     assert "Planning failed" not in act["detail"] and "None" not in act["detail"]

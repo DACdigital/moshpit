@@ -343,17 +343,6 @@ def test_a_spec_rule_that_opens_no_approval_is_said_on_the_card(browser, base, o
     close_page(page)
 
 
-def test_a_card_can_offer_the_planner_next_to_its_own_button(browser, base):  # noqa: F811
-    page = open_home(browser, base, PHONE)
-    started = []
-    page.route("**/planning/start", lambda r: (started.append(r.request.method), r.fulfill(status=201, json={})))
-    next_with(page, "sync", also={"do": "plan", "primary": "Start planning"})
-    move(page).get_by_role("button", name="Do it").wait_for()
-    move(page).get_by_role("button", name="Start planning").click()
-    until(lambda: started, "the planner was asked", pump=pump(page))
-    close_page(page)
-
-
 @pytest.mark.parametrize("do,answer,stays", [("dispatch", {"started": [], "waiting": [
     {"task_id": "T-1", "code": "AGENT_BUSY", "reason": "all agents are busy"}]}, False),
     ("sync", {}, True)], ids=["dispatch", "sync"])
@@ -385,14 +374,4 @@ def test_the_words_of_a_button_do_not_stay_under_a_later_card(browser, base, do,
     page.get_by_role("button", name="Stop all runs").click()
     move(page).get_by_role("heading", name="third").wait_for()
     said.wait_for(state="detached")
-    close_page(page)
-
-
-def test_a_second_button_is_under_the_first_on_a_wide_screen(browser, base):  # noqa: F811
-    page = open_home(browser, base)
-    next_with(page, "sync", also={"do": "plan", "primary": "Start planning"})
-    first = move(page).get_by_role("button", name="Do it")
-    first.wait_for()
-    one, two = first.bounding_box(), move(page).get_by_role("button", name="Start planning").bounding_box()
-    assert abs((one["x"] + one["width"]) - (two["x"] + two["width"])) < 2 and two["y"] > one["y"]
     close_page(page)
