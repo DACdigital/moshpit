@@ -1,17 +1,19 @@
-"""A quiet line says when an item is merged without an acceptance check: nobody can write it, or its spec has no
-criteria. It is on the project page and on the merge card; merging goes on."""
+"""A quiet line says when an item is merged without an acceptance check: nobody can write it, its spec has no
+criteria, or a person waived it. It is on the project page and on the merge card; merging goes on."""
 
 import pytest
 
 from moshpit.flow import acceptance
 from tests.flow_env import GOOD_ADD, PLAN, builder
-from tests.test_acceptance import acc, approve_all, scenario_gates  # noqa: F401  (acc is a fixture)
+from tests.test_acceptance import (acc, approve_all, scenario_gates,  # noqa: F401  (acc is a fixture)
+                                   to_scenario_gate, waive)
 
 NO_PO = "Acceptance is not checked: no agent has the po-agent role."
 NO_TESTER = "Acceptance is not checked: the project has no test-agent role."
 NO_CRITERIA = "No acceptance check for R-1: the spec has no criteria."
 WAS_SKIPPED = "No acceptance check for R-1: no agent had the po-agent role when it was planned."
 HAD_NO_TESTER = "No acceptance check for R-1: the project had no test-agent role when its scenarios were approved."
+WAS_WAIVED = "No acceptance check for R-1: a person waived its acceptance."
 
 
 def sql(f, text):
@@ -101,17 +103,27 @@ def unchecked(f, item=None):
         return acceptance.unchecked(c, f.c.app.state.flow.project(c, "demo"), item)
 
 
-def test_a_project_with_acceptance_off_and_a_waived_item_have_no_line(acc):  # noqa: F811
+def test_a_waived_item_is_named_but_a_project_with_acceptance_off_says_nothing(acc):  # noqa: F811
     f = acc
     no_agent(f, "po-agent")
     f.plan_and_approve_specs()
     f.until(lambda: f.get("/acceptance/items/R-1").json()["status"] == "skipped", "skipped")
     assert unchecked(f, "R-1") != []
-    sql(f, "UPDATE scenario_set SET status = 'waived'")  # a person has decided about this item
-    assert unchecked(f, "R-1") == []
+    sql(f, "UPDATE scenario_set SET status = 'waived'")  # a person has decided about this item: the card says so
+    assert unchecked(f, "R-1") == [{"text": WAS_WAIVED, "crew": False}]
     y = f.repo / ".moshpit" / "project.yaml"
     y.write_text(y.read_text() + "acceptance: false\n")
     assert unchecked(f) == [] and lines(f) == []
+
+
+def test_a_waived_item_says_so_on_its_merge_card(acc):  # noqa: F811
+    f = acc
+    f.ok(f.decide(to_scenario_gate(f)["id"]))
+    f.ok(waive(f, {"note": "no browser here"}), 201)  # the person gives up the check of this item
+    assert unchecked(f, "R-1") == [{"text": WAS_WAIVED, "crew": False}]
+    p = merge_gate(f)
+    assert p["unchecked"] == [{"text": WAS_WAIVED, "crew": False}]
+    assert "acceptance" not in p  # nothing ran, so the card claims no scenario passed
 
 
 def test_a_task_of_no_item_has_no_line(acc):  # noqa: F811

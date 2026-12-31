@@ -216,6 +216,9 @@ h2.sec small { font: 700 12px/1 var(--cond); letter-spacing: .14em; text-transfo
 .pass .top2 .age { margin-left: auto; white-space: nowrap; overflow-wrap: normal; }
 .pass .t { font-weight: 700; font-size: 16px; margin: 6px 0 8px; }
 .pass .detail { font-size: 13px; color: var(--card-text-2); margin: 0 0 8px; white-space: pre-wrap; }
+.pass .merge-checks { list-style: none; padding: 0; margin: 0 0 8px; font-size: 13px; color: var(--card-text-2); }
+.pass .merge-checks li { margin: 2px 0; overflow-wrap: anywhere; }
+.pass .merge-checks a { color: var(--card-text); }
 .pass .acts { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .pass .btn-no { color: var(--card-text); border-color: var(--card-text); }
 .pass.done { opacity: .85; }

@@ -382,6 +382,7 @@ _NOT_CHECKED = {
     "no_criteria": ("the spec has no criteria", "their specs have no criteria"),
     "no_tester": ("the project had no test-agent role when its scenarios were approved",
                   "the project had no test-agent role when their scenarios were approved"),
+    "waived": ("a person waived its acceptance", "a person waived their acceptance"),
 }
 
 
@@ -389,6 +390,8 @@ def _never_checked(s: dict) -> str | None:
     """The key of `_NOT_CHECKED` for a set that will get no acceptance check, else None."""
     if s["status"] == "skipped":
         return "skipped"
+    if s["status"] == "waived":  # a person has decided about this item: the cards say so
+        return "waived"
     if s["status"] == "approved" and not s["test_task_id"]:
         return "no_criteria" if s["no_criteria"] else "no_tester"
     return None
@@ -772,6 +775,20 @@ def should_run(conn, project: dict, task: dict) -> dict | None:
     commit = reviewed_commit(conn, project, s["test_task_id"])  # not merged yet: its branch is checked together
     tests = {"task": s["test_task_id"], "commit": commit} if commit else None
     return spec | {"extra": extra, "tests": tests}
+
+
+def not_due_line(conn, project: dict, task: dict, ran: list[dict]) -> dict | None:
+    """The line of the merge card for the task's own item when it has approved tests and none ran: they are not due
+    while another code task of the item is unfinished. `waiting`: the builder tasks of the item that are not merged
+    yet, in any status, so a task in review is named and the card does not claim no open task builds the item."""
+    item = task.get("item_id")
+    if not item or not settings(project)["on"] or any(r["item"] == item for r in ran):
+        return None
+    s = get_set(conn, project["id"], item)
+    if not s or s["status"] != "approved" or not s["scenarios"] or not s["test_task_id"]:
+        return None
+    waiting = [r["id"] for r in conn.execute(OPEN_BUILDER + " AND id != ?", (project["id"], item, task["id"]))]
+    return {"item": item, "passed": 0, "total": len(s["scenarios"]), "waiting": waiting}
 
 
 def own_tests(project: dict, task: dict) -> str | None:

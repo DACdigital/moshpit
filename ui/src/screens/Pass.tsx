@@ -2,6 +2,7 @@ import { useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api, type Approval, type ProjectDetail, WAIVE_REASON, type WaiveReason } from '../api'
 import { Avatar, Icon, RoleTag, specFor, stateOf } from '../lib/avatar'
+import { MergeChecks } from '../lib/mergeChecks'
 import { UncheckedNotes } from '../lib/unchecked'
 import { Diff, ErrorBox, NoteDialog, Time, useAction } from '../ui'
 
@@ -124,6 +125,7 @@ export function PassCard({ a, d, pid, onDone, readOnly }: { a: Approval; d: Proj
         {notices.map((m) => <div key={m} className="note warn-note" role="alert">{m}</div>)}
         {a.merge_wait && <div className="note warn-note" role="status">{a.merge_wait.text}</div>}
         {prompt && <PromptChange a={a} d={d} />}
+        {a.gate === 'merge' && <MergeChecks pid={pid} p={a.payload} />}
         {a.gate === 'merge' && <UncheckedNotes pid={pid} lines={a.payload?.unchecked} />}
         {newRole && <RoleChange a={a} d={d} />}
         {a.gate === 'merge' && a.payload?.config_diff && <ShownChange p={a.payload} diff={a.payload.config_diff} cut={a.payload.config_cut} hidden={a.payload.config_hidden} />}

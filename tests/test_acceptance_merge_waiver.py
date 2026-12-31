@@ -44,6 +44,17 @@ def test_a_waived_scenario_no_longer_refuses_and_the_gate_names_it(two_items):  
     assert f.sql("SELECT 1 FROM audit_event WHERE action = 'waived scenarios for merge' AND actor_type = 'human'")
 
 
+def test_the_card_does_not_call_a_waived_scenario_passed(two_items):  # noqa: F811
+    """The waived scenario did not pass: the card counts it as waived, not among the passed ones."""
+    f = two_items
+    red_on_main(f)
+    assert error_of(merge_r1(f, RED_MAIN + "# R-1\n"))[0] == "ACCEPTANCE_RED_ON_MAIN"
+    f.ok(waive(f), 201)
+    p = f.ok(f.post("/tasks/T-1/merge-request"), 201)["approval"]["payload"]
+    assert p["acceptance"] == [{"item": "R-1", "passed": 2, "total": 2, "own": True},
+                               {"item": "R-0", "passed": 0, "total": 1, "waived": 1}]
+
+
 def test_a_broken_scenario_can_be_waived_too(two_items):  # noqa: F811
     f = two_items
     assert error_of(merge_r1(f, BREAKS))[0] == "MERGE_CHECK"

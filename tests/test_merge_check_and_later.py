@@ -185,6 +185,19 @@ def test_the_acceptance_commit_is_the_merge_recorded_before_any_project_command(
     assert seen == heads and len(heads) == 1
 
 
+def test_no_acceptance_is_claimed_when_the_tests_did_not_run(repo, tmp_path):
+    """No data dir: nothing ran on the merged code, so the result claims no acceptance lines, own or earlier."""
+    _task_branch(repo)
+    wts = repo / "wts"
+    wts.mkdir()
+    task = {"id": "T-1", "branch": "task-x", "worktree_path": str(wts / "T-1")}
+    out = checks.merged_with_main({"repo_path": str(repo), "main_branch": "main"}, task, test=None, timeout=30,
+                                  acceptance_spec={"item": "R-1", "pid": "p"}, data_dir=None,
+                                  earlier=[{"item": "R-0", "scenarios": [{"id": "S1"}]}])
+    assert out["ok"], out
+    assert "acceptance" not in out
+
+
 def test_worktree_commands_of_one_repo_never_overlap(repo, tmp_path, monkeypatch):
     """Two checks on one repo: git's add, remove and prune of the worktree list take turns.
     Every worktree command is slowed down, so without the per-repo lock the two checks overlap at once."""
