@@ -25,6 +25,11 @@ def _now() -> float:
     return time.time()
 
 
+def _day_time(at: float) -> str:
+    d = datetime.fromtimestamp(at)  # the local clock, as "2 Jan, 02:00"
+    return f"{d.day} {d:%b}, {d:%H:%M}"
+
+
 def _ts(iso: str | None) -> float:
     try:
         return datetime.fromisoformat(iso).timestamp() if iso else _now()
@@ -199,9 +204,11 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None, *, merge_on_git
         "SELECT * FROM approval WHERE project_id = ? AND status = 'open' AND mode = 'human' ORDER BY rowid", (pid,))]
     role_of = {r["id"]: r["role_id"] for r in conn.execute("SELECT id, role_id FROM agent WHERE project_id = ?", (pid,))}
     stale = mgr.stale_agents(conn, pid) if mgr is not None else set()
-    running = sum(r["id"] not in stale for r in conn.execute(
+    queued_entries = [e for e in mgr.queue if e.project_id == pid] if mgr is not None else []
+    queued_agents = {e.agent_id for e in queued_entries}  # a queued run's agent row says "starting": the queue entry counts it, the row must not
+    running = sum(r["id"] not in stale and r["id"] not in queued_agents for r in conn.execute(
         "SELECT id FROM agent WHERE project_id = ? AND status IN ('starting', 'running')", (pid,)))
-    queued = sum(1 for e in mgr.queue if e.project_id == pid) if mgr is not None else 0
+    queued = len(queued_entries)
     flow = getattr(mgr, "flow", None) if mgr is not None else None
     checking = sorted((t, k) for (p_, t), k in dict(getattr(flow, "checking", None) or {}).items() if p_ == pid)
     busy = running + queued + len(checking)  # moshpit running tests or a merge check is work in progress
@@ -519,6 +526,16 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None, *, merge_on_git
         if busy and not running + queued:
             return act("wait", "Nothing for you. moshpit is running " + ", ".join(f"the {k} for {t}" for t, k in checking)
                        + ".", "You will see a card here when the crew needs you.", "home", "Open", busy, "agents")
+        if queued and not running:  # every queued run waits for the usage limit: the card says so and when it goes on
+            limit = p["queue_at"]
+            paused = conn.execute("SELECT 1 FROM dispatch_state WHERE project_id = ? AND paused_at IS NOT NULL",
+                                  (pid,)).fetchone()
+            if not paused and all(mgr.seat_paused(e.seat_key) or mgr.utilization(e.seat_key) >= limit for e in queued_entries):
+                resets = [w["resets_at"] for e in queued_entries for w in mgr.seats.get(e.seat_key, {}).get("windows", {}).values()
+                          if w.get("resets_at") and w["resets_at"] > _now()]
+                detail = ("Goes on by itself on " + _day_time(min(resets)) + ".") if resets \
+                    else "Goes on by itself when the usage limit resets."
+                return act("wait", "Waiting for the usage limit.", detail, "home", "Open", queued, "agents")
         if busy:
             return act("wait", f"Nothing for you. {_plural(busy, 'agent is', 'agents are')} on it.",
                        "You will see a card here when the crew needs you.", "home", "Open", busy, "agents")
