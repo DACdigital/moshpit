@@ -107,7 +107,7 @@ def adopt(pid: str, body: Adopt, request: Request, background: BackgroundTasks) 
     def change(conn: sqlite3.Connection) -> dict:
         by = request.app.state.actor
         sha256 = body.sha256
-        if body.name in testline.NAMES and testline.named(conn, pid, body.name, sha256) is not None:  # on main first
+        if body.name in testline.NAMES and sha256 is not None and testline.named(conn, pid, body.name, sha256) is not None:  # on main first
             sha256 = testline.commit_it(conn, flow.project(conn, pid), body.name, sha256, body.line, by)
         elif (body.name == "test" and body.line and body.line.strip()
               and not any(p["name"] == "test" and p["reason"] != commands.FOUND for p in commands.pending(conn, pid))):
