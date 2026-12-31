@@ -125,6 +125,12 @@ def test_projects_and_folders_are_listed_together_with_a_gap_between_the_cards(b
         expect(cards).to_have_count(2)
         gap = card_gap(cards.nth(0), cards.nth(1))
         assert gap >= 8, f"the project card and the folder card touch, {gap}px apart"
+        heading = cards.nth(1).get_by_role("heading", name=NAME)
+        expect(heading).to_have_css("font-size", "26px")
+        expect(heading.get_by_role("link")).to_have_css("text-decoration-line", "none")
+        if not touch:
+            assert cards.nth(1).bounding_box()["height"] < cards.nth(0).bounding_box()["height"], \
+                f"the folder card stretches beside the taller project card at {viewport['width']} px"
         expect(cards.nth(0).get_by_role("link", name="Shop")).to_be_visible()
         expect(page.get_by_role("link", name=NAME)).to_be_visible()
         expect(page.get_by_text("Not started yet")).to_be_visible()
