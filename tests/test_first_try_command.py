@@ -326,6 +326,17 @@ def test_a_found_command_is_still_shown_as_dropped_when_the_files_go(f):
     assert accepted_test(f)["dropped"] is True  # it was in the repository; now it is not
 
 
+def test_an_architect_command_with_no_repository_row_is_shown_as_dropped(f):
+    with f.c.app.state.flow.conn() as c:
+        commands.propose(c, "demo", "test", "python3 -m pytest", None, None, commands.ARCHITECT,
+                         actor_type="agent", actor_id="A-03")
+        c.commit()
+        sha = next(p["sha256"] for p in commands.pending(c, "demo") if p["name"] == "test")
+        commands.adopt(c, "demo", "test", sha, by="po")
+        c.commit()
+    assert accepted_test(f)["dropped"] is True  # named by the architect, never held by the repository
+
+
 def test_removing_the_found_command_offers_it_again_as_found(f):
     offer = offer_found(f)
     assert adopt(f, name="test", sha256=offer["sha256"]).status_code == 200
