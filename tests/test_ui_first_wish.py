@@ -2,8 +2,10 @@
 the note is the project's first wish. The "Your move" card shows it, and "Start planning" takes it with it: the
 planner's first message holds it and the note is marked taken. No wish means the start is as before; an edited wish
 goes as the new text; a start made twice sends it once; a start that fails takes nothing and keeps it on the card; a
-later "Plan more work" does not resend it; a long or an odd wish arrives as written. A real server and browser, fake
-SDK, at phone and desktop width. Skipped when playwright, a browser or ui/dist is missing."""
+later "Plan more work" does not resend it; a long or an odd wish arrives as written; a note written on another page
+and a replan card on a planned project carry nothing; the button waits for the notes and stops when they cannot be
+read. A real server and browser, fake SDK, at phone and desktop width. Skipped when playwright, a browser or
+ui/dist is missing."""
 
 import asyncio
 import os
@@ -149,6 +151,7 @@ def test_starting_planning_without_a_wish_is_as_before(browser, wish_server):
         button = move(page).get_by_role("button", name="Start planning")
         button.wait_for()
         assert wish_line(page).count() == 0, "the card shows a wish that was never written"
+        assert move(page).get_by_role("alert").count() == 0, "the card shows an error although the notes are in"
         assert e.q("SELECT 1 AS one FROM feedback_note WHERE project_id = ?", WISH) == [], "a note exists without a wish"
         held = []
         page.route("**/planning/start", held.append)
@@ -337,7 +340,42 @@ def test_a_long_wish_reaches_the_first_planning_in_full(browser, wish_server, vi
 
 
 def test_two_wishes_show_as_wishes_and_reach_the_planning(browser, wish_server):
-    """Two untaken notes: the card reads "Your wishes" and lists both, and the start sends both with it."""
+    """Two notes from the start page: the card reads "Your wishes" and lists both, and the start sends both with it."""
+    base, e, _app = wish_server
+    prompts = []
+
+    async def planner(client, text):
+        prompts.append(text)
+        yield init_msg()
+        await asyncio.Event().wait()
+
+    e.sdk.behavior = planner
+    ctx, page = start_project(browser, base, DESKTOP)
+    try:
+        e.conn.execute("INSERT INTO feedback_note (id, project_id, text, page, author, created_at)"
+                       " VALUES (?,?,'the stage lights need a cable','/attach','operator','2026-12-30T00:00:00+00:00')",
+                       ("n2", WISH))
+        e.conn.commit()
+        page.reload()  # the person opens the page again: the card lists both notes
+        home_heading(page).wait_for()
+        wish_line(page).wait_for()
+        card = move(page).text_content() or ""
+        assert "Your wishes:" in card, f"two wishes do not read as plural on the card: {card!r}"
+        assert WISH_TEXT in card and "the stage lights need a cable" in card, "the card does not list both wishes"
+        move(page).get_by_role("button", name="Start planning").click()
+        until(lambda: prompts, "the planner got its prompt", pump=pump(page))
+        assert WISH_TEXT in prompts[0] and "the stage lights need a cable" in prompts[0], \
+            "the start does not send both wishes"
+        took = until(lambda: taken_count(e) or None, "the start takes both wishes", pump=pump(page))
+        assert took == 2, f"the start took {took} of the two wishes"
+    finally:
+        close_page(page)
+        ctx.close()
+
+
+def test_a_feedback_note_does_not_ride_the_first_planning(browser, wish_server):
+    """A note written on another page stays out of the first planning: the card shows the wish alone, the start
+    carries the wish alone, and the feedback note stays open."""
     base, e, _app = wish_server
     prompts = []
 
@@ -353,18 +391,145 @@ def test_two_wishes_show_as_wishes_and_reach_the_planning(browser, wish_server):
                        " VALUES (?,?,'the stage lights need a cable','/notes','operator','2026-12-30T00:00:00+00:00')",
                        ("n2", WISH))
         e.conn.commit()
-        page.reload()  # the person opens the page again: the card lists both notes
+        page.reload()  # the person opens the page again: the card must still show the wish alone
         home_heading(page).wait_for()
         wish_line(page).wait_for()
         card = move(page).text_content() or ""
-        assert "Your wishes:" in card, f"two wishes do not read as plural on the card: {card!r}"
-        assert WISH_TEXT in card and "the stage lights need a cable" in card, "the card does not list both wishes"
+        assert "Your wishes:" not in card, f"a feedback note reads as a wish on the card: {card!r}"
+        assert "the stage lights need a cable" not in card, "the card lists a note written on another page"
         move(page).get_by_role("button", name="Start planning").click()
         until(lambda: prompts, "the planner got its prompt", pump=pump(page))
-        assert WISH_TEXT in prompts[0] and "the stage lights need a cable" in prompts[0], \
-            "the start does not send both wishes"
-        took = until(lambda: taken_count(e) or None, "the start takes both wishes", pump=pump(page))
-        assert took == 2, f"the start took {took} of the two wishes"
+        assert WISH_TEXT in prompts[0], f"the wish is not in the planner's first message: {prompts[0]!r}"
+        assert "the stage lights need a cable" not in prompts[0], "a feedback note rides the first planning"
+        until(lambda: taken(e), "the wish is marked taken", pump=pump(page))
+        assert e.q("SELECT taken_at FROM feedback_note WHERE project_id = ? AND id = 'n2'", WISH)[0]["taken_at"] is None, \
+            "the feedback note was taken although the start carries the wish alone"
+    finally:
+        close_page(page)
+        ctx.close()
+
+
+def test_the_plain_plan_card_carries_the_wish(browser, wish_server):
+    """The build has its test command and no plan yet: the card is the plain plan one. It carries the wish the same
+    way the setup card's button does."""
+    base, e, _app = wish_server
+    prompts = []
+
+    async def planner(client, text):
+        prompts.append(text)
+        yield init_msg()
+        await asyncio.Event().wait()
+
+    e.sdk.behavior = planner
+    ctx, page = start_project(browser, base, DESKTOP)
+    try:
+        wish_line(page).wait_for()
+        # an accepted test command takes the setup card away: the not-yet-planned card is the plain one
+        e.conn.execute("INSERT INTO project_command (project_id, name, argv, set_by, set_at, created_at)"
+                       " VALUES (?, 'test', '[\"true\"]', 'operator', '2026-12-30T00:00:00+00:00',"
+                       " '2026-12-30T00:00:00+00:00')", (WISH,))
+        e.conn.commit()
+        page.reload()
+        home_heading(page).wait_for()
+        move(page).get_by_role("heading", name="Start planning").wait_for()
+        assert WISH_TEXT in (wish_line(page).text_content() or ""), "the plain plan card drops the wish"
+        move(page).get_by_role("button", name="Start planning").click()
+        until(lambda: prompts, "the planner got its prompt", pump=pump(page))
+        assert WISH_TEXT in prompts[0], "the plain plan card starts without the wish"
+        until(lambda: taken(e), "the wish is marked taken", pump=pump(page))
+    finally:
+        close_page(page)
+        ctx.close()
+
+
+def test_a_replan_card_sends_no_notes(browser, wish_server):
+    """The plan exists and a note waits for the planner: the card is the replan one. It starts planning as on main —
+    no wish line, no note ids — and the wish stays open for a later planning."""
+    base, e, _app = wish_server
+    prompts = []
+
+    async def planner(client, text):
+        prompts.append(text)
+        yield init_msg()
+        await asyncio.Event().wait()
+
+    e.sdk.behavior = planner
+    ctx, page = start_project(browser, base, DESKTOP)
+    try:
+        wish_line(page).wait_for()
+        # the project has a plan and an accepted test command (so the card is not the setup one), and a note waits
+        e.conn.execute("INSERT INTO project_command (project_id, name, argv, set_by, set_at, created_at)"
+                       " VALUES (?, 'test', '[\"true\"]', 'operator', '2026-12-30T00:00:00+00:00',"
+                       " '2026-12-30T00:00:00+00:00')", (WISH,))
+        e.conn.execute("INSERT INTO milestone (project_id, id, name, position) VALUES (?, 'M1', 'Core', 1)", (WISH,))
+        e.conn.execute("INSERT INTO roadmap_item (project_id, id, milestone_id, title, position, spec_path)"
+                       " VALUES (?, 'R-1', 'M1', 'Add the shelf', 1, 's.md')", (WISH,))
+        e.conn.execute("INSERT INTO held_step (project_id, step, args, held_at)"
+                       " VALUES (?, 'planner_note', ?, '2026-12-30T00:00:00+00:00')",
+                       (WISH, f'["{WISH}", "the shelf needs a light"]'))
+        e.conn.commit()
+        page.reload()  # the plan is there and a note waits: the card becomes the replan one
+        home_heading(page).wait_for()
+        move(page).get_by_role("heading", name="The planner has not taken your note").wait_for()
+        assert wish_line(page).count() == 0, "the replan card shows the wish"
+        held = []
+        page.route("**/planning/start", held.append)
+        button = move(page).get_by_role("button", name="Start planning")
+        assert button.is_enabled(), "the replan card holds its button"
+        button.click()
+        until(lambda: held, "the replan start was asked", pump=pump(page))
+        assert '"note_ids"' not in (held[0].request.post_data or ""), \
+            f"the replan card sends note ids: {held[0].request.post_data!r}"
+        held[0].continue_()
+        until(lambda: prompts, "the planner got its prompt", pump=pump(page))
+        assert WISH_TEXT not in prompts[0], "the wish rides a replan card's start"
+        assert e.q("SELECT taken_at FROM feedback_note WHERE project_id = ? AND page = '/attach'", WISH)[0]["taken_at"] is None, \
+            "the wish was taken although a replan card started planning"
+    finally:
+        close_page(page)
+        ctx.close()
+
+
+def test_the_start_button_waits_for_the_notes(browser, wish_server):
+    """While the notes load, the first planning's button is held: a start cannot outrun the wish onto the card."""
+    base, e, _app = wish_server
+    ctx, page = start_project(browser, base, DESKTOP)
+    try:
+        held = []
+        page.route("**/notes", lambda route: held.append(route))
+        page.reload()  # the card asks for the notes again: the answer waits for the test
+        home_heading(page).wait_for()
+        button = move(page).get_by_role("button", name="Start planning")
+        until(lambda: held, "the card asked for the notes", pump=pump(page))
+        assert button.is_disabled(), "the button offers a start while the notes are still loading"
+        assert move(page).get_by_role("button", name="Sync the project").is_enabled(), \
+            "the sync button is held for the notes although it does not plan"
+        for route in held:
+            route.continue_()
+        held.clear()
+        until(lambda: button.is_enabled() or None, "the button is free once the notes are in", pump=pump(page))
+        wish_line(page).wait_for()
+        assert WISH_TEXT in (wish_line(page).text_content() or ""), "the wish is missing after the notes load"
+    finally:
+        close_page(page)
+        ctx.close()
+
+
+def test_a_failed_notes_fetch_blocks_the_start(browser, wish_server):
+    """The notes cannot be read: the card says so, and the button does not offer a start that would lose the wish."""
+    base, e, _app = wish_server
+    ctx, page = start_project(browser, base, DESKTOP)
+    try:
+        page.route("**/notes", lambda route: route.fulfill(
+            status=500, content_type="application/json", body='{"detail":"the notes cannot be read"}'))
+        page.reload()
+        home_heading(page).wait_for()
+        said = move(page).get_by_role("alert").first
+        said.wait_for()
+        assert "the notes cannot be read" in (said.text_content() or ""), \
+            "the card does not show why the notes are missing"
+        assert move(page).get_by_role("button", name="Start planning").is_disabled(), \
+            "the button offers a start although the wish was never read"
     finally:
         close_page(page)
         ctx.close()
