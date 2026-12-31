@@ -3958,6 +3958,8 @@ class FlowService:
         when main moved, the merge is asked again; else the task stops and the lead is told. A person's rejection is never
         asked again. True when this took the step."""
         with self.conn() as c:
+            if not retry.merge_was_rejected(c, pid, tid):
+                return False  # nothing to read: what follows meets a missing project or task, and says it
             p, t = self.project(c, pid), tasks.get(c, pid, tid)
             if t["status"] != "review" or not t["branch"]:
                 return False

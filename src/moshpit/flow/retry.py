@@ -208,6 +208,13 @@ def merge_rejections_in_a_row(c: sqlite3.Connection, pid: str, tid: str) -> int:
     return n
 
 
+def merge_was_rejected(c: sqlite3.Connection, pid: str, tid: str) -> bool:
+    """The newest merge gate of the task was rejected."""
+    r = c.execute("SELECT status FROM approval WHERE project_id = ? AND task_id = ? AND gate = 'merge'"
+                  " ORDER BY rowid DESC LIMIT 1", (pid, tid)).fetchone()
+    return bool(r) and r["status"] == "rejected"
+
+
 def rejected_unchanged(c: sqlite3.Connection, pid: str, tid: str, head: str) -> sqlite3.Row | None:
     """The newest merge gate of the task, when it was rejected, `head` is still its commit, that commit was approved,
     and since the rejection nobody retried the review or acted on the task."""
