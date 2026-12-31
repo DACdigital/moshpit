@@ -535,3 +535,26 @@ def test_overview_leaves_out_a_folder_that_has_started(client, repo, database):
 
 def test_overview_without_folders_has_an_empty_not_started_list(client):
     assert client.get("/v1/overview").json()["not_started"] == []
+
+
+def test_overview_leaves_out_a_folder_that_is_already_a_project(client, repo, database, tmp_path):
+    """A folder that is already a project keeps its 'looking' row: an attached definition that starts in Discovery
+    is added as usual and the row stays, and a CLI add never closes it. The overview must not list such a folder
+    beside its project card. One project matches a row by id alone (its own repo_path points elsewhere), one
+    matches by repo_path alone (its id differs); a folder of its own stays listed."""
+    other = init_repo(tmp_path.parent / f"{tmp_path.name}-other")
+    conn = db.connect(database)
+    try:
+        conn.execute("INSERT INTO project (id, uid, name, repo_path, created_at, current_phase)"
+                     " VALUES ('same-id', 'u-same', 'Same id', ?, '2026-12-31T00:00:00+00:00', 'build')", (str(tmp_path),))
+        conn.execute("INSERT INTO project (id, uid, name, repo_path, created_at, current_phase)"
+                     " VALUES ('other-id', 'u-other', 'Other id', ?, '2026-12-31T00:00:00+00:00', 'discovery')", (str(other),))
+        sha = run_git(repo, "rev-parse", "HEAD").strip()
+        for aid, name, path in (("same-id", "Same id", str(repo)), ("other-repo", "Other repo", str(other)),
+                                ("keep-looking", "Kept", str(repo.parent))):
+            conn.execute("INSERT INTO attach (id, name, repo_path, state, branch, commit_sha, created_at)"
+                         " VALUES (?,?,?, 'looking', 'main', ?, '2026-12-31T00:00:00+00:00')", (aid, name, path, sha))
+        conn.commit()
+    finally:
+        conn.close()
+    assert client.get("/v1/overview").json()["not_started"] == [{"id": "keep-looking", "name": "Kept"}]
