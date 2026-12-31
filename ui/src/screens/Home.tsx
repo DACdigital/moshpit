@@ -63,20 +63,16 @@ export default function Home() {
             </article>
           )
         })}
+        {notStarted.map((f) => (
+          <article key={f.id} className="card">
+            <div className="row">
+              <h3><Link to={`/attach/${f.id}`}>{f.name}</Link></h3>
+              <span className="grow" />
+              <span className="chip">Not started yet</span>
+            </div>
+          </article>
+        ))}
       </div>
-      {notStarted.length > 0 && (
-        <div className="grid cards">
-          {notStarted.map((f) => (
-            <article key={f.id} className="card">
-              <div className="row">
-                <h3><Link to={`/attach/${f.id}`}>{f.name}</Link></h3>
-                <span className="grow" />
-                <span className="chip">Not started yet</span>
-              </div>
-            </article>
-          ))}
-        </div>
-      )}
     </>
   )
 }
