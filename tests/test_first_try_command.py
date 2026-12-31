@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 
 from moshpit import commands
 from moshpit.api import create_app
-from moshpit.flow import buildstart
+from moshpit.flow import buildstart, testline
 from tests.command_store import clear, set_command
 from tests.flow_env import commit_in
 from tests.test_policy_settings import UI
@@ -284,3 +284,64 @@ def test_a_sync_tells_the_open_page_which_commands_wait(f):
 
     found = [e for e in f.c.portal.call(read) if e["kind"] == "commands" and e["project_id"] == "demo"]
     assert found
+
+
+def test_a_typed_line_does_not_replace_an_accepted_command(f):
+    offer = offer_found(f)
+    assert adopt(f, name="test", sha256=offer["sha256"]).status_code == 200
+    assert accepted_test(f)["argv"] == ["python3", "-m", "unittest"]
+    r = adopt(f, name="test", line="python3 -m pytest")  # a stale page: the field alone, a text of its own
+    assert r.status_code == 409
+    err = r.json()["error"]
+    assert err["code"] == "PROPOSAL_ADOPTED"
+    assert err["message"] == "this command is accepted already"
+    assert err["details"] == ["reload the project commands"]
+    assert accepted_test(f)["argv"] == ["python3", "-m", "unittest"]  # what was accepted stands
+
+
+def test_a_typed_line_when_another_offer_arrived_says_the_offer_changed(f):
+    with f.c.app.state.flow.conn() as c:
+        testline.name_it(c, "demo", "A-03", "python3 -m pytest")  # the architect names a command meanwhile
+    r = adopt(f, name="test", line="python3 -m pytest -x")  # the stand-alone field of a page that never saw it
+    assert r.status_code == 409
+    err = r.json()["error"]
+    assert err["code"] == "PROPOSAL_CHANGED"
+    assert err["message"] == "the proposal changed since it was shown"
+    assert err["details"] == ["reload the project commands and review the new text"]
+    assert pending_test(f)["text"] == "python3 -m pytest"  # the architect's offer stands for the person
+
+
+def test_a_typed_command_is_not_shown_as_dropped(f):
+    assert adopt(f, name="test", line="python3 -m pytest").status_code == 200
+    assert accepted_test(f)["dropped"] is False  # a typed command was never in the repository
+
+
+def test_a_found_command_is_still_shown_as_dropped_when_the_files_go(f):
+    offer = offer_found(f)
+    assert adopt(f, name="test", sha256=offer["sha256"]).status_code == 200
+    assert accepted_test(f)["dropped"] is False
+    (f.repo / TEST_FILE).unlink()
+    commit_in(f.repo, {}, "the files are gone")
+    f.ok(f.post("/sync"))
+    assert accepted_test(f)["dropped"] is True  # it was in the repository; now it is not
+
+
+def test_removing_the_found_command_offers_it_again_as_found(f):
+    offer = offer_found(f)
+    assert adopt(f, name="test", sha256=offer["sha256"]).status_code == 200
+    assert f.post("/commands/remove", json={"name": "test"}, headers=UI).status_code == 200
+    assert accepted_test(f) is None
+    p = pending_test(f)
+    assert p["reason"] == commands.FOUND  # found again, with the typed field: not "from the repository"
+    assert p["text"] == commands.FOUND_COMMAND
+
+
+def test_a_found_row_does_not_refuse_the_architects_command(f):
+    offer_found(f)  # the sync notes the found command under the test file's name
+    rows = f.sql("SELECT source_file FROM repo_command WHERE project_id = 'demo' AND name = 'test'")
+    assert [r["source_file"] for r in rows] == [TEST_FILE]
+    with f.c.app.state.flow.conn() as c:
+        said = testline.name_it(c, "demo", "A-03", "python3 -m pytest")
+    assert said == "The test command waits for the person to accept it."
+    offer = pending_test(f)
+    assert offer["reason"] == commands.ARCHITECT and offer["text"] == "python3 -m pytest"
