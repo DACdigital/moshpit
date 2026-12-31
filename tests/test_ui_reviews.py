@@ -771,6 +771,7 @@ def test_the_last_change_line_waits_for_the_agents_name(page, server):
     page.get_by_role("heading", name="What was great").wait_for()  # the review is shown, the detail still held
     assert held
     assert "Last change" not in page.locator("main.content").inner_text()
+    assert page.get_by_role("heading", name="Did the last change help?").count() == 0  # the heading waits for the line
     for route in held:
         route.continue_()
     page.unroute(f"**/v1/projects/{DEMO_ID}")
@@ -791,6 +792,37 @@ def test_a_long_stage_name_wraps_as_plain_text(page, server):
     line.wait_for()
     assert "<b>Garage</b> Gus with a stage name long enough" in line.inner_text()  # the raw characters, as text
     assert line.locator("b").count() == 0  # never as markup
+    assert fits(page)
+
+
+def test_the_last_change_lines_sit_under_their_heading_as_one_list(page, server):
+    url, path = server
+    seeded(path, agent="A-01", target="stuck", before=2, stuck=2)
+    seeded(path, agent="A-05", target="first_pass", before=0.4, verdicts=["approve"] * 5)
+    aid = review_id(path)
+    page.goto(f"{url}/reviews/{aid}")
+    head = page.get_by_role("heading", name="Did the last change help?", level=2)
+    head.wait_for()  # the review and the project's detail arrive after the page load; the heading and the lines render together
+    great = page.get_by_role("heading", name="What was great")
+    assert head.evaluate("el => el.tagName") == great.evaluate("el => el.tagName")  # the same element as "What was great"
+    lines = page.locator("p.sub", has_text="Last change for")
+    lines.last.wait_for()
+    assert lines.count() == 2
+    parents = lines.evaluate_all("els => els.map(el => el.parentElement === els[0].parentElement)")
+    assert all(parents)  # one list: every line in a single container
+    first = lines.nth(0).bounding_box()
+    second = lines.nth(1).bounding_box()
+    assert second["y"] - (first["y"] + first["height"]) <= 8  # close together: the 18 px grid gap between the lines is gone
+    assert fits(page)
+
+
+def test_the_heading_is_gone_when_no_change_helped(page, server):
+    url, path = server
+    aid = seeded(path, kind="none")  # a change of kind none is no change: the review has no last-change line
+    page.goto(f"{url}/reviews/{aid}")
+    page.get_by_role("heading", name="What was great").wait_for()  # the review is shown: the heading is either there or not
+    assert page.get_by_role("heading", name="Did the last change help?").count() == 0
+    assert page.locator("p.sub", has_text="Last change for").count() == 0
     assert fits(page)
 
 
