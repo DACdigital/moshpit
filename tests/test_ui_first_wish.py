@@ -88,7 +88,8 @@ def move(page):
 
 
 def wish_line(page):
-    return move(page).get_by_text("Your wish")
+    # the heading "Start with your wish" also contains the words; anchor the locator to the line itself, singular or plural
+    return move(page).get_by_text(re.compile(r"^Your wish(es)?:"))
 
 
 def home_heading(page):
