@@ -41,14 +41,14 @@ def _start(f, changes_each_time: bool) -> tuple[str, dict]:
     return tid, n
 
 
-def _lead_rejects(f, gate_id: str) -> None:
+def _lead_rejects(f, gate_id: str, kind: str = "lead") -> None:
     flow = f.c.app.state.flow
 
     def work():
         with flow.conn() as c:
-            c.execute("UPDATE approval SET mode = 'lead' WHERE project_id = 'demo' AND id = ?", (gate_id,))
+            c.execute("UPDATE approval SET mode = ? WHERE project_id = 'demo' AND id = ?", (kind, gate_id))
             c.commit()
-            approvals.decide(c, flow.bus, "demo", gate_id, "reject", decider_kind="lead", decider_id="A-01",
+            approvals.decide(c, flow.bus, "demo", gate_id, "reject", decider_kind=kind, decider_id="A-01",
                              note="no code change needed, hold until the other task lands",
                              effects=lambda a: flow.after_decision(c, a))
 
@@ -81,3 +81,79 @@ def test_merge_rejections_in_a_row_stop_the_task(build_flow):
         _lead_rejects(f, f.approvals("merge")[0]["id"])
     assert f.task(tid)["status"] == "stuck"
     assert len(_merge_gates(f, tid)) <= retry.ROUNDS_CAP
+
+
+def _reject_next(f, tid: str, kind: str = "lead") -> None:
+    f.until(lambda: f.approvals("merge") or f.task(tid)["status"] == "stuck", "a merge gate or stuck")
+    _lead_rejects(f, f.approvals("merge")[0]["id"], kind)
+
+
+def _stuck(f, tid: str) -> None:
+    f.until(lambda: f.task(tid)["status"] == "stuck", "the task waits")
+
+
+def test_a_moved_main_asks_the_merge_again_without_a_review(build_flow):
+    f = build_flow
+    tid, n = _start(f, changes_each_time=False)
+    build = f.script.on["backend-dev"]
+
+    async def builder(client, text, tools):
+        if n["builds"] == 1:
+            commit_in(f.repo, {"other.py": "x = 1\n"})
+        await build(client, text, tools)
+
+    f.script.on["backend-dev"] = builder
+    _reject_next(f, tid)
+    f.until(lambda: len(_merge_gates(f, tid)) == 2 and f.approvals("merge"), "a second merge gate")
+    assert n["reviews"] == 1
+
+
+def test_a_person_retry_reviews_the_unchanged_commit_again(build_flow):
+    f = build_flow
+    tid, n = _start(f, changes_each_time=False)
+    _reject_next(f, tid)
+    _stuck(f, tid)
+    f.ok(f.post(f"/tasks/{tid}/retry-review"))
+    f.until(lambda: f.approvals("merge"), "the merge is asked again")
+    assert n["reviews"] == 2
+
+
+def test_a_person_rejection_does_not_count_and_resets_the_count(build_flow):
+    f = build_flow
+    tid, _ = _start(f, changes_each_time=True)
+    for kind in ("lead", "lead", "human", "lead", "lead"):
+        _reject_next(f, tid, kind)
+    f.until(lambda: f.approvals("merge"), "still not stopped")
+    _reject_next(f, tid)
+    _stuck(f, tid)
+    assert len(_merge_gates(f, tid)) == 6
+
+
+def test_the_guard_holds_when_a_review_is_started_directly(build_flow):
+    f = build_flow
+    tid, n = _start(f, changes_each_time=False)
+    flow = f.c.app.state.flow
+
+    async def checks_only(pid, tid):
+        await flow.run_checks(pid, tid, auto=True)
+
+    f.until(lambda: f.approvals("merge"), "the merge gate")
+    flow._check_and_review = checks_only  # the answer of the builder is not followed up: the review is started here
+    _reject_next(f, tid)
+    f.until(lambda: n["builds"] == 2 and f.task(tid)["status"] == "review", "the builder's answer")
+    assert f.c.portal.call(flow.start_review, "demo", tid) == {}
+    assert f.task(tid)["status"] == "stuck" and n["reviews"] == 1
+
+
+def test_a_send_back_left_by_a_restart_keeps_the_limit(build_flow):
+    f = build_flow
+    tid, _ = _start(f, changes_each_time=True)
+    flow = f.c.app.state.flow
+    _reject_next(f, tid)
+    _reject_next(f, tid)
+    f.until(lambda: f.approvals("merge"), "the third merge gate")
+    later, flow._later = flow._later, lambda *a, **k: None  # the server ends before it acts on the decision
+    _reject_next(f, tid)
+    flow._later = later
+    f.c.portal.call(flow._finish_send_back, "demo", tid)
+    assert f.task(tid)["status"] == "stuck"

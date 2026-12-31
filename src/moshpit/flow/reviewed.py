@@ -7,7 +7,7 @@ to fix a failed check, is no new round."""
 
 import sqlite3
 
-from moshpit.flow import merge_guard
+from moshpit.flow import merge_guard, retry
 from moshpit.gates import approvals
 
 # moves by a person or the lead that go on with the round and send nothing back
@@ -34,7 +34,9 @@ def _round_began(c: sqlite3.Connection, pid: str, tid: str) -> int:
         f" 'changed task status' AND e.actor_type != 'moshpit' AND {_in_detail('from')} IN ('review', 'stuck')"
         f" AND {_in_detail('to')} IN ('building', 'ready') AND {_in_detail('via')} NOT IN ({same}))"
         " OR (e.action = 'rejected approval' AND EXISTS (SELECT 1 FROM approval a WHERE a.project_id = e.project_id AND"
-        " a.id = e.object_id AND a.task_id = ? AND a.gate = 'merge')))", (pid, tid, *SAME_WORK, tid)).fetchone()[0]
+        " a.id = e.object_id AND a.task_id = ? AND a.gate = 'merge') AND NOT EXISTS (SELECT 1 FROM audit_event k WHERE"
+        " k.project_id = e.project_id AND k.object_id = e.object_id AND k.action = ?)))",
+        (pid, tid, *SAME_WORK, tid, retry.ASKED_AGAIN)).fetchone()[0]
 
 
 def _started(c: sqlite3.Connection, pid: str, tid: str, run: str) -> tuple[int, str | None]:

@@ -2901,6 +2901,8 @@ class FlowService:
         if await self._run_left(pid, tid):
             await self.review_step_failed(pid, tid, "RUN_NOT_ENDED", runspace.NOT_ENDED)
             return
+        if await self._rejected_unchanged(pid, tid):
+            return
         out = await self.run_checks(pid, tid, auto=True)
         if out["passed"]:
             if self._approved(pid, tid) and self._review_stands(pid, tid):
@@ -3564,7 +3566,10 @@ class FlowService:
             left = reviewed.send_back_left(c, pid, tid) or {}
             gate = approvals.get(c, pid, left["gate"]) if left.get("gate") else None
             rounds = retry.changes_in_a_row(c, pid, tid)
-        if gate:
+            rejections = retry.merge_rejections_in_a_row(c, pid, tid)
+        if gate and rejections >= retry.MERGE_REJECTIONS_CAP:
+            await self._stop_rejected_merges(pid, tid, gate)
+        elif gate:
             await self._send_back(pid, tid, self._reject_text(gate))
         elif left and rounds >= retry.ROUNDS_CAP:
             await self.review_step_failed(pid, tid, "REVIEW_ROUNDS", f"{rounds} reviews in a row asked for changes")
@@ -3744,7 +3749,10 @@ class FlowService:
             await asyncio.to_thread(work)  # not an anyio thread: a loop that closes would leave it waiting for ever
 
     async def start_review(self, pid: str, tid: str) -> dict:
-        """Start the reviewer agent on the task branch (it reads the diff and may run tests)."""
+        """Start the reviewer agent on the task branch (it reads the diff and may run tests). None is started, and {}
+        is returned, for a commit whose merge was rejected (`_rejected_unchanged`)."""
+        if await self._rejected_unchanged(pid, tid):
+            return {}
         kills = stops.decided(self.get_mgr().kills)  # before the pictures: a Kill during them refuses the reviewer
         await self._take_over_own_folder(pid, tid)
         done = _PICTURES_DONE.get()
@@ -3944,6 +3952,39 @@ class FlowService:
         head = approvals.branch_commit(self.project(c, pid)["repo_path"], tasks.get(c, pid, tid)["branch"])
         return bool(head) and not c.execute("SELECT 1 FROM test_result WHERE project_id = ? AND task_id = ? AND commit_sha = ?"
                                             " LIMIT 1", (pid, tid, head)).fetchone()
+
+    async def _rejected_unchanged(self, pid: str, tid: str) -> bool:
+        """A task in review on the approved commit whose merge was rejected gets no new review. When main moved, the merge
+        is asked again; else the task stops and the lead is told. True when this took the step."""
+        with self.conn() as c:
+            p, t = self.project(c, pid), tasks.get(c, pid, tid)
+            if t["status"] != "review" or not t["branch"]:
+                return False
+            head = approvals.branch_commit(p["repo_path"], t["branch"])
+            gate = head and retry.rejected_unchanged(c, pid, tid, head)
+            if not gate:
+                return False
+            moved = branch_sha(p["repo_path"], p["main_branch"]) != json.loads(gate["payload"]).get("main_head")
+            if moved:
+                audit.record(c, pid, retry.ASKED_AGAIN, "approval", gate["id"], {"task": tid},
+                             actor_type="moshpit", actor_id="moshpit")
+                c.commit()
+            else:
+                built = acceptance.done_summary(c, pid, tid)
+        if moved:
+            self._spawn(self._auto_merge_request(pid, tid), ("_auto_merge_request", [pid, tid]))
+        else:
+            said = safe_text(f"\nThe reject note: {gate['decision_note'] or 'none'}\nThe builder: {built or 'no note'}",
+                             secrets=True)
+            await self.review_step_failed(
+                pid, tid, "MERGE_REJECTED_UNCHANGED", "its merge was rejected and the commit has not changed, so no new "
+                "review starts. A review retry asks for the merge again", notice=said[:2000])
+        return True
+
+    async def _stop_rejected_merges(self, pid: str, tid: str, gate: dict) -> None:
+        said = safe_text(f"\nThe last reject note: {gate['decision_note'] or 'none'}", secrets=True)
+        await self.review_step_failed(pid, tid, "MERGE_REJECTIONS", f"the lead rejected its merge "
+                                      f"{retry.MERGE_REJECTIONS_CAP} times in a row", notice=said[:2000])
 
     async def _auto_merge_request(self, pid: str, tid: str) -> None:
         """With an approval that counts, ask for the merge gate without waiting for a person. The merge check and
@@ -4889,6 +4930,9 @@ class FlowService:
             c.execute("UPDATE task SET status_before_stuck = 'building' WHERE project_id = ? AND id = ?", (pid, tid))
             c.commit()  # no caller of after_decision commits
             return {"kept_for": tid}
+        if retry.merge_rejections_in_a_row(c, pid, tid) >= retry.MERGE_REJECTIONS_CAP:
+            self._later(self._stop_rejected_merges, pid, tid, a)
+            return {"stopped": tid}
         self._later(self._send_back, pid, tid, text)
         return {"sent_back": tid}
 
