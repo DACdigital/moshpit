@@ -208,7 +208,8 @@ def last_change(c: sqlite3.Connection, pid: str, review: dict) -> list[dict]:
     return out
 
 
-def _after_change(c: sqlite3.Connection, pid: str, aid: str, target: str, tids: set[str], since: int, until: int):
+def _after_change(c: sqlite3.Connection, pid: str, aid: str, target: str, tids: set[str], since: int,
+                  until: int) -> int | float | None:
     """The number of a target over the window's tasks: None when there is nothing to measure over them."""
     marks = ",".join("?" * len(tids))
     if target == "stuck":
