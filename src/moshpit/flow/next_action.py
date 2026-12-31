@@ -549,6 +549,10 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None, *, merge_on_git
                 detail = ("Goes on by itself on " + _day_time(min(times)) + ".") if times \
                     else "Goes on by itself when the usage limit resets."
                 return act("wait", "Waiting for the usage limit.", detail, "home", "Open", queued, "agents")
+            # queued but the limit does not hold it: a stale reading, a full cap or the wake has not come yet —
+            # the dispatcher lets the queue go on by itself, there is no date to promise
+            return act("wait", "Waiting to start.", "The dispatcher lets the queue go on by itself.",
+                       "home", "Open", queued, "agents")
         if running:
             return act("wait", f"Nothing for you. {_plural(running, 'agent is', 'agents are')} on it.",
                        "You will see a card here when the crew needs you.", "home", "Open", running, "agents")
