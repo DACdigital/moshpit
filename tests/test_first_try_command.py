@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 
 from moshpit import commands
 from moshpit.api import create_app
-from moshpit.flow import buildstart, testline
+from moshpit.flow import testline
 from tests.command_store import clear, set_command
 from tests.flow_env import commit_in
 from tests.test_policy_settings import UI
@@ -197,9 +197,9 @@ def test_a_typed_command_that_is_not_one_line_says_plain_words(f):
 def test_the_card_offers_the_planner_when_nothing_is_found(f):
     act = card(f)
     assert act["kind"] == "setup"
-    assert act["title"] == "Build cannot check its work yet"
-    assert buildstart.FIX in act["detail"]
-    assert buildstart.ACCEPT in act["detail"]
+    assert act["title"] == "Start with your wish"
+    assert act["detail"] == ("moshpit does not know your test command yet. Accept or type it under"
+                             " Commands to review.")
     assert act["primary"] == "Start planning"
     assert act["do"] == "plan"
     assert "also" not in act

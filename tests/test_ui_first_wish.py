@@ -4,8 +4,10 @@ planner's first message holds it and the note is marked taken. No wish means the
 goes as the new text; a start made twice sends it once; a start that fails takes nothing and keeps it on the card; a
 later "Plan more work" does not resend it; a long or an odd wish arrives as written; a note written on another page
 and a replan card on a planned project carry nothing; the button waits for the notes and stops when they cannot be
-read; the lead's build-start notice lands before the planner's prompt and does not mask the wish. A real server
-and browser, fake SDK, at phone and desktop width. Skipped when playwright, a browser or ui/dist is missing."""
+read; the lead's build-start notice lands before the planner's prompt and does not mask the wish; the card before
+planning heads with the wish, shows one gold button with the wish above it, and carries the plain words for the
+missing test command; the started card keeps its heading and the plain words, and outlines its Sync button. A real
+server and browser, fake SDK, at phone and desktop width. Skipped when playwright, a browser or ui/dist is missing."""
 
 import asyncio
 import os
@@ -31,6 +33,8 @@ DESKTOP = {"width": 1280, "height": 900}
 WISH = "old-shop"
 WISH_TEXT = "customers should pay by card"
 SHOTS = os.environ.get("MOSHPIT_SHOTS")
+GOLD = "rgb(232, 184, 74)"  # --gold in ui/src/base.css, as the computed background of a .btn-go button shows it
+NEW_WORDS = "moshpit does not know your test command yet. Accept or type it under Commands to review"
 
 
 @pytest.fixture
@@ -110,6 +114,12 @@ def planner_prompts(prompts):
     before or after the planner's, so a test reads the planner's messages by their opening words, never the first
     prompt in the list."""
     return [p for p in prompts if "You are the planner" in p]
+
+
+def gold_buttons(page):
+    """The "Your move" card's buttons whose background is the gold, as the person sees it."""
+    return [b for b in move(page).get_by_role("button").all()
+            if b.evaluate("e => getComputedStyle(e).backgroundColor") == GOLD]
 
 
 @pytest.mark.parametrize("viewport", [DESKTOP, PHONE], ids=["desktop", "phone"])
@@ -630,6 +640,71 @@ def test_the_wish_card_screenshots(browser, wish_server, viewport):
               pump=pump(page))  # the start took it: the card no longer shows a wish it will plan
         if out:
             page.screenshot(path=str(out / f"2-home-started-{tag}.png"), full_page=True)
+    finally:
+        close_page(page)
+        ctx.close()
+
+
+def test_the_wish_card_heads_with_the_wish_and_says_the_plain_words(browser, wish_server):
+    """Before planning the card heads with the wish and carries the plain words for the missing test command: no
+    role is named and no retry is promised, because the words say where to accept or type the command."""
+    base, e, _app = wish_server
+    ctx, page = start_project(browser, base, DESKTOP)
+    try:
+        move(page).get_by_role("heading", name="Start with your wish").wait_for()
+        text = move(page).text_content() or ""
+        assert NEW_WORDS in text, f"the card does not carry the plain words: {text!r}"
+        assert "Set test_command in project.yaml" not in text, "the old words are still on the card"
+        assert "(role:" not in text and "retry the review" not in text, "the old role or retry words are on the card"
+    finally:
+        close_page(page)
+        ctx.close()
+
+
+def test_the_wish_card_shows_one_gold_button_with_the_wish_above(browser, wish_server):
+    """With a wish and no planning yet, the card's one gold button is "Start planning" and the wish sits above it;
+    the button to the commands section is outlined beside it."""
+    base, e, _app = wish_server
+    ctx, page = start_project(browser, base, DESKTOP)
+    try:
+        wish_line(page).wait_for()
+        to_commands = move(page).get_by_role("button", name="Show the command")
+        to_commands.wait_for()  # the card's words name the section, so the button to it is there
+        assert to_commands.evaluate("e => getComputedStyle(e).backgroundColor") != GOLD, \
+            "the button to the commands shares the card's gold"
+        golds = gold_buttons(page)
+        assert len(golds) == 1 and "Start planning" in (golds[0].text_content() or ""), \
+            f"the card shows {len(golds)} gold buttons, not the one that starts the planning"
+        wish_box, button_box = wish_line(page).bounding_box(), golds[0].bounding_box()
+        assert wish_box["y"] + wish_box["height"] <= button_box["y"], \
+            f"the wish (y {wish_box['y']}) does not sit above the button (y {button_box['y']})"
+    finally:
+        close_page(page)
+        ctx.close()
+
+
+def test_the_started_card_keeps_its_heading_and_outlines_sync(browser, wish_server):
+    """Planning has started and the project still has no test command: the card keeps its heading, carries the plain
+    words, and its Sync button is outlined, because the gold belongs to the button that starts the work."""
+    base, e, _app = wish_server
+    prompts = []
+
+    async def planner(client, text):
+        prompts.append(text)
+        yield init_msg()
+        await asyncio.Event().wait()  # the planner stays at work
+
+    e.sdk.behavior = planner
+    ctx, page = start_project(browser, base, DESKTOP)
+    try:
+        wish_line(page).wait_for()
+        move(page).get_by_role("button", name="Start planning").click()
+        until(lambda: planner_prompts(prompts), "the planner got its prompt", pump=pump(page))
+        sync = move(page).get_by_role("button", name="Sync the project")
+        sync.wait_for()  # planning is busy and no test command is accepted: the card is the setup one again
+        move(page).get_by_role("heading", name="Build cannot check its work yet").wait_for()
+        assert NEW_WORDS in (move(page).text_content() or ""), "the started card does not carry the plain words"
+        assert sync.evaluate("e => getComputedStyle(e).backgroundColor") != GOLD, "Sync is the card's gold button"
     finally:
         close_page(page)
         ctx.close()

@@ -1,10 +1,11 @@
-"""Entering Build without a test_command is seen at once: a card names the role that can write the setting, the
-lead gets a notice, and a task whose branch lacks the files of main's test command says to rebase."""
+"""Entering Build without a test_command is seen at once: the card and the notice carry the plain words for the
+missing command, and a task whose branch lacks the files of main's test command says to rebase."""
 
 import threading
 
 import pytest
 
+from moshpit import commands
 from moshpit.flow import next_action
 from moshpit.runs.manager import RunError
 from moshpit.sync import sync_project
@@ -13,7 +14,7 @@ from tests.command_store import accept, clear, set_command
 from tests.flow_env import BAD_ADD, PLAN, builder, make_api
 from tests.waiting import hold_open
 
-FIX = "Set test_command in project.yaml"
+FIX = "moshpit does not know your test command yet. Accept or type it under Commands to review"
 
 
 @pytest.fixture
@@ -45,11 +46,9 @@ def test_approving_the_design_gate_without_a_test_command_raises_the_card_and_te
     _clear_test_command(flow)
     flow.approve_design()  # the gate path into Build
     card = flow.get("/next").json()["action"]
-    assert card["kind"] == "setup" and FIX in card["detail"] and "devops" in card["detail"]
-    assert "accept it on the project home page, then retry the review" in card["detail"]  # a retry is refused before
+    assert card["kind"] == "setup" and card["detail"] == f"{FIX}."
     assert card["screen"] is None  # shown on home, so no button to home
-    told = flow.until(lambda: _lead_texts(flow), "notice to the lead")
-    assert "devops" in told[0]
+    flow.until(lambda: _lead_texts(flow), "notice to the lead")
 
 
 def test_a_project_already_in_build_without_a_test_command_gets_the_card_and_the_notice_when_planning_starts(build_flow):
@@ -88,26 +87,15 @@ def _card_detail(conn):
     return act["detail"]
 
 
-def test_the_card_names_devops_when_the_project_has_it(conn, pid):
-    assert f"{FIX} (role: devops)" in _card_detail(conn)
-
-
-def test_the_card_names_the_build_role_when_there_is_no_devops(conn, pid):
-    _retire(conn, "devops")
-    assert f"{FIX} (role: backend-dev)" in _card_detail(conn)
-
-
-def test_the_card_names_another_build_role_when_the_default_is_gone_too(conn, pid):
-    _retire(conn, "devops", "backend-dev")
-    d = _card_detail(conn)
-    assert FIX in d and "(role: " in d and "devops" not in d and "backend-dev" not in d
-
-
-def test_the_card_tells_the_human_when_no_role_can_write(conn, pid):
-    rows = [r["id"] for r in conn.execute("SELECT id FROM role WHERE project_id = 'demo' AND mode = 'build'")]
-    _retire(conn, *rows)
-    d = _card_detail(conn)
-    assert FIX in d and "no role" in d and "role: " not in d
+@pytest.mark.parametrize("retire", [[], ["devops"], None],
+                         ids=["with-devops", "without-devops", "without-build-roles"])
+def test_the_card_says_the_same_words_whatever_role_could_write(conn, pid, retire):
+    """The words name no role: the three states that had their own text before now show the one sentence."""
+    if retire is None:  # no build role can write: the person types the command themselves
+        retire = [r["id"] for r in conn.execute("SELECT id FROM role WHERE project_id = 'demo' AND mode = 'build'")]
+    if retire:
+        _retire(conn, *retire)
+    assert _card_detail(conn) == f"{FIX}."
 
 
 @pytest.fixture
@@ -413,14 +401,15 @@ def test_a_notice_that_meets_a_lead_run_still_starting_waits_for_it(build_flow, 
     f = build_flow
     _redefine(f)
     release, tried = _slow_lead_start(f, monkeypatch)
+    started = _count_starts(f.c.app.state.flow, monkeypatch)
     f.ok(f.post("/build/dispatch"))
     f.until(lambda: tried, "the lead run is starting")
-    _redefine(f, retire_devops=True)  # the writer role is now another one
+    _redefine(f, retire_devops=True)  # the words name no role: the notice on its way is the same words
     f.ok(f.post("/build/dispatch"))
-    f.until(lambda: len(tried) >= 2, "the second notice found the lead still starting")
+    f.until(lambda: len(started) == 2, "the second check reached the notice on its way")
     release.set()
-    f.until(lambda: _rows(f) == 2 and len(_notices_sent(f)) == 2, "both notices")
-    assert "backend-dev" in _notices_sent(f)[1] and not _count(f, "could not tell the lead")
+    f.until(lambda: _rows(f) == 1 and len(_notices_sent(f)) == 1, "the notice went out once")
+    assert len(tried) == 1 and not _count(f, "could not tell the lead")
 
 
 def test_a_lead_run_that_never_finishes_starting_ends_the_wait(build_flow, monkeypatch):
@@ -430,7 +419,9 @@ def test_a_lead_run_that_never_finishes_starting_ends_the_wait(build_flow, monke
     f.ok(f.post("/build/dispatch"))
     f.until(lambda: tried, "the lead run is starting")
     monkeypatch.setattr(f.c.app.state.flow, "max_tries", 3)
-    _redefine(f, retire_devops=True)
+    with f.c.app.state.flow.conn() as c:  # a command is found and waits for its acceptance: new words
+        commands.propose(c, "demo", "test", "make test", None, None, "from the repository")
+        c.commit()
     f.ok(f.post("/build/dispatch"))
     f.until(lambda: _count(f, "could not tell the lead") == 1, "the second notice gave up")
     assert len(tried) == 4  # one for the first notice, three for the second
@@ -453,14 +444,14 @@ def test_a_lead_start_refused_for_another_reason_is_not_tried_again(build_flow, 
     assert len(tried) == 1
 
 
-def test_a_sync_that_changes_the_definition_gives_a_new_notice(build_flow):
+def test_a_sync_that_changes_only_the_writer_role_gives_no_new_notice(build_flow):
     f = build_flow
     _redefine(f)
     f.ok(f.post("/build/dispatch"))
-    _redefine(f, retire_devops=True)  # the writer role is now another one
+    f.until(lambda: _rows(f) == 1, "first notice")
+    _redefine(f, retire_devops=True)  # the words name no role: the same words were already sent
     f.ok(f.post("/build/dispatch"))
-    f.until(lambda: _rows(f) == 2 and len(_notices_sent(f)) == 2, "second notice")
-    assert "backend-dev" in _notices_sent(f)[1]
+    assert _rows(f) == 1 and len(_notices_sent(f)) == 1
 
 
 def test_a_sync_that_changes_nothing_gives_no_new_notice(build_flow):
