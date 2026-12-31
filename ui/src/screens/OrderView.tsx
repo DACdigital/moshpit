@@ -62,7 +62,8 @@ export default function OrderView() {
       const code = e instanceof ApiError ? e.code : ''
       if (code === 'WAITS_FOR') setAsk({ ...asked, before: m.before, waits: (e as ApiError).details })
       else {
-        setAsk(null)
+        // Any other refusal keeps an open form and its typed reason as they are: the note or box below says why the
+        // move was not made, and the person can correct and send it again.
         if (code === 'ORDER_CHANGED') {
           setStale((e as ApiError).message.split(' since ')[0])
           setOutdated(q.data.version)
