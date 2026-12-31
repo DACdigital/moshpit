@@ -165,7 +165,7 @@ export default function ProjectHome() {
         <section className={`card hi move ${quiet ? 'quiet' : ''}`} aria-label="Your move">
           {!next?.done && <div className="bulb"><Icon name={ICON[act.kind] || 'zap'} /></div>}
           <div>
-            <div className="eyebrow"><Icon name="zap" />{next?.waiting_on === 'agents' ? 'The band is playing' : 'Your move'}</div>
+            <div className="eyebrow"><Icon name="zap" />{act?.on_break ? 'On a break' : next?.waiting_on === 'agents' ? 'The band is playing' : 'Your move'}</div>
             <h2>{act.title}</h2>
             {act.detail && <p>{act.detail}</p>}
           </div>
