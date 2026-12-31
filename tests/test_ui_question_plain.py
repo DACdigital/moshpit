@@ -1,0 +1,323 @@
+"""The plain question fields in the question cards in a real browser: the version a person can read on the PO inbox
+and on the Open questions list, the agent's own text behind one closed line, a card that fits a phone, and a decided
+card that shows the answer instead of the lead's recommendation.
+
+Only those two cards are tested. A PO question (gate `question`) is drawn nowhere else: the home and approvals screens
+ask for the list with `inbox=false`, which leaves gate `question` and `proposal` out (ui/src/api.ts waitingApprovals,
+ui/src/screens/Approvals.tsx, gates/approvals.py list_approvals). A pass card draws a question only while it waits for
+the lead agent, and an escalated question is the person's by then (approvals.escalate sets mode `human`), so a card
+with plain fields never reaches Pass.tsx. That is reported to the lead; Pass.tsx is wired with the same component.
+
+Skipped when playwright, a browser or ui/dist is missing (CI builds the UI and installs chromium)."""
+
+import contextlib
+import re
+import shutil
+from pathlib import Path
+
+import pytest
+
+from moshpit import db
+from moshpit.events import EventBus
+from moshpit.gates import approvals, questions
+from tests import ui_server
+from tests.ui_demo import DEMO_ID, seed_demo
+from tests.ui_routes import close_page
+
+DIST = Path(__file__).resolve().parents[1] / "ui" / "dist"
+AGENT_Q = "Acceptance tests R-2 and R-4 assert the exact old usage line, but R-7 requires `search WORD`."
+PLAIN_Q = "May we change the app's help text? It should now also list the new search command."
+WHY = "About 20 older tests check the old text word for word, so they must change too."
+REC = "Yes, list search in the help"
+OPTS = [REC, "No, leave the help as it is"]
+EFFECTS = ["The crew changes that one line in the tests.", "Search works, but the help does not mention it."]
+PLAIN = {"question": PLAIN_Q, "why": WHY, "options": OPTS, "option_effects": EFFECTS, "recommendation": REC}
+HOSTILE = "<b>bold</b> " + "long" * 20 + "\n**markdown**\n<img src=x onerror=alert(1)>"
+HOSTILE_OPT = "A very long option " + "long" * 15
+SUMMARY = "What the agent wrote"
+Q_CARD = 'article[aria-label^="Question:"]'
+MARK = re.compile(r"\(recommended\)")
+
+
+def payload(plain=None, **extra):
+    """The payload of a question as the tools store it: the agent's own question and its recommendation, plus the
+    plain fields when a person's version exists."""
+    p = {"question": AGENT_Q, "options": OPTS, "recommendation": REC, "kind": "how", **extra}
+    if plain is not None:
+        p["plain"] = plain
+    return p
+
+
+@pytest.fixture
+def serve(tmp_path):
+    """make(cards) -> (base_url, db path, the raised approvals). cards is a list of (gate, payload), or ("batch",
+    items) for a question batch. Every call is a new app and database."""
+    if not (DIST / "index.html").exists():
+        pytest.skip("ui/dist is not built (cd ui && npm run build)")
+    from moshpit.api import create_app
+
+    servers: list = []
+    stack = contextlib.ExitStack()
+
+    def make(cards):
+        tmp = tmp_path / f"s{len(servers)}"
+        path = tmp / "m.db"
+        seed_demo(path, tmp / "repo")
+        conn = db.connect(path)
+        conn.execute("UPDATE approval SET status = 'withdrawn' WHERE status = 'open'")  # leave only our cards
+        conn.commit()
+        agent = conn.execute("SELECT id FROM agent WHERE project_id = ? AND role_id = 'backend-dev' LIMIT 1",
+                             (DEMO_ID,)).fetchone()["id"]
+        made = []
+        for gate, spec in cards:
+            if gate == "batch":
+                made += questions.raise_batch(conn, EventBus(), DEMO_ID, questions.check_batch(spec),
+                                              role="backend-dev", agent_id=agent, run_id=None, task_id=None)
+                continue
+            title = f"PO: {spec['question']}" if gate == "question" else f"Question: {spec['question']}"
+            made.append(approvals.raise_gate(conn, EventBus(), DEMO_ID, gate, title[:200], role="backend-dev",
+                                             agent_id=agent, payload=spec).approval)
+        conn.close()
+        servers.append(stack.enter_context(ui_server.serve(create_app(path, ui_dist=DIST))))
+        return servers[-1], path, made
+
+    yield make
+    stack.close()
+
+
+@pytest.fixture(scope="module")
+def browser():
+    sync_api = pytest.importorskip("playwright.sync_api")
+    with sync_api.sync_playwright() as p:
+        try:
+            b = p.chromium.launch()
+        except Exception:
+            chrome = shutil.which("google-chrome") or shutil.which("chromium")
+            if not chrome:
+                pytest.skip("no browser for playwright")
+            try:
+                b = p.chromium.launch(executable_path=chrome)
+            except Exception as e:
+                pytest.skip(f"cannot start a browser: {e}")
+        yield b
+        b.close()
+
+
+def url(base_url, screen):
+    return f"{base_url}/#/p/{DEMO_ID}/{screen}"
+
+
+def open_screen(page, screen):
+    """The screen is on screen and its card has settled."""
+    if screen == "questions":
+        page.get_by_role("heading", name="Open questions", exact=True).wait_for()
+        page.wait_for_function("performance.getEntriesByType('resource')"
+                               ".filter(e => /\\/approvals\\?/.test(e.name)).length >= 2")
+        page.locator("article.pass").first.wait_for()
+    else:
+        page.get_by_role("heading", name="PO inbox").wait_for()
+        page.wait_for_function("performance.getEntriesByType('resource')"
+                               ".filter(e => /\\/inbox$/.test(e.name)).length >= 4")
+        page.locator(Q_CARD).first.wait_for()
+
+
+def card_on(page, screen):
+    """The card of this test: the first one on a list that holds only it."""
+    return page.locator(Q_CARD if screen == "inbox" else "article.pass").first
+
+
+def open_decided(page):
+    """The inbox keeps the decided cards in a closed line: open it and wait for the card to be on screen."""
+    page.get_by_role("heading", name="PO inbox").wait_for()
+    decided = page.locator("details > summary").filter(has_text=re.compile(r"^Decided")).first
+    decided.wait_for()
+    decided.click()
+    page.locator(Q_CARD).first.wait_for()
+
+
+def fits(page):
+    """Nothing of the card runs off the screen sideways."""
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+
+
+def mark_of(card):
+    """The one option marked as recommended."""
+    buttons = card.locator("button", has_text=MARK)
+    assert buttons.count() == 1
+    return buttons.first.inner_text()
+
+
+def lead_version(card):
+    """The version written for a person: its question and why, every option with its effect and the recommended
+    mark, and the agent's own text behind one closed line that opens on a click."""
+    text = card.inner_text()
+    assert PLAIN_Q in text and WHY in text and AGENT_Q not in text
+    for effect in EFFECTS:
+        assert text.count(effect) == 1
+    assert REC in mark_of(card)
+    folded = card.locator("details")
+    assert folded.count() == 1 and folded.first.locator("summary").inner_text().strip() == SUMMARY
+    assert folded.first.get_attribute("open") is None
+    folded.first.locator("summary").click()
+    assert AGENT_Q in card.inner_text()
+
+
+def shown(page, card):
+    """A question with no plain fields: the agent's question, its why, an effect under every option and the
+    recommended mark, and nothing folded away."""
+    text = card.inner_text()
+    assert AGENT_Q in text and text.count(WHY) == 1
+    for effect in EFFECTS:
+        assert text.count(effect) == 1
+    assert REC in mark_of(card)
+    assert card.locator("details").count() == 0
+
+
+def test_the_open_questions_card_shows_the_leads_version(serve, browser):
+    """Row 19."""
+    base_url, path, made = serve([("stuck", payload(plain=PLAIN))])
+    page = browser.new_page(viewport={"width": 1280, "height": 900})
+    try:
+        page.goto(url(base_url, "questions"))
+        open_screen(page, "questions")
+        card = card_on(page, "questions")
+        lead_version(card)
+        assert card.get_attribute("aria-label").endswith(PLAIN_Q)
+        fits(page)
+    finally:
+        close_page(page)
+
+
+def test_the_inbox_card_shows_the_leads_version(serve, browser):
+    """Row 18."""
+    base_url, path, made = serve([("question", payload(plain=PLAIN))])
+    page = browser.new_page(viewport={"width": 1280, "height": 900})
+    try:
+        page.goto(url(base_url, "inbox"))
+        open_screen(page, "inbox")
+        card = card_on(page, "inbox")
+        lead_version(card)
+        assert PLAIN_Q in card.get_attribute("aria-label") and AGENT_Q not in card.get_attribute("aria-label")
+        card.get_by_role("button", name=OPTS[1]).click()  # a pick goes in the answer box, as today
+        assert card.get_by_label("Your answer").input_value() == OPTS[1]
+        fits(page)
+    finally:
+        close_page(page)
+
+
+def test_a_direct_ask_shows_why_and_what_each_option_does(serve, browser):
+    """Row 15: moshpit_ask with why and option_effects as top-level payload keys, no plain fields."""
+    base_url, path, made = serve([("stuck", payload(why=WHY, option_effects=EFFECTS))])
+    page = browser.new_page(viewport={"width": 1280, "height": 900})
+    try:
+        page.goto(url(base_url, "questions"))
+        open_screen(page, "questions")
+        shown(page, card_on(page, "questions"))
+        fits(page)
+    finally:
+        close_page(page)
+
+
+def test_a_direct_question_with_why_and_effects_shows_them(serve, browser):
+    """Row 16: ask_po with why and option_effects, stored as top-level payload keys."""
+    base_url, path, made = serve([("question", payload(why=WHY, option_effects=EFFECTS))])
+    page = browser.new_page(viewport={"width": 1280, "height": 900})
+    try:
+        page.goto(url(base_url, "inbox"))
+        open_screen(page, "inbox")
+        shown(page, card_on(page, "inbox"))
+        fits(page)
+    finally:
+        close_page(page)
+
+
+def test_a_batch_item_carries_what_each_option_does_to_the_card(serve, browser):
+    """Row 17, shown: an ask_batch item with option_effects reads like any other question."""
+    base_url, path, made = serve([("batch", [{"question": AGENT_Q, "why": WHY, "suggested_answer": REC,
+                                              "options": OPTS, "option_effects": EFFECTS, "kind": "how"}])])
+    page = browser.new_page(viewport={"width": 1280, "height": 900})
+    try:
+        page.goto(url(base_url, "questions"))
+        open_screen(page, "questions")
+        shown(page, card_on(page, "questions"))
+        fits(page)
+    finally:
+        close_page(page)
+
+
+def test_a_question_without_the_new_fields_renders_as_today(serve, browser):
+    """Row 13: both cards keep their old text and have no folded line."""
+    base_url, path, made = serve([("stuck", payload()), ("question", payload())])
+    page = browser.new_page(viewport={"width": 1280, "height": 900})
+    try:
+        for screen in ("questions", "inbox"):
+            page.goto(url(base_url, screen))
+            open_screen(page, screen)
+            card = card_on(page, screen)
+            assert AGENT_Q in card.inner_text()
+            assert card.locator("details").count() == 0
+        fits(page)
+    finally:
+        close_page(page)
+
+
+@pytest.mark.parametrize("screen", ["questions", "inbox"])
+@pytest.mark.parametrize("width", [390, 1280])
+def test_the_leads_version_fits_a_phone_and_a_desktop(serve, browser, screen, width):
+    """Row 22: the cards of rows 18 and 19 at both widths, nothing sideways."""
+    gate = "question" if screen == "inbox" else "stuck"
+    base_url, path, made = serve([(gate, payload(plain=PLAIN))])
+    page = browser.new_page(viewport={"width": width, "height": 900})
+    try:
+        page.goto(url(base_url, screen))
+        open_screen(page, screen)
+        card = card_on(page, screen)
+        text = card.inner_text()
+        assert PLAIN_Q in text and WHY in text and AGENT_Q not in text
+        for effect in EFFECTS:
+            assert text.count(effect) == 1
+        assert card.locator("details").count() == 1
+        fits(page)
+    finally:
+        close_page(page)
+
+
+def test_hostile_text_in_the_plain_fields_stays_plain_text(serve, browser):
+    """Row 21: long words, markup and newlines are shown as text, they wrap and nothing runs off the screen."""
+    hostile = {"question": HOSTILE, "why": HOSTILE, "options": [HOSTILE_OPT, "the other one"],
+              "option_effects": [HOSTILE, "nothing happens"], "recommendation": HOSTILE_OPT}
+    base_url, path, made = serve([("stuck", payload(plain=hostile))])
+    page = browser.new_page(viewport={"width": 390, "height": 900})
+    dialogs: list = []
+    page.on("dialog", lambda d: (dialogs.append(d.message), d.dismiss()))
+    try:
+        page.goto(url(base_url, "questions"))
+        open_screen(page, "questions")
+        card = card_on(page, "questions")
+        text = card.text_content()
+        assert "<b>bold</b>" in text and "**markdown**" in text and "<img src=x onerror=alert(1)>" in text
+        assert card.locator("img").count() == 0
+        assert dialogs == []
+        fits(page)
+    finally:
+        close_page(page)
+
+
+def test_a_decided_card_shows_the_answer_and_not_the_leads_recommendation_as_why(serve, browser):
+    """Row 23: the person answered; the lead's recommendation is not shown as the reason."""
+    base_url, path, made = serve([("question", payload(plain=PLAIN))])
+    conn = db.connect(path)
+    try:
+        approvals.decide(conn, EventBus(), DEMO_ID, made[0]["id"], "answer", decider_kind="human", decider_id="po",
+                         note=REC, answer=OPTS[1])
+    finally:
+        conn.close()
+    page = browser.new_page(viewport={"width": 1280, "height": 900})
+    try:
+        page.goto(url(base_url, "inbox"))
+        open_decided(page)
+        text = card_on(page, "inbox").inner_text()
+        assert f"Answer: {OPTS[1]}" in text
+        assert f"Why: {REC}" not in text
+    finally:
+        close_page(page)
