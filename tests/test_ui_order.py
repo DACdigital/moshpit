@@ -252,3 +252,67 @@ def test_a_read_that_fails_after_a_move_is_said(site, page):
     page.route("**/roadmap/order", lambda route: route.abort())  # the page's reads, not its moves
     click(page, f"Move {tid(f, 'page')} up")
     page.get_by_role("alert").get_by_text("The list could not be loaded again.").wait_for()
+
+
+def test_a_place_move_refused_because_somebody_moved_keeps_the_typed_why(site, page):
+    f, path, url = site
+    held, old, reads = [], [], ["old"]
+
+    # The hold of test_a_move_after_somebody_elses_move_is_not_made: the page sees the list as it was until the press,
+    # then its reads are held, and go to the server after the release.
+    def read(route):
+        if reads[0] == "held":
+            held.append(route)
+            return
+        if reads[0] == "real":
+            route.continue_()
+            return
+        if not old:
+            old.append(route.fetch().json())
+        route.fulfill(json=old[0])
+
+    page.route("**/roadmap/order", read)
+    page.goto(url)
+    shows(page, "runbook", "add", "hint", "page", "index")
+    conn = db.connect(path)  # not through the server: the page hears nothing of it
+    order_move.move(conn, "demo", tid(f, "page"), tid(f, "runbook"), version=0, both=False, reason="", actor_id="ola")
+    conn.close()
+    reads[0] = "held"
+    click(page, f"Place 4 of {tid(f, 'page')}: move to another place")
+    ask = page.get_by_role("dialog", name="Move to place")
+    ask.wait_for()
+    page.get_by_role("spinbutton").fill("2")
+    ask.get_by_label("Why (optional)").fill("it is small now")
+    click(page, "Move")
+    note = page.get_by_role("status")
+    note.get_by_text("Somebody else moved a task.").wait_for()
+    note.get_by_text(f"ola moved {tid(f, 'page')} to place 1 while this page was open.").wait_for()
+    # The refusal and the note are decided in the same render: the form is there or gone by now. The 5 s is only a
+    # safety net; settling takes no time.
+    ask.wait_for(state="attached", timeout=5000)
+    reads[0] = "real"
+    for route in held:
+        route.continue_()
+    shows(page, "page", "runbook", "add", "hint", "index")
+    ask.wait_for(state="attached", timeout=5000)  # the reason outlives the reloaded list
+    assert ask.get_by_label("Why (optional)").input_value() == "it is small now"
+
+
+def test_a_place_move_refused_when_the_server_is_down_keeps_the_typed_why(site, page):
+    f, _, url = site
+    page.goto(url)
+    shows(page, "runbook", "add", "hint", "page", "index")
+    click(page, f"Place 4 of {tid(f, 'page')}: move to another place")
+    ask = page.get_by_role("dialog", name="Move to place")
+    ask.wait_for()
+    page.get_by_role("spinbutton").fill("2")
+    ask.get_by_label("Why (optional)").fill("the server was down")
+    page.route("**/roadmap/order/move", lambda route: route.abort())  # the move is refused; the reads still work
+    click(page, "Move")
+    page.get_by_role("alert").get_by_text("The task was not moved.").wait_for()
+    ask.wait_for(state="attached", timeout=5000)  # decided in the same render as the box; the 5 s is a safety net
+    assert ask.get_by_label("Why (optional)").input_value() == "the server was down"
+    page.unroute("**/roadmap/order/move")
+    click(page, "Move")  # the same form and the same reason, now that the server answers
+    shows(page, "runbook", "page", "add", "hint", "index")
+    assert "the server was down" in f.sql("SELECT detail FROM audit_event WHERE action = 'moved task'")[0]["detail"]
