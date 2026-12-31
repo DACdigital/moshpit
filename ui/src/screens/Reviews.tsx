@@ -127,12 +127,20 @@ function Item({ item, review, where, name }: { item: ReviewItem; review: Review;
 }
 
 function One({ pid, rid, name }: { pid: string; rid: string; name: Name }) {
-  const { tick, detailError } = useProject()
+  const { tick, detail, detailError } = useProject()
   const q = useAsync(() => api.review(pid, rid), [pid, rid], tick)
   const d = q.data
   const r = d?.report
   const asked = d?.numbers.now.questions
   const who = d ? name(d.subject) : null
+  // the line waits for the project's detail to name the agent: the `name` closure would keep a left agent's id
+  const changeLines = (d?.last_change ?? []).map((ch) => {
+    const named = detail?.agents.find((a) => a.id === ch.agent)?.stage_name
+    const [, label, fmt] = NUMBERS.find(([k]) => k === ch.target)!
+    const shown = (v: number | null) => (v === null ? 'n/a' : fmt(v))
+    const tail = ch.early ? ' Too early to say.' : ` ${label}: ${shown(ch.before)} before, ${shown(ch.after)} after.`
+    return named ? <p className="sub" key={ch.agent}>{`Last change for ${named}: ${KIND[ch.kind]}.${tail}`}</p> : null
+  })
   const items = (section: ReviewSection, empty: string) => (r![section].length
     ? r![section].map((i, n) => <Item key={n} item={i} review={d!} where={{ pid, rid, section, item: n, reload: q.reload }} name={name} />)
     : <p>{empty}</p>)
@@ -153,6 +161,12 @@ function One({ pid, rid, name }: { pid: string; rid: string; name: Name }) {
             {r && (
               <>
                 <p>{r.summary}</p>
+                {changeLines.some(Boolean) && (
+                  <>
+                    <h2>Did the last change help?</h2>
+                    <div className="changes">{changeLines}</div>
+                  </>
+                )}
                 {r.mvp && (
                   <>
                     <h2>Most valuable agent</h2>

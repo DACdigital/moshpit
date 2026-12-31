@@ -159,6 +159,8 @@ async def one(pid: str, aid: str, request: Request, c: sqlite3.Connection = Conn
     _project(c, pid)
     _settle(c, request.app.state.runs, pid)
     if found := appraisal_store.get(c, pid, aid):
+        # the last change is computed when the review is read, and only a done review answers one
+        found["last_change"] = appraisal_numbers.last_change(c, pid, found) if found["state"] == "done" else None
         return found
     raise GateError(404, "REVIEW_NOT_FOUND", f"review '{aid}' not found")
 
