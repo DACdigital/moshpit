@@ -89,6 +89,16 @@ def test_the_file_command_is_the_one_offered_when_both_exist(f):
     assert offer["reason"] == "from the repository"
 
 
+def test_a_refused_repo_command_stays_the_one_offer(f):
+    y = f.repo / ".moshpit" / "project.yaml"
+    y.write_text(y.read_text() + "test_command: \"python3 -m pytest 'oops\"\n")  # an unclosed quote: refused
+    commit_files(f, {TEST_FILE: TEST_BODY}, "yaml line and test files")
+    f.ok(f.post("/sync"))
+    assert pending_test(f) is None  # the repository's refused line waits for a person; the found command is not beside it
+    refused = [s for s in view(f)["skipped"] if s["name"] == "test"]
+    assert [s["code"] for s in refused] == ["BAD_QUOTING"]
+
+
 def test_no_offer_when_the_command_is_accepted(f):
     with f.c.app.state.flow.conn() as c:
         set_command(c, "test", "python3 check.py")
