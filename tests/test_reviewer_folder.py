@@ -229,6 +229,7 @@ m = MagicMock()
 m.project.return_value = {"repo_path": ".", "main_branch": "main"}
 m._take_over_own_folder = partial(service.FlowService._take_over_own_folder, m)  # the real take-over
 m.picture_task = AsyncMock()
+m._rejected_unchanged = AsyncMock(return_value=False)
 
 async def main():
     reached = asyncio.Event()
