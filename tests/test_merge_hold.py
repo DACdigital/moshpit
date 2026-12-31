@@ -58,6 +58,7 @@ def test_a_hold_starts_nothing_and_the_merged_task_raises_one_gate(build_flow):
     f.ok(_hold(f, other))
     flow = f.c.app.state.flow
     f.c.portal.call(flow.stalled_pass)  # also what a restart of the server runs
+    f.c.portal.call(flow._auto_merge_request, "demo", tid)  # what a retried review step would do
     assert n == {"reviews": 1, "builds": 1}
     assert f.task(tid)["status"] == "review" and len(_merge_gates(f, tid)) == 1
     with flow.conn() as c:
