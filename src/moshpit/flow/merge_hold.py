@@ -22,8 +22,6 @@ def check(c: sqlite3.Connection, pid: str, tid: str, until: str | None) -> str:
         raise GateError(422, "HOLD_UNKNOWN_TASK", f"a hold names the task to wait for; there is no task '{until}'")
     if row["status"] == "cancelled" or until == tid:
         raise GateError(422, "HOLD_NEVER_ENDS", f"{tid} cannot wait for {until}: it is cancelled or the same task")
-    if tid in _cannot_start_before(c, pid, until, tid):
-        raise GateError(422, "HOLD_DEADLOCK", f"{until} cannot merge before {tid}: it waits for it in the plan")
     waits = dict(c.execute("SELECT task_id, waits_for FROM merge_hold WHERE project_id = ?", (pid,)).fetchall())
     seen: set[str] = set()
     at = until
@@ -32,6 +30,8 @@ def check(c: sqlite3.Connection, pid: str, tid: str, until: str | None) -> str:
         at = waits[at]
         if at == tid:
             raise GateError(422, "HOLD_CYCLE", f"the task named already waits for {tid}")
+    if tid in _cannot_start_before(c, pid, until, tid):
+        raise GateError(422, "HOLD_DEADLOCK", f"{until} cannot merge before {tid}: it waits for it in the plan")
     return until
 
 
