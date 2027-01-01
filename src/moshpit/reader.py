@@ -1,10 +1,11 @@
-"""The limits of the run that reads the code of an existing project.
+"""The limits of the run that reads the code of an existing project, and of the ones that join and check what was read.
 
 It reads text that anyone who ever committed to the project wrote. So it works in a copy of one commit
 (flow/snapshot), never in the repository, and has three read tools and its report. No shell, web, edits, questions,
 proposals or other MCP server, whatever the project's role or agent files say: the limits go by the role id, in code.
 """
 
+import re
 from typing import Any
 
 ROLE = "reader"
@@ -20,6 +21,10 @@ MAX_FILES = 10
 MAX_PATH = 300
 FORM = ('{"summary": "what this part of the code is, in a few sentences", "lines": [{"text": "one fact about the '
         'code", "files": ["path/in/the/copy.py"]}]}')
+# The page that the areas are joined into, and the form of the runs that write it: join and check.
+SECTIONS = ("What it is", "What works today", "Parts", "Run and test", "Weak spots", "Questions for you")
+PAGE_FORM = ('{"lines": [{"section": "' + SECTIONS[0] + '", "text": "one line of the page", "replaces": "the id of '
+             'the page line it replaces, or an empty text"}]}')
 
 
 def _text(value: Any, name: str, limit: int) -> str:
@@ -40,6 +45,24 @@ def _path(value: Any) -> str:
     if any(p in ("", ".", "..") for p in path.split("/")):  # a path from the root has an empty first part
         raise ValueError("a file must be a path inside the copy, written from its top folder")
     return path
+
+
+def check_page(report: Any) -> list[dict]:
+    """The lines of a join or check run, with nothing in them but their own fields. ValueError says what is wrong,
+    never the value."""
+    lines = _only(report, "the report", ("lines",))["lines"]
+    if not isinstance(lines, list) or len(lines) > MAX_LINES:
+        raise ValueError(f"lines must be a list of at most {MAX_LINES}")
+    out = []
+    for line in lines:
+        line = _only(line, "a line", ("section", "text", "replaces"))
+        section, replaces = line["section"], line["replaces"]
+        if section not in SECTIONS:
+            raise ValueError(f"section must be one of: {', '.join(SECTIONS)}")
+        if not isinstance(replaces, str) or not re.fullmatch(r"(L-[0-9]{1,9})?", replaces):
+            raise ValueError("replaces must be the id of a page line, or an empty text")
+        out.append({"section": section, "text": _text(line["text"], "text", MAX_TEXT), "replaces": replaces or None})
+    return out
 
 
 def check_report(report: Any) -> dict:

@@ -1,7 +1,11 @@
 """The first reading of a project, as stored: its areas, the run that reads each one and what that run reported.
 
-A report is the words of a model that read text anybody may have written. Its form is checked (reader.check_report),
-every file it names must be a file of the run's copy, and its text is scrubbed before it is stored. How many files a
+After the areas, one run joins them into the page's sections and then a fresh one checks the page (STEPS). They are
+stored as two more rows of `reading_area`, numbered below 0, with no files: stop, cost limit, restart and the end of
+a run are the ones of an area.
+
+A report is the words of a model that read text anybody may have written. Its form is checked (reader.check_report,
+reader.check_page), every file it names must be a file of the run's copy, and its text is scrubbed before it is stored. How many files a
 run opened is counted from the run's own tool calls, never taken from the report.
 
 Only `take_report` commits. The other functions write in the caller's transaction."""
@@ -16,6 +20,7 @@ from moshpit import built_store, db, reader
 from moshpit.privacy import safe_text
 
 NO_READING = "no reading is waiting for this report"
+STEPS = {"join": -1, "check": -2}  # the runs after the areas, in this order, and their numbers
 
 
 def new_reading(conn: sqlite3.Connection, project_id: str, commit: str, limit_usd: float,
@@ -35,10 +40,27 @@ def assign(conn: sqlite3.Connection, project_id: str, n: int, run_id: str) -> No
     conn.execute("INSERT INTO reading_run (project_id, run_id, n) VALUES (?,?,?)", (project_id, run_id, n))
 
 
-def areas(conn: sqlite3.Connection, project_id: str) -> list[dict]:
+def areas(conn: sqlite3.Connection, project_id: str, steps: bool = False) -> list[dict]:
+    """The areas of the reading, with `steps` also the rows of the join and check runs."""
     return [{**dict(r), "files": json.loads(r["files"])} for r in conn.execute(
-        "SELECT n, name, files, state, run_id, summary, opened FROM reading_area WHERE project_id = ? ORDER BY n",
-        (project_id,))]
+        "SELECT n, name, files, state, run_id, summary, opened FROM reading_area WHERE project_id = ? AND n >= ?"
+        " ORDER BY n", (project_id, min(STEPS.values()) if steps else 0))]
+
+
+def next_step(conn: sqlite3.Connection, project_id: str) -> str | None:
+    """Called when no area waits or is read: put the next of the join and check runs to 'waiting' and give its name.
+    None when nothing is left: no area was read, both ran, or one of them did not end with a report."""
+    state = {a["n"]: a["state"] for a in areas(conn, project_id, steps=True)}
+    if "read" not in (s for n, s in state.items() if n >= 0):
+        return None
+    for name, n in STEPS.items():
+        if n not in state:
+            conn.execute("INSERT INTO reading_area (project_id, n, name, files, state) VALUES (?,?,?,'[]','waiting')",
+                         (project_id, n, name))
+            return name
+        if state[n] != "read":
+            return None
+    return None
 
 
 def spent_usd(conn: sqlite3.Connection, project_id: str) -> float:
@@ -50,10 +72,9 @@ def spent_usd(conn: sqlite3.Connection, project_id: str) -> float:
 
 
 def take_report(conn: sqlite3.Connection, project_id: str, run_id: str, report: Any, folder: Path | str) -> None:
-    """Store the report of the run that reads an area, in the copy `folder`. ValueError, which never repeats the
-    report's words, when its form is wrong, when it names a file that is not in the copy, or when no area waits for
-    this run; nothing is stored then."""
-    report = reader.check_report(report)
+    """Store the report of the run that reads an area, in the copy `folder`, or that joins or checks the page.
+    ValueError, which never repeats the report's words, when its form is wrong, when it names a file that is not in
+    the copy or a page line that it may not replace, or when nothing waits for this run; nothing is stored then."""
     db.begin_write(conn)
     try:
         area = conn.execute("SELECT a.n, a.name, r.commit_sha FROM reading_area a JOIN reading r USING (project_id)"
@@ -61,14 +82,22 @@ def take_report(conn: sqlite3.Connection, project_id: str, run_id: str, report: 
                             (project_id, run_id)).fetchone()
         if area is None:
             raise ValueError(NO_READING)
-        # the copy holds plain files and folders only, and a checked path has no "..": what is there is inside it.
-        # os.path.isfile, unlike Path.is_file, is False and not an error for a name too long to be a file
-        if not all(os.path.isfile(os.path.join(folder, f)) for line in report["lines"] for f in line["files"]):
-            raise ValueError("a file you name is not in your copy: name only files that you can open")
-        for line in report["lines"]:
-            built_store.add_line(conn, project_id, area["name"], line["text"], "reader", area["commit_sha"])
+        summary = None
+        if area["n"] < 0:
+            for line in reader.check_page(report):  # the store refuses a line of another section or of a person
+                built_store.add_line(conn, project_id, line["section"], line["text"], "reader", area["commit_sha"],
+                                     line["replaces"])
+        else:
+            report = reader.check_report(report)
+            # the copy holds plain files and folders only, and a checked path has no "..": what is there is inside it.
+            # os.path.isfile, unlike Path.is_file, is False and not an error for a name too long to be a file
+            if not all(os.path.isfile(os.path.join(folder, f)) for line in report["lines"] for f in line["files"]):
+                raise ValueError("a file you name is not in your copy: name only files that you can open")
+            for line in report["lines"]:
+                built_store.add_line(conn, project_id, area["name"], line["text"], "reader", area["commit_sha"])
+            summary = safe_text(report["summary"], secrets=True)
         conn.execute("UPDATE reading_area SET state = 'read', summary = ? WHERE project_id = ? AND n = ?",
-                     (safe_text(report["summary"], secrets=True), project_id, area["n"]))
+                     (summary, project_id, area["n"]))
         conn.commit()
     except BaseException:
         conn.rollback()
