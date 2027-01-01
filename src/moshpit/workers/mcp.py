@@ -170,7 +170,8 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None,
         return [review_write]
 
     if role_id == reader.ROLE:  # alone, also for a lead: see reader
-        @tool(reader.REPORT_TOOL, f"Code reader only: report what you read. It ends your job. report = {reader.FORM}",
+        @tool(reader.REPORT_TOOL, f"Code reader only: report what you read. It ends your job. report = {reader.FORM}"
+              ", or for the page the form that your first message gives",
               {"type": "object", "properties": {"report": {"type": "object"}}, "required": ["report"],
                "additionalProperties": False})
         async def reading_write(args):

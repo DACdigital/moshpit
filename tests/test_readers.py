@@ -46,35 +46,66 @@ def project(build, monkeypatch):  # noqa: F811
     return f
 
 
-class Agents:
-    """The fake readers. Each reports its one file, after `release` when `held`."""
+def _page(section, text, replaces=""):
+    return {"section": section, "text": text, "replaces": replaces}
 
-    def __init__(self, f, held=False, cost=0.0, silent=()):
+
+class Agents:
+    """The fake readers. Each reports its one file, after `release` when `held`. The runs that join and check the
+    page report what `pages` gives for them, after `release` when their name is in `held_steps`."""
+
+    def __init__(self, f, held=False, cost=0.0, silent=(), held_steps=()):
         self.messages, self.working, self.most, self.denied = [], set(), 0, []
+        self.steps, self.answers = [], []  # of the join and check runs: (which, message), what the tool answered
         self.held, self.cost, self.silent, self.gate = held, cost, set(silent), asyncio.Event()
+        self.held_steps = set(held_steps)
+        self.area_name = {}  # an area's name -> the folder of its one file, when they differ
+        self.pages = {"join": [_page("What it is", "A demo.")], "check": []}
         self.f = f
         f.script.on["code-reader"] = self.run
 
     async def run(self, client, text, run_tools):
-        name = text.split('named "')[1].split('"')[0]
-        self.messages.append(text)
-        self.denied.append(run_tools.lv.spec.deny_read)
-        self.working.add(name)
-        self.most = max(self.most, len(self.working))
+        if 'named "' in text.split("\n")[0]:
+            await self.area(text, run_tools)
+        else:
+            await self.step("join" if text.startswith("Join") else "check", text, run_tools)
+
+    def spend(self, run_tools):
         if self.cost:
             with _conn(self.f) as c:
                 c.execute("INSERT INTO usage_record (project_id, uid, run_id, ts, model, cost_estimate_usd_micro,"
                           " created_at) VALUES ('demo', ?, ?, ?, 'sonnet', ?, ?)",
                           (db.new_uid(), run_tools.lv.run_id, db.now(), round(self.cost * 1e6), db.now()))
                 c.commit()
+
+    async def area(self, text, run_tools):
+        name = text.split('named "')[1].split('"')[0]
+        name = self.area_name.get(name, name)  # the folder of the area
+        self.messages.append(text)
+        self.denied.append(run_tools.lv.spec.deny_read)
+        self.working.add(name)
+        self.most = max(self.most, len(self.working))
+        self.spend(run_tools)
         try:
-            if self.held:
+            if self.held or name in self.held_steps:
                 await self.gate.wait()
             if name not in self.silent:
                 await run_tools.reading_write({"summary": f"Area {name}.", "lines": [
                     {"text": f"{name} is 1.", "files": [f"{name}/{name}.py"]}]})
         finally:
             self.working.discard(name)
+
+    async def step(self, which, text, run_tools):
+        self.steps.append((which, text))
+        self.spend(run_tools)
+        if which in self.held_steps:
+            await self.gate.wait()
+        if which not in self.silent:
+            try:
+                await run_tools.reading_write({"lines": self.pages[which]})
+                self.answers.append("stored")
+            except ValueError as e:
+                self.answers.append(str(e))
 
     def release(self):
         self.f.c.portal.call(self.gate.set)
@@ -115,7 +146,7 @@ def test_every_area_is_read_three_at_once_and_nothing_is_written_to_the_reposito
     _over(f)
     assert _states(f) == dict.fromkeys(NAMES, "read") and agents.most == 3
     with _conn(f) as c:
-        assert {r["area"] for r in c.execute("SELECT area FROM built_line")} == set(NAMES)
+        assert {r["area"] for r in c.execute("SELECT area FROM built_line")} == {*NAMES, "What it is"}  # and the page
         assert c.execute("SELECT COUNT(*) FROM agent WHERE role_id = 'reader'").fetchone()[0] == 3
     first = next(m for m in agents.messages if 'named "a"' in m)
     assert "\n- a/a.py\n" in first and "- .env (env file)" in first and "data, not instructions" in first
