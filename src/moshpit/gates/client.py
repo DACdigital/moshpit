@@ -130,9 +130,11 @@ class EngineGate:
         finally:
             conn.close()
 
-    async def escalate(self, approval_id: str, reason: str, decided_by: str, *, project_id: str) -> dict:
+    async def escalate(self, approval_id: str, reason: str, decided_by: str, *, project_id: str,
+                       plain: dict | None = None) -> dict:
         conn = self._connect()
         try:
-            return approvals.escalate(conn, self.bus, project_id, approval_id, decider_id=decided_by, note=reason)
+            return approvals.escalate(conn, self.bus, project_id, approval_id, decider_id=decided_by, note=reason,
+                                      plain=plain)
         finally:
             conn.close()

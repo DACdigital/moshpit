@@ -5397,10 +5397,15 @@ class FlowService:
 
     def ask_po(self, pid: str, agent_id: str, run_id: str, task_id: str | None, role: str, question: str,
                context: str, options: list[str], recommendation: str | None, blocking: bool,
-               kind: str | None = None) -> dict:
+               kind: str | None = None, *, why: str | None = None,
+               option_effects: list[str] | None = None) -> dict:
         """A business question for the PO. Returns {known: decision} when it was answered before, else
-        {approval} (open), {auto: True} (a gate rule approved it) or {denied: reason}."""
-        q, ctx, opts = po.check_question(question, context, options)
+        {approval} (open), {auto: True} (a gate rule approved it) or {denied: reason}.
+
+        `why` and `option_effects` are what the person reads next to the agent's own question: why it matters and what
+        each option does. Both are optional here (the tool that asks decides whether they are needed) and are kept as
+        top-level payload keys."""
+        q, ctx, opts, effects = po.check_question(question, context, options, option_effects)
         with self.conn() as c:
             p = self.project(c, pid)
             asked = feedback.requests(c, pid)
@@ -5424,6 +5429,7 @@ class FlowService:
                 return {"approval": {**open_, "payload": pl}, "folded": True}
             payload = {"question": q, "context": ctx, "options": opts, "recommendation": (recommendation or "").strip()[:2000],
                        "blocking": bool(blocking), "kind": kind}  # raise_gate classifies it
+            payload.update({k: v for k, v in (("why", why), ("option_effects", effects)) if v is not None})
             res = approvals.raise_gate(c, self.bus, pid, "question", f"PO: {q}"[:200], role=role, task_id=task_id,
                                        agent_id=agent_id, run_id=run_id, payload=payload)
         if res.outcome == "denied":

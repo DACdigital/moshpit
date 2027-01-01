@@ -412,7 +412,8 @@ def test_a_persons_different_answer_after_the_last_try_lifts_it_before_moshpit_g
         if "Build planning for project" not in sent:
             return
         if planners(p.f) == 3:
-            await tools.ask_po("Which colour?", "c", ["a", "b"], "a", True, "legal")
+            await tools.ask_po("Which colour?", "c", ["a", "b"], "a", True, "legal", why="The colour decides the label.",
+                               option_effects=["a: ship the a label.", "b: ship the b label."])
             await tools.done("I go on when you answer", [])
         elif planners(p.f) == 4:
             await tools.plan_write(PLAN)

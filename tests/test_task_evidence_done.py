@@ -59,7 +59,9 @@ def build(f, turns, files=None, before=()):
         if turns:
             for sent in turns.pop(0):
                 if sent is ASK:  # the question stays open while the turn goes on and ends
-                    asked.append(asyncio.create_task(tools.ask("Which colour?", ["red", "blue"], "red", "legal")))
+                    asked.append(asyncio.create_task(tools.ask(
+                        "Which colour?", ["red", "blue"], "red", "legal", why="The colour decides the label.",
+                        option_effects=["red: ship the red label.", "blue: ship the blue label."])))
                     while not f.sql("SELECT 1 FROM approval WHERE gate IN ('question', 'stuck')"):
                         await asyncio.sleep(0.01)
                 else:

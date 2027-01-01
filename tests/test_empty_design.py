@@ -64,7 +64,8 @@ def saves_nothing(f, how):
         if how == "in a turn":
             await hold_open(release)
         elif how == "open ask":
-            await tools.ask("Which grid?", ["a", "b"], "a", "how")
+            await tools.ask("Which grid?", ["a", "b"], "a", "how", why="The grid decides what gets built.",
+                            option_effects=["a: build the a grid.", "b: build the b grid."])
 
     f.script.on["designer"] = works
     if how == "rate limit pause":

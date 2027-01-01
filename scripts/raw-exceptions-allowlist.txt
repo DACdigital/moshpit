@@ -73,3 +73,5 @@ src/moshpit/worktree.py :: raise WorktreeError(f"could not add the worktree fold
 src/moshpit/worktree.py :: raise WorktreeError(f"{e}\nand the task folder and its branch {branch} could not be removed") from e :: response, moshpit's own setup error with one line added; agent text cuts the setup output
 src/moshpit/flow/github_merge.py :: _release(run, claim, "refused", forge.safe_reason(str(e), run.host.token)) :: stored field; GitHub's refusal for the audit row, scrubbed by safe_reason
 src/moshpit/flow/plan_merge.py :: "words": forge.safe_reason(str(e), host.token)}) :: stored field; GitHub's refusal for the audit row, scrubbed by safe_reason
+src/moshpit/gates/questions.py :: return str(e) :: response; a QuestionError holds a fixed sentence naming one field, never agent text or a path
+src/moshpit/runs/manager.py :: return str(err), None :: response; a QuestionError holds a fixed sentence naming one field, never agent text or a path
