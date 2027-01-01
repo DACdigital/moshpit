@@ -900,6 +900,21 @@ def test_run_log_leaves_out_the_call_records_before_it_cuts_to_the_limit(mc):
     assert log["next_after_seq"] == log["events"][0]["seq"]
 
 
+@pytest.mark.parametrize("after_seq", [pytest.param(2**63, id="past-int64"),
+                                       pytest.param(99999999999999999999, id="far-past")])
+def test_run_log_tool_refuses_an_after_seq_sqlite_cannot_bind(mc, after_seq):
+    """`after_seq` is a run_event seq and sqlite binds an int as int64: one past that edge raises OverflowError and the
+    call dies with an internal error. The tool refuses it first, with the code the run route answers with."""
+    f, m = mc
+    m.ok("discovery_post", project_id="demo", text="go", to="analyst")
+    f.until(lambda: f.get("/runs").json()["items"], "a run")
+    rid = f.get("/runs").json()["items"][0]["id"]
+    err, text = m.call("run_log", project_id="demo", run_id=rid, after_seq=after_seq)
+    assert err, "the tool answered instead of refusing"
+    assert "VALIDATION_ERROR" in text, text
+    assert "after_seq must be at most 9223372036854775807" in text, text
+
+
 def test_audit_tool_reads_the_log(mc):
     f, m = mc
     m.ok("add_sources", project_id="demo", text_sources=["one"])
