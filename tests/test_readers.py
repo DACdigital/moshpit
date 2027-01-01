@@ -1,11 +1,12 @@
 """The runs of a first reading: one for each area, some at once, up to a limit, stopped and resumed."""
 
 import asyncio
+import threading
 from types import SimpleNamespace
 
 import pytest
 
-from moshpit import db, reader
+from moshpit import db, reader, stops
 from moshpit.events import append_run_event
 from moshpit.flow import readers, reading, snapshot
 from moshpit.gates.errors import GateError
@@ -49,7 +50,7 @@ class Agents:
     """The fake readers. Each reports its one file, after `release` when `held`."""
 
     def __init__(self, f, held=False, cost=0.0, silent=()):
-        self.messages, self.working, self.most = [], set(), 0
+        self.messages, self.working, self.most, self.denied = [], set(), 0, []
         self.held, self.cost, self.silent, self.gate = held, cost, set(silent), asyncio.Event()
         self.f = f
         f.script.on["code-reader"] = self.run
@@ -57,6 +58,7 @@ class Agents:
     async def run(self, client, text, run_tools):
         name = text.split('named "')[1].split('"')[0]
         self.messages.append(text)
+        self.denied.append(run_tools.lv.spec.deny_read)
         self.working.add(name)
         self.most = max(self.most, len(self.working))
         if self.cost:
@@ -408,3 +410,192 @@ def test_a_fourth_reader_agent_does_not_make_a_fourth_run(project):
     agents.release()
     _over(f)
     assert agents.most == readers.AT_ONCE
+
+
+@pytest.mark.parametrize("read_before", [False, True], ids=["first reading", "more of a reading"])
+@pytest.mark.parametrize("how", ["stop", "stop-all"])
+def test_a_stop_while_a_start_makes_the_copy_starts_nothing(project, monkeypatch, how, read_before):
+    f = project
+    agents = Agents(f)
+    if read_before:
+        _start(f, names=["a"])
+        _over(f)
+    commit, real = _commit(f), snapshot.make
+    made, release = threading.Event(), threading.Event()
+
+    def slow_copy(*args):
+        made.set()
+        assert release.wait(60)  # only the test sets it, well within these 60 s
+        return real(*args)
+
+    monkeypatch.setattr(snapshot, "make", slow_copy)
+    started = f.c.portal.start_task_soon(lambda: _readers(f).start("demo", commit))
+    assert made.wait(30)
+    if how == "stop":
+        f.c.portal.call(lambda: _readers(f).stop("demo"))
+    else:
+        f.ok(f.c.post("/v1/stop-all"), 200)
+    release.set()
+    with pytest.raises(GateError) as e:
+        started.result(30)
+    assert e.value.code == stops.STOPPED
+    assert len(agents.messages) == int(read_before) and not _mgr(f).live and not _mgr(f).queue
+    assert not list(snapshot.root(_mgr(f).run_dir).iterdir())
+    with _conn(f) as c:
+        assert not c.execute("SELECT 1 FROM reading WHERE state = 'running'").fetchone()
+
+
+def test_a_kill_between_two_starts_of_a_persons_start_is_not_passed(project, monkeypatch):
+    f = project
+    agents = Agents(f, held=True)
+    mgr, commit = _mgr(f), _commit(f)
+    real, killed = mgr.start_phase_run, []
+
+    async def start_phase_run(*args, **kw):
+        run = await real(*args, **kw)
+        if not killed:
+            killed.append(await mgr.kill_all())
+        return run
+
+    async def start():
+        with stops.by_person():
+            await _readers(f).start("demo", commit)
+
+    monkeypatch.setattr(mgr, "start_phase_run", start_phase_run)
+    f.c.portal.call(start)
+    agents.release()
+    _over(f, "stopped")
+    assert len(agents.messages) <= 1
+
+
+@pytest.mark.parametrize("where", ["working", "queued"])
+@pytest.mark.parametrize("how", ["refused", "did not start"])
+def test_a_start_that_fails_stops_the_runs_of_the_reading(project, monkeypatch, how, where):
+    f = project
+    agents = Agents(f, held=True)
+    mgr = _mgr(f)
+    real, calls = mgr.start_phase_run, []
+
+    async def start_phase_run(*args, **kw):
+        calls.append(args)
+        if len(calls) < 3:
+            return await real(*args, **kw)
+        if how == "refused":
+            raise RunError(409, "HELD", "held")
+        return {"status": "failed"}
+
+    monkeypatch.setattr(mgr, "start_phase_run", start_phase_run)
+    if where == "queued":
+        monkeypatch.setattr(mgr, "_can_start", lambda entry: False)
+    _start(f)
+    _over(f, "stopped")
+    assert _states(f) == dict.fromkeys(NAMES, "not_read") and not mgr.queue and len(calls) == 3
+    assert agents.gate.is_set() is False  # the runs did not end by themselves
+
+
+def _slow_seat(f, monkeypatch):
+    """The seat check of the first start waits until `gate` is set."""
+    mgr, gate, asked = _mgr(f), asyncio.Event(), []
+
+    async def check(seat):
+        asked.append(seat)
+        if len(asked) == 1:
+            await gate.wait()
+        return AuthStatus(True)
+
+    monkeypatch.setattr(mgr, "auth_check", True)
+    monkeypatch.setattr(mgr.adapter, "check", check)
+    return asked, lambda: f.c.portal.call(gate.set)
+
+
+def _run_of(f, name):
+    with _conn(f) as c:
+        return c.execute("SELECT run_id FROM reading_area WHERE name = ?", (name,)).fetchone()["run_id"]
+
+
+def test_a_persons_stop_of_a_run_that_still_starts_leaves_the_others_to_be_read(project, monkeypatch):
+    f = project
+    Agents(f)
+    commit = _commit(f)
+    asked, release = _slow_seat(f, monkeypatch)
+    started = f.c.portal.start_task_soon(lambda: _readers(f).start("demo", commit))
+    f.until(lambda: asked, "the first start waits")
+    f.c.portal.call(lambda: _mgr(f).stop("demo", _run_of(f, "a")))
+    release()
+    started.result(30)
+    _over(f)
+    assert _states(f) == {**dict.fromkeys(NAMES, "read"), "a": "not_read"}
+
+
+def test_a_persons_stop_of_a_queued_run_that_starts_is_told_to_the_reading(project, monkeypatch):
+    f = project
+    Agents(f)
+    with monkeypatch.context() as m:
+        m.setattr(_mgr(f), "_can_start", lambda entry: False)
+        _start(f, names=["a"])
+    asked, release = _slow_seat(f, monkeypatch)
+    woken = f.c.portal.start_task_soon(_mgr(f).wake_queue)
+    f.until(lambda: asked, "the queued run starts")
+    f.c.portal.call(lambda: _mgr(f).stop("demo", _run_of(f, "a")))
+    release()
+    woken.result(30)
+    _over(f)
+    assert _states(f)["a"] == "not_read"
+
+
+def test_a_run_whose_end_step_raises_is_still_told_to_the_reading(project, monkeypatch):
+    f = project
+    Agents(f, silent=["a"])
+
+    def broken(*args):
+        raise RuntimeError("broken")
+
+    monkeypatch.setattr(_mgr(f), "_keep_or_report", broken)
+    _start(f, names=["a"])
+    _over(f)
+    assert _states(f)["a"] == "failed"
+
+
+def test_the_reading_goes_on_when_the_end_of_a_run_cannot_be_counted(project, monkeypatch):
+    f = project
+    Agents(f, silent=["a"])
+
+    def broken(*args):
+        raise RuntimeError("broken")
+
+    monkeypatch.setattr(reading, "count_opened", broken)
+    _start(f, names=["a"])
+    _over(f)
+    assert _states(f)["a"] == "failed"
+
+
+def test_the_copy_stays_while_another_run_reads_it(project):
+    f = project
+    agents = Agents(f, held=True)
+    _start(f, names=["a", "b"])
+    f.until(lambda: len(agents.working) == 2, "two readers work")
+    f.c.portal.call(lambda: _mgr(f).stop("demo", _run_of(f, "a")))
+    f.until(lambda: _states(f)["a"] == "not_read" and len(_mgr(f).live) == 1, "one run ended")
+    f.c.portal.call(lambda: _readers(f).advance("demo"))
+    assert len(list(snapshot.root(_mgr(f).run_dir).iterdir())) == 1
+    agents.release()
+    _over(f)
+
+
+def test_a_reader_may_not_read_the_repository(project):
+    f = project
+    agents = Agents(f)
+    _start(f, names=["a"])
+    _over(f)
+    assert str(f.repo.resolve()) in agents.denied[0]
+
+
+def test_a_second_start_of_all_areas_does_not_read_a_read_one_again(project):
+    f = project
+    agents = Agents(f)
+    _start(f, names=["a"])
+    _over(f)
+    _start(f)
+    _over(f)
+    assert _states(f) == dict.fromkeys(NAMES, "read")
+    assert len(agents.messages) == 5 and sum('named "a"' in m for m in agents.messages) == 1
