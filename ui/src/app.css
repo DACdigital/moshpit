@@ -650,6 +650,11 @@ pre.diff .del { color: var(--danger); }
 .fail-msg { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--danger); font-size: 0.85em; margin: 6px 0; }
 .ran pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.85em; margin: 6px 0; max-height: 240px; overflow-y: auto; }
 .ran-summary { white-space: pre-wrap; overflow-wrap: anywhere; }
+.bsteps { list-style: none; margin: 0; padding: 0; }
+.bsteps li { display: grid; grid-template-columns: 76px minmax(0, 1fr); gap: 10px; align-items: start; padding: 6px 0; border-top: 1px solid var(--card-2); overflow-wrap: anywhere; }
+.bsteps .rl { --c: var(--cyan); justify-self: start; }
+.bsteps .mono { font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace; white-space: pre-wrap; }
+.bsteps .detail { margin: 0; }
 .ran .verdict { margin: 0 6px 4px 0; }
 details.scn summary { cursor: pointer; min-height: 44px; display: flex; align-items: center; gap: 6px; }
 details.scn > summary::after { content: '+'; margin-left: auto; font-size: 18px; }

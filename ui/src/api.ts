@@ -287,7 +287,10 @@ export interface OrderList { version: number; tasks: OrderRow[] }
 export type TaskMove = { task: string; before: string | null; version: number; both: boolean; reason: string }
 
 /** What the builder of a task said it ran, checked against the run log. */
+export interface BrowserStep { action?: string; path?: string; target?: string; size?: string; call: 'worked' | 'failed' | 'no result' }
 export interface TaskEvidence {
+  browser?: BrowserStep[]
+  browser_left_out?: number
   error?: string
   summary?: string
   no_pictures?: boolean
