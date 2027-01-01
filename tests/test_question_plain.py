@@ -123,6 +123,7 @@ BAD_PLAIN = [
     ("an effect is over the limit", with_("option_effects", [PLAIN_EFFECTS[0], "e" * 301]), PLAIN_REC,
      "option_effects entry 2 is over 300 characters"),
     ("no recommendation", PLAIN4, None, "recommendation is missing"),
+    ("the recommendation is not a string", PLAIN4, 7, "recommendation is not one of the options"),
     ("the recommendation is not an option", PLAIN4, "something else", "recommendation is not one of the options"),
 ]
 
