@@ -395,6 +395,35 @@ def test_a_copy_that_fails_a_check_is_not_kept(tmp_path, spoil):
     assert claude._verify(staged, "clean shell") == str(target) and not target.is_symlink()
 
 
+def test_a_copy_with_a_second_link_is_refused_and_written_again(tmp_path):
+    staged = staged_copy(tmp_path)
+    target = Path(staged["path"])
+    os.link(target, tmp_path / "other")
+    with pytest.raises(RuntimeError, match="the staged clean shell has another link"):
+        claude._verify(staged, "clean shell")
+    assert staged_copy(tmp_path) == staged and target.stat().st_nlink == 1
+
+
+def test_a_refused_folder_of_a_staged_script_is_named_after_the_script(tmp_path):
+    staged = staged_copy(tmp_path)
+    (tmp_path / "cli").chmod(0o755)
+    with pytest.raises(RuntimeError, match=r"the clean shell dir \(cli\) has mode 0755"):
+        claude._verify(staged, "clean shell")
+
+
+@pytest.mark.parametrize("says, message", [("", "cannot be put in place"), ("written", "hash mismatch")],
+                         ids=["says nothing", "says written"])
+def test_a_writer_process_that_writes_a_wrong_copy_refuses_the_run(tmp_path, monkeypatch, says, message):
+    writer = tmp_path / "writer"  # its arguments are those of the interpreter: the sixth is the file to write
+    writer.write_text(f'#!/bin/sh\necho other > "$6"\nchmod 500 "$6"\nprintf "{says}"\n')
+    writer.chmod(0o700)
+    monkeypatch.setattr(claude.sys, "executable", str(writer))
+    with pytest.raises(RuntimeError, match=message):
+        staged_copy(tmp_path)
+    if not says:
+        assert list((tmp_path / "cli").iterdir()) == []
+
+
 @pytest.mark.parametrize("program", ["/nonexistent/python", "/bin/false", "/bin/true"],
                          ids=["cannot start", "fails", "writes nothing"])
 def test_a_writer_process_that_does_not_write_the_copy_refuses_the_run(tmp_path, monkeypatch, program):

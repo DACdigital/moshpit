@@ -292,9 +292,10 @@ def _install(source: Path, d: Path, name: str, what: str) -> dict[str, str]:
 
 def _verify(staged: dict[str, str], what: str) -> str:
     """The checks that run before EVERY use of a staged script. Fails closed, and the message names the condition:
-    dir (symlink, owner, mode), copy (missing, symlink, not a regular file, owner, mode, hash differing)."""
+    dir (symlink, owner, mode), copy (missing, symlink, not a regular file, a second link, owner, mode, hash
+    differing)."""
     target = Path(staged["path"])
-    _stage_dir_ok(target.parent)
+    _stage_dir_ok(target.parent, what)
     try:
         fd = os.open(target, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)  # a named pipe must not block here
     except FileNotFoundError:
@@ -307,6 +308,8 @@ def _verify(staged: dict[str, str], what: str) -> str:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise RuntimeError(f"the staged {what} is not a regular file")
+        if st.st_nlink != 1:
+            raise RuntimeError(f"the staged {what} has another link")
         if st.st_uid != _uid():
             raise RuntimeError(f"the staged {what} is not owned by this user")
         if stat.S_IMODE(st.st_mode) != 0o500:
