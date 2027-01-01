@@ -8,8 +8,10 @@ import subprocess
 import pytest
 
 from moshpit import gitsafe
+from moshpit.api import create_app
 from moshpit.flow import snapshot
 from moshpit.gates.errors import GateError
+from tests.test_appraisal_writer import build  # noqa: F401
 
 FAKE = "FAKE-value-that-must-not-be-copied"
 ODD = os.fsdecode(b"odd\xff.txt")
@@ -320,3 +322,48 @@ def test_the_copy_is_in_a_private_folder_of_moshpit_and_is_removed_on_request(tm
     assert other.is_dir() and (repo / "a.py").is_file()  # only a copy is ever removed
     snapshot.remove(data_dir, snap.path)
     assert not snap.path.exists()
+
+
+def _left_copy(data_dir):
+    """A copy that a moshpit which is gone left behind: nothing holds it."""
+    folder = snapshot.root(data_dir) / f"{snapshot.PREFIX}left"
+    folder.mkdir()
+    (folder / "a.py").write_bytes(b"x = 1\n")
+    return folder
+
+
+def test_a_sweep_removes_every_copy_that_was_left_and_nothing_else(tmp_path, data_dir):
+    repo = _repo(tmp_path / "r", {"a.py": b"x = 1\n"})
+    held = snapshot.make(repo, _git(repo, "rev-parse", "HEAD"), data_dir)
+    left = _left_copy(data_dir)
+    (other := snapshot.root(data_dir) / "kept").mkdir()
+    snapshot.sweep(data_dir)
+    assert not left.exists() and other.is_dir() and (held.path / "a.py").is_file()
+    snapshot.remove(data_dir, held.path)  # its owner still can
+    assert not held.path.exists()
+
+
+def test_a_restart_of_moshpit_removes_the_copies_that_were_left(build):
+    f = build
+    mgr = f.c.app.state.flow.get_mgr()
+    left = _left_copy(mgr.run_dir)
+    mgr.recover()
+    assert not left.exists()
+
+
+def test_another_moshpit_starting_does_not_remove_a_copy_in_use(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    repo = _repo(tmp_path / "r", {"a.py": b"x = 1\n"})
+    snap = snapshot.make(repo, _git(repo, "rev-parse", "HEAD"), home / ".moshpit")
+    create_app(tmp_path / "other.db")  # the same home and so the same copies, another database
+    assert (snap.path / "a.py").is_file()
+
+
+def test_removing_a_copy_closes_its_lock(tmp_path, data_dir):
+    repo = _repo(tmp_path / "r", {"a.py": b"x = 1\n"})
+    commit = _git(repo, "rev-parse", "HEAD")
+    before = len(os.listdir("/proc/self/fd"))
+    snapshot.remove(data_dir, snapshot.make(repo, commit, data_dir).path)
+    assert len(os.listdir("/proc/self/fd")) == before
