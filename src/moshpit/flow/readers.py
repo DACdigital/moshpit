@@ -39,17 +39,19 @@ AT_ONCE = 3
 LIMIT_USD = 10.0
 MAX_LISTED = 500  # files of an area that the first message names
 MAX_NAME = 200  # characters of one name in the message
+# the page has one text for a question line, so the reason a person is shown is part of it
+_WHY = " Write a question for the person as one line: the question, then in one more sentence why you ask it."
 MAX_MESSAGE = 60_000  # characters of what was read that a join or check run is given
 STAGE_NAME = "Sound Check"
 ASKS = {
     "join": "Join what was read of this project into the page \"What's built\", for the person who owns it. Write "
             "what the product is, what works today (and for each whether it has tests or is only named in a "
             "document), its parts, how to run and test it, its weak spots (no tests, old, two ways of one thing) and "
-            "questions that only a person can answer. Add only what the page does not say yet.",
+            "questions that only a person can answer. Add only what the page does not say yet." + _WHY,
     "check": "Check the page \"What's built\" against the files in your copy. Look for three things: security "
              "problems that a person should know of, wrong or missing commands to set up, run and test, and "
              "omissions. Correct the page once: replace each wrong line and add what is missing. Report no lines "
-             "when nothing is wrong or missing.",
+             "when nothing is wrong or missing." + _WHY,
 }
 
 

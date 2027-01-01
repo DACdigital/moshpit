@@ -1,5 +1,5 @@
 import { useCallback, useState } from 'react'
-import { Navigate, useNavigate, useParams } from 'react-router-dom'
+import { Link, Navigate, useNavigate, useParams } from 'react-router-dom'
 import { api } from '../api'
 import { useAsync } from '../hooks'
 import { useStore } from '../store'
@@ -70,6 +70,8 @@ export default function Attached() {
       {d.state === 'reading' && !open && <p className="note">moshpit is working on this folder elsewhere; this page only looks.</p>}
       {(d.state === 'to_sign' || d.state === 'signed') && <p className="note">This folder is signed in.</p>}
       {rq.error && <ErrorBox error={rq.error} />}
+      {d.state === 'reading' && started && reading?.state !== 'running' &&
+        <p><Link className="btn btn-go" to={`/attach/${d.id}/built`}>Check what was read and sign</Link></p>}
 
       <div className="attach">
         <div className="attach-col">
