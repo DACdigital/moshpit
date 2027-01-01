@@ -214,6 +214,12 @@ class RunError(Exception):
 _short_reason = short_reason  # the scrubber lives in privacy.py, so the worker adapter can use it too
 
 
+def _without_report(call: dict) -> dict:
+    """A reader's report call with no input: the report as the model wrote it is not kept, only the checked and
+    scrubbed one."""
+    return {**call, "input": {}} if call.get("name") == f"mcp__moshpit__{reader.REPORT_TOOL}" else call
+
+
 def _start_failure(e: BaseException) -> str:
     """Why a start failed, scrubbed once here: a RunError says it; anything else gives its type and message.
     Every place a start failure is recorded (task note, run event, agent step) gets this text, never the raw exception."""
@@ -2502,8 +2508,8 @@ class RunManager:
         payload = dict(ev.data)
         if kind == "system":
             payload["event"] = ev.kind
-        if ev.kind == "tool_call" and payload.get("name") == f"mcp__moshpit__{reader.REPORT_TOOL}":
-            payload["input"] = {}  # the report as the model wrote it: only the checked and scrubbed one is kept
+        if ev.kind == "tool_call":
+            payload = _without_report(payload)
         refusal = self._question_refusal(live.project_id) if ev.kind == "question" else None
         if refusal:
             payload["handed_back"] = True
@@ -3355,7 +3361,7 @@ class RunManager:
                     (live.project_id, sid, live.run_id)).fetchone())
         for call in [] if live.entry.done_only else t.tool_calls:  # a tool name is the model's text too
             if call["id"] not in logged:
-                self._event(live, None, "tool_call", {**call, "source": "transcript"})
+                self._event(live, None, "tool_call", {**_without_report(call), "source": "transcript"})
         if t.tokens_out > u["o"] + prev["o"]:
             d = {"tokens_in": max(0, t.tokens_in - u["i"] - prev["i"]),
                  "tokens_out": max(0, t.tokens_out - u["o"] - prev["o"]),

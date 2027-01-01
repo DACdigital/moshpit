@@ -1,6 +1,7 @@
 """The runs of a first reading: one for each area, some at once, up to a limit, stopped and resumed."""
 
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 
@@ -8,6 +9,7 @@ from moshpit import db, reader
 from moshpit.events import append_run_event
 from moshpit.flow import readers, reading, snapshot
 from moshpit.gates.errors import GateError
+from moshpit.runs import transcript
 from moshpit.runs.manager import RunError
 from moshpit.workers.base import AuthStatus, WorkerEvent
 from tests.test_appraisal_writer import build  # noqa: F401
@@ -319,6 +321,28 @@ def test_the_report_is_not_kept_as_the_words_of_the_tool_call(project):
         stored = [r["payload"] for r in c.execute("SELECT payload FROM run_event WHERE kind = 'tool_call'"
                                                   " AND run_id = ?", (live.run_id,))]
     assert len(stored) == 1 and "FAKE-words" not in stored[0] and reader.REPORT_TOOL in stored[0]
+
+
+def test_a_report_call_taken_from_the_transcript_is_kept_without_its_words(project, monkeypatch):
+    f = project
+    agents = Agents(f, held=True)
+    _start(f, names=["a"])
+    f.until(lambda: agents.working, "a reader works")
+    [live] = _mgr(f).live.values()
+    call = {"id": "missed", "name": f"mcp__moshpit__{reader.REPORT_TOOL}", "input": {"report": "FAKE-words"}}
+    monkeypatch.setattr(transcript, "find", lambda root, sid: "a transcript")
+    monkeypatch.setattr(transcript, "summarize", lambda path: SimpleNamespace(tool_calls=[call], tokens_out=0))
+
+    async def fill():
+        _mgr(f)._fill_from_transcript(live)
+
+    f.c.portal.call(fill)
+    monkeypatch.undo()
+    agents.release()
+    f.until(lambda: not _mgr(f).live, "the run ended")
+    with _conn(f) as c:
+        stored = [r["payload"] for r in c.execute("SELECT payload FROM run_event WHERE kind = 'tool_call'")]
+    assert any("missed" in p for p in stored) and not any("FAKE-words" in p for p in stored)
 
 
 @pytest.mark.parametrize("how", ["one by one", "all at once"])
