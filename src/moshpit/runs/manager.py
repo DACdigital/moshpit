@@ -4220,6 +4220,11 @@ class _Tools:
         self._lead_only()
         return await self._flow().brief_amend(self.lv.project_id, self.lv.agent_id, source_id, section, text)
 
+    async def start_milestone(self, milestone_id: str) -> str:
+        self._lead_only()
+        run = await self._flow().lead_start_milestone(self.lv.project_id, self.lv.agent_id, milestone_id)
+        return f"ok. The analyst (run {run['id']}) started on {milestone_id}."
+
     async def replan(self, source_id: str, note: str) -> str:
         self._lead_only()
         return await self._flow().replan(self.lv.project_id, self.lv.agent_id, source_id, note)

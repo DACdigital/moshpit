@@ -356,6 +356,7 @@ CREATE TABLE IF NOT EXISTS milestone (
   after_items TEXT,  -- JSON list of item ids that must be done before any task of this milestone starts (schema 7)
   goal TEXT,  -- set on a milestone a person kept for later, with features, a JSON list (schema 45)
   features TEXT,
+  go_ahead TEXT,  -- a person's, for the lead: the fingerprint of the goal and features it was given for (schema 56)
   PRIMARY KEY (project_id, id)
 );
 

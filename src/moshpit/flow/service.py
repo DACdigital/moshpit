@@ -25,7 +25,7 @@ from moshpit import audit, commands, db, notes as feedback, prompt_edit, role_ed
 from moshpit.events import append_run_event
 from moshpit.flow.dispatcher import Dispatcher
 from moshpit.flow import merge_hold
-from moshpit.flow import acceptance, advisor, attach, autopilot, built_text, buildstart, chat_apply, chat_delivery, chat_view, checks, deps, design, discovery, discovery_next, earlier, forge_flow, future, github_main, github_merge, github_wait, hygiene, lead_chat, merge, merge_guard, mobilecheck, order, picture_store, pictures, plan, plan_run, plan_scope, po, replan, retry, review_pictures, reviewed, rounds, scenario_change, sources, stall, start_queue, takeover, testline, waiver
+from moshpit.flow import acceptance, advisor, attach, autopilot, built_text, buildstart, chat_apply, chat_delivery, chat_view, checks, deps, design, discovery, discovery_next, earlier, forge_flow, future, go_ahead, github_main, github_merge, github_wait, hygiene, lead_chat, merge, merge_guard, mobilecheck, order, picture_store, pictures, plan, plan_run, plan_scope, po, replan, retry, review_pictures, reviewed, rounds, scenario_change, sources, stall, start_queue, takeover, testline, waiver
 from moshpit.flow import evidence as task_evidence
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import FileKept, branch_sha, clean_error, git, restore_file, snapshot
@@ -1645,6 +1645,11 @@ class FlowService:
             c.commit()
         del self._uncounted[pid]
 
+    def kick_go_ahead(self, pid: str) -> None:
+        """A go-ahead was given: the lead may be told at once. Safe from a worker thread."""
+        if autopilot.AUTOPILOT:
+            self._later(self._advance, pid)
+
     async def go_on(self) -> None:
         """Every autonomous project takes its next step, each apart. Safe to call at any time and again."""
         if not autopilot.AUTOPILOT:
@@ -2008,31 +2013,46 @@ class FlowService:
 
     # the round of a milestone kept for later -------------------------------------------------
 
-    async def start_milestone(self, pid: str, mid: str) -> dict:
-        """A person's go-ahead for a kept milestone: open its round and start the analyst."""
+    async def lead_start_milestone(self, pid: str, agent_id: str, mid: str) -> dict:
+        """The lead's start, with a person's go-ahead: a stop, a pause and Kill hold it as they hold moshpit's own."""
+        with stops.by_moshpit():
+            return await self.start_milestone(pid, mid, lead=agent_id)
+
+    async def start_milestone(self, pid: str, mid: str, *, lead: str | None = None) -> dict:
+        """A person's start of a kept milestone, or the `lead`'s with their go-ahead: open its round and start the
+        analyst. Either uses the go-ahead up."""
+        used: list[str | None] = []
         with self.conn() as c:
-            number, prompt = self.open_milestone(c, pid, mid)
+            number, prompt = self.open_milestone(c, pid, mid, lead=lead, used=used)
         try:
             run = await self._start_round(pid, "analyst", prompt, number)
         except BaseException:
             with self.conn() as c:
                 rounds.forget(c, pid, number)
+                go_ahead.give_back(c, pid, mid, used[0])
                 c.commit()
             raise
         publish(self.bus, pid, "plan", event="milestones")
         return run
 
-    def open_milestone(self, c, pid: str, mid: str) -> tuple[int, str]:
-        """The checks and the new round in one step under the write lock: (number, the analyst's prompt). Commits."""
+    def open_milestone(self, c, pid: str, mid: str, *, lead: str | None = None,
+                       used: list | None = None) -> tuple[int, str]:
+        """The checks and the new round in one step under the write lock: (number, the analyst's prompt). Commits.
+        `used` gets the go-ahead this start takes."""
         db.begin_write(c)  # two starts at once: the second sees the first
         p = self.project(c, pid)
         self.require_phase(p, "build")
+        if lead:
+            go_ahead.check(c, p, mid)
         future.only_kept(c, pid, mid)
         mgr = self.get_mgr()
         runs = [r for (project, r) in mgr.live if project == pid] + list(mgr.pending_runs(pid))
         if any(m["id"] == mid for r in runs for m in future.told(c, pid, r)):
             raise GateError(409, "MILESTONE_BEING_PLANNED", f"a planner was told to plan {mid}; wait until it is done")
-        number = rounds.create(c, p, mid, self.actor)
+        number = rounds.create(c, p, mid, lead or self.actor, actor_type="agent" if lead else "human")
+        taken = go_ahead.take(c, pid, mid)
+        if used is not None:
+            used.append(taken)
         prompt = rounds.analyst_prompt(c, p, mid)
         c.commit()
         return number, prompt
