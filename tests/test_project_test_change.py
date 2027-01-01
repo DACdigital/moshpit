@@ -2,18 +2,20 @@
 decided like a wanted change of a scenario, written by the item's test task, merged with the code."""
 
 import asyncio
+import threading
 from pathlib import Path
 
 import pytest
 
 from moshpit import audit, notes, stops
 from moshpit.flow import scenario_change, stall
-from moshpit.gates import approvals
+from moshpit.gates import approvals, tasks
 from moshpit.gates.errors import GateError
 from tests.flow_env import builder, commit_in
 from tests.scenario_change_env import QUOTE, UI, WHY, approve, code_of, question, set_autonomy
 from tests.test_acceptance import to_scenario_gate
 from tests.test_acceptance_earlier import R1_TESTS, two_items  # noqa: F401 - the fixture
+from tests.waiting import hold_open
 
 PROJECT = """import unittest
 import add
@@ -523,6 +525,32 @@ def test_a_late_order_brings_the_stuck_code_task_back(p, kind, files):
     assert on_main(f, NAME) == NEW_TESTS.strip() and "add A B" in on_main(f, "add.py")
 
 
+def test_a_stuck_code_task_whose_run_still_lives_is_left_to_it(p):
+    f, release = p, threading.Event()
+
+    async def hold(client, text, tools):
+        await hold_open(release)
+
+    f.script.on["backend-dev"] = hold
+    f.ok(f.post("/tasks/T-1/assign"), 201)
+    f.c.portal.call(f.c.app.state.flow.review_step_failed, "demo", "T-1", stall.STALLED_AGAIN, "stalled", "builder_restart")
+    order(f)
+    f.ok(f.post("/tasks/T-2/assign"), 201)
+    review_of_tests(f)
+    f.c.portal.call(asyncio.sleep, 1)
+    assert f.task("T-1")["status"] == "stuck"
+    release.set()
+
+
+def test_a_task_with_no_files_change_takes_its_own_test_files(p):
+    f = p
+    writes(f, {})
+    f.script.on["backend-dev"] = builder({"add.py": NEW_CODE, NAME: NEW_TESTS})
+    build(f)
+    merge(f)
+    assert on_main(f, NAME) == NEW_TESTS.strip()
+
+
 def open_question(f):
     flow = f.c.app.state.flow
     with flow.conn() as c:
@@ -541,10 +569,21 @@ def a_second_change_waits(f):
     assert order(f, files=["test_second.py"], by="lead")["status"] == "proposed"
 
 
-@pytest.mark.parametrize("holds", [open_question, a_person_stopped_it, a_second_change_waits])
-def test_a_stuck_code_task_that_something_else_holds_stays_stuck(p, holds):
+def a_person_set_it_stuck(f):
+    with f.c.app.state.flow.conn() as c:
+        for to in ("ready", "building", "stuck"):
+            tasks.apply_transition(c, "demo", "T-1", to, actor_type="human", actor_id="po", via="api")
+        c.commit()
+
+
+@pytest.mark.parametrize("kind, holds", [
+    ("builder_restart", open_question), ("builder_restart", a_person_stopped_it),
+    ("builder_restart", a_second_change_waits), ("review", a_second_change_waits),
+    ("builder_restart", a_person_set_it_stuck),
+], ids=["an open question", "a person's stop", "a second change", "a second change, at its review", "set by a person"])
+def test_a_stuck_code_task_that_something_else_holds_stays_stuck(p, kind, holds):
     f = p
-    stuck_builder(f, "builder_restart", {})
+    stuck_builder(f, kind, {})
     holds(f)
     order(f)
     f.ok(f.post("/tasks/T-2/assign"), 201)

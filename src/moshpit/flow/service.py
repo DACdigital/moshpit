@@ -3912,21 +3912,18 @@ class FlowService:
 
     async def _wake_for_tests(self, pid: str, tid: str) -> None:
         """The new tests of a wanted change of this code task are reviewed. A code task that stopped by then (it was
-        stuck when the change was ordered) goes on: through its review step again, or back to the builders. Never one
-        that waits for an answer or that a person stopped."""
+        stuck when the change was ordered) goes on: through its review step again, or back to the builders. A builder
+        task that waits for an answer, has a live run or was set stuck in another way is left alone."""
         with stops.by_moshpit():
             with self.conn() as c:
                 db.begin_write(c)
-                if tasks.get(c, pid, tid)["status"] != "stuck":
-                    return
                 try:
                     scenario_change.new_tests(c, self.project(c, pid), tid)
                 except GateError:  # another change of the task still waits for its tests
                     return
                 via = retry.stuck_via(c, pid, tid)
-                review = via == retry.VIA
+                review = via == retry.VIA and retry.review_step_stuck(c, pid, tid)
                 if not review and not (via in retry.LEAD_VIAS and retry.restartable(c, pid, tid)
-                                       and not stops.work_stopped_at(c, pid, tid)
                                        and tid not in self.get_mgr().active_task_ids(pid)):
                     return
                 self._refuse_in_hold(c, pid, tid)  # a stop or a pause keeps this step until it lifts

@@ -197,7 +197,7 @@ def _is_file(repo: Path | str, commit: str, path: str) -> bool:
 def _specified(conn: sqlite3.Connection, pid: str, path: str) -> bool:
     """`path` is an acceptance test moshpit has a spec or scenarios for: its folder is an item's. It changes by an order
     for that item's scenarios, never by name."""
-    if not path.startswith("tests/acceptance/") or path.count("/") < 3:
+    if not path.startswith("tests/acceptance/"):
         return False
     item = path.split("/")[2]
     return conn.execute("SELECT 1 FROM spec WHERE project_id = ? AND item_id = ? UNION SELECT 1 FROM scenario_set WHERE"
