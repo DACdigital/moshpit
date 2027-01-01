@@ -14,7 +14,6 @@ from moshpit.flow.codemap import shown
 from moshpit.flow.gitio import git
 from moshpit.gates.errors import GateError
 from moshpit.marks import unmark
-from moshpit.privacy import hide_secrets
 
 TOOL = "moshpit_built_read"
 # Roles that never get it: they read pages anybody can write, write the documents or scenarios that are signed, or
@@ -44,7 +43,7 @@ def _groups(conn: sqlite3.Connection, project: dict) -> list[dict]:
 
 def _safe(text: str) -> str:
     """One line of text of the project, for a prompt: no secret, home folder, mark of moshpit or line break."""
-    return shown(unmark(hide_secrets(text)))  # routes and paths stay: they are what a line of code is about
+    return shown(unmark(built_store.clean(text)))  # routes and paths stay: they are what a line of code is about
 
 
 def _name(area: str) -> str:
@@ -143,7 +142,7 @@ def for_builder(conn: sqlite3.Connection, project: dict, owns: list[str] | None)
     except (GateError, OSError):  # which lines are the task's cannot be told
         return "\n".join(out if owns is None else [*out, overview(conn, project)])
     # a reader's area name is stored without secrets (built_store), so the names of the cut are compared the same way
-    names = {hide_secrets(a["name"]): a["name"] in owned for a in code}
+    names = {built_store.clean(a["name"]): a["name"] in owned for a in code}
     mine = [g for g in groups if names.get(g["area"], True)]
     block = _block(mine, MAX_BUILDER) if mine else [HEAD, END]
     if not owned:
