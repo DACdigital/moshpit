@@ -1,15 +1,14 @@
 """The stored reading of a project: a reader run's report, and what it opened."""
 
-import json
 
 import pytest
 
-from moshpit import db, reader
+from moshpit import db
 from moshpit.events import append_run_event
 from moshpit.flow import reading
 from moshpit.privacy import safe_text
 from tests.test_appraisal_writer import build  # noqa: F401
-from tests.test_reader_role import add_reader, copy_of, ended, start_reader
+from tests.test_reader_role import add_reader, copy_of, ended
 
 FILES = ["README.md", "src/a.py"]
 
