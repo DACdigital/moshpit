@@ -44,9 +44,8 @@ def guard_write(request: Request) -> None:
     pid = request.path_params.get("pid")
     if pid is None or request.method in ("GET", "HEAD", "OPTIONS"):
         return
-    prefix = f"/v1/projects/{pid}"
-    path = request.url.path
-    if not path.startswith(prefix + "/") or _OPEN.fullmatch(path.removeprefix(prefix)):
+    # what comes after the project's id; a path of another shape matches nothing open, so it is refused
+    if _OPEN.fullmatch(request.url.path.partition(f"/projects/{pid}")[2]):
         return
     conn = db.connect(request.app.state.db_path)
     try:

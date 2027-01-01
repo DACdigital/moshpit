@@ -2065,8 +2065,6 @@ class RunManager:
             if reading != (e.snapshot is not None) or (e.snapshot is not None
                                                         and not commit_copy.is_copy(self.run_dir, e.snapshot)):
                 raise RunError(409, "READER_WITHOUT_COPY", reader.COPY_MESSAGE)
-            if not reading:  # also what waited in the queue or was handed over
-                self._refuse_unsigned(c, e.project_id)
             e.seat_key = self._seat_key(c, agent)
             setup = resolve_setup(role, agent)
             if writer or reading or e.done_only:  # no server its files name is looked up: none is loaded, and none can stop it
