@@ -1991,8 +1991,7 @@ class FlowService:
     # the round of a milestone kept for later -------------------------------------------------
 
     async def start_milestone(self, pid: str, mid: str) -> dict:
-        """A person's go-ahead for a kept milestone: open its round and start the analyst. No route calls it yet; the
-        Start button brings one."""
+        """A person's go-ahead for a kept milestone: open its round and start the analyst."""
         with self.conn() as c:
             number, prompt = self.open_milestone(c, pid, mid)
         try:
@@ -2278,8 +2277,15 @@ class FlowService:
                 rounds.drop(c, pid, number, "the signature was withdrawn")
                 c.commit()
             publish(self.bus, pid, "plan", event="milestones")
+            await self._stop_writers(pid, number)
         await self.apply_round(pid)
         await self.design_round(pid, number)
+        if status == "plan":  # an answer for a gone planner, kept while another one wrote: tried again once that is done
+            async with self._held_lock:
+                with self.conn() as c:
+                    held = [r for r in stops.kept(c) if r["step"] == "_tell_asker" and r["project_id"] == pid]
+                for step in held:
+                    await self._replay_step(step)
         try:
             await self.plan_round(pid)
         except GateError as e:
@@ -2298,7 +2304,7 @@ class FlowService:
 
     async def retry_round(self, pid: str) -> None:
         """A person's: the run of the open round stopped, start it again. A start that fails leaves the round as it
-        was and says so. No route calls it yet."""
+        was and says so."""
         with self.conn() as c:
             db.begin_write(c)
             p = self.project(c, pid)
@@ -2341,21 +2347,57 @@ class FlowService:
         return None if row[f"{role}_run"] == "" or self._round_at_work(c, pid, row, role) else role
 
     async def drop_round(self, pid: str) -> None:
-        """A person's: the milestone stays kept, nothing of the brief changed. No route calls it yet."""
+        """A person's: the milestone stays kept, nothing of the brief changed."""
         with self.conn() as c:
             db.begin_write(c)
             row = rounds.abandon(c, pid, self.actor)
-            at_work = [role for role in ("analyst", "architect") if self._round_at_work(c, pid, row, role)]
             c.commit()
         publish(self.bus, pid, "plan", event="milestones")
+        await self._stop_writers(pid, row["number"])
+
+    async def _stop_writers(self, pid: str, number: int) -> None:
+        """The analyst and the architect still at work on a round that was dropped."""
+        with self.conn() as c:
+            row = rounds.get(c, pid, number)
+            at_work = [role for role in ("analyst", "architect") if self._round_at_work(c, pid, row, role)]
         for role in at_work:
             await self.get_mgr().stop_role(pid, role)
+
+    def round_view(self, c, p: dict) -> dict | None:
+        """The newest round of the project for its page; None when there is none or it was dropped."""
+        pid = p["id"]
+        row = c.execute("SELECT * FROM milestone_round WHERE project_id = ? ORDER BY number DESC LIMIT 1",
+                        (pid,)).fetchone()
+        if row is None or row["status"] == "dropped":
+            return None
+        m = c.execute("SELECT name, goal, features FROM milestone WHERE project_id = ? AND id = ?",
+                      (pid, row["milestone_id"])).fetchone()
+        card = rounds.approval_of(c, pid, row["number"]) if row["status"] == "sign" else None
+        shown = approvals.get(c, pid, card["id"]) if card and card["status"] == "open" else None
+        working = stopped = None
+        if row["status"] in ("questions", "plan"):
+            role = "planner" if row["status"] == "plan" else "analyst" if row["delivers"] is None else "architect"
+            if self._round_at_work(c, pid, row, role):
+                working = role
+            elif not (role == "planner" and row["planner_run"] is None and self.plan_writer(c, pid)):  # it waits its turn
+                stopped = self._round_stopped(c, pid, row)
+        built = [f"{i['id']} {i['title']}" for ms in plan.get_roadmap(c, pid)["milestones"] for i in ms["items"]
+                 if i["status"] == "done"]
+        return {"number": row["number"], "status": row["status"], "mid": row["milestone_id"], "name": m["name"],
+                "goal": m["goal"], "features": json.loads(m["features"] or "[]"), "delivers": row["delivers"],
+                "screens": bool(row["screens"]), "built": built,
+                "changes": [{**ch, "doc": discovery.DOC_OF[ch["section"]]} for ch in shown["payload"]["brief"]]
+                if shown else [],
+                "sections": sum(len(s) for s in discovery.DOCS.values()),
+                "card": {"id": shown["id"], "mode": shown["mode"]} if shown else None,
+                "working": working, "stopped": stopped}
 
     def _round_decided(self, c, a: dict) -> dict:
         pid, number = a["project_id"], a["payload"]["milestone_round"]["number"]
         if a["status"] == "withdrawn":
             rounds.drop(c, pid, number, "the signature was withdrawn")
             c.commit()
+            self._later(self._stop_writers, pid, number)
             return {}
         if a["status"] == "approved":
             self._later(self.apply_round, pid)

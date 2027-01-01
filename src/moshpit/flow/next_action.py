@@ -9,8 +9,8 @@ import time
 from datetime import datetime
 
 from moshpit import commands, seat
-from moshpit.flow import (acceptance, autopilot, buildstart, design, discovery, discovery_next, done, forge_flow, github_main, github_wait,
-                          plan, plan_run, replan, retry, rounds, stall, waiver)
+from moshpit.flow import (acceptance, autopilot, buildstart, design, discovery, discovery_next, done, forge_flow, future, github_main,
+                          github_wait, plan, plan_run, replan, retry, rounds, stall, waiver)
 from moshpit.gates import approvals, routing
 from moshpit.gates.errors import GateError
 from moshpit.integrations import review_post
@@ -326,6 +326,9 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None, *, merge_on_git
             return act("approve", f"Check {_plural(len(rest), 'backstage pass', 'backstage passes')}",
                        "Approvals are waiting for your decision.", "approvals", "Check", len(rest))
         proposals = [a for a in open_ap if a["gate"] == "proposal"]
+        if proposals and proposals[0]["payload"].get("milestone_round") and (signing := rounds.open_round(conn, pid)):
+            return act("approve", f"Sign the change for {signing['milestone_id']}", proposals[0]["title"], "round",
+                       "Review", len(proposals))
         if proposals:
             return act("approve", f"Decide {_plural(len(proposals), 'proposal', 'proposals')}",
                        proposals[0]["title"], "inbox", "Decide", len(proposals))
@@ -518,13 +521,17 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None, *, merge_on_git
             return act("lead_waits", f"{_plural(waiting, 'approval waits', 'approvals wait')} for the lead",
                        "The lead is not working on it now. Take a pass over in Approvals to decide it yourself.", "approvals",
                        "Open", waiting)
-        if round_ := rounds.open_round(conn, pid):  # no button yet: the milestone's card brings one
+        if round_ := rounds.open_round(conn, pid):
             role = "planner" if round_["status"] == "plan" else "analyst" if round_["delivers"] is None else "architect"
-            if round_["status"] in ("questions", "plan") and mgr and rounds.at_work(conn, mgr, pid, round_, role):
-                return act("wait", f"The crew is preparing {round_['milestone_id']}",
-                           "It is being planned." if round_["status"] == "plan" else
-                           "The crew works out what it changes; you sign that before it is planned.", "home", "Open",
-                           waiting_on="agents")
+            if round_["status"] in ("questions", "plan") and mgr:
+                if rounds.at_work(conn, mgr, pid, round_, role):
+                    return act("wait", f"The crew is preparing {round_['milestone_id']}",
+                               "It is being planned." if round_["status"] == "plan" else
+                               "The crew works out what it changes; you sign that before it is planned.", "round", "Open",
+                               waiting_on="agents")
+                if round_[f"{role}_run"]:  # "" is a start under way, None none tried yet
+                    return act("stuck", f"The {role} of {round_['milestone_id']} stopped",
+                               "Start it again on the milestone's page.", "round", "Open")
         if round_ and round_["status"] == "design" and not (mgr and mgr.role_busy(pid, "designer")):
             return act("review_design", f"Design the screens of {round_['milestone_id']}",
                        "The change is signed and its screens change.", "design", "Open")
@@ -592,6 +599,15 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None, *, merge_on_git
                 finished.update(built)
                 n = len(built["tasks"])
                 title, detail = f"Built: {n} of {n} {'task is' if n == 1 else 'tasks are'} done", ""
+            milestones = plan.get_roadmap(conn, pid)["milestones"]
+            if not rounds.open_round(conn, pid) and (later := future.kept(conn, pid, [m["id"] for m in milestones])):
+                mid, name = later[0]["id"], later[0]["name"]
+                last = next((m["id"] for m in reversed(milestones) if m["status"] == "done"), None)
+                a, w = act("idle", f"{last} is done. What is next?" if last else "What is next?",
+                           f"{mid} {name} is next on the roadmap. Starting it asks you only about that change.",
+                           "home", f"Start {mid}", do="start_milestone")
+                a["item"] = mid
+                return a, w
             return act("idle", title, detail, "home", "Plan more work", do="plan_more")
         return act("idle", title, detail, phase if phase in ("discovery", "design") else "roadmap", "Open")
 
