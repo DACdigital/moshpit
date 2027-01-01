@@ -79,6 +79,16 @@ def _block(groups: list[dict], room: int) -> list[str]:
     return [*out, END]
 
 
+def page_file(groups: list[dict], commit: str) -> str:
+    """The page as `.moshpit/whats-built.md` keeps it, whole. `groups`: built_store.lines."""
+    order = {s: n for n, s in enumerate(reader.SECTIONS)}
+    out = ["# What's built", "", f"Signed by a person. Read at commit {commit}."]
+    for group in sorted(groups, key=lambda g: order.get(g["area"], len(order))):  # the sections, then the areas
+        out += ["", f"## {_name(group['area'])}", "",
+                *(f"- {_safe(x['text'])} ({_BY[x['author']]})" for x in group["lines"])]
+    return "\n".join(out) + "\n"
+
+
 def overview(conn: sqlite3.Connection, project: dict) -> str:
     """The whole page, cut to MAX_OVERVIEW. Empty for a project that is not signed or has no line."""
     groups = _groups(conn, project)

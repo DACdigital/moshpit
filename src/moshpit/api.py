@@ -23,6 +23,7 @@ from moshpit import sandbox as project_sandbox
 from moshpit.command_routes import router as command_router
 from moshpit.appraisals import install as install_appraisal_routes
 from moshpit.attach_routes import close as close_attach, router as attach_router
+from moshpit.built_routes import install as install_built_routes
 from moshpit.reading_routes import router as reading_router
 from moshpit.compare import install as install_compare_routes
 from moshpit.events import EventBus, event_stream
@@ -420,6 +421,7 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
     app.include_router(finding_router)
     app.include_router(note_router)
     app.include_router(attach_router)
+    install_built_routes(app)
     app.include_router(reading_router)
     # Off, and nothing in the product sets it: first a reader runs with the real CLI, and nothing but the readers
     # may work on a project that nobody signed for (flow/reading_page.py).

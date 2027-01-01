@@ -83,10 +83,10 @@ def _row(conn: sqlite3.Connection, aid: str) -> sqlite3.Row:
     return row
 
 
-def _refuse_moshpit(repo: Path) -> None:
+def _refuse_moshpit(repo: Path, advice: str = "add it as a project instead") -> None:
     moshpit = repo / ".moshpit"
     if moshpit.exists() or moshpit.is_symlink():
-        raise GateError(409, "ALREADY_HAS_MOSHPIT", "this folder already has .moshpit/: add it as a project instead")
+        raise GateError(409, "ALREADY_HAS_MOSHPIT", f"this folder already has .moshpit/: {advice}")
 
 
 def _view(conn: sqlite3.Connection, row: sqlite3.Row, checkout: dict) -> dict:
@@ -176,29 +176,55 @@ def get(aid: str, request: Request, conn: sqlite3.Connection = Conn) -> dict:
             "left_out_total": len(cut_areas["left_out"])}
 
 
-def close(conn: sqlite3.Connection, pid: str, aid: str, actor: str) -> None:
-    """The yes, in the transaction that makes or saves project `pid`: it starts in Build, with no Discovery."""
+def close(conn: sqlite3.Connection, pid: str, aid: str, actor: str, state: str = "skipped",
+          action: str = "skipped reading") -> None:
+    """The yes, in the transaction that makes or saves project `pid`: it starts in Build, with no Discovery. A project
+    that a reading made has its rows already, so its phase is moved here too."""
     note = conn.execute("SELECT note FROM attach WHERE id = ?", (aid,)).fetchone()["note"]
     if note:
         notes.add(conn, pid, note, "/attach", actor)
     conn.execute("UPDATE phase SET status = 'done' WHERE project_id = ? AND id IN ('discovery', 'design')", (pid,))
-    conn.execute("UPDATE attach SET state = 'skipped' WHERE id = ?", (aid,))
-    audit.record(conn, pid, "skipped reading", "project", pid, {}, actor_id=actor)
+    conn.execute("UPDATE phase SET status = 'active', started_at = COALESCE(started_at, ?)"
+                 " WHERE project_id = ? AND id = 'build'", (now(), pid))
+    conn.execute("UPDATE project SET current_phase = 'build' WHERE id = ?", (pid,))
+    conn.execute("UPDATE attach SET state = ? WHERE id = ?", (state, aid))
+    audit.record(conn, pid, action, "project", pid, {}, actor_id=actor)
 
 
-def _write(request: Request, row: sqlite3.Row, repo: Path) -> None:
-    """moshpit's own files, committed on the recorded branch, for a project that starts in Build with no brief."""
+def ready_to_write(request: Request, row: sqlite3.Row, advice: str = "add it as a project instead") -> Path:
+    """The folder of an attach row, when moshpit's own files may be committed there now.
+    `advice`: what to say to do when the folder has `.moshpit/` already."""
+    repo = _folder(request, row["repo_path"])
+    _refuse_moshpit(repo, advice)
+    try:
+        switched = register_branch(repo) != row["branch"]
+        check_not_removed(repo)
+    except TemplateError as e:
+        raise GateError(409, "ATTACH_REFUSED", str(e)) from None
+    if switched:
+        raise GateError(409, "ATTACH_REFUSED", f"check out {row['branch']}, the branch that was looked at, and try again")
+    if why := check_worktree_dir(repo, DEFAULT_WORKTREE_DIR):  # the load would refuse it, after the commit
+        raise GateError(409, "ATTACH_REFUSED", why)
+    return repo
+
+
+def write_files(request: Request, row: sqlite3.Row, repo: Path, built: str | None = None,
+                retry: str = "remove .moshpit/ and skip again, or commit it yourself and add the folder as a project"
+                ) -> None:
+    """moshpit's own files, committed on the recorded branch, for a project that starts in Build with no brief.
+    `built` is the copy of "What's built"; `retry` says what to do after a failed commit."""
     app = request.app.state
     owner = discovery.decision_owner(app.runs.data_dir, row["id"], app.actor)
     types = None if row["project_type"] is None else json.loads(row["project_type"])
     try:
         give_identity(repo, row["id"])
         write_template(repo, row["name"], row["id"], project_type=types, share=row["share"], phase="build",
-                       max_agents=row["max_agents"], main_branch=row["branch"], brief=discovery.brief_with_owner(owner))
+                       max_agents=row["max_agents"], main_branch=row["branch"], brief=discovery.brief_with_owner(owner),
+                       built=built)
     except CommitFailed as e:
         what = ".moshpit/ and .gitignore were" if e.gitignore else ".moshpit/ was"
         raise GateError(409, "COMMIT_FAILED", f"{what} written but git did not commit. Fix what stops the commit, then "
-                        "remove .moshpit/ and skip again, or commit it yourself and add the folder as a project") from None
+                        + retry) from None
     except OSError:
         raise GateError(409, "WRITE_FAILED", "the project files could not be written; check the folder, remove "
                         ".moshpit/ if it is there and try again") from None
@@ -213,22 +239,12 @@ async def skip(aid: str, request: Request, conn: sqlite3.Connection = Conn) -> d
               and not conn.execute("SELECT 1 FROM reading WHERE project_id = ?", (aid,)).fetchone())
     if row["state"] != "looking" and not unread:
         raise GateError(409, "ATTACH_STATE", f"this folder is '{row['state']}'; there is no reading to skip")
-    repo = _folder(request, row["repo_path"])
-    _refuse_moshpit(repo)
-    try:
-        switched = register_branch(repo) != row["branch"]
-        check_not_removed(repo)
-    except TemplateError as e:
-        raise GateError(409, "ATTACH_REFUSED", str(e)) from None
-    if switched:
-        raise GateError(409, "ATTACH_REFUSED", f"check out {row['branch']}, the branch that was looked at, and try again")
+    repo = ready_to_write(request, row)
     taken = [(p["id"], p["repo_path"]) for p in
              conn.execute("SELECT id, repo_path FROM project WHERE id = ? OR repo_path = ?", (aid, str(repo)))]
     if taken and not (unread and taken == [(aid, str(repo))]):  # the failed start's own rows
         raise GateError(409, "PROJECT_EXISTS", "a project with this name or folder is already there")
-    if why := check_worktree_dir(repo, DEFAULT_WORKTREE_DIR):  # the load would refuse it, after the commit
-        raise GateError(409, "ATTACH_REFUSED", why)
-    _write(request, row, repo)
+    write_files(request, row, repo)
     actor = request.app.state.actor
     try:
         sync_project(conn, repo, actor_id=actor, then=lambda c, pid: close(c, pid, aid, actor))
