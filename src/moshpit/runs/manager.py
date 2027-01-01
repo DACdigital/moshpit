@@ -32,6 +32,7 @@ from moshpit.events import EventBus, append_run_event
 from moshpit.flow import evidence as task_evidence
 from moshpit.flow import browser as browser_driver
 from moshpit.flow import chat_card, hygiene, lead_chat, mobilecheck, retry, stall, start_queue, team_findings
+from moshpit.flow import reading as stored_reading
 from moshpit.flow import snapshot as commit_copy
 from moshpit.flow.builder_prompt import builder_prompt, kept_note
 from moshpit.gates import tasks as gate_tasks
@@ -3822,6 +3823,7 @@ class RunManager:
     def recover(self) -> None:
         """After a restart no process is alive: mark leftover running runs interrupted."""
         scratch.sweep(self.run_dir)
+        commit_copy.sweep(self.run_dir)
         try:
             uvcache.prune(self.run_dir, keep=self._kept_caches(), tag=self.cache_tag)
         except (OSError, sqlite3.Error) as ex:
@@ -4482,8 +4484,9 @@ class _Tools:
     async def reading_write(self, report: Any) -> str:
         if self.lv.role_id != reader.ROLE:
             raise PermissionError("only the code reader reports a reading")
-        reader.check_report(report)
-        raise ValueError("no reading is waiting for this report")  # nothing asks for one yet
+        with self.m._db() as c:
+            stored_reading.take_report(c, self.lv.project_id, self.lv.run_id, report, cast(str, self.lv.entry.snapshot))
+        return "The report is stored."
 
     def _fetcher_only(self) -> None:
         if self.lv.role_id != "fetcher":
