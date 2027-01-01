@@ -5070,9 +5070,13 @@ class FlowService:
         if outside:
             payload["outside_owns"] = outside
         payload |= reviewed.changes_since(c, p, tid, main_sha, head_sha)
+        pinned = (earlier and earlier[0].get("head") == head_sha and earlier[0].get("scenario_changes")) or []
+        if pinned:  # the merge compares them too
+            payload["scenario_changes"] = pinned
         if tests := earlier and earlier[0].get("tests_with"):  # the merge still compares them
             payload["tests_with"] = tests
-            if beside := acceptance.outside_tests(repo, main_sha, tests["commit"]):
+            named = {path for x in pinned for path in x.get("named", [])}
+            if beside := [f for f in acceptance.outside_tests(repo, main_sha, tests["commit"]) if f not in named]:
                 payload["tests_outside"] = beside
         if setup := self._steers_tests(p, main_sha, head_sha, seen):
             payload["test_setup"] = setup
