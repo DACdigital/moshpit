@@ -118,6 +118,8 @@ def test_create_does_not_drop_typed_material_silently(browser, app):
         page.goto(f"{base}/#/new")
         form = step_three(page, repo)
         form.get_by_label("Links", exact=True).fill(LINK)
+        # the word is tied to the press: a waiting draft is silent until Create is pressed
+        assert page.get_by_role("alert").count() == 0, "the alert shows before the Create press"
 
         page.get_by_role("button", name="Create project").click()
         # The word comes with the press (about 0 s); 5 s is the safety net, and on the fault no word ever comes.
@@ -127,9 +129,19 @@ def test_create_does_not_drop_typed_material_silently(browser, app):
         assert not posts, f"Create went ahead and dropped the typed material: {posts}"
         assert "/p/" not in page.url, f"Create navigated away with the material dropped: {page.url}"
 
+        # tied to the step too: Back leaves step 3 and the alert with it, Next brings both back
+        page.get_by_role("button", name="Back").click()
+        page.locator("#w-agents").wait_for()
+        assert page.get_by_role("alert").count() == 0, "the alert shows off step 3"
+        page.get_by_role("button", name="Next", exact=True).click()
+        form = page.locator(".src-form")
+        form.wait_for()
+        assert page.get_by_role("alert").count() == 1, "coming back to step 3 loses the word"
+
         form.get_by_role("button", name="Add link").click()  # the draft is added: the chip lists it, the fields clear
         page.get_by_role("button", name="Remove source").wait_for()
         assert form.get_by_label("Links", exact=True).input_value() == "", "a worked add clears the Links field"
+        assert page.get_by_role("alert").count() == 0, "the alert stays after Add took the draft"
         page.get_by_role("button", name="Create project").click()
         page.wait_for_url(lambda url: "/p/" in url)
         assert posts and any(s.get("kind") == "link" and s.get("ref") == LINK for s in posts[-1].get("sources", [])), \
