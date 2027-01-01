@@ -4,8 +4,8 @@ One row per line, append-only: nothing here updates or deletes a row. A person's
 `corrects` names the line it replaces in the view; the named row stays for the record. Ids are L-1, L-2, ... per
 project, counted from the rows, so they do not repeat.
 
-A reader's text and area come from a model and are scrubbed with `privacy.safe_text` (secrets on) before they
-are stored; a person's words are stored as written.
+A reader's text and area come from a model and lose their keys, passwords, home folders and the queries of full
+URLs (`clean`, which keeps routes and paths) before they are stored; a person's words are stored as written.
 
 No commit and no write lock here: the caller holds them, as in flow/rounds.py.
 """
@@ -13,7 +13,12 @@ No commit and no write lock here: the caller holds them, as in flow/rounds.py.
 import sqlite3
 
 from moshpit.db import now
-from moshpit.privacy import safe_text
+from moshpit.privacy import cut_queries, hide_secrets
+
+
+def clean(text: str) -> str:
+    """Text of the project as the page keeps and shows it: no key, password, home folder or query of a full URL."""
+    return cut_queries(hide_secrets(text))
 
 
 def add_line(conn: sqlite3.Connection, project_id: str, area: str, text: str, author: str,
@@ -22,10 +27,10 @@ def add_line(conn: sqlite3.Connection, project_id: str, area: str, text: str, au
 
     ValueError when `corrects` names a line that is not in this project, is in another area than `area`, is a
     person's line and the caller is a reader, or is already corrected; the table refuses an unknown `author`.
-    A reader's text and area are scrubbed (safe_text with secrets on), a person's words are stored as written."""
+    A reader's text and area are scrubbed (clean), a person's words are stored as written."""
     if author == "reader":
-        text = safe_text(text, secrets=True)
-        area = safe_text(area, secrets=True)
+        text = clean(text)
+        area = clean(area)
     if corrects is not None:
         target = conn.execute("SELECT area, author FROM built_line WHERE project_id = ? AND id = ?",
                               (project_id, corrects)).fetchone()
