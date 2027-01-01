@@ -836,3 +836,14 @@ CREATE TABLE IF NOT EXISTS reading_run (
   n INTEGER NOT NULL,
   PRIMARY KEY (project_id, run_id)
 );
+-- The project's own rules (schema 56, flow/project_rules.py): instruction files a person ticked. body is the
+-- accepted text; sha is the git blob it was read from.
+CREATE TABLE IF NOT EXISTS project_rule (
+  project_id TEXT NOT NULL REFERENCES project(id),
+  path TEXT NOT NULL,
+  sha TEXT NOT NULL,
+  body TEXT NOT NULL,
+  accepted_by TEXT NOT NULL,
+  accepted_at TEXT NOT NULL,
+  PRIMARY KEY (project_id, path)
+);
