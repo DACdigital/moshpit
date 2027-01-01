@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from moshpit import notes
+from moshpit import audit, notes
 from moshpit.flow import scenario_change
 from moshpit.gates import approvals
 from tests.flow_env import builder, commit_in
@@ -189,6 +189,7 @@ def test_a_newer_main_version_of_the_file_is_not_undone(p):
 @pytest.mark.parametrize("name", [
     "add.py", "tests/acceptance/R-0/test_add.py", "conftest.py", "tests/conftest.py", "tests/__init__.py",
     "test_missing.py", "../test_usage.py", ".moshpit/tests/test_x.py", "tests", "tests/link.py", "tests/*.py",
+    "tests/tox.ini", "tests/deep/conftest.py", "tests/deep/__init__.py",
 ])
 def test_only_a_plain_test_file_of_the_project_can_be_named(p, name):
     f = p
@@ -199,6 +200,9 @@ def test_only_a_plain_test_file_of_the_project_can_be_named(p, name):
     (f.repo / ".moshpit" / "tests").mkdir(parents=True, exist_ok=True)
     (f.repo / ".moshpit" / "tests" / "test_x.py").write_text("")
     (f.repo / "conftest.py").write_text("")
+    (f.repo / "tests" / "deep").mkdir()
+    for steers in ("tox.ini", "deep/conftest.py", "deep/__init__.py"):
+        (f.repo / "tests" / steers).write_text("")
     f.git("add", "-A")
     f.git("add", "-f", ".moshpit/tests/test_x.py")
     f.git("commit", "-q", "-m", "files that may not be named")
@@ -310,6 +314,18 @@ def decision(f, by="human"):
     return row["object_id"]
 
 
+def gate_note(f, by="human", replaced=False):
+    """A decision recorded for the note a gate was decided with, not for an answer."""
+    did = decision(f)
+    with f.c.app.state.flow.conn() as c:
+        c.execute("UPDATE approval SET gate = 'risky', decision_note = ?, decider_kind = ? WHERE project_id = 'demo' AND"
+                  " title = 'What must add do?'", (f"Yes, {QUOTE}.", by))
+        if replaced:
+            audit.record(c, "demo", "overrode decision", "decision", did, {"new": "D-99", "answer": "No."})
+        c.commit()
+    return did
+
+
 def note(f, taken=True):
     with f.c.app.state.flow.conn() as c:
         nid = notes.add(c, "demo", f"Please: {QUOTE}.", "/p/demo", "po")["id"]
@@ -326,8 +342,11 @@ def note(f, taken=True):
     (note, "approved"),
     (lambda f: note(f, taken=False), "proposed"),
     (question, "approved"),
+    (gate_note, "approved"),
+    (lambda f: gate_note(f, "lead"), "proposed"),
+    (lambda f: gate_note(f, replaced=True), "proposed"),
 ], ids=["a person's decision", "the lead's decision", "no such decision", "the wish the person typed", "a note not asked yet",
-        "a person's answer"])
+        "a person's answer", "a person's note on a gate", "the lead's note on a gate", "a replaced note"])
 def test_the_sources_of_a_lead_order(p, source, want):
     f = p
     assert lead_order(f, source(f))["status"] == want
