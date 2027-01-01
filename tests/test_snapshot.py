@@ -359,3 +359,11 @@ def test_another_moshpit_starting_does_not_remove_a_copy_in_use(tmp_path, monkey
     snap = snapshot.make(repo, _git(repo, "rev-parse", "HEAD"), home / ".moshpit")
     create_app(tmp_path / "other.db")  # the same home and so the same copies, another database
     assert (snap.path / "a.py").is_file()
+
+
+def test_removing_a_copy_closes_its_lock(tmp_path, data_dir):
+    repo = _repo(tmp_path / "r", {"a.py": b"x = 1\n"})
+    commit = _git(repo, "rev-parse", "HEAD")
+    before = len(os.listdir("/proc/self/fd"))
+    snapshot.remove(data_dir, snapshot.make(repo, commit, data_dir).path)
+    assert len(os.listdir("/proc/self/fd")) == before
