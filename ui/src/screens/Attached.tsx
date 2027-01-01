@@ -1,7 +1,8 @@
-import { useState } from 'react'
+import { useCallback, useState } from 'react'
 import { Navigate, useNavigate, useParams } from 'react-router-dom'
 import { api } from '../api'
 import { useAsync } from '../hooks'
+import { useStore } from '../store'
 import { ErrorBox, Loading, PageHead, useAction } from '../ui'
 import AttachReading from './AttachReading'
 
@@ -21,6 +22,9 @@ export default function Attached() {
   const navigate = useNavigate()
   const q = useAsync(() => api.attach(aid!), [aid])
   const rq = useAsync(() => api.reading(aid!), [aid])
+  const { refresh } = useStore()
+  // the top bar counts the readers, and this page is not a project's, so no event tells it to look
+  const look = useCallback(() => { rq.reload(); refresh() }, [rq.reload, refresh])
   const noteRun = useAction()
   const skipRun = useAction()
   const [note, setNote] = useState<string | null>(null)  // null until the person types: the box then shows the saved note
@@ -69,8 +73,8 @@ export default function Attached() {
 
       <div className="attach">
         <div className="attach-col">
-          {open && reading && <AttachReading aid={d.id} view={reading} listing={d.areas} poll={rq.reload}
-            reload={() => { rq.reload(); if (looking) q.reload() }} />}
+          {open && reading && <AttachReading aid={d.id} view={reading} listing={d.areas} poll={look}
+            reload={() => { look(); if (looking) q.reload() }} />}
           {looking && !reading && (
             <section className="panel attach-areas-panel" aria-label="Areas of your project">
               <h2>Areas of your project</h2>
