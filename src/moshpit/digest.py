@@ -395,9 +395,11 @@ def approval_message(conn: sqlite3.Connection, project_id: str, approval_id: str
                 "or false. A change of scope, cost or an earlier decision goes to the PO: moshpit says so, and "
                 "only a second call with to_person true passes it on. "
                 f"Or moshpit_escalate({approval_id}, recommendation)." + record)
+    hold = (f" When the builder has nothing to change and the merge must wait for another task, do not reject: "
+            f"moshpit_decide({approval_id}, hold, reason, until=<task id>).") if a["gate"] == "merge" else ""
     return (f"Approval waiting for you: {_approval_line(conn, a)}\n{unmark(_since_review(payload))}"
             f"Decide with moshpit_decide({approval_id}, approve or reject, reason), "
-            f"or moshpit_escalate({approval_id}, recommendation)." + record)
+            f"or moshpit_escalate({approval_id}, recommendation)." + hold + record)
 
 
 def build_digest(conn: sqlite3.Connection, project_id: str, data_dir: Path | None = None) -> str:
@@ -431,7 +433,10 @@ def build_digest(conn: sqlite3.Connection, project_id: str, data_dir: Path | Non
     open_tasks = conn.execute(
         "SELECT id, title, status, agent_id FROM task WHERE project_id = ? AND status NOT IN ('done','cancelled')"
         " ORDER BY rowid LIMIT ?", (project_id, TASK_LIMIT)).fetchall()
+    from moshpit.flow import merge_hold  # lazy, as below
+    held = merge_hold.held(conn, project_id)
     out += [f"- {t['id']} [{t['status']}] {t['title']}" + (f" (agent {t['agent_id']})" if t["agent_id"] else "")
+            + (f" (merge waits for {held[t['id']]})" if t["id"] in held else "")
             for t in open_tasks]
 
     from moshpit.flow import retry  # lazy: the flow imports this module

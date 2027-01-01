@@ -24,6 +24,7 @@ import anyio
 from moshpit import audit, commands, db, notes as feedback, prompt_edit, role_edit, stops
 from moshpit.events import append_run_event
 from moshpit.flow.dispatcher import Dispatcher
+from moshpit.flow import merge_hold
 from moshpit.flow import acceptance, advisor, attach, autopilot, built_text, buildstart, chat_apply, chat_delivery, chat_view, checks, deps, design, discovery, discovery_next, earlier, forge_flow, future, github_main, github_merge, github_wait, hygiene, lead_chat, merge, merge_guard, mobilecheck, order, picture_store, pictures, plan, plan_run, plan_scope, po, replan, retry, review_pictures, reviewed, rounds, scenario_change, sources, stall, start_queue, takeover, testline, waiver
 from moshpit.flow import evidence as task_evidence
 from moshpit.flow.discovery import publish
@@ -3543,6 +3544,10 @@ class FlowService:
     async def stalled_pass(self) -> None:
         """Tasks that break the stalled invariant (stall.find): the first time one is queued for a restart through the start
         queue, the second time it is marked stuck. Runs at server start, when the last live run ends and when a stop is lifted; never on a timer."""
+        with self.conn() as c:
+            held = [r[0] for r in c.execute("SELECT DISTINCT project_id FROM merge_hold")]
+        for pid in held:
+            await self.release_holds(pid)
         async with self._stall_lock:
             self.stall_passes += 1
             mgr = self.get_mgr()
@@ -3990,6 +3995,41 @@ class FlowService:
         await self.review_step_failed(pid, tid, "MERGE_REJECTIONS", f"the lead rejected its merge "
                                       f"{retry.MERGE_REJECTIONS_CAP} times in a row", notice=said[:2000])
 
+    async def release_holds(self, pid: str) -> None:
+        """End each hold whose named task has merged or is cancelled, and ask for that merge again. A named task that is
+        stuck keeps the hold; the lead is told once."""
+        ask, tell = [], []
+        with self.conn() as c:
+            db.begin_write(c)  # two calls must not both ask
+            for h in c.execute("SELECT h.*, t.status AS held, w.status AS named FROM merge_hold h JOIN task t ON"
+                               " t.project_id = h.project_id AND t.id = h.task_id JOIN task w ON w.project_id ="
+                               " h.project_id AND w.id = h.waits_for WHERE h.project_id = ?", (pid,)).fetchall():
+                tid, until = h["task_id"], h["waits_for"]
+                if h["held"] not in ("review", "stuck"):
+                    merge_hold.end(c, pid, tid)
+                elif h["held"] == "review" and h["named"] in ("done", "cancelled"):
+                    merge_hold.end(c, pid, tid)
+                    # the gate is moshpit's to replace now: `reviewed.merge_left` asks after a restart too
+                    c.execute("UPDATE approval SET decided_by = 'moshpit' WHERE project_id = ? AND id = ?",
+                              (pid, h["gate_id"]))
+                    audit.record(c, pid, "merge hold ended", "task", tid, {"until": until, "named": h["named"]},
+                                 actor_type="moshpit", actor_id="moshpit")
+                    ask.append(tid)
+                    if h["named"] == "cancelled":
+                        tell.append(f"{until} is cancelled, so the merge of {tid} no longer waits for it.")
+                elif h["named"] == "stuck" and not h["told"]:
+                    c.execute("UPDATE merge_hold SET told = 1 WHERE project_id = ? AND task_id = ?", (pid, tid))
+                    tell.append(f"The merge of {tid} waits for {until}, and {until} is stuck.")
+            c.commit()
+        if self.auto_merge_request:
+            for tid in ask:
+                self._spawn(self._auto_merge_request(pid, tid), ("_auto_merge_request", [pid, tid]))
+        for text in tell:
+            try:
+                await self._ask_lead(pid, text)
+            except Exception:  # noqa: BLE001 - the lead being away must not stop the release
+                log.warning("moshpit: the lead was not told of a merge hold in %s", pid, exc_info=True)
+
     async def _auto_merge_request(self, pid: str, tid: str) -> None:
         """With an approval that counts, ask for the merge gate without waiting for a person. The merge check and
         the human merge gate still hold: a clash with main or a hygiene blocker goes back to the builder. The checks run
@@ -4006,6 +4046,8 @@ class FlowService:
                 try:
                     return self.request_merge(c, pid, tid, auto=True)
                 except GateError as e:
+                    if e.code == "MERGE_HELD":
+                        return None  # the release asks
                     if e.code == "CHECKS_REQUIRED" and self._unchecked(c, pid, tid):
                         return "check it"
                     raise
@@ -4113,6 +4155,8 @@ class FlowService:
         p, t = self.project(c, pid), tasks.get(c, pid, tid)
         if t["status"] != "review":
             raise GateError(409, "NOT_IN_REVIEW", f"task {tid} is {t['status']}, not in review")
+        if until := merge_hold.held(c, pid).get(tid):
+            raise GateError(409, "MERGE_HELD", f"task {tid}: its merge waits for {until} to merge")
         self._take_over(c, p, tid)
         merge.require_review(c, pid, tid, auto_review=self.auto_review)
         last = acceptance.is_test_task(c, p, t)  # its test result comes from the merge check below
@@ -5128,6 +5172,7 @@ class FlowService:
         """Merge here, or run `how` (the step of a merge on GitHub), and do what its refusal asks for."""
         try:
             r = self._merge_on_checked_main(c, pid, tid, how)
+            self._later(self.release_holds, pid)
         except merge.NewGateNeeded as moved:  # nothing was merged: a new gate shows what the branch is now
             if moved.commit != branch_sha(self.project(c, pid)["repo_path"], tasks.get(c, pid, tid)["branch"]):
                 self._later(self._auto_merge_request, pid, tid)  # checks the new commit first, if none ran on it
@@ -5753,6 +5798,8 @@ class FlowService:
                 await self._drop_kept_tips(pid, ev["task_id"])
                 if ev.get("status") == "cancelled":
                     self._later(self._withdraw_changes, pid, ev["task_id"])
+            if pid and ev.get("kind") == "task" and ev.get("status") in ("cancelled", "stuck"):
+                self._later(self.release_holds, pid)  # a hold that names this task acts now
             if pid and ev.get("kind") == "task" and ev.get("status") not in (None, *plan_scope.RUNNING):
                 self._later(self.deliver_planner_notes, pid)  # a build that ended frees the notes that wait for it
             if not pid or not self.advisor_auto:
@@ -6201,6 +6248,10 @@ class FlowService:
         return fx
 
     def _gate_effects(self, c, a: dict) -> dict:
+        if a["gate"] == "merge" and a.get("status") == "withdrawn" and c.execute(
+                "SELECT 1 FROM merge_hold WHERE project_id = ? AND gate_id = ?", (a["project_id"], a["id"])).fetchone():
+            self._later(self.release_holds, a["project_id"])  # the named task can have merged already
+            return {}
         if a["gate"] == scenario_change.GATE:
             out = scenario_change.decided(c, a)
             if test_task := out.pop("test_task", None):
