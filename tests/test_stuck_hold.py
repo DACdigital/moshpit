@@ -355,7 +355,8 @@ def test_the_writer_of_an_order_gets_the_replaced_tasks_work_as_data(stuck):
 
 def says(f, tid="T-3"):
     with f.c.app.state.flow.conn() as c:
-        return stuck_hold.instead(c, f.c.app.state.flow.project(c, "demo"), tid)
+        return stuck_hold.instead(c, f.c.app.state.flow.project(c, "demo"), tid,
+                                  running=tid in f.c.app.state.runs.active_task_ids("demo"))
 
 
 @BOTH

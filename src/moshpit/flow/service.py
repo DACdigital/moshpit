@@ -3064,7 +3064,7 @@ class FlowService:
             if not stopped and not (load_policy(c, pid)[1] == "autonomous" and retry.lead_may_restart(c, pid, tid)
                                     and tid not in self.get_mgr().active_task_ids(pid)):
                 raise GateError(409, "NOT_SET_ASIDE", f"{tid} is not a task you may start again. "
-                                f"{stuck_hold.instead(c, self.project(c, pid), tid)}")
+                                f"{stuck_hold.instead(c, self.project(c, pid), tid, running=tid in self.get_mgr().active_task_ids(pid))}")
             if at := stops.work_stopped_at(c, pid, tid):  # its worker was stopped too: the dispatcher would refuse it
                 raise GateError(409, stops.STOPPED, f"{stops.note(at)}: only the person can start {tid} again")
             out = self._ready_again(c, pid, tid, "agent", actor_id, "started again by the lead")
@@ -4089,11 +4089,26 @@ class FlowService:
                         self.refuse_during_replan(c, pid, f"cancel {until}", {item})
                 except GateError:
                     continue
+                stuck_hold.hand_over(c, p, tid)  # a task that got stuck after its orders were approved
                 gone.append(tasks.apply_transition(c, pid, until, "cancelled", actor_type="moshpit", actor_id="moshpit",
                                                    note=f"replaced by {', '.join(by)}", via="scenario change"))
+                self._move_holds(c, pid, until, tid)
             c.commit()
         for task in gone:
             tasks.publish_task(self.bus, pid, task)
+
+    @staticmethod
+    def _move_holds(c, pid: str, gone: str, to: str) -> None:
+        """Merges that waited for a replaced task wait for the task whose orders replaced it: the new tests are on main
+        with that one. A hold that could never end that way ends with the cancelled task, as any other."""
+        for h in c.execute("SELECT task_id FROM merge_hold WHERE project_id = ? AND waits_for = ? AND task_id != ?",
+                           (pid, gone, to)).fetchall():
+            try:
+                merge_hold.check(c, pid, h["task_id"], to)
+            except GateError:
+                continue
+            c.execute("UPDATE merge_hold SET waits_for = ?, told = 0 WHERE project_id = ? AND task_id = ?",
+                      (to, pid, h["task_id"]))
 
     async def _auto_merge_request(self, pid: str, tid: str) -> None:
         """With an approval that counts, ask for the merge gate without waiting for a person. The merge check and
@@ -4695,6 +4710,8 @@ class FlowService:
                                     agent_id=agent_id, payload=payload)
             row["approval_id"] = gate["approval"]["id"]
             scenario_change.asked(c, pid, row["id"], row["approval_id"])
+        if row["status"] == "approved":
+            stuck_hold.hand_over(c, self.project(c, pid), tid)
         c.commit()
         if row["status"] == "approved":
             self._later(self._tests_for_change, pid, row["test_task"])
@@ -6342,6 +6359,8 @@ class FlowService:
         if a["gate"] == scenario_change.GATE:
             out = scenario_change.decided(c, a)
             if test_task := out.pop("test_task", None):
+                stuck_hold.hand_over(c, self.project(c, a["project_id"]), a["payload"]["code_task"])
+                c.commit()
                 self._later(self._tests_for_change, a["project_id"], test_task)
                 self._later(self.release_holds, a["project_id"])
             return out
