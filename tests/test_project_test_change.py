@@ -1,13 +1,15 @@
 """A test file of the project, with no spec, can change together with the code that makes it wrong: ordered and
 decided like a wanted change of a scenario, written by the item's test task, merged with the code."""
 
+import asyncio
 from pathlib import Path
 
 import pytest
 
-from moshpit import audit, notes
-from moshpit.flow import scenario_change
+from moshpit import audit, notes, stops
+from moshpit.flow import scenario_change, stall
 from moshpit.gates import approvals
+from moshpit.gates.errors import GateError
 from tests.flow_env import builder, commit_in
 from tests.scenario_change_env import QUOTE, UI, WHY, approve, code_of, question, set_autonomy
 from tests.test_acceptance import to_scenario_gate
@@ -300,7 +302,7 @@ def test_a_text_the_lead_approved_after_the_person_is_refused(p):
     f = p
     spec(f, SAYS, "lead")  # the person approved another text
     out = lead_order(f, "spec")
-    assert out["status"] == "proposed" and "no person approved" in out["source_problem"]
+    assert out["status"] == "proposed" and "no record that a person approved" in out["source_problem"]
 
 
 def decision(f, by="human"):
@@ -409,3 +411,143 @@ def test_a_named_file_made_a_link_is_not_merged(p):
     f.git("-C", str(tree), "commit", "-qam", "a link")
     pin = {"named": [NAME], "commit": f.git("-C", str(tree), "rev-parse", "HEAD")}
     assert code_of(lambda: scenario_change.require_files(str(f.repo), pin, "T-2")) == "TESTS_REMOVED"
+
+
+def test_the_merge_card_does_not_say_a_named_file_stays_out(p):
+    f = p
+    order(f)
+    build(f)
+    gate = f.ok(request(f), 201)["approval"]
+    assert gate["payload"]["tests_with"]["task"] == "T-2"
+    assert NAME not in gate["payload"].get("tests_outside", [])
+
+
+@pytest.mark.parametrize("extra", ["test_ok.py", "conftest.py", "tests/test_more.py"])
+def test_the_writer_takes_no_unnamed_test_file_to_main_itself(p, extra):
+    f = p
+    writes(f, {NAME: NEW_TESTS, extra: "# nothing left to fail\n"})
+
+    async def approves(client, text, tools):  # even a reviewer that lets the other file pass
+        await tools.review_report("approve", "ok", [{"severity": "nit", "file": n, "text": "read"}
+                                                    for n in ("add.py", extra) if n in text])
+
+    f.script.on["reviewer"] = approves
+    order(f)
+    build(f)
+    merge(f)
+    r = request(f, "T-2")
+    assert r.status_code == 409 and extra in r.text and "not named" in r.text, r.text
+
+
+OLD = ["tests/acceptance/test_old.py", "tests/acceptance/R-9/test_old.py"]
+
+
+@pytest.mark.parametrize("name", OLD, ids=["in no folder", "in a folder of no item"])
+def test_an_acceptance_file_with_no_spec_changes_with_the_code(p, name):
+    f = p
+    (f.repo / name).parent.mkdir(parents=True, exist_ok=True)
+    commit_in(f.repo, {name: PROJECT, NAME: OK_TESTS}, "an acceptance test nobody specified")
+    writes(f, {name: NEW_TESTS})
+    assert order(f, files=[name])["status"] == "approved"
+    build(f)
+    merge(f)
+    assert on_main(f, name) == NEW_TESTS.strip()
+    merge(f, "T-2")
+    assert on_main(f, name) == NEW_TESTS.strip()
+
+
+def test_an_acceptance_folder_of_an_item_with_a_spec_cannot_be_named(p):
+    f = p
+    name = "tests/acceptance/R-9/test_old.py"
+    (f.repo / name).parent.mkdir(parents=True)
+    commit_in(f.repo, {name: PROJECT}, "tests of R-9")
+    with f.c.app.state.flow.conn() as c:
+        c.execute("INSERT INTO spec (project_id, item_id, body, status) VALUES ('demo', 'R-9', 'x', 'draft')")
+        c.commit()
+    assert code_of(lambda: order(f, files=[name])) == "NOT_A_TEST_FILE"
+
+
+def test_without_an_open_test_task_the_refusal_says_what_to_do(p):
+    f = p
+    with f.c.app.state.flow.conn() as c:
+        c.execute("UPDATE task SET status = 'cancelled' WHERE id = 'T-2'")
+        c.commit()
+    with pytest.raises(GateError) as e:
+        order(f)
+    assert e.value.code == "NO_OPEN_TEST_TASK" and "Next step:" in e.value.message
+
+
+@pytest.mark.parametrize("files, code", [
+    ([f"tests/test_{n}.py" for n in range(21)], "BAD_CHANGE"),
+    (["tests/test_" + "x" * 200 + ".py"], "NOT_A_TEST_FILE"),
+], ids=["21 files", "a path over 200 characters"])
+def test_the_limits_of_the_named_files(p, files, code):
+    f = p
+    (f.repo / "tests").mkdir(exist_ok=True)
+    commit_in(f.repo, {name: "X = 1\n" for name in files}, "many files")
+    assert code_of(lambda: order(f, files=files)) == code
+
+
+def dies(files):
+    """A builder whose run ends without a report, as a stalled one: `files` committed, if any."""
+    async def fn(client, text, tools):
+        if files:
+            commit_in(client.options.cwd, files)
+        raise RuntimeError("the builder died")
+    return fn
+
+
+def stuck_builder(f, kind, files):
+    """T-1 stalled again after one restart: stuck, with no run left."""
+    f.script.on["backend-dev"] = dies(files)
+    f.ok(f.post("/tasks/T-1/assign"), 201)
+    f.until(lambda: not f.sql("SELECT 1 FROM run WHERE task_id = 'T-1' AND status = 'running'"), "the run to end")
+    f.c.portal.call(f.c.app.state.flow.review_step_failed, "demo", "T-1", stall.STALLED_AGAIN, "stalled again", kind)
+    f.wait_task("T-1", "stuck")
+
+
+@pytest.mark.parametrize("kind, files", [("builder_restart", {}), ("review", {"add.py": NEW_CODE})],
+                         ids=["its builder", "its review step"])
+def test_a_late_order_brings_the_stuck_code_task_back(p, kind, files):
+    f = p
+    stuck_builder(f, kind, files)
+    f.script.on["backend-dev"] = builder({"add.py": NEW_CODE})
+    order(f)
+    f.ok(f.post("/tasks/T-2/assign"), 201)
+    f.until(lambda: f.get("/tasks/T-1/checks").json()["reviews"] and f.sql(
+        "SELECT 1 FROM test_result WHERE task_id = 'T-1' AND outcome = 'pass'"), "the code task to be checked and reviewed")
+    f.wait_task("T-1", "review")
+    f.until(lambda: any(a["task_id"] == "T-1" for a in f.approvals("merge")) or request(f).status_code == 201,
+            "the merge card of the code task")  # a check of its own may be running
+    merge(f)
+    assert on_main(f, NAME) == NEW_TESTS.strip() and "add A B" in on_main(f, "add.py")
+
+
+def open_question(f):
+    flow = f.c.app.state.flow
+    with flow.conn() as c:
+        flow._raise_gate(c, "demo", "stuck", "what now?", task_id="T-1", payload={"question": "what now?"})
+        c.commit()
+
+
+def a_person_stopped_it(f):
+    with f.c.app.state.flow.conn() as c:
+        stops.stop_work(c, "demo", "T-1")
+        c.commit()
+
+
+def a_second_change_waits(f):
+    commit_in(f.repo, {"test_second.py": OK_TESTS}, "another file")
+    assert order(f, files=["test_second.py"], by="lead")["status"] == "proposed"
+
+
+@pytest.mark.parametrize("holds", [open_question, a_person_stopped_it, a_second_change_waits])
+def test_a_stuck_code_task_that_something_else_holds_stays_stuck(p, holds):
+    f = p
+    stuck_builder(f, "builder_restart", {})
+    holds(f)
+    order(f)
+    f.ok(f.post("/tasks/T-2/assign"), 201)
+    review_of_tests(f)
+    f.c.portal.call(asyncio.sleep, 1)
+    assert f.task("T-1")["status"] == "stuck"
