@@ -213,7 +213,7 @@ export default function ProjectHome() {
         </section>
       )}
       {next?.merge_waits && next.merge_waits.length > 0 && <MergeWaits pid={pid!} waits={next.merge_waits} onDone={nextQ.reload} />}
-      <FirstTests key={pid} pid={pid!} tick={tick} />
+      <FirstTests key={`first-tests ${pid}`} pid={pid!} tick={tick} />  {/* not `pid`: Replan is keyed so */}
       {!act && !nextLate && (
         <Empty icon="disc" title="No next step yet" action={<Link to={`/p/${pid}/discovery`} className="btn btn-go">Open Discovery</Link>}>
           The next step for this project shows here as one big button once the backend can tell it. Start with Discovery.
