@@ -156,14 +156,15 @@ def test_a_running_reading_shows_each_area_and_can_be_stopped(browser, site, vie
         progress.get_by_role("spinbutton").fill("4")
         with page.expect_request(_is_start) as rest:
             progress.get_by_role("button", name="Read the rest").click()
-        assert rest.value.post_data_json == {"limit_usd": 4}
+        # the box is the total; 1.23 of it is spent
+        assert rest.value.post_data_json == {"limit_usd": pytest.approx(2.77)}
     finally:
         close_page(page)
         ctx.close()
 
 
 @pytest.mark.parametrize("viewport", [PHONE, DESKTOP], ids=["phone", "desktop"])
-def test_read_the_rest_keeps_the_limit_a_person_set(browser, site, viewport):  # noqa: F811
+def test_the_limit_of_reading_the_rest_is_the_total(browser, site, viewport):  # noqa: F811
     from playwright.sync_api import expect
 
     _seed(site, ["read", "not_read", "not_read"], "stopped")
@@ -177,10 +178,15 @@ def test_read_the_rest_keeps_the_limit_a_person_set(browser, site, viewport):  #
     try:
         _caught(page)
         progress = page.get_by_role("region", name="Reading by area")
-        expect(progress.get_by_role("spinbutton")).to_have_value("3")
+        box = progress.get_by_role("spinbutton", name="Start no new reader after a total of $")
+        expect(box).to_have_value("3")
+        box.fill("1")  # under the 1.23 already spent: no reader could start
+        expect(progress.get_by_role("button", name="Read the rest")).to_be_disabled()
+        expect(progress.get_by_text("$1.23 is already spent")).to_be_visible()
+        box.fill("3")
         with page.expect_request(_is_start) as rest:
             progress.get_by_role("button", name="Read the rest").click()
-        assert rest.value.post_data_json == {"limit_usd": 3}
+        assert rest.value.post_data_json == {"limit_usd": pytest.approx(1.77)}
     finally:
         close_page(page)
         ctx.close()

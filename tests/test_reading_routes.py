@@ -173,6 +173,14 @@ def _project(f, folder, pid):
         sync_project(c, folder, definition=template_definition("Other", pid, "main"))
 
 
+def test_a_project_added_for_the_folder_while_it_waits_is_not_taken_over(old):
+    f = old
+    _project(f, f.folder, AID)  # the same name and folder, and not made by a start of this page
+    _refused(f.c.post(URL, json={}), 409, "PROJECT_EXISTS")
+    _refused(f.c.post(f"/v1/attach/{AID}/skip"), 409, "PROJECT_EXISTS")
+    assert not _rows(f, "SELECT state FROM reading") and not (f.folder / ".moshpit").exists()
+
+
 def test_a_folder_of_another_project_is_not_read(old):
     f = old
     _project(f, f.folder, "other")
