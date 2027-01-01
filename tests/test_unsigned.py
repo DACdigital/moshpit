@@ -7,7 +7,7 @@ import pytest
 
 from moshpit import cli
 from moshpit.runs.manager import RunError
-from tests.conftest import run_git
+from tests.conftest import init_repo, run_git
 from tests.test_appraisal_writer import build  # noqa: F401
 from tests.test_control_mcp import Mcp
 from tests.test_reading_routes import AID, URL, Readers, _over, _refused, _rows, old  # noqa: F401
@@ -162,6 +162,30 @@ def test_init_of_another_folder_of_the_repository_writes_nothing(read, tmp_path,
     assert "not signed yet" in capsys.readouterr().err
     assert _checksum(other) == before
     assert _rows(f, "SELECT id FROM project ORDER BY id") == projects
+
+
+def _nested(f):
+    """A repository of its own inside the waiting folder."""
+    inner = init_repo(f.folder / "vendor")
+    f.before = _checksum(f.folder)  # with the repository made here
+    return inner
+
+
+def test_init_of_a_repository_inside_the_folder_writes_nothing(read, capsys):
+    f = read
+    inner = _nested(f)
+    projects = _rows(f, "SELECT id FROM project ORDER BY id")
+    assert cli.main(["init", str(inner), "--db", str(f.c.app.state.db_path)]) == 1
+    assert "not signed yet" in capsys.readouterr().err
+    assert _rows(f, "SELECT id FROM project ORDER BY id") == projects
+
+
+def test_a_repository_inside_the_folder_is_not_attached(read):
+    f = read
+    inner = _nested(f)
+    attached = _rows(f, "SELECT id FROM attach ORDER BY id")
+    _refused(f.c.post("/v1/attach", json={"name": "Vendor", "repo_path": str(inner)}), 409, CODE)
+    assert _rows(f, "SELECT id FROM attach ORDER BY id") == attached
 
 
 def test_moshpit_takes_no_step_of_its_own(read, monkeypatch):
