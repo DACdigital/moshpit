@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 
 from moshpit import attach_routes, built_routes, built_store, db
 from moshpit.api import create_app
-from moshpit.flow import built_text, reading
+from moshpit.flow import built_text, reading, snapshot
 from moshpit.loader import LoadError
 from moshpit.sync import sync_project
 from moshpit.template import CommitFailed, write_template
@@ -303,24 +303,62 @@ def test_a_skipped_folder_is_neither_read_nor_signed(client, database, code, rea
     assert (calls, checksum(code)) == ([], before)
 
 
-def test_a_commit_that_git_refuses_says_to_sign_again_and_leaves_the_page(client, read, monkeypatch):
+def advice(r, code, status=409):
+    refused(r, code, status)
+    return r.json()["error"]["message"]
+
+
+def test_after_a_commit_that_git_refused_the_advice_given_works(client, code, read, monkeypatch):
+    real = attach_routes.write_template
+
     def refuses(*args, **kwargs):
+        real(*args, **{**kwargs, "commit": False})
         raise CommitFailed(False)
 
     monkeypatch.setattr(attach_routes, "write_template", refuses)
-    r = sign(client)
-    refused(r, "COMMIT_FAILED")
-    assert "sign again" in r.json()["error"]["message"]
-    assert page(client)["signed"] is False
+    said = advice(sign(client), "COMMIT_FAILED")
+    assert "remove .moshpit/ and sign again" in said and "add the folder" not in said
+    monkeypatch.setattr(attach_routes, "write_template", real)
+    said = advice(sign(client), "ALREADY_HAS_MOSHPIT")
+    assert "remove .moshpit/" in said and "sign again" in said and "add it as a project" not in said
+    shutil.rmtree(code / ".moshpit")
+    ok(sign(client), 201)
 
 
-def test_files_that_cannot_be_loaded_leave_the_folder_unsigned(client, read, monkeypatch):
+def test_after_files_that_cannot_be_loaded_the_advice_given_works(client, code, read, monkeypatch):
+    real = built_routes.sync_project
+
     def broken(*args, **kwargs):
         raise LoadError(["project.yaml: broken"])
 
     monkeypatch.setattr(built_routes, "sync_project", broken)
-    refused(sign(client), "INVALID_DEFINITION", 422)
+    said = advice(sign(client), "INVALID_DEFINITION", 422)
+    assert "remove .moshpit/, commit that and sign again" in said
     assert page(client)["signed"] is False
+    monkeypatch.setattr(built_routes, "sync_project", real)
+    run_git(code, "rm", "-r", "-q", ".moshpit")
+    run_git(code, "commit", "-q", "-m", "remove moshpit files")
+    ok(sign(client), 201)
+
+
+@pytest.mark.parametrize("state", ["signed", "skipped"])
+def test_a_yes_given_while_a_reading_starts_stops_the_start(client, database, read, monkeypatch, state):
+    """"Read this too" copies the files first: a signature or a skip can land meanwhile."""
+    client.app.state.reading_on = True
+    real = snapshot.make
+
+    def make(*args, **kwargs):  # runs in a thread, while the start waits
+        if state == "signed":
+            ok(sign(client), 201)
+        else:
+            _sql(database, "UPDATE attach SET state = 'skipped'")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(snapshot, "make", make)
+    refused(client.post(f"{BUILT}/read", json={"areas": ["legacy"]}), "ATTACH_STATE")
+    body = page(client)
+    assert body["reading"]["state"] == "done"
+    assert [a["state"] for a in body["areas"]] == ["read", "not_read"]
 
 
 def test_signing_carries_the_note_written_while_reading_and_leaves_build_as_it_is(client, database, read):
