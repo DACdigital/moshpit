@@ -172,6 +172,19 @@ def _say(reason: str) -> str:
     return " ".join(reason.split())[:200]
 
 
+def run_failure(conn: sqlite3.Connection, pid: str, run_id: str | None) -> str | None:
+    """Why this run failed, one short cleaned line; None when it did not fail or nothing is known."""
+    row = conn.execute("SELECT status, exit_reason FROM run WHERE project_id = ? AND id = ?", (pid, run_id)).fetchone()
+    if not row or row["status"] != "failed":
+        return None
+    reason = row["exit_reason"]
+    last = conn.execute("SELECT payload FROM run_event WHERE project_id = ? AND run_id = ? AND kind = 'error'"
+                        " ORDER BY seq DESC LIMIT 1", (pid, run_id)).fetchone()
+    if last:
+        reason = json.loads(last["payload"]).get("message") or reason
+    return (_say(reason).rstrip(".") if reason else "") or None
+
+
 def _failed_planning(conn: sqlite3.Connection, pid: str) -> str | None:
     """The last planner run failed and no plan came of it: one short line for the card that offers the start again.
     The reason is the run's last error event (scrubbed where it was written), else its exit reason; it is cleaned here."""
@@ -180,12 +193,7 @@ def _failed_planning(conn: sqlite3.Connection, pid: str) -> str | None:
                        (pid,)).fetchone()
     if not row or row["status"] != "failed":
         return None
-    reason = row["exit_reason"]
-    last = conn.execute("SELECT payload FROM run_event WHERE project_id = ? AND run_id = ? AND kind = 'error'"
-                        " ORDER BY seq DESC LIMIT 1", (pid, row["id"])).fetchone()
-    if last:
-        reason = json.loads(last["payload"]).get("message") or reason
-    said = _say(reason).rstrip(".") if reason else ""
+    said = run_failure(conn, pid, row["id"])
     return f"Planning failed: {said}. Start planning to try again." if said \
         else "Planning failed. Start planning to try again."
 

@@ -25,7 +25,7 @@ from moshpit import audit, commands, db, notes as feedback, prompt_edit, role_ed
 from moshpit.events import append_run_event
 from moshpit.flow.dispatcher import Dispatcher
 from moshpit.flow import merge_hold
-from moshpit.flow import acceptance, advisor, attach, autopilot, built_text, buildstart, chat_apply, chat_delivery, chat_view, checks, deps, design, discovery, discovery_next, earlier, forge_flow, future, github_main, github_merge, github_wait, hygiene, lead_chat, merge, merge_guard, mobilecheck, order, picture_store, pictures, plan, plan_run, plan_scope, po, replan, retry, review_pictures, reviewed, rounds, scenario_change, sources, stall, start_queue, takeover, testline, waiver
+from moshpit.flow import acceptance, advisor, attach, autopilot, built_text, buildstart, chat_apply, chat_delivery, chat_view, checks, deps, design, discovery, discovery_next, earlier, forge_flow, future, github_main, github_merge, github_wait, hygiene, lead_chat, merge, merge_guard, mobilecheck, next_action, order, picture_store, pictures, plan, plan_run, plan_scope, po, replan, retry, review_pictures, reviewed, rounds, scenario_change, sources, stall, start_queue, takeover, testline, waiver
 from moshpit.flow import evidence as task_evidence
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import FileKept, branch_sha, clean_error, git, restore_file, snapshot
@@ -2022,7 +2022,9 @@ class FlowService:
     async def _start_round(self, pid: str, role: str, prompt: str, number: int) -> dict:
         run = await self._start(pid, role, prompt, on_run_id=self._round_run(pid, number, role))
         if run["status"] == "failed":  # an expired login, for one: the run is written as failed, nothing is raised
-            raise GateError(409, "START_FAILED", f"the {role} could not start; look at its run")
+            with self.conn() as c:
+                why = next_action.run_failure(c, pid, run["id"])
+            raise GateError(409, "START_FAILED", f"the {role} could not start" + (f": {why}" if why else "; look at its run"))
         return run
 
     def _round_at_work(self, c, pid: str, row, role: str) -> str | None:
@@ -2390,7 +2392,19 @@ class FlowService:
                 if shown else [],
                 "sections": sum(len(s) for s in discovery.DOCS.values()),
                 "card": {"id": shown["id"], "mode": shown["mode"]} if shown else None,
-                "working": working, "stopped": stopped}
+                "working": working, "stopped": stopped,
+                "why": next_action.run_failure(c, pid, row[f"{stopped}_run"]) if stopped else None,
+                "meanwhile": self._worked_on(c, pid, row["milestone_id"])}
+
+    def _worked_on(self, c, pid: str, but: str) -> str | None:
+        """The first other milestone a run works on a task of right now; None when nobody does."""
+        mgr = self.get_mgr()
+        runs = [r for project, r in mgr.live if project == pid and not mgr.going(pid, r)]
+        row = c.execute("SELECT i.milestone_id FROM run r JOIN task t ON t.project_id = r.project_id AND t.id = r.task_id"
+                        " JOIN roadmap_item i ON i.project_id = t.project_id AND i.id = t.item_id WHERE r.project_id = ?"
+                        " AND i.milestone_id != ? AND r.id IN (SELECT value FROM json_each(?)) ORDER BY i.milestone_id",
+                        (pid, but, db.dumps(runs))).fetchone()
+        return row[0] if row else None
 
     def _round_decided(self, c, a: dict) -> dict:
         pid, number = a["project_id"], a["payload"]["milestone_round"]["number"]
