@@ -429,8 +429,7 @@ def pins(conn: sqlite3.Connection, project: dict, tid: str) -> list[dict]:
         ids = list(dict.fromkeys([x["id"] for x in s["scenarios"]] + [c["id"] for c in changes]))
         out.append({"id": r["id"], "item": item, "commit": commit, "changes": changes, "reason": r["reason"],
                     "quote": r["quote"], "writer": r["test_task"],
-                    **beyond(project["repo_path"], project["main_branch"], [f"tests/acceptance/{item}/"], commit, ids,
-                             [c["id"] for c in changes])})
+                    **beyond(project["repo_path"], project["main_branch"], item, commit, ids, [c["id"] for c in changes])})
     return out
 
 
@@ -618,9 +617,12 @@ def _head(node: ast.AST) -> str:
     return type(node).__name__ + "".join(map(ast.dump, parts))
 
 
-def beyond(repo: str, main: str, where: list[str], commit: str, ids: list[str], named: list[str]) -> dict:
-    """What the new tests change under `where`: `files`, removed first, and `others`, the test functions that change and
-    belong to no named scenario. Against the commit the test task started from, so it reads the same after the merge."""
+def beyond(repo: str, main: str, where: str | list[str], commit: str, ids: list[str], named: list[str]) -> dict:
+    """What the new tests change under `where` (an item, or project files): `files`, removed first, and `others`, the test
+    functions that change and belong to no named scenario. Against the commit the test task started from, so it reads the
+    same after the merge."""
+    if isinstance(where, str):
+        where = [f"tests/acceptance/{where}/"]
     base = _git(repo, "merge-base", main, commit)
     listed = _git(repo, "diff", "--name-status", "--no-renames", "-z", base, commit, "--", *where).split("\0")
     words = {"D": "removed", "A": "added"}

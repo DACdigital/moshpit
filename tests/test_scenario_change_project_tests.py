@@ -203,12 +203,12 @@ def test_no_old_test_of_a_changed_item_is_left(f, tmp_path, change):
     commit = f.git("rev-parse", "HEAD")
     f.git("checkout", "-q", "main")
     tree, git = scratch(f, tmp_path)
-    checks.overlay(git, [("R-0", commit)])
+    checks.overlay(git, [("tests/acceptance/R-0", commit)])
     assert sorted(p.name for p in tree.glob("tests/acceptance/R-0/*")) == (["test_new.py"] if change == "renamed" else [])
 
 
 def test_new_tests_that_cannot_be_read_stop_the_check(f, tmp_path):
     _, git = scratch(f, tmp_path)
     with pytest.raises(GateError) as e:  # never run with the old tests gone and nothing in their place
-        checks.overlay(git, [("R-0", "0" * 40)])
+        checks.overlay(git, [("tests/acceptance/R-0", "0" * 40)])
     assert e.value.code == "GIT_FAILED"
