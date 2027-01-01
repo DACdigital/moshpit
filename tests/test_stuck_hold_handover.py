@@ -6,11 +6,12 @@ import json
 import pytest
 
 from moshpit import stops
-from moshpit.flow import checks, forge_flow, merge_hold, retry
+from moshpit.flow import checks, forge_flow, merge_hold, retry, scenario_change
 from moshpit.gates.errors import GateError
 from tests.flow_env import commit_in
-from tests.scenario_change_env import approve, order, question
+from tests.scenario_change_env import approve, order, question, set_autonomy
 from tests.test_acceptance_earlier import two_items  # noqa: F401 - the fixture
+from tests.test_scenario_change_merge import writes
 from tests.test_stuck_hold import (  # noqa: F401 - the fixtures
     BOTH,
     OWNS,
@@ -19,6 +20,8 @@ from tests.test_stuck_hold import (  # noqa: F401 - the fixtures
     held_setup,
     hold,
     order_item,
+    refusal,
+    release,
     same,
     set_task,
     status,
@@ -222,3 +225,85 @@ def test_the_refusal_names_no_step_that_would_be_refused(held_setup, monkeypatch
             return real(c, pid, name)
         monkeypatch.setattr(checks, "runnable", refuse)
     assert said in says(f)
+
+
+def reviews(f):
+    return len(f.get("/tasks/T-2/checks").json()["reviews"])
+
+
+def reviewed_again(f, before):
+    f.until(lambda: reviews(f) > before and f.task("T-2")["status"] == "review"
+            and not f.sql("SELECT 1 FROM run WHERE task_id = 'T-2' AND status = 'running'"), "T-2 is reviewed again")
+
+
+@BOTH
+def test_a_persons_yes_to_an_order_keeps_the_work_before_the_task_is_replaced(stuck):
+    f = stuck
+    set_autonomy(f, "supervised")
+    set_task(f, "T-3", title="Old " + "ghp_" + "a1" * 18)
+    out = order(f, item="R-0", scenarios=same(f, "R-0"), source=f.aid)
+    assert "Replaced task" not in f.task("T-2")["description"]
+    f.ok(approve(f, out["approval_id"]))
+    kept = f.task("T-2")["description"]
+    assert "Replaced task T-3" in kept and "Title: Old" in kept and "ghp_" not in kept
+    assert status(f) == "stuck"  # one file is still without an order
+
+
+@BOTH
+@pytest.mark.parametrize("late", ["stuck", "held"])
+def test_a_writer_whose_orders_came_first_is_sent_back_and_reviewed_again(held_setup, repo, monkeypatch, late):
+    f = held_setup
+    flow = f.c.app.state.flow
+    if late == "stuck":
+        set_task(f, "T-3", status="backlog")  # not stuck, and nothing takes it for stalled
+        hold(f)
+    else:
+        stick(f, "T-3", retry.VIA)
+    for item, path in zip(("R-0", "R-5"), OWNS, strict=True):  # each order has its own file changed
+        writes(f, {path: (repo / path).read_text() + "\n# changed\n"})
+        before = reviews(f)
+        order(f, by="person", item=item, scenarios=same(f, item), source=None, quote=None)
+        reviewed_again(f, before)
+    assert "Replaced task" not in f.task("T-2")["description"]
+    sent = []
+
+    async def back(pid, tid):
+        sent.append(tid)
+
+    monkeypatch.setattr(flow, "_tests_for_change", back)
+    with flow.conn() as c:
+        scenario_change.new_tests(c, flow.project(c, "demo"), "T-1")  # the reviewed tests count now
+        if late == "held":
+            merge_hold.store(c, "demo", "T-1", "T-3", gate_id=f.gate["id"], by="A-01", note=None)
+            c.commit()
+    if late == "stuck":
+        set_task(f, "T-3", status="review")
+        stick(f, "T-3", retry.VIA)
+    release(f)
+    f.until(lambda: sent, "the writer is sent back")
+    assert sent == ["T-2"] and status(f) == "cancelled"
+    assert "Replaced task T-3" in f.task("T-2")["description"]
+    with flow.conn() as c, pytest.raises(GateError) as e:
+        scenario_change.new_tests(c, flow.project(c, "demo"), "T-1")
+    assert e.value.code == scenario_change.PENDING
+
+
+@BOTH
+def test_a_moved_hold_is_told_again_when_its_new_target_gets_stuck(stuck):
+    also_held(stuck)
+    with stuck.c.app.state.flow.conn() as c:
+        c.execute("UPDATE merge_hold SET told = 1 WHERE task_id = 'T-4'")
+        c.commit()
+    both(stuck)
+    stuck.until(lambda: status(stuck) == "cancelled", "T-3 is replaced")
+    assert stuck.sql("SELECT waits_for, told FROM merge_hold WHERE task_id = 'T-4'")[0] == {"waits_for": "T-1", "told": 0}
+
+
+@BOTH
+def test_the_refused_restart_of_a_task_with_a_live_run_says_so(held_setup, monkeypatch):
+    f = held_setup
+    set_task(f, "T-3", status="building")
+    mgr = f.c.app.state.runs
+    live = mgr.active_task_ids
+    monkeypatch.setattr(mgr, "active_task_ids", lambda pid: live(pid) | {"T-3"})
+    assert "still works on it" in refusal(f)
