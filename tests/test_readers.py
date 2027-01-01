@@ -490,6 +490,7 @@ def test_a_start_that_fails_stops_the_runs_of_the_reading(project, monkeypatch, 
         if len(calls) < 3:
             return await real(*args, **kw)
         if how == "refused":
+            kw["on_run_id"]("A-90.1")  # refused once its area had the run: that area failed
             raise RunError(409, "HELD", "held")
         return {"status": "failed"}
 
@@ -498,8 +499,27 @@ def test_a_start_that_fails_stops_the_runs_of_the_reading(project, monkeypatch, 
         monkeypatch.setattr(mgr, "_can_start", lambda entry: False)
     _start(f)
     _over(f, "stopped")
-    assert _states(f) == dict.fromkeys(NAMES, "not_read") and not mgr.queue and len(calls) == 3
+    third = "failed" if how == "refused" else "not_read"
+    assert _states(f) == {**dict.fromkeys(NAMES, "not_read"), "c": third} and not mgr.queue and len(calls) == 3
     assert agents.gate.is_set() is False  # the runs did not end by themselves
+
+
+def test_a_run_that_cannot_be_stopped_does_not_keep_the_others_going(project, monkeypatch):
+    f = project
+    agents = Agents(f, held=True)
+    _start(f)
+    f.until(lambda: len(agents.working) == 3, "three readers work")
+    asked = []
+
+    async def broken(handle, reason):
+        asked.append(handle)
+        raise OSError("broken")
+
+    monkeypatch.setattr(_mgr(f).adapter, "stop", broken)
+    f.c.portal.call(lambda: _readers(f).stop("demo"))
+    assert len(asked) == 3 and _state(f) == "stopped"
+    agents.release()
+    _over(f, "stopped")
 
 
 def _slow_seat(f, monkeypatch):
@@ -563,6 +583,26 @@ def test_a_run_whose_end_step_raises_is_still_told_to_the_reading(project, monke
     _start(f, names=["a"])
     _over(f)
     assert _states(f)["a"] == "failed"
+
+
+def test_a_step_while_a_stopped_run_still_ends_does_not_fail_its_area(project, monkeypatch):
+    f = project
+    agents = Agents(f, held=True)
+    mgr = _mgr(f)
+    _start(f, names=["a", "b"])
+    f.until(lambda: len(agents.working) == 2, "two readers work")
+    real = mgr._drain
+
+    async def drain():
+        await _readers(f).advance("demo")  # as the end of another run would do just now
+        await real()
+
+    monkeypatch.setattr(mgr, "_drain", drain)
+    f.c.portal.call(lambda: mgr.stop("demo", _run_of(f, "a")))
+    f.until(lambda: _states(f)["a"] != "reading" and len(mgr.live) == 1, "one run ended")
+    assert _states(f)["a"] == "not_read"
+    agents.release()
+    _over(f)
 
 
 def test_the_reading_goes_on_when_the_end_of_a_run_cannot_be_counted(project, monkeypatch):

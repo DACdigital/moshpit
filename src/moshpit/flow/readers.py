@@ -242,10 +242,10 @@ class Readers:
         try:
             run = await self.mgr.start_phase_run(project_id, ready[0], message, on_run_id=assign,
                                                  snapshot=str(copy.path))
-        except RunError as e:
+        except RunError:
             with self.mgr._db() as c:
-                # a person's stop of this one run, which holds its reader: the other areas are still read
-                if e.code != stops.STOPPED or not stops.work_stopped_at(c, project_id, ready[0]):
+                # a person's stop of this one run holds its reader: the other areas are still read
+                if not stops.work_stopped_at(c, project_id, ready[0]):
                     raise
                 self._set_area(c, project_id, area["n"], "not_read")
                 c.commit()
@@ -278,8 +278,11 @@ class Readers:
             runs = [a["run_id"] for a in reading.areas(c, project_id)
                     if a["state"] == "reading" and self.mgr.has_run(project_id, a["run_id"])]
         for run_id in runs:
-            with suppress(RunError):  # it ended meanwhile
-                await self.mgr.stop(project_id, run_id, by_moshpit=True)
+            try:
+                with suppress(RunError):  # it ended meanwhile
+                    await self.mgr.stop(project_id, run_id, by_moshpit=True)
+            except Exception as e:  # the other runs still end
+                log.warning("a reader run could not be stopped: %s", type(e).__name__)
         with self.mgr._db() as c:
             c.executemany("UPDATE reading_area SET state = 'not_read' WHERE project_id = ? AND run_id = ?"
                           " AND state = 'reading'", [(project_id, run_id) for run_id in runs])
