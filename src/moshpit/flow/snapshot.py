@@ -69,7 +69,7 @@ def root(data_dir: Path | str) -> Path:
     return scratch.private_root(data_dir, "snapshots")
 
 
-def _why_left_out(mode: str, path: str, size: int) -> str | None:
+def why_left_out(mode: str, path: str, size: int) -> str | None:
     parts = path.split("/")
     if not mode.startswith("100"):  # only a plain file is copied
         return {"160000": "submodule", "120000": "link"}.get(mode, "not a file")
@@ -140,7 +140,7 @@ def make(repo: Path | str, commit: str, data_dir: Path | str, limits: Limits = L
     kept: list[tuple[str, str, int]] = []
     try:
         for mode, sha, path, size in _entries(repo, commit, limits):
-            if why := _why_left_out(mode, path, size):
+            if why := why_left_out(mode, path, size):
                 left_out.append((shown(path), why))
             else:
                 kept.append((sha, path, size))

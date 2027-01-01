@@ -53,7 +53,7 @@ ASKS = {
 }
 
 
-def _ensure_crew(c: sqlite3.Connection, project_id: str) -> list[str]:
+def ensure_crew(c: sqlite3.Connection, project_id: str) -> list[str]:
     """The ids of the reader agents, AT_ONCE or more, with their role. Added to the database when they are not there:
     a sync of the project's files takes them out again."""
     if not c.execute("SELECT 1 FROM role WHERE project_id = ? AND id = ?", (project_id, reader.ROLE)).fetchone():
@@ -146,6 +146,7 @@ class Readers:
         self._locks: dict[str, asyncio.Lock] = {}
         self._tasks: set[asyncio.Task] = set()
         self._stops: dict[str, int] = {}  # a person's stops of a project's reading, also of one not yet written
+        self.other_ended: Callable[[str, str, str], bool] | None = None  # the reader runs that are not of a reading
 
     @property
     def mgr(self) -> RunManager:
@@ -297,7 +298,7 @@ class Readers:
     async def _start_one(self, project_id: str, area: dict, copy: snapshot.Snapshot) -> bool:
         with self.mgr._db() as c:
             db.begin_write(c)
-            crew = _ensure_crew(c, project_id)
+            crew = ensure_crew(c, project_id)
             c.commit()
         free = [a for a in crew if a not in self.mgr.busy_agents(project_id)]
         # a person who stopped one run holds that reader only; when every free one is held and none works, all is held
@@ -389,6 +390,8 @@ class Readers:
         """The run manager's word that a reader run is over. `folder`: its copy, None when it never started."""
         if self.mgr.closing:
             return  # the next start of moshpit reads its area again
+        if self.other_ended and self.other_ended(project_id, run_id, reason):
+            return
         try:
             with self.mgr._db() as c:
                 if folder:
