@@ -1,0 +1,183 @@
+"""A milestone round that changes screens: design is open in Build for that round only."""
+
+import pytest
+
+from moshpit.gates.errors import GateError
+from moshpit.gates.autonomy import set_autonomy
+from tests.test_flow import build_flow  # noqa: F401
+from tests.test_rounds import round_, started  # noqa: F401
+from tests.test_rounds_plan import sign, signing  # noqa: F401
+from tests.test_rounds_sign import status
+from tests.waiting import until
+
+PAGE = "<!doctype html><html><body><h1>{}</h1></body></html>"
+
+
+@pytest.fixture
+def designing(signing):  # noqa: F811
+    """A signed round that changes screens, with a designer that only records what it is told."""
+    f = signing
+    f.designer = []
+    f.design_tools = []
+
+    async def designer(client, text, tools):
+        f.designer.append(text)
+        f.design_tools.append(tools)
+
+    f.script.on["designer"] = designer
+    sign(f, screens_change=True)
+    until(lambda: status(f) == "design" and design(f)["open"], "design open")
+    return f
+
+
+def design(f):
+    return f.ok(f.get("/design"))
+
+
+def versions(f):
+    return {v["version"]: v for v in design(f)["versions"]}
+
+
+def page(f, version):
+    return (f.repo / f".moshpit/design/v{version}/home.html").read_text()
+
+
+def start_designer(f):
+    f.ok(f.post("/design/start"), 201)
+    until(lambda: f.design_tools, "designer told")
+    return f.design_tools[-1]
+
+
+def write(f, tools, text, screen="home"):
+    return f.c.portal.call(lambda: tools.design_write(screen, PAGE.format(text), None))
+
+
+def approval(f, **body):
+    return f.ok(f.post("/design/approve", body), 201)["approval"]
+
+
+def code(r):
+    return r.json()["error"]["code"]
+
+
+def test_the_round_gets_its_own_version_as_a_copy_of_the_accepted_one(designing):
+    f = designing
+    got = versions(f)
+    assert sorted(got) == [1, 2]
+    assert got[1]["accepted"] and not got[2]["accepted"]
+    assert page(f, 2) == page(f, 1)
+    assert design(f)["start"]
+    assert f.phase() == {"discovery": "done", "design": "done", "build": "active"}
+
+
+def test_the_version_is_made_once(designing):
+    f = designing
+    for _ in range(2):
+        f.c.portal.call(f.service.go_on_rounds)
+    assert sorted(versions(f)) == [1, 2]
+
+
+def test_the_designer_changes_the_screens_and_the_approval_moves_the_round_on(designing):
+    f = designing
+    tools = start_designer(f)
+    assert f.mid in f.designer[0] and "A CSV download." in f.designer[0]
+    assert not design(f)["start"]
+    write(f, tools, "Export")
+    assert "Export" in page(f, 2) and "Export" not in page(f, 1)
+    a = approval(f)
+    assert a["title"] == "Approve design v2"
+    assert f.phase()["design"] == "done"  # the project's phase does not move
+    f.ok(f.decide(a["id"]))
+    until(lambda: f.planner, "planner told")
+    assert status(f) == "plan"
+    assert versions(f)[2]["accepted"] and not versions(f)[1]["accepted"]
+    assert (f.repo / ".moshpit/design/accepted").read_text().strip() == "2"
+    assert f.get("").json()["current_phase"] == "build"
+    assert not design(f)["open"]
+    with pytest.raises(GateError) as e:
+        write(f, tools, "late")
+    assert e.value.code == "WRONG_PHASE"
+
+
+def test_changes_asked_for_copy_the_version_at_hand(designing):
+    f = designing
+    write(f, start_designer(f), "Export")
+    f.ok(f.post("/design/request-changes", {"note": "bigger"}), 201)
+    assert "Export" in page(f, 3)
+    assert f.mid in f.designer[-1]
+
+
+def test_a_rejected_design_leaves_the_round_in_design(designing):
+    f = designing
+    write(f, start_designer(f), "Export")
+    a = approval(f)
+    f.ok(f.decide(a["id"], "reject"))
+    assert status(f) == "design" and design(f)["open"]
+    assert f.phase()["design"] == "done"
+    assert f.planner == []
+
+
+def test_only_the_version_at_hand_can_be_approved(designing):
+    f = designing
+    r = f.post("/design/approve", {"version": 1})
+    assert (r.status_code, code(r)) == (409, "PHASE_NOT_ACTIVE")
+
+
+def test_a_reversed_approval_puts_the_round_back_to_design(designing):
+    f = designing
+    autonomous(f)
+    write(f, start_designer(f), "Export")
+    with f.service.conn() as c:  # no planner: the round stays before the plan
+        c.execute("UPDATE agent SET def_status = 'removed' WHERE role_id = 'planner'")
+        c.commit()
+    until(lambda: f.approvals("phase"), "design gate")
+    [a] = f.approvals("phase")
+    f.c.portal.call(lambda: f.c.app.state.gate_client.decide(a["id"], "approve", "ok", "A-01", project_id="demo"))
+    until(lambda: status(f) == "plan", "approved")
+    f.ok(f.post(f"/approvals/{a['id']}/reverse", {"note": "not this"}))
+    assert status(f) == "design" and design(f)["open"]
+
+
+def autonomous(f):
+    with f.service.conn() as c:
+        set_autonomy(c, f.service.bus, "demo", "autonomous", actor_id="alex")
+
+
+def test_the_autonomous_flow_starts_the_designer_of_a_round(signing):  # noqa: F811
+    f = signing
+    autonomous(f)
+    told = []
+
+    async def designer(client, text, tools):
+        told.append(text)
+        await tools.design_write("home", PAGE.format("Export"), None)
+
+    f.script.on["designer"] = designer
+    sign(f, screens_change=True)
+    until(lambda: told and f.approvals("phase"), "designed and at the gate")
+    assert f.approvals("phase")[0]["title"] == "Approve design v2"
+
+
+def test_the_round_copies_the_accepted_version_not_a_later_refused_one(signing):  # noqa: F811
+    f = signing
+    f.service._next_version("demo")
+    (f.repo / ".moshpit/design/v2/home.html").write_text("refused")
+    sign(f, screens_change=True)
+    until(lambda: 3 in versions(f), "v3")
+    assert page(f, 3) == page(f, 1)
+
+
+@pytest.mark.parametrize("path, body", [("start", None), ("request-changes", {"note": "x"}), ("approve", None)])
+def test_design_outside_a_round_is_refused(signing, path, body):  # noqa: F811
+    f = signing
+    r = f.post(f"/design/{path}", body)
+    assert (r.status_code, code(r)) == (409, "WRONG_PHASE")
+    assert not design(f)["open"] and not design(f)["start"]
+
+
+def test_design_is_not_open_before_the_round_is_signed(signing):  # noqa: F811
+    f = signing
+    f.c.portal.call(f.service.start_milestone, "demo", f.mid)
+    started(f)
+    r = f.post("/design/start")
+    assert code(r) == "WRONG_PHASE"
