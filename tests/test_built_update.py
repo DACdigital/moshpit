@@ -174,8 +174,11 @@ def _shown(f):
     return line
 
 
-def _answer(f, offer, take, **kwargs):
-    return f.c.post(f"{BUILT}/offers/{offer['id']}", json={"take": take}, **kwargs)
+OWN_PAGE = {"sec-fetch-site": "same-origin"}
+
+
+def _answer(f, offer, take, headers=OWN_PAGE):
+    return f.c.post(f"{BUILT}/offers/{offer['id']}", json={"take": take}, headers=headers)
 
 
 def test_an_update_that_disagrees_with_a_persons_line_is_only_shown_beside_it(signed):
@@ -231,7 +234,8 @@ def test_an_offer_does_not_apply_over_words_the_person_wrote_since(signed):
     f = signed
     _offered(f, "b is 2.")
     line = _shown(f)
-    assert f.c.post(f"{BUILT}/lines/{line['id']}", json={"text": "b, said again."}).status_code == 200
+    assert f.c.post(f"{BUILT}/lines/{line['id']}", json={"text": "b, said again."},
+                    headers=OWN_PAGE).status_code == 200
     r = _answer(f, line["offer"], True)
     assert (r.status_code, r.json()["error"]["code"]) == (409, "PAGE_CHANGED"), r.text
     assert (_shown(f)["text"], _shown(f).get("offer")) == ("b, said again.", None)
@@ -261,7 +265,8 @@ def test_only_moshpits_own_page_may_decide(signed, headers):
     f = signed
     _offered(f, "b is 2.")
     offer = _shown(f)["offer"]
-    assert _answer(f, offer, True, headers=headers).status_code == 403
+    r = _answer(f, offer, True, headers)
+    assert (r.status_code, r.json()["error"]["code"]) == (403, "FOREIGN_ORIGIN"), r.text
     assert _shown(f)["text"] == OWN
 
 
