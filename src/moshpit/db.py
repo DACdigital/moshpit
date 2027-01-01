@@ -15,7 +15,7 @@ from pathlib import Path
 
 from moshpit.safe_read import read_text_safe
 
-SCHEMA_VERSION = 53
+SCHEMA_VERSION = 54
 _ULID_CHARS = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
 

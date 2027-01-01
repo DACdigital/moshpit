@@ -39,7 +39,7 @@ class Recorder:
         self.calls.append(("done", summary, commits))
         return "done"
 
-    async def decide(self, approval_id, decision, reason, inside_scope=None, to_person=False):
+    async def decide(self, approval_id, decision, reason, inside_scope=None, to_person=False, until=None):
         self.calls.append(("decide", approval_id, decision, reason))
         return "decided"
 
