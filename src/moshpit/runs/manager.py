@@ -1512,7 +1512,7 @@ class RunManager:
     def _tell_reading(self, live: _Live) -> None:
         """Once for each run, and before it stops counting as running: else the reading takes its area for one that
         nothing told of."""
-        if not live.reading_told:
+        if live.role_id == reader.ROLE and not live.reading_told:
             live.reading_told = True
             self._reader_ended(live.project_id, live.run_id, live.role_id, live.exit_reason or "completed",
                                live.entry.snapshot)
