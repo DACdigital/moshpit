@@ -104,7 +104,7 @@ def _checked(raw: Any, wish: str, lines: set[str]) -> list[Direction]:
     return found
 
 
-def write(conn: sqlite3.Connection, bus: EventBus, pid: str, request: str, raw: Any, *, agent_id: str) -> str:
+def write(conn: sqlite3.Connection, bus: EventBus | None, pid: str, request: str, raw: Any, *, agent_id: str) -> str:
     """The lead's answer to the newest question, accepted once."""
     db.begin_write(conn)
     asked, done = _latest(conn, pid, ASKED), _latest(conn, pid, WROTE)
