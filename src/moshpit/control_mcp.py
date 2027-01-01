@@ -433,7 +433,10 @@ def install(app: FastAPI) -> MCPServer:
     @mcp.tool(name="audit")
     @guarded
     async def audit_log(project_id: str, cursor: int | None = None, limit: int = 50) -> dict:
-        """The audit log of a project, newest first. Use `nextCursor` to read on."""
+        """The audit log of a project, newest first. Use `nextCursor` to read on. `cursor` is an audit row id, 0 to
+        2**63 - 1: sqlite binds it as an int64, so anything past that edge or below zero is refused, not searched."""
+        if cursor is not None and not 0 <= cursor <= audit.CURSOR_MAX:
+            raise ApiError(422, "VALIDATION_ERROR", f"cursor must be between 0 and {audit.CURSOR_MAX}")
         with conn() as c:
             need_project(c, project_id)
             items, nxt = audit.list_events(c, project_id, cursor, max(1, min(limit, 200)))

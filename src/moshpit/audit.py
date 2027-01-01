@@ -113,8 +113,12 @@ def record(
     )
 
 
+CURSOR_MAX = 2**63 - 1  # sqlite binds an int as int64: a cursor past this edge raises OverflowError, not an empty page
+
+
 def list_events(conn: sqlite3.Connection, project_id: str, cursor: int | None = None, limit: int = 50):
-    """Newest first. Returns (items, next_cursor); cursor is the last id of the previous page."""
+    """Newest first. Returns (items, next_cursor); cursor is the last id of the previous page. Whoever takes the
+    cursor from outside bounds it to 0..CURSOR_MAX first."""
     sql = "SELECT * FROM audit_event WHERE project_id = ?"
     args: list = [project_id]
     if cursor is not None:

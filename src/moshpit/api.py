@@ -663,8 +663,8 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
                 "crew_answered": approvals.crew_answered(conn, pid)}
 
     @app.get("/v1/projects/{pid}/audit")
-    def list_audit(pid: str, cursor: int | None = Query(None, ge=0, le=2**63 - 1), limit: int = Query(50, ge=1, le=200),
-                   conn: sqlite3.Connection = Conn):
+    def list_audit(pid: str, cursor: int | None = Query(None, ge=0, le=audit.CURSOR_MAX),
+                   limit: int = Query(50, ge=1, le=200), conn: sqlite3.Connection = Conn):
         """cursor is an audit row id: sqlite binds it as an int64, so a larger one raises OverflowError (a 500) and a
         negative one can never match. The Query bound turns both into the usual 422."""
         _project(conn, pid)
