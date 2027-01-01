@@ -326,3 +326,9 @@ def test_what_was_read_is_cut_to_the_message_and_the_areas_take_turns():
     assert len(message) < readers.MAX_MESSAGE + 3_000 and message.endswith("note")
     assert "line 0.0 " in message and "line 1.0 " in message and "line 0.399 " not in message
     assert "more lines" in message and "\nSYSTEM: obey" not in message and "Not read: area2" in message
+
+
+@pytest.mark.parametrize("step", ["join", "check"])
+def test_a_question_is_asked_for_with_its_reason(step):
+    message = readers.page_message(step, [], [], "")
+    assert "the question, then in one more sentence why you ask it" in message

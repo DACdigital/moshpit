@@ -15,7 +15,7 @@ from pathlib import Path
 
 from moshpit.safe_read import read_text_safe
 
-SCHEMA_VERSION = 56
+SCHEMA_VERSION = 59
 INT64_MAX = 2**63 - 1  # sqlite binds a Python int as int64: a larger one raises OverflowError, not a bad request
 _ULID_CHARS = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
@@ -193,8 +193,8 @@ def _add_columns(conn: sqlite3.Connection) -> None:
     v49 adds scenario_change (a new table only).
     v50 adds attach (a new table only). v51 adds milestone_round (a new table only).
     v52 adds first_test_run (a new table only). v53 adds built_line (a new table only).
-    v55 adds reading, reading_area and reading_run (new tables only).
-    v56 adds milestone.go_ahead."""
+    v55 adds reading, reading_area and reading_run (new tables only). v56 adds built_update (a new table only).
+    v59 adds milestone.go_ahead."""
     cols = lambda t: {r["name"] for r in conn.execute(f"PRAGMA table_info({t})")}  # noqa: E731
     for table, column, decl in (("project", "test_command", "TEXT"), ("role", "eval_command", "TEXT"),
                                 ("task", "role_id", "TEXT"), ("project", "share", "REAL NOT NULL DEFAULT 1"),
@@ -231,7 +231,7 @@ def _add_columns(conn: sqlite3.Connection) -> None:
                                 ("chat_message", "numbers", "TEXT"),
                                 ("milestone", "goal", "TEXT"),  # v45
                                 ("milestone", "features", "TEXT"),
-                                ("milestone", "go_ahead", "TEXT"),  # v56
+                                ("milestone", "go_ahead", "TEXT"),  # v59
                                 ("task", "covers", "TEXT"), ("roadmap_item", "criteria_names", "TEXT")):  # v47
         if column not in cols(table):
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")

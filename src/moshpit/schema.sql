@@ -798,6 +798,18 @@ CREATE TABLE IF NOT EXISTS built_line (
   PRIMARY KEY (project_id, id)
 );
 
+-- How far "What's built" follows main (schema 56, flow/built_update.py). One row per project, made by the first look
+-- after the signature. `to_sha`, `areas` and `run_id` are of the last run.
+CREATE TABLE IF NOT EXISTS built_update (
+  project_id TEXT PRIMARY KEY REFERENCES project(id),
+  commit_sha TEXT NOT NULL,  -- the commit the page matches
+  state TEXT NOT NULL CHECK (state IN ('idle','running','too_large','stopped')),
+  to_sha TEXT,
+  areas TEXT,  -- a JSON list of the names of the areas the run may write
+  run_id TEXT,
+  failures INTEGER NOT NULL DEFAULT 0
+);
+
 -- A merge held until the task `waits_for` has merged.
 CREATE TABLE IF NOT EXISTS merge_hold (
   project_id TEXT NOT NULL REFERENCES project(id),

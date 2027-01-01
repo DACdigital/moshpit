@@ -28,6 +28,7 @@ import Notes from './screens/Notes'
 import Reviews from './screens/Reviews'
 import Phones from './screens/Phones'
 import Attached from './screens/Attached'
+import Built from './screens/Built'
 import './base.css'
 import './app.css'
 
@@ -40,6 +41,7 @@ createRoot(document.getElementById('root')!).render(
             <Route path="/" element={<Home />} />
             <Route path="/new" element={<Wizard />} />
             <Route path="/attach/:aid" element={<Attached />} />
+            <Route path="/attach/:aid/built" element={<Built />} />
             <Route path="/phones" element={<Phones />} />
             <Route path="/notes" element={<Notes />} />
             <Route path="/p/:pid/notes" element={<Notes />} />

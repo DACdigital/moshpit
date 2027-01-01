@@ -6,7 +6,7 @@ import { Icon } from '../lib/avatar'
 import { DEFAULT_MAX_AGENTS, PRIORITIES, PRIORITY_HELP, globalLimitText } from '../lib/limits'
 import { useStore } from '../store'
 import { ErrorBox, PageHead } from '../ui'
-import { SourceForm, kindName } from './Sources'
+import { SourceForm, kindName, draftTabs, modeLabel, emptyDraft, firstRefKind, type FormDraft } from './Sources'
 
 const FALLBACK_TYPES: ProjectType[] = [
   { id: 'generic', name: 'Generic software', description: 'A normal app or service.' },
@@ -52,11 +52,13 @@ export default function Wizard() {
   const [create, setCreate] = useState(true)
   const [picked, setPicked] = useState<string[]>(['generic'])
   const [share, setShare] = useState(1)
-  const [maxAgents, setMaxAgents] = useState<number | null>(null)  // null: the server's default
+  const [maxAgents, setMaxAgents] = useState<number | '' | null>(null)  // null: the server's default; '': emptied while editing
   const [msg, setMsg] = useState('')
   const [srcs, setSrcs] = useState<SourceDraft[]>([])
   const [creating, setCreating] = useState(false)
   const [fail, setFail] = useState<Fail | null>(null)
+  const [draft, setDraft] = useState<FormDraft | null>(null)  // the source form's draft, kept here so typed material outlives Back and Next: the form remounts every step
+  const [srcWait, setSrcWait] = useState(false)  // Create was pressed while the draft held unadded material: say to press Add instead of dropping it silently
   const [offer, setOffer] = useState<string | null>(null)  // the folder the check said holds code; null: no offer
   const [offerAttach, setOfferAttach] = useState<string | null>(null)  // the attach row the check named for that folder; null: no row waits for it
   const [offerErr, setOfferErr] = useState('')  // what a refused "Look at it first" said
@@ -67,11 +69,16 @@ export default function Wizard() {
   const kinds = useAsync(() => api.sourceKinds(), [])
   const queue = useAsync(() => api.queue(), [])
   const defaultAgents = queue.data?.default_max_agents ?? DEFAULT_MAX_AGENTS
-  const agents = maxAgents ?? defaultAgents
+  const agents = maxAgents === null ? defaultAgents : Number(maxAgents)  // '': 0, so ok2 keeps Next off until the field holds 1-200
   const cap = queue.data ? queue.data.cap : undefined  // null: no global limit; undefined: not loaded
   const toggle = (id: string) => setPicked(picked.includes(id) ? picked.filter((x) => x !== id) : [...picked, id])
   const list = types.data && types.data.length ? types.data : FALLBACK_TYPES
   const typesMissing = !!types.error && isMissing(types.error)
+  const formDraft = draft ?? emptyDraft(firstRefKind(kinds.data ?? []))  // the form's draft: the wizard owns it from the first render
+  const waitingTabs = draftTabs(formDraft, srcs.map((x) => x.ref))  // the tabs holding material Add has not taken — on any tab, not just the selected one: a create must not drop it
+  const draftWaits = waitingTabs.length > 0
+  // The Create word names those tabs: "Links", or "Links and Notes" when several wait. One join, no plural branch.
+  const tabNames = waitingTabs.map((m) => modeLabel[m])
 
   const [picking, setPicking] = useState(false)
   const [pickErr, setPickErr] = useState('')
@@ -178,6 +185,14 @@ export default function Wizard() {
     }
   }
 
+  // The Create press: when the draft still holds material Add has not taken, keep the person on this step and say so.
+  // Nothing is dropped silently; clearing the fields (or pressing Add) makes the next press a plain create.
+  const press = () => {
+    if (draftWaits) { setSrcWait(true); return }
+    setSrcWait(false)
+    void submit()
+  }
+
   // The answer was lost: the project may have been created before the connection dropped. Look for it once, and again
   // as soon as the connection is back; when it is found, offer it as a link in the message — never open it by itself.
   useEffect(() => {
@@ -256,7 +271,7 @@ export default function Wizard() {
             </div>
             <div className="field">
               <label htmlFor="w-agents">Max agents at once</label>
-              <input id="w-agents" type="number" min={1} max={200} step={1} value={agents} onChange={(e) => setMaxAgents(Math.floor(Number(e.target.value)) || 1)} style={{ maxWidth: 140 }} />
+              <input id="w-agents" type="number" min={1} max={200} step={1} value={maxAgents === null ? String(defaultAgents) : maxAgents} onChange={(e) => setMaxAgents(e.target.value === '' ? '' : Math.floor(Number(e.target.value)))} style={{ maxWidth: 140 }} />
               <span className="help">How many agents may work in this project at the same time. Each one uses memory and CPU on this machine. {globalLimitText(cap)}</span>
             </div>
             <details className="field">
@@ -292,7 +307,7 @@ export default function Wizard() {
                 ))}
               </div>
             )}
-            <SourceForm kinds={kinds.data ?? []} have={srcs.map((x) => x.ref)} onAdd={(ds) => setSrcs([...srcs, ...ds])} />
+            <SourceForm kinds={kinds.data ?? []} have={srcs.map((x) => x.ref)} onAdd={(ds) => setSrcs([...srcs, ...ds])} draft={formDraft} onDraft={setDraft} />
           </div>
         </>)}
         {fail && (
@@ -303,12 +318,15 @@ export default function Wizard() {
             </div>
           ) : undefined} />
         )}
+        {step === 3 && srcWait && draftWaits && (
+          <span className="help" role="alert" style={{ color: 'var(--coral, inherit)' }}>What you typed is not added yet: it waits on {tabNames.join(' and ')}. Press Add to add it, or clear the fields to create without it.</span>
+        )}
         <div className="row" style={{ marginTop: 16 }}>
           {step > 1 ? <button className="btn btn-line" onClick={() => setStep(step - 1)}>Back</button> : <Link to="/" className="btn btn-line">Cancel</Link>}
           <span className="grow" />
           {step < 3
             ? <button className="btn btn-go" disabled={(step === 1 && (!ok1 || offer !== null)) || (step === 2 && !ok2)} onClick={next}>Next<Icon name="chevron" /></button>
-            : <button className="btn btn-go" disabled={creating || !ok1} onClick={submit}><Icon name="play" />{creating ? 'Creating' : msg.trim() ? 'Create and start Discovery' : 'Create project'}</button>}
+            : <button className="btn btn-go" disabled={creating || !ok1} onClick={press}><Icon name="play" />{creating ? 'Creating' : msg.trim() ? 'Create and start Discovery' : 'Create project'}</button>}
         </div>
       </div>
     </div>

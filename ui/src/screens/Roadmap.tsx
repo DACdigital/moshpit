@@ -49,8 +49,11 @@ export default function Roadmap() {
   const kept = phases.filter((p) => p.future)
   const canKeep = detail?.current_phase === 'build' && planned.some((p) => p.items.length > 0)
   const running = planned.filter((p) => p.items.length > 0 && p.lane !== 'done')
-  const leadWords = (first: boolean) => !first || running.length === 0 ? 'The lead may start this one'
-    : `The lead may start this when ${running.length === 1 ? running[0].id : 'the planned work'} is done`
+  // what it waits for: the kept milestone before it, and for the first the planned work
+  const leadWords = (i: number) => {
+    const before = i > 0 ? kept[i - 1].id : running.length === 1 ? running[0].id : running.length ? 'the planned work' : null
+    return before ? `The lead may start this when ${before} is done` : 'The lead may start this one'
+  }
   const goAhead = async (mid: string, on: boolean) => {
     setBusy(true); setTickFailed(null)
     try { await api.goAhead(pid, mid, on); setRev((n) => n + 1) } catch (e) { setTickFailed(e) } finally { setBusy(false) }
@@ -108,7 +111,7 @@ export default function Roadmap() {
                   onPlan={planMore ? () => { setDone(null); setPlanning(m) } : undefined}
                   onStart={roundQ.data && !open ? () => { setStartFailed(null); api.startRound(pid, m.id).then(() => nav(screenPath(pid, 'round')), setStartFailed) } : undefined}
                   round={open?.mid === m.id ? screenPath(pid, 'round') : undefined}
-                  lead={detail?.autonomy === 'autonomous' && open?.mid !== m.id ? { label: leadWords(i === 0), busy, set: (on) => void goAhead(m.id, on) } : undefined}
+                  lead={detail?.autonomy === 'autonomous' && open?.mid !== m.id ? { label: leadWords(i), busy, set: (on) => void goAhead(m.id, on) } : undefined}
                   onDrop={(e) => onDrop(m.id, m.position, e)}
                   movers={kept.length > 1 && <Mover label={m.name} first={i === 0} last={i === kept.length - 1}
                     up={() => ask({ kind: 'milestone', id: m.id, position: kept[i - 1].position, reason: '', label: m.name })}

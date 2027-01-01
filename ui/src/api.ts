@@ -424,6 +424,12 @@ export interface AttachView {
   folder: { upstream: string | null; ahead: number | null; behind: number | null; github: boolean; changed: string[]; untracked: string[] };
 }
 
+/** The stored test run of an existing project on main. `red` is null when moshpit could not read the names. */
+export interface FirstTestRun {
+  commit: string; command: string; setup: string | null; outcome: 'green' | 'red' | 'not_run'; reason: string | null;
+  runner: string | null; red: string[] | null; log_tail: string; ran_at: string;
+}
+
 /** The first reading of an attached folder. `on` false: reading is not switched on, and nothing else is sent.
  * `state` null: not started, and the areas are the ones it would have. */
 export interface ReadingView {
@@ -432,7 +438,22 @@ export interface ReadingView {
   price_usd?: { reader: number[]; check: number[]; join: number };
 }
 
+/** A line of "What's built". `was`: the text it replaced; `question` and `answer` for a person's answer. */
+export interface BuiltLine { id: string; text: string; by: 'reader' | 'person'; was: string | null; question?: string; answer?: string }
+export interface BuiltPage {
+  commit: string; signed: boolean; version: number;  // a signature names the version the person saw
+  page: { section: string; lines: BuiltLine[] }[];
+  areas: { name: string; state: string; files: number; opened: number; lines: BuiltLine[] }[];
+  reading: { state: string; spent_usd: number; limit_usd: number; on: boolean };
+}
+const BUILT = (aid: string) => `/v1/attach/${encodeURIComponent(aid)}/built`
+
 export const api = {
+  built: (aid: string) => get<BuiltPage>(BUILT(aid)),
+  correctBuilt: (aid: string, line: string, text: string) => post<BuiltLine>(`${BUILT(aid)}/lines/${line}`, { text }),
+  answerBuilt: (aid: string, line: string, answer: string) => post<BuiltLine>(`${BUILT(aid)}/lines/${line}/answer`, { answer }),
+  readBuiltToo: (aid: string, areas: string[]) => post<unknown>(`${BUILT(aid)}/read`, { areas }),
+  signBuilt: (aid: string, version: number) => post<{ project_id: string }>(`${BUILT(aid)}/sign`, { version }),
   reading: (aid: string) => get<ReadingView>(`/v1/attach/${encodeURIComponent(aid)}/reading`),
   startReading: (aid: string, b: { areas?: string[] | null; quick?: boolean; limit_usd?: number }) =>
     post<{ id: string }>(`/v1/attach/${encodeURIComponent(aid)}/reading`, b),
@@ -475,6 +496,7 @@ export const api = {
   savePrompt: (pid: string, kind: PromptKind, id: string, b: { text: string; base: string; reason: string }) => put<PromptView>(promptPath(pid, kind, id), b),
   projectTypes: () => get<ProjectType[]>('/v1/project-types'),
   next: (pid: string) => get<Next>(`${P(pid)}/next`),
+  firstTests: (pid: string) => get<{ first_tests: FirstTestRun | null }>(`${P(pid)}/first-tests`),
   lookAtGithub: (pid: string) => post<{ outcome: string; code: string; text: string }>(`${P(pid)}/github-main/look`, {}),
   markItemDone: (pid: string, item: string, note: string) =>
     post<unknown>(`${P(pid)}/roadmap/item/${encodeURIComponent(item)}/done`, { note }),

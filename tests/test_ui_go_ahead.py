@@ -27,8 +27,12 @@ def test_a_person_gives_the_go_ahead_on_the_card(site, page):
     change(f, "UPDATE project SET autonomy = 'autonomous'")
     page.goto(url)
     one = card(page, f"{first} German customers").get_by_role("checkbox")
-    card(page, f"{second} Monthly numbers").get_by_text("The lead may start this one", exact=True).wait_for()
+    later = card(page, f"{second} Monthly numbers")
+    later.get_by_text(f"The lead may start this when {first} is done", exact=True).wait_for()
     assert not one.is_checked()
+    # words of two lines must not squeeze the box
+    page.set_viewport_size({"width": 1280, "height": 900})
+    assert later.get_by_role("checkbox").bounding_box()["width"] == one.bounding_box()["width"] == 18
     one.click()
     until(lambda: held(f) == [first], "go-ahead kept")
     page.reload()
