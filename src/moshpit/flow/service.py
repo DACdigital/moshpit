@@ -1488,7 +1488,7 @@ class FlowService:
         number = phases.round_in_design(c, pid)
         if number is None:
             return None
-        v = design.current_version(c, pid)
+        v = design.current_version(c, pid) or 0  # a round in design has one
         name = c.execute("SELECT m.name FROM milestone_round r JOIN milestone m ON m.project_id = r.project_id AND m.id ="
                          " r.milestone_id WHERE r.project_id = ? AND r.number = ?", (pid, number)).fetchone()["name"]
         copy_of = None
