@@ -92,8 +92,6 @@ class FakeRunner:
             if self.pr_code:
                 return 1, "", f"gh: Validation Failed {TOKEN_SHAPED}"
             return 0, self.pr_answer or json.dumps({"number": 7, "head": {"sha": PROBE}}), ""
-        if url == f"repos/{REPO}/pulls/7":  # the REST update the tool sends before the fix; the fix commit drops it
-            return (0, "{}", "") if not self.ready_code else (1, "", f"gh: blocked {TOKEN_SHAPED}")
         if url.endswith("/check-runs"):
             self.reads += 1
             if self.check_runs_code:

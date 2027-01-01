@@ -3,9 +3,11 @@ scratch repository they name; nothing in the service calls it, and no test here 
 
 Usage: python3 -m tools.scratch_live_check <clone-dir>
 
-<clone-dir> is a local clone whose origin is that empty scratch repository. The script refuses a folder that is not
-such a clone, pushes a probe commit to main and a probe branch, opens a draft pull request, marks it ready, reads the
-checks and statuses of its head commit, merges it and reads main back. Each of the six points prints one fixed line.
+<clone-dir> is a local clone with no commit of its own whose origin is that empty scratch repository: a folder that
+already holds commits is refused, because `checkout -B main` would move them onto main and push them there. The script
+pushes a probe commit to main and a probe branch, opens a draft pull request, marks it ready with `gh pr ready` (the
+REST update has no draft field), reads the checks and statuses of its head commit, merges it and reads main back.
+Each of the six points prints one fixed line.
 
 The token is never read, never passed and never printed: gh's own auth does every call, and the lines carry only fixed
 words, counts and shas. Exit 0 when every point passes, 1 when a point fails (reported, no traceback), 2 when the
@@ -25,8 +27,12 @@ from tools.release_tag import SHA_RE, Runner
 PROBE_FILE = "LIVE-CHECK.md"
 PROBE_BRANCH = "live-check-probe"
 WORKFLOW_FILE = ".github/workflows/live-check.yml"
+# Only the ready event: the checks then prove that leaving draft starts them, and a draft that never leaves is caught
+# by the merge point, which GitHub refuses for a draft.
 WORKFLOW = """name: live check
-on: pull_request
+on:
+  pull_request:
+    types: [ready_for_review]
 jobs:
   echo:
     runs-on: ubuntu-latest
@@ -37,7 +43,8 @@ ATTEMPTS = 12  # how often the head commit is read while the checks start
 STEP_SECONDS = 5  # between two reads: at most ATTEMPTS * STEP_SECONDS, and Actions is usually faster
 READS = {"check_runs": "check-runs", "check_suites": "check-suites", "statuses": "status"}
 STATES = {"ahead", "behind", "diverged", "identical"}
-ORIGIN_RE = re.compile(r"github\.com[:/](\w[\w.-]*)/([\w.-]+?)(?:\.git)?/?$")
+# The host starts at the beginning of the url, a slash or an @: "mygithub.com" and "evilgithub.com" are not github.com.
+ORIGIN_RE = re.compile(r"(?:^|[/@:])github\.com[:/](\w[\w.-]*)/([\w.-]+?)(?:\.git)?/?$")
 IDENTITY = ["-c", "user.name=moshpit live check", "-c", "user.email=live-check@example.invalid"]
 
 
@@ -58,8 +65,15 @@ def gh(runner: Runner, url: str, *args: str) -> tuple[int, str, str]:
     return runner(["gh", "api", url, *args])
 
 
+def gh_cli(runner: Runner, *args: str) -> tuple[int, str, str]:
+    """A gh subcommand that is not an API call. Leaving draft has one: the REST update of a pull request carries no
+    draft field and ignores it, so this uses `gh pr ready`, the command the service's own forge client uses."""
+    return runner(["gh", *args])
+
+
 def scratch_clone(directory: Path, runner: Runner) -> str:
-    """The owner/repo of origin; Refused when the folder is not a clean clone of an empty GitHub repository."""
+    """The owner/repo of origin; Refused when the folder is not a clean clone with no commit at all of an empty GitHub
+    repository: commits the folder already holds would be moved onto main by `checkout -B main` and pushed there."""
     if git(directory, runner, "rev-parse", "--git-dir")[0] != 0:
         raise Refused("that folder is not a git clone")
     code, out, _ = git(directory, runner, "status", "--porcelain")
@@ -67,6 +81,11 @@ def scratch_clone(directory: Path, runner: Runner) -> str:
         raise Refused("the worktree could not be read")
     if out.strip():
         raise Refused("the clone has uncommitted changes; commit or stash them first")
+    code, count, _ = git(directory, runner, "rev-list", "--all", "--count")
+    if code != 0:
+        raise Refused("the commits of the clone could not be counted")
+    if count.strip() not in ("", "0"):
+        raise Refused("the clone already has commits; this script needs a clone with no commit at all")
     code, url, _ = git(directory, runner, "remote", "get-url", "origin")
     if code != 0:
         raise Refused("the clone has no remote named origin")
@@ -198,7 +217,7 @@ def run(directory: Path, runner: Runner, log: Callable[[str], None],
         push_probe_branch(folder, runner)
         number, head = open_draft(runner, repo)
         log(f"2 pull requests write: pass (draft {number} from {PROBE_BRANCH})")
-        ready = gh(runner, f"repos/{repo}/pulls/{number}", "-X", "PATCH", "-f", "draft=false")[0] == 0
+        ready = gh_cli(runner, "pr", "ready", str(number), "-R", repo)[0] == 0
         counts, answers = wait_for_checks(runner, repo, head, nap or wait_a_step)
         shown = sum(count for count in counts.values() if count)
         if not ready:
@@ -218,8 +237,8 @@ def run(directory: Path, runner: Runner, log: Callable[[str], None],
         answer = answers.get("check_runs", "failed")
         if answer == "readable":
             log("5 fine-grained check runs: pass (readable)")
-        elif answer.startswith("refused"):
-            log(f"5 fine-grained check runs: pass (not readable, {answer})")
+        elif answer == "refused 403":  # the token has no permission for that read: an answer, not a fault
+            log("5 fine-grained check runs: pass (not readable, refused 403)")
         else:
             log(f"5 fine-grained check runs: fail ({answer})")
             failed += 1
