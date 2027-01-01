@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from moshpit import stops
-from moshpit.flow import checks, merge_hold, retry, stuck_hold
+from moshpit.flow import checks, merge_hold, retry
 from moshpit.gates import tasks
 from moshpit.gates.errors import GateError
 from tests.flow_env import builder, commit_in
@@ -354,6 +354,8 @@ def test_the_writer_of_an_order_gets_the_replaced_tasks_work_as_data(stuck):
 
 
 def says(f, tid="T-3"):
+    from moshpit.flow import stuck_hold  # here: an import at the top would fail every test of this file on the old code
+
     with f.c.app.state.flow.conn() as c:
         return stuck_hold.instead(c, f.c.app.state.flow.project(c, "demo"), tid,
                                   running=tid in f.c.app.state.runs.active_task_ids("demo"))
