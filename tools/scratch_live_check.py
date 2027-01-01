@@ -9,7 +9,7 @@ checks and statuses of its head commit, merges it and reads main back. Each of t
 
 The token is never read, never passed and never printed: gh's own auth does every call, and the lines carry only fixed
 words, counts and shas. Exit 0 when every point passes, 1 when a point fails (reported, no traceback), 2 when the
-folder is refused or a write did not land.
+folder is refused, a write did not land or a call did not finish.
 """
 
 import json
@@ -231,6 +231,9 @@ def run(directory: Path, runner: Runner, log: Callable[[str], None],
             failed += 1
     except Refused as refused:
         log(f"refused: {refused}")
+        return 2
+    except subprocess.TimeoutExpired:  # a child over its timeout: one fixed line, never its text or its argv
+        log("stopped: a git or gh call did not finish; the points after it were not checked")
         return 2
     return 1 if failed else 0
 
