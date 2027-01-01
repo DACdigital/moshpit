@@ -245,9 +245,12 @@ def asks_and_is_done(how, drawn):
         if drawn:
             await draws(client, text, tools)
         if how == "ask":
-            await tools.ask("Which grid?", ["a", "b"], "a", "legal")
+            await tools.ask("Which grid?", ["a", "b"], "a", "legal", why="The grid decides what gets built.",
+                            option_effects=["a: build the a grid.", "b: build the b grid."])
         else:
-            await tools.ask_po("Which colour?", "c", ["red", "blue"], "red", True, "legal")
+            await tools.ask_po("Which colour?", "c", ["red", "blue"], "red", True, "legal",
+                               why="The colour decides the label.",
+                               option_effects=["red: ship the red label.", "blue: ship the blue label."])
         await tools.done("I go on when you answer", [])
     return turn
 
@@ -364,7 +367,9 @@ def test_a_question_that_blocks_nothing_holds_nothing(goes_on):
     f = goes_on
 
     async def goes_ahead(client, text, tools):
-        await tools.ask_po("Which colour?", "c", ["red", "blue"], "red", False, "legal")
+        await tools.ask_po("Which colour?", "c", ["red", "blue"], "red", False, "legal",
+                           why="The colour decides the label.",
+                           option_effects=["red: ship the red label.", "blue: ship the blue label."])
         await draws(client, text, tools)
         await tools.done("drawn", [])
     f.script.on["designer"] = goes_ahead

@@ -40,8 +40,8 @@ class FakeGate:
     async def answer(self, approval_id, answer, reason, decided_by, *, project_id) -> dict:
         return {"id": approval_id, "status": "answered"}
 
-    async def escalate(self, approval_id, reason, decided_by, *, project_id) -> dict:
-        self.escalated.append((approval_id, reason, decided_by))
+    async def escalate(self, approval_id, reason, decided_by, *, project_id, plain=None) -> dict:
+        self.escalated.append((approval_id, reason, decided_by, plain))
         return {"id": approval_id, "mode": "human"}
 
 

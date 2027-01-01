@@ -17,11 +17,12 @@ class Recorder:
         self.calls.append(("status", text))
         return "ok"
 
-    async def ask(self, question, options, recommendation, kind=None):
+    async def ask(self, question, options, recommendation, kind=None, *, why=None, option_effects=None):
         self.calls.append(("ask", question, options, recommendation, kind))
         return "answer"
 
-    async def ask_po(self, question, context, options, recommendation, blocking, kind=None):
+    async def ask_po(self, question, context, options, recommendation, blocking, kind=None, *, why=None,
+                     option_effects=None):
         self.calls.append(("ask_po", question, context, options, recommendation, blocking, kind))
         return "recorded"
 
@@ -43,7 +44,7 @@ class Recorder:
         self.calls.append(("decide", approval_id, decision, reason))
         return "decided"
 
-    async def escalate(self, approval_id, recommendation):
+    async def escalate(self, approval_id, recommendation, *, plain=None):
         self.calls.append(("escalate", approval_id, recommendation))
         return "escalated"
 

@@ -36,7 +36,9 @@ def asking_planner(f, way):
             if way == "batch":
                 await tools.ask_batch(BATCH)
             else:
-                await tools.ask_po("Which colour?", "An invented toy.", ["Red", "Blue"], "Red", False, "legal")
+                await tools.ask_po("Which colour?", "An invented toy.", ["Red", "Blue"], "Red", False, "legal",
+                                   why="The colour decides the label.",
+                                   option_effects=["Red: ship the red label.", "Blue: ship the blue label."])
         await tools.plan_write(PLAN)
     f.script.on["planner"] = planner
     f.ok(f.post("/planning/start"), 201)
