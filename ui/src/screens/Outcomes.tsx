@@ -92,6 +92,7 @@ function EvidenceCard({ e, pics }: { e: TaskEvidence; pics: Async<TaskPictures |
           {s.output && <pre>{s.output}</pre>}
         </article>
       ))}
+      {e.browser_mark && <p className="note warn-note">{e.browser_mark}</p>}
       {e.browser && <BrowserSteps steps={e.browser} left={e.browser_left_out} />}
       {/* "yet": the line stands only when no section shows pictures of its own, and not while that fetch is still running */}
       {e.no_pictures && !pics.loading && !pics.data && <p className="detail">No pictures yet.</p>}

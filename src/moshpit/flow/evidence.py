@@ -10,7 +10,7 @@ import logging
 import sqlite3
 from pathlib import PurePosixPath
 
-from moshpit.flow import mobilecheck
+from moshpit.flow import hygiene, mobilecheck
 from moshpit.privacy import safe_text
 from moshpit.workers import browser_log
 from moshpit.worktree import WorktreeManager
@@ -257,6 +257,9 @@ def _read(conn: sqlite3.Connection, project: dict, task: dict) -> dict | None:
         out["browser"] = steps[-BROWSER_STEPS:]
         if len(steps) > BROWSER_STEPS:
             out["browser_left_out"] = len(steps) - BROWSER_STEPS
+    # what the reviewer is told, under the same condition
+    if hygiene.agent_browser_on(project) and mobilecheck.is_frontend(task) and (mark := browser_mark(events)):
+        out["browser_mark"] = safe_text(mark, secrets=True)
     if "no_runtime_change" in said:
         return {**out, "no_runtime_change": _clean("note", said["no_runtime_change"], SHOWN)}
     # a merge forgets the task's folder; it was at the place every task folder is

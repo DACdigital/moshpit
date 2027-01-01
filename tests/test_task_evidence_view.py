@@ -1,6 +1,7 @@
 """Who sees a builder's report: the reviewer's start message, the task page and the merge card."""
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -336,3 +337,18 @@ def test_the_reviewers_browser_lines_stay_short_in_total(planned, letter):
     assert len(lines) == 50 and sum(map(len, lines)) < 20_000
     assert json.loads(lines[0])["target"].startswith(letter) and json.loads(lines[0])["target"].endswith("...")
     assert seen["browser"][0]["target"] == letter * 200  # the task page keeps what the log holds
+
+
+@pytest.mark.parametrize("role, switch, said", [
+    ("frontend-dev", "true", True), ("backend-dev", "true", False), ("frontend-dev", "false", False),
+], ids=["ui-task", "no-ui", "browser-off"])
+def test_the_page_says_that_no_browser_was_used_only_where_one_was_offered(planned, role, switch, said):
+    f, tid = planned
+    report_entry(f, tid, {"scenarios": [RAN]})
+    with f.c.app.state.flow.conn() as c:
+        c.execute("UPDATE task SET role_id = ?, owns = '[]' WHERE id = ?", (role, tid))
+        c.commit()
+        repo = c.execute("SELECT repo_path FROM project WHERE id = 'demo'").fetchone()[0]
+    config = Path(repo) / ".moshpit" / "project.yaml"
+    config.write_text(config.read_text() + f"\nagent_browser: {switch}\n")
+    assert read(f, tid)[0].get("browser_mark") == ("browser not used or not offered" if said else None)

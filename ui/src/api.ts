@@ -291,6 +291,7 @@ export interface BrowserStep { action?: string; path?: string; target?: string; 
 export interface TaskEvidence {
   browser?: BrowserStep[]
   browser_left_out?: number
+  browser_mark?: string
   error?: string
   summary?: string
   no_pictures?: boolean

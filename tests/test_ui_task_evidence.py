@@ -12,6 +12,7 @@ from tests.ui_routes import close_page
 from tests.ui_server import serve
 
 LONG = "python3 -m pytest tests/test_the_total_of_a_cart_with_two_codes_and_a_removed_line.py " * 3
+NO_BROWSER = "no browser: the app did not answer on its address"
 LONG_PATH = "/bookings/" + "a" * 120  # no break point of its own
 # (what the tool was given, ok, answer); ok None: the run ended before the answer
 STEPS = [({"action": "open", "path": LONG_PATH}, True, "at x"),
@@ -47,6 +48,15 @@ def site(tmp_path_factory):
         log_browser(conn, "R-90", STEPS[:8])
         append_run_event(conn, None, DEMO_ID, "R-90", "system", {"event": "done", "summary": "Eight steps", "evidence": {
             "scenarios": [{"title": "eight", "command": "make", "result": "pass", "note": ""}]}})
+        # T-4: a UI task whose browser did not start
+        conn.execute("UPDATE task SET role_id = 'frontend-dev' WHERE project_id = ? AND id = 'T-4'", (DEMO_ID,))
+        conn.execute("INSERT INTO run (project_id, id, uid, agent_id, task_id, mode, started_at, created_at)"
+                     " SELECT project_id, 'R-95', 'u-r95', agent_id, 'T-4', mode, started_at, created_at FROM run"
+                     " WHERE project_id = ? AND id = 'R-91'", (DEMO_ID,))
+        conn.commit()
+        log_browser(conn, "R-95", [({"action": "open", "path": "/book"}, True, NO_BROWSER + ". Go on without it.")])
+        append_run_event(conn, None, DEMO_ID, "R-95", "system", {"event": "done", "summary": "A booking form", "evidence": {
+            "scenarios": [{"title": "books", "command": "make", "result": "pass", "note": ""}]}})
         append_run_event(conn, None, DEMO_ID, "R-91", "system", {"event": "done", "summary": "Added a second code to the cart", "evidence": {
             "scenarios": [{"title": "two codes", "command": LONG, "result": "pass", "note": "with two codes"}]}})
         approvals.raise_gate(conn, None, DEMO_ID, "merge", "Merge the cart", task_id="T-2",
@@ -132,5 +142,17 @@ def test_steps_left_out_are_counted_and_said(site, browser):  # noqa: F811
         summary.get_by_text("1 failed of those shown").wait_for()
         summary.click()
         assert report.get_by_text("41 earlier steps are not shown.").is_visible()
+    finally:
+        close_page(page)
+
+
+def test_a_ui_task_says_why_its_builder_had_no_browser(site, browser):  # noqa: F811
+    page = browser.new_page(viewport=PHONE)
+    try:
+        page.goto(f"{site}/#/p/{DEMO_ID}/outcomes?task=T-4")
+        report = page.get_by_role("region", name="What the builder ran")
+        report.get_by_text(NO_BROWSER, exact=True).wait_for()
+        assert report.get_by_text("Browser steps: 1").is_visible()
+        assert page.evaluate("document.documentElement.scrollWidth - innerWidth") <= 0
     finally:
         close_page(page)
