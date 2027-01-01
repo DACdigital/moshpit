@@ -1,7 +1,7 @@
 """The new-project wizard's source form on the last step: material typed but not added with Add survives Back and
 Next, and Create does not drop it silently — it keeps the person on the step and says to press Add, naming the tab
 the material waits on even when it sits on a hidden one. The form itself works as before: Add adds the draft, a
-worked add clears the fields, and Create then carries the added source.
+worked add clears the added tab's fields and the Note field it consumed, and Create then carries the added source.
 
 Skipped when playwright, a browser or ui/dist is missing (CI builds the UI and installs chromium)."""
 
@@ -197,6 +197,73 @@ def test_create_names_the_hidden_tab_that_holds_typed_material(browser, app, tab
         assert "press add" in text, f"the alert does not say to press Add: {alert.inner_text()!r}"
         assert not posts, f"Create went ahead and dropped the typed material on a hidden tab: {posts}"
         assert "/p/" not in page.url, f"Create navigated away with the material dropped: {page.url}"
+    finally:
+        close_page(page)
+        ctx.close()
+
+
+@pytest.mark.parametrize(
+    ("kept_tab", "kept_field", "kept_value", "added_tab", "added_field", "added_value", "add_name", "kept_named"),
+    [
+        ("Links", "Links", LINK, "Notes", "Text", NOTE_TEXT, "Add", "Links"),
+        ("Notes", "Text", NOTE_TEXT, "Links", "Links", LINK, "Add link", "Notes"),
+        ("Notes", "Text", NOTE_TEXT, "Search or id", "Search or id", REF_TEXT, "Add", "Notes"),
+    ],
+    ids=["add-notes-keeps-links", "add-link-keeps-notes", "add-ref-keeps-notes"],
+)
+def test_worked_add_keeps_material_on_the_other_tab(
+    browser, app, kept_tab, kept_field, kept_value, added_tab, added_field, added_value, add_name, kept_named
+):
+    """Review round 2: Add cleared every field no matter which tab it added on, so material typed on the other tab
+    was erased without a word and the next Create went through without it. The worked add must clear only the added
+    tab's fields and the Note field it consumed: the other tab's material survives, still waits, and still blocks
+    Create until it is added or cleared."""
+    base, repo = app
+    ctx = browser.new_context(viewport=SIZES["desktop"])
+    page = ctx.new_page()
+    posts = []
+
+    def record(route):
+        if route.request.method == "POST":
+            posts.append(json.loads(route.request.post_data or "{}"))
+        route.continue_()
+
+    try:
+        page.route("**/v1/projects", record)
+        page.goto(f"{base}/#/new")
+        form = step_three(page, repo)
+        # material on two tabs: one that stays, one the add below consumes
+        form.get_by_role("tab", name=kept_tab).click()
+        form.get_by_label(kept_field, exact=True).fill(kept_value)
+        form.get_by_label("Note", exact=True).fill("The call")
+        form.get_by_role("tab", name=added_tab).click()
+        form.get_by_label(added_field, exact=True).fill(added_value)
+        page.get_by_role("button", name="Create project").click()
+        # The word comes with the press (about 0 s); 5 s is the safety net, and on the fault no word ever comes.
+        alert = page.get_by_role("alert")
+        alert.wait_for(timeout=5000)
+        assert "press add" in alert.inner_text().lower(), f"the alert does not say to press Add: {alert.inner_text()!r}"
+        assert not posts, f"Create went ahead with both drafts waiting: {posts}"
+
+        form.get_by_role("button", name=add_name, exact=True).click()
+        page.get_by_role("button", name="Remove source").wait_for()
+        # the consumed draft clears its own fields: the Note it took and the added tab's field
+        assert form.get_by_label("Note", exact=True).input_value() == "", \
+            f"a worked add on {added_tab} did not clear the Note field it consumed"
+        assert form.get_by_label(added_field, exact=True).input_value() == "", \
+            "a worked add did not clear the field of the tab it added"
+        # the fault: the add erased the material typed on the other tab as well, without a word
+        form.get_by_role("tab", name=kept_tab).click()
+        assert form.get_by_label(kept_field, exact=True).input_value() == kept_value, \
+            f"Add on the {added_tab} tab erased the {kept_tab} material"
+        # the kept material still waits: the word stays up and names the kept tab
+        assert alert.count() == 1, "the waiting word disappeared after a partial add"
+        assert kept_named.lower() in alert.inner_text().lower(), \
+            f"the alert does not name the {kept_named} tab: {alert.inner_text()!r}"
+        # Create still does not go through while the kept material waits
+        page.get_by_role("button", name="Create project").click()
+        assert not posts, f"Create went ahead and dropped the kept material: {posts}"
+        assert "/p/" not in page.url, f"Create navigated away with the kept material dropped: {page.url}"
     finally:
         close_page(page)
         ctx.close()
