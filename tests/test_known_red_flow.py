@@ -70,6 +70,7 @@ def test_another_command_has_no_list(env, code):
     env.ok(yes(env, [KNOWN]))
     name(env, code, test="python3 -m unittest -v")
     accept(env, "test")
+    assert env.ok(env.c.get(RED, headers=UI))["accepted"] is None  # the page says nothing is accepted
     assert merged(env, code, "same", TESTS)["reason"] == "tests_fail"
 
 

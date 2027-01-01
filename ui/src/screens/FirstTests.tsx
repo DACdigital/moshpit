@@ -1,5 +1,7 @@
+import type { ReactNode } from 'react'
 import { api, type FirstTestRun } from '../api'
 import { useAsync } from '../hooks'
+import { RedAccept } from '../lib/RedAccept'
 import { ErrorBox, Time } from '../ui'
 
 const MAX_NAMES = 200  // names shown; the count stays true
@@ -10,10 +12,10 @@ export default function FirstTests({ pid, tick }: { pid: string; tick: number })
   const q = useAsync(() => api.firstTests(pid), [pid], tick)
   if (q.error && !q.data) return <ErrorBox error={q.error} what="Could not load the test run on main." />
   const ran = q.data?.first_tests
-  return ran ? <Run ran={ran} /> : null
+  return ran ? <Run ran={ran} accept={<RedAccept pid={pid} tick={tick} />} /> : null
 }
 
-function Run({ ran }: { ran: FirstTestRun }) {
+function Run({ ran, accept }: { ran: FirstTestRun; accept: ReactNode }) {
   const red = ran.outcome === 'red' ? ran.red : null
   const unnamed = ran.outcome === 'red' && !red
   const head = <h2 className="sec">Tests before the first task</h2>
@@ -33,6 +35,7 @@ function Run({ ran }: { ran: FirstTestRun }) {
           <ul className="attach-files">{red.slice(0, MAX_NAMES).map((n) => <li key={n}><code>{n}</code></li>)}</ul>
           {red.length > MAX_NAMES && <p>and {red.length - MAX_NAMES} more</p>}
         </details>
+        {accept}
       </>}
       {unnamed && <p className="detail">The tests failed on main. moshpit could not read which tests are red, so here is the end of the run.</p>}
       {ran.log_tail && <details open={unnamed}>

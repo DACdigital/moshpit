@@ -72,6 +72,15 @@ REFUSED = [
      unittest_out("ERROR: m (unittest.loader._FailedTest.m)", counts="errors=1")),
     ("unittest-class-setup", "unittest", UT, 1, unittest_out("ERROR: setUpClass (m.T)", counts="errors=1")),
     ("unittest-failfast", "unittest", [*UT, "-f"], 1, unittest_out(FAIL_ONE, counts="failures=1")),
+    *[(f"unittest-flag{f}", "unittest", [*UT, f], 1, unittest_out(FAIL_ONE, counts="failures=1"))
+      for f in ("-vf", "-fv", "--fail", "--failf", "--failfast")],
+    ("unittest-flag-in-a-shell", "unittest", ["sh", "-c", "python3 -m unittest -vf"], 1,
+     unittest_out(FAIL_ONE, counts="failures=1")),
+    *[(f"jest-flag{f}", "jest", [*JS, f], 1, jest_out("s \u203a one", failed=1))
+      for f in ("-b", "-ib", "--b", "--bail=1")],
+    ("vitest-flag-bail", "vitest", [*JS, "--bail=1"], 1, vitest_out("src/a.test.js > s > one", failed=1)),
+    ("an-id-cut-between-brackets", "pytest", PY, 1,
+     pytest_out(f"FAILED {A}[a] - [b] - boom", summary="1 failed")),
     ("jest-suite-failed", "jest", JS, 1, jest_out("Test suite failed to run", failed=1)),
     ("jest-bail", "jest", JS, 1, jest_out("s \u203a one", failed=1, suites="1 failed, 1 of 3 total")),
     ("jest-bail-flag", "jest", [*JS, "--bail"], 1, jest_out("s \u203a one", failed=1)),
@@ -88,7 +97,7 @@ REFUSED = [
 
 @pytest.mark.parametrize("runner, cmd, code, output", [p[1:] for p in REFUSED], ids=[p[0] for p in REFUSED])
 def test_anything_else_is_not_left_out(runner, cmd, code, output):
-    known = KNOWN[runner] + ["t/test_a.py", "t/test_a.py::test_one[a", "src/b.test.js [ src/b.test.js ]",
+    known = KNOWN[runner] + ["t/test_a.py", "t/test_a.py::test_one[a", "t/test_a.py::test_one[a]", "src/b.test.js [ src/b.test.js ]",
                              "src/a.test.js: Test suite failed to run", "setUpClass (m.T)", "m.T.setUpClass",
                              "unittest.loader._FailedTest.m"]
     assert left_out(known, cmd, code, output, "/x/scratch") is None

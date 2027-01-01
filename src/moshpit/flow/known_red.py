@@ -24,7 +24,9 @@ FAILED_EXIT = 1  # pytest, unittest, jest and vitest end with it when tests fail
 _NOT_WHOLE = re.compile(r"^!+ .* !+$|Test suite failed to run|unittest\.loader\._FailedTest|^ERROR: (?:setUp|tearDown)"
                         r"(?:Class|Module) |coverage threshold|Required test coverage|does not meet .*threshold|"
                         r"^ *Errors +\d+ errors?$|^Test Suites: .* of \d+ total", re.M)
-_STOP_FLAGS = {"pytest": (), "unittest": ("-f", "--failfast"), "jest": ("--bail",), "vitest": ("--bail",)}
+# The letter of the runner's stop-early flag, which it also takes in a bundle (-vf), and its long spelling. A pytest
+# that stopped says so itself.
+_STOP_LETTER = {"unittest": "f", "jest": "b"}
 # runner: its one line of counts
 _COUNTS = {"pytest": r"^(?:=+ )?(\d+ [a-z].*?) in [\d.]+s(?: \([\d:]+\))?(?: =+)?$", "unittest": r"^FAILED \((.*)\)$",
            "jest": r"^Tests: +(.*\d+ total)$", "vitest": r"^ *Tests +(.*\(\d+\))$"}
@@ -37,8 +39,8 @@ def _named(runner: str, text: str) -> int | None:
     if runner == "pytest":
         lines = re.split(_RUNNERS[runner][0], text, flags=re.M)[-1]
         found = set(re.findall(r"^(FAILED|ERROR) (.+?)(?: - .*)?$", lines, re.M))
-        # no "::": a whole file did not load. Brackets that do not pair: the id was cut at " - ".
-        if any("::" not in n or n.count("[") != n.count("]") for _, n in found):
+        # no "::": a whole file did not load. Brackets that do not pair, or "] - [": the id was cut at " - ".
+        if re.search(r"^(?:FAILED|ERROR) .*\] - \[", lines, re.M) or any("::" not in n or n.count("[") != n.count("]") for _, n in found):
             return None
         return len(found)
     if runner == "unittest":
@@ -47,6 +49,21 @@ def _named(runner: str, text: str) -> int | None:
     if names is None or (runner == "vitest" and any(" [ " in n for n in names[1])):  # "[ file ]": the file did not load
         return None
     return len(names[1])
+
+
+def _stops_early(runner: str, cmd: list[str]) -> bool:
+    """Whether the command may tell the runner to stop at the first red test. Each word counts, also inside a shell
+    argument; a word wrongly taken for the flag only means no test is left out."""
+    for word in " ".join(cmd).split():
+        name = word.split("=")[0]
+        letter = _STOP_LETTER.get(runner)
+        if letter and word.startswith("-") and not word.startswith("--") and letter in word:
+            return True
+        if runner == "unittest" and len(name) > 2 and "--failfast".startswith(name):  # argparse takes a prefix
+            return True
+        if runner == "jest" and name == "--b" or runner in ("jest", "vitest") and name.startswith("--bail"):
+            return True
+    return False
 
 
 def _all_files_ran(text: str) -> bool:
@@ -63,7 +80,7 @@ def left_out(accepted: list[str], cmd: list[str], returncode: int | None, output
     if returncode != FAILED_EXIT or parsed is None or _NOT_WHOLE.search(text):
         return None
     runner, names = parsed
-    if any(a == flag or a.startswith(f"{flag}=") for a in cmd for flag in _STOP_FLAGS[runner]):
+    if _stops_early(runner, cmd):
         return None
     counts = re.findall(_COUNTS[runner], text, re.M)
     if len(counts) != 1 or sum(map(int, re.findall(_FAILED[runner], counts[0]))) != _named(runner, text):
@@ -133,17 +150,17 @@ def view(conn: sqlite3.Connection, pid: str) -> dict[str, Any]:
     """`offered`: what a person can accept now, from the stored first run. `accepted`: the list in force, or None."""
     run = conn.execute("SELECT * FROM first_test_run WHERE project_id = ?", (pid,)).fetchone()
     held = conn.execute("SELECT * FROM red_accept WHERE project_id = ?", (pid,)).fetchone()
-    accepted = None if held is None else json.loads(held["names"])
+    ever = None if held is None else json.loads(held["names"])  # whatever command it was for: nothing comes back
+    try:
+        current = _texts(conn, pid, checks.runnable(conn, pid, "test") or [])
+    except GateError:
+        current = None
+    accepted = ever if held and (held["command"], held["setup"]) == current else None
     offered: list[str] = []
-    if run and run["outcome"] == "red" and run["red_tests"] is not None:
-        try:
-            current = _texts(conn, pid, checks.runnable(conn, pid, "test") or [])
-        except GateError:
-            current = None
-        if current == (run["command"], run["setup"]):
-            offered = [n for n in json.loads(run["red_tests"]) if accepted is None or n in accepted]
-            if held and (held["command"], held["setup"]) == current and offered and set(offered) == set(json.loads(held["names"])):
-                offered = []  # nothing would change
+    if run and run["outcome"] == "red" and run["red_tests"] is not None and current == (run["command"], run["setup"]):
+        offered = [n for n in json.loads(run["red_tests"]) if ever is None or n in ever]
+        if accepted is not None and set(offered) == set(accepted):
+            offered = []  # nothing would change
     return {"offered": offered, "accepted": accepted}
 
 

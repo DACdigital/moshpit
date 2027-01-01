@@ -1,11 +1,13 @@
-"""The home page of a project with red tests on main: a person accepts the list, and a merge card says how many tests
-were left out. A real server and browser. Skipped when playwright, a browser or ui/dist is missing."""
+"""The home page of a project with red tests on main: a person accepts the list in the card that names them, and a
+merge card says how many tests were left out. A real server and browser. Skipped when playwright, a browser or
+ui/dist is missing."""
 
 import json
 import os
 from pathlib import Path
 
 import pytest
+from playwright.sync_api import expect
 
 from tests.command_store import set_command
 from tests.test_ui_resume import DESKTOP, PHONE, browser  # noqa: F401  (browser is a fixture)
@@ -36,16 +38,20 @@ def test_a_person_accepts_the_list_and_the_merge_card_says_what_was_left_out(bro
     base, e, _app = served  # noqa: F811
     seed(e)
     page = open_home(browser, base, viewport)
-    box = page.get_by_role("region", name="Tests that were already red")
-    box.get_by_text("Show the names").click()
-    assert box.get_by_role("listitem").all_inner_texts() == NAMES
+    card = page.get_by_role("region", name="Tests before the first task")
+    expect(card.get_by_role("listitem")).to_have_text(NAMES)
+    button = card.get_by_role("button", name="Accept this list")
+    expect(button).to_be_visible()
+    expect(page.get_by_role("button", name="Accept this list")).to_have_count(1)  # one card, not two
     merge = page.get_by_role("list", name="Checks of the merged code")
     merge.get_by_text("passed, but 2 tests are still red, as before").wait_for()
     merge.get_by_text("Show the names").click()
     assert merge.get_by_text(NAMES[0]).is_visible()
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
     picture(page, f"known-red-{viewport['width']}")
-    box.get_by_role("button", name="Accept this list").click()
-    box.wait_for(state="detached")
+    button.click()
+    expect(card).to_contain_text("You accepted these 2 tests. They may stay red.")
+    expect(card.get_by_role("button")).to_have_count(0)
     assert json.loads(e.conn.execute("SELECT names FROM red_accept").fetchone()[0]) == sorted(NAMES)
+    picture(page, f"known-red-accepted-{viewport['width']}")
     close_page(page)
