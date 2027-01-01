@@ -6,7 +6,7 @@ import { AgentWords, Options, reading } from '../lib/question'
 import { Avatar, Icon, RoleTag, specFor, stateOf } from '../lib/avatar'
 import { useAsync } from '../hooks'
 import { useProject } from '../Shell'
-import { answerText } from './Pass'
+import { reasonLine } from './Pass'
 import { Empty, ErrorBox, Guard, NoteDialog, PageHead, Time, useAction } from '../ui'
 import { ChatCard } from './ChatCard'
 
@@ -67,7 +67,7 @@ function QuestionCard({ a, d, pid, onDone }: { a: Approval; d: ProjectDetail | n
             <span className={`verdict ${a.status}`}><Icon name={a.status === 'rejected' || a.status === 'expired' ? 'x' : a.status === 'withdrawn' ? 'undo' : 'check'} />{a.status}</span>
             <span className="detail" style={{ margin: 0, whiteSpace: 'pre-line' }}>
               by {a.decider_kind === 'human' ? 'you' : a.decider_kind || 'moshpit'}
-              {a.answer ? `. Answer: ${answerText(a.answer)}` : a.decision_note ? `. Why: ${a.decision_note}` : ''}
+              {reasonLine(a)}
             </span>
           </div>
         )}

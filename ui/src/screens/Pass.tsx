@@ -80,6 +80,17 @@ export function answerText(v: unknown): string {
   return Object.entries(v).map(([q, x]) => `${q}: ${typeof x === 'string' ? x : JSON.stringify(x)}`).join('\n')
 }
 
+/** What a decided question card appends after "by …", leading dots and all, or "" when there is nothing to show.
+ *  The answer of a person is the whole story. A decision that is not a person's keeps the reason it left beside the
+ *  answer, because that answer does not say why. The recommendation of whoever escalated the question is never
+ *  shown here. */
+export function reasonLine(a: Approval): string {
+  const answer = a.answer ? `. Answer: ${answerText(a.answer)}` : ''
+  if (a.decider_kind === 'human' && answer) return answer
+  const parts = [a.decision_note ? `. Why: ${a.decision_note}` : '', answer]
+  return parts.filter(Boolean).join('')
+}
+
 export function PassCard({ a, d, pid, onDone, readOnly }: { a: Approval; d: ProjectDetail | null; pid: string; onDone: () => void; readOnly?: boolean }) {
   const prompt = a.gate === 'role' ? a.payload?.prompt : undefined  // a proposed prompt text, not a new role
   const gate = GATE_INFO[a.gate] || { fun: a.gate, plain: a.gate, cls: 'g-pass', icon: 'ticket' }
@@ -151,8 +162,9 @@ export function PassCard({ a, d, pid, onDone, readOnly }: { a: Approval; d: Proj
             <span className="detail" style={{ margin: 0, whiteSpace: 'pre-line' }}>
               by {coveredBy && a.decided_by === 'lead' ? `moshpit (covered by ${coveredBy})`
                 : <>{a.decider_kind === 'human' ? 'you' : a.decider_kind || 'moshpit'}{a.decided_by && a.decider_kind !== 'human' ? ` (${a.decided_by})` : ''}</>}
-              {/* A question shows what the person answered, not the recommendation of whoever escalated it. */}
-              {a.answer && (a.gate === 'stuck' || a.gate === 'question') ? `. Answer: ${answerText(a.answer)}`
+              {/* A question shows what the person answered, not the recommendation of whoever escalated it; a decision
+                  that is not a person's keeps the reason it left beside the answer (reasonLine). */}
+              {(a.gate === 'stuck' || a.gate === 'question') ? reasonLine(a) || '. No reason given.'
                 : a.decision_note ? `. Why: ${a.decision_note}` : a.answer ? `. Answer: ${answerText(a.answer)}` : '. No reason given.'}
             </span>
             {coveredBy && (
