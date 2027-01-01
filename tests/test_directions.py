@@ -51,12 +51,23 @@ def skipped(f, code):  # noqa: F811
     f.ok(skip(f), 201)
 
 
-def signed(f, code):  # noqa: F811
+def read_not_signed(f, code):  # noqa: F811
+    """A project whose reading made its rows, in Build, and that nobody has signed or skipped yet."""
     run_git(code, "branch", "-m", "master", "main")  # the branch of the template that `_rows` writes
     assert attach(f.c, code).status_code == 201
     database = f.c.app.state.db_path
     _rows(database, code)
     conn = db.connect(database)
+    try:
+        conn.execute("UPDATE project SET current_phase = 'build'")
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def signed(f, code):  # noqa: F811
+    read_not_signed(f, code)
+    conn = db.connect(f.c.app.state.db_path)
     try:
         db.begin_write(conn)
         reading.new_reading(conn, PID, "a" * 40, 10, [("app", ["app.py"], "read")])
@@ -165,6 +176,13 @@ def test_only_moshpits_own_page_asks(env, code):  # noqa: F811
 def test_suggestions_need_a_signed_page(env, code):  # noqa: F811
     skipped(env, code)
     refused(ask(env), "NOTHING_READ")
+
+
+def test_before_the_signature_there_are_no_directions_and_no_milestone(env, code):  # noqa: F811
+    read_not_signed(env, code)
+    refused(ask(env, wish="x"), "NOT_ATTACHED")
+    refused(env.c.post(FUTURE, json=EXPORT), "NO_PLAN")
+    assert not (code / ".moshpit" / "roadmap.yaml").exists()
 
 
 def test_a_project_that_did_not_come_in_with_code_gets_neither_directions_nor_a_milestone(tmp_path, build_api):
