@@ -416,6 +416,12 @@ export interface AttachView {
   folder: { upstream: string | null; ahead: number | null; behind: number | null; github: boolean; changed: string[]; untracked: string[] };
 }
 
+/** The stored test run of an existing project on main. `red` is null when moshpit could not read the names. */
+export interface FirstTestRun {
+  commit: string; command: string; setup: string | null; outcome: 'green' | 'red' | 'not_run'; reason: string | null;
+  runner: string | null; red: string[] | null; log_tail: string; ran_at: string;
+}
+
 /** The first reading of an attached folder. `on` false: reading is not switched on, and nothing else is sent.
  * `state` null: not started, and the areas are the ones it would have. */
 export interface ReadingView {
@@ -469,6 +475,7 @@ export const api = {
   savePrompt: (pid: string, kind: PromptKind, id: string, b: { text: string; base: string; reason: string }) => put<PromptView>(promptPath(pid, kind, id), b),
   projectTypes: () => get<ProjectType[]>('/v1/project-types'),
   next: (pid: string) => get<Next>(`${P(pid)}/next`),
+  firstTests: (pid: string) => get<{ first_tests: FirstTestRun | null }>(`${P(pid)}/first-tests`),
   lookAtGithub: (pid: string) => post<{ outcome: string; code: string; text: string }>(`${P(pid)}/github-main/look`, {}),
   markItemDone: (pid: string, item: string, note: string) =>
     post<unknown>(`${P(pid)}/roadmap/item/${encodeURIComponent(item)}/done`, { note }),
