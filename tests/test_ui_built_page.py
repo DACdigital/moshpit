@@ -139,6 +139,7 @@ def test_a_person_corrects_answers_and_signs(opened, site, viewport):
     expect(box(page, "What it is").get_by_text("your words")).to_be_visible()
 
     questions = box(page, "Questions for you")
+    expect(questions.get_by_role("button", name="Answer", exact=True)).to_be_disabled()
     questions.get_by_role("button", name="No", exact=True).click()
     expect(questions.get_by_text("Your answer: No")).to_be_visible()
     questions.get_by_role("textbox", name=f"Your own answer to: {QUESTION}").fill("Only in December")
@@ -262,6 +263,17 @@ def test_a_page_with_no_line_is_not_signed(opened, site):
     page = opened(DESKTOP)
     expect(page.get_by_text("Nothing was read, so there is nothing to sign.")).to_be_visible()
     expect(page.get_by_role("button", name="Sign it")).to_be_disabled()
+    expect(box(page, "What it is")).to_have_count(0)  # a section with no line is not shown
+
+
+def test_a_reading_that_starts_while_a_line_is_open_closes_it(opened, site):
+    from playwright.sync_api import expect
+
+    page = opened(DESKTOP)
+    change_field(page, "What it is")
+    _write(site, "UPDATE reading SET state = 'running'")
+    box(page, "Questions for you").get_by_role("button", name="Yes").click()  # the page looks again
+    expect(box(page, "What it is").get_by_role("textbox")).to_have_count(0)
 
 
 def test_a_folder_that_was_not_read_says_so_and_leads_back(opened, site):
@@ -283,4 +295,16 @@ def test_the_attached_page_has_no_way_to_sign_while_the_reading_runs(opened, sit
     _write(site, "UPDATE reading SET state = 'running'")
     page = opened(DESKTOP, f"/attach/{AID}")
     expect(page.get_by_role("region", name="Reading by area")).to_be_visible()
+    expect(page.get_by_role("link", name="Check what was read and sign")).to_have_count(0)
+
+
+def test_a_first_start_that_failed_has_nothing_to_sign(opened, site):
+    from playwright.sync_api import expect
+
+    site.app.state.reading_on = True
+    _write(site, "UPDATE attach SET state = 'reading'")
+    _write(site, "DELETE FROM reading_area")
+    _write(site, "DELETE FROM reading")
+    page = opened(DESKTOP, f"/attach/{AID}")
+    expect(page.get_by_role("region", name="Areas of your project")).to_be_visible()
     expect(page.get_by_role("link", name="Check what was read and sign")).to_have_count(0)
