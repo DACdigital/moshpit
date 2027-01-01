@@ -40,7 +40,6 @@ router = APIRouter(prefix="/v1/attach/{aid}/built")
 
 
 def install(app: FastAPI) -> None:
-    app.state.reading_on = False
     app.include_router(router)
 
     @app.exception_handler(_Refused)

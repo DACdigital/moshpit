@@ -394,6 +394,14 @@ def with_new_tests(conn, project: dict, tid: str, main_sha: str, sha: str, pinne
     if not pinned:
         return sha
     repo, pid, main = project["repo_path"], project["id"], project["main_branch"]
+    for p in pinned:
+        writer = scenario_change.test_task_of(conn, pid, p["id"])
+        try:
+            scenario_change.require_files(repo, p, writer)
+        except GateError as e:
+            if e.code != "TESTS_REMOVED":
+                raise
+            raise TestsRefused(e.code, e.message, writer) from None
     files = scenario_change.scenario_files(conn, project, pinned)
     if scenario_change.already_on_main(repo, main_sha, pinned, files):
         return sha
@@ -403,13 +411,15 @@ def with_new_tests(conn, project: dict, tid: str, main_sha: str, sha: str, pinne
     plain = scenario_change.build(repo, merged.tree, [sha, main_sha], [], {}, f"Merge of {tid} with {main}")
     for p in pinned:
         writer = scenario_change.test_task_of(conn, pid, p["id"])
+        mine = [(path, p["commit"]) for path in scenario_change.pinned_paths(p)]
         try:
-            scenario_change.require_current(repo, main_sha, p["item"], p["commit"], writer)
+            for path, commit in mine:
+                scenario_change.require_current(repo, main_sha, path, commit, writer)
         except GateError as e:
             if e.code != "TESTS_BEHIND":  # git itself failed: nothing the test task can repair
                 raise
             raise TestsRefused(e.code, e.message, writer) from None
-        added = scenario_change.build(repo, plain, [plain], [(p["item"], p["commit"])], {}, f"New tests of {p['item']}")
+        added = scenario_change.build(repo, plain, [plain], mine, {}, f"New tests of {p['id']}")
         said = f"task {tid}: the new tests of test task {writer} cannot go to {main}"
         try:
             refuse_credentials(repo, plain, added, {"id": writer})
@@ -423,9 +433,11 @@ def with_new_tests(conn, project: dict, tid: str, main_sha: str, sha: str, pinne
         if found:
             raise TestsRefused("MERGE_HYGIENE", f"{said}: {'; '.join(found)[:800]}. Send {writer} back to fix them",
                                writer)
-    items = ", ".join(p["item"] for p in pinned)
-    return scenario_change.build(repo, plain, [sha, main_sha], [(p["item"], p["commit"]) for p in pinned], files,
-                                 f"Change the scenarios of {items} for {tid}")
+    items = ", ".join(p["item"] for p in pinned if p["item"])
+    return scenario_change.build(repo, plain, [sha, main_sha],
+                                 [(path, p["commit"]) for p in pinned for path in scenario_change.pinned_paths(p)], files,
+                                 f"Change the scenarios of {items} for {tid}" if items else
+                                 f"Change tests of the project for {tid}")
 
 
 def approved_gate(conn, pid: str, tid: str) -> dict:

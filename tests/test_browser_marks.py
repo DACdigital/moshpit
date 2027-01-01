@@ -24,7 +24,7 @@ def used(*results, name=TOOL):
 
 @pytest.mark.parametrize("events, mark", [
     ([], "browser not used or not offered"),
-    (used(("the call was refused", False)), "browser not used or not offered"),
+    (used(("the call was refused", False)), "browser calls were refused and none worked"),
     (used(NONE, name="Bash"), "browser not used or not offered"),
     (used(NONE)[:1], "no result of the browser in the log"),
     (used(NONE, NONE)[:3], "no browser: the app did not start"),

@@ -235,3 +235,16 @@ def test_a_review_retry_keeps_the_hold(build_flow):
     f.c.portal.call(flow.review_step_failed, "demo", tid, "X", "it broke")
     f.ok(f.post(f"/tasks/{tid}/retry-review"))
     assert f.sql("SELECT 1 FROM merge_hold")
+
+
+def test_a_named_task_merged_while_the_held_one_is_stuck_is_released_by_the_retry(build_flow):
+    f = build_flow
+    tid, other, _ = _held_task(f)
+    f.ok(_hold(f, other))
+    flow = f.c.app.state.flow
+    f.c.portal.call(flow.review_step_failed, "demo", tid, "X", "it broke")
+    _set(f, other, "done")
+    assert f.sql("SELECT 1 FROM merge_hold")  # a stuck task keeps it
+    f.ok(f.post(f"/tasks/{tid}/retry-review"))
+    f.until(lambda: f.approvals("merge"), "the merge is asked again")
+    assert not f.sql("SELECT 1 FROM merge_hold")

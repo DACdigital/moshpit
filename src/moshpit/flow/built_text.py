@@ -152,7 +152,7 @@ def for_builder(conn: sqlite3.Connection, project: dict, owns: list[str] | None)
     except (GateError, OSError):  # which lines are the task's cannot be told
         return "\n".join(out if owns is None else [*out, overview(conn, project)])
     # a reader's area name is stored without secrets (built_store), so the names of the cut are compared the same way
-    names = {built_store.clean(a["name"]): a["name"] in owned for a in code}
+    names = {reader.area_name(built_store.clean(a["name"])): a["name"] in owned for a in code}
     mine = [g for g in groups if names.get(g["area"], True)]
     block = _block(mine, MAX_BUILDER) if mine else [HEAD, END]
     if not owned:

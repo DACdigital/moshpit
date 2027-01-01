@@ -47,6 +47,11 @@ def _path(value: Any) -> str:
     return path
 
 
+def area_name(name: str) -> str:
+    """The name an area of the code is stored under: never a section of the page, as their lines would mix."""
+    return f"{name} (folder)" if name in SECTIONS else name
+
+
 def check_page(report: Any) -> list[dict]:
     """The lines of a join or check run, with nothing in them but their own fields. ValueError says what is wrong,
     never the value."""

@@ -320,7 +320,7 @@ def install(app: FastAPI, adapter=None, gate=None, data_dir: Path | None = None,
     mgr.lead_gone_hook = lead.escalate_run_ended
     mgr.lead_worked_hook = lead.lead_worked
     mgr.recover()
-    app.state.readers = readers = Readers(lambda: app.state.runs)  # no route starts a reading yet
+    app.state.readers = readers = Readers(lambda: app.state.runs)  # reading_routes.py starts and stops a reading
     app.router.on_startup.append(readers.resume)
 
     @app.exception_handler(RunError)

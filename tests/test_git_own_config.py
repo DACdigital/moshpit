@@ -394,7 +394,7 @@ def test_new_tests_put_in_place_keep_the_edits_of_a_submodule(submodule):
     newer = run_git(repo, "rev-parse", "HEAD")
     run_git(repo, "checkout", "-q", "main")
     (repo / "sm" / "README.md").write_text("mine\n")
-    earlier.overlay(lambda *args: gitsafe.run(repo, *args, cwd=repo), [("R-0", newer)])
+    earlier.overlay(lambda *args: gitsafe.run(repo, *args, cwd=repo), [("tests/acceptance/R-0", newer)])
     assert (folder / "test_a.py").read_text() == "new\n"
     assert (repo / "sm" / "README.md").read_text() == "mine\n"
 

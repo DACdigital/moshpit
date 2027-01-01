@@ -3907,7 +3907,38 @@ class FlowService:
         if t["role_id"] == "test-agent":  # the code tasks can be checked with the reviewed tests now
             with self.conn() as c:
                 self.release_waiting_builders(c, pid, t["item_id"], after_review=True)
+                for code_task in scenario_change.code_tasks_of(c, pid, tid):
+                    self._later(self._wake_for_tests, pid, code_task)
         return "ok. The task waits for the merge gate."
+
+    async def _wake_for_tests(self, pid: str, tid: str) -> None:
+        """The new tests of a wanted change of this code task are reviewed. A code task that stopped by then (it was
+        stuck when the change was ordered) goes on: through its review step again, or back to the builders. A builder
+        task that waits for an answer, has a live run or was set stuck in another way is left alone."""
+        with stops.by_moshpit():
+            with self.conn() as c:
+                db.begin_write(c)
+                try:
+                    scenario_change.new_tests(c, self.project(c, pid), tid)
+                except GateError:  # another change of the task still waits for its tests
+                    return
+                via = retry.stuck_via(c, pid, tid)
+                review = via == retry.VIA and retry.review_step_stuck(c, pid, tid)
+                if not review and not (via in retry.LEAD_VIAS and retry.restartable(c, pid, tid)
+                                       and tid not in self.get_mgr().active_task_ids(pid)):
+                    return
+                self._refuse_in_hold(c, pid, tid)  # a stop or a pause keeps this step until it lifts
+                if not review:
+                    out = self._ready_again(c, pid, tid, "moshpit", "moshpit", "the new tests are reviewed")
+                c.commit()
+            if review:
+                await self.retry_review(pid, tid, by="moshpit")
+                return
+            tasks.publish_task(self.bus, pid, out)
+            try:
+                await self.assign(pid, tid)
+            except GateError:  # held, or no agent is free: the dispatcher or the person sends it later
+                self.dispatcher.wake(pid)
 
     async def _post_review(self, pid: str, tid: str, uid: str, review: dict | None) -> None:
         """Save the round to a file and post it on the task's pull request, when the repo is on a supported host. Without
@@ -4182,6 +4213,14 @@ class FlowService:
         own = merge_guard.moshpit_paths(seen.changes, p["worktree_dir"])
         if own:  # the builder can fix it now; the merge itself checks again
             found["blockers"].insert(0, merge_guard.moshpit_paths_message(own))
+        changed = {x.path.decode(errors="replace") for x in seen.changes}
+        kept = scenario_change.kept_out(c, pid, tid) & changed
+        if kept:
+            found["blockers"].append(f"{', '.join(sorted(kept))}: these test files go to main only with the code of "
+                                     "their wanted change, not with this task. Put them back as they are on main.")
+        if loose := scenario_change.unnamed_tests(c, pid, t, changed) - kept:
+            found["blockers"].append(f"{', '.join(hygiene.display_keys(sorted(loose)))}: test files that are not named in "
+                                     "the wanted change of this task. Put them back as they are on main.")
         if found["blockers"]:  # D-30 (attribution only when switched on): build output, home paths never reach main
             audit.record(c, pid, "merge hygiene failed", "task", tid, found, actor_type="moshpit", actor_id="moshpit")
             c.commit()
@@ -4218,7 +4257,7 @@ class FlowService:
             except merge.TestsRefused as e:
                 raise MergeCheckFailed(e.code, e.message, e.task, e.message) from None
             scenario_change.judged(run.get("earlier") or [], pinned)
-            new_tests = [(x["item"], x["commit"]) for x in pinned]
+            new_tests = [(path, x["commit"]) for x in pinned for path in scenario_change.pinned_paths(x)]
             merged = checks.merged_with_main(p, t, **run, new_tests=new_tests, timeout=self.check_timeout, data_dir=self.get_mgr().data_dir,
                                              main_sha=main_sha, head_sha=head_sha,  # the pinned commits
                                              earlier_limit=self.earlier_limit_s,
@@ -4301,7 +4340,9 @@ class FlowService:
                 payload["note"] = MOBILE_NOTE
             if acc_spec and acc_spec.get("tests"):
                 payload["tests_with"] = acc_spec["tests"]
-                if beside := acceptance.outside_tests(p["repo_path"], main_sha, acc_spec["tests"]["commit"]):
+                named = {path for x in pinned for path in x.get("named", [])}  # these this merge does bring
+                if beside := [f for f in acceptance.outside_tests(p["repo_path"], main_sha, acc_spec["tests"]["commit"])
+                              if f not in named]:
                     payload["tests_outside"] = beside
             if t["item_id"] and (lines := acceptance.unchecked(c, p, t["item_id"])):
                 payload["unchecked"] = lines
@@ -4597,19 +4638,24 @@ class FlowService:
         if why := stops.blocked(c, pid, task_id=tid, agent_id=tid, lead=False, person=False, handoff=False):
             raise GateError(409, *why)
 
-    def order_scenario_change(self, c, pid: str, tid: str, item: str, scenarios, reason: str, source: str | None,
-                              quote: str | None, *, agent_id: str | None = None) -> dict:
-        """An order to change scenarios of an earlier item (flow/scenario_change.py), by the lead `agent_id` or by the
-        person (None). A person is asked when the order alone does not decide it."""
+    def order_scenario_change(self, c, pid: str, tid: str, item: str | None, scenarios, reason: str, source: str | None,
+                              quote: str | None, *, agent_id: str | None = None, files: list | None = None) -> dict:
+        """An order to change scenarios of an earlier item, or `files`, test files of the project
+        (flow/scenario_change.py), by the lead `agent_id` or by the person (None). A person is asked when the order alone
+        does not decide it."""
         if not self.scenario_changes:
             raise GateError(409, "NOT_AVAILABLE", "changing a scenario of an earlier item is not available yet")
         db.begin_write(c)
         row = scenario_change.order(c, self.project(c, pid), tid, item, scenarios, reason, source, quote,
-                                    actor_type="agent" if agent_id else "human", actor_id=agent_id or self.actor)
+                                    actor_type="agent" if agent_id else "human", actor_id=agent_id or self.actor,
+                                    files=files)
         if row["status"] == "proposed":
-            payload = {"change_id": row["id"], "code_task": tid, "earlier_item": item} | {
+            payload = {"change_id": row["id"], "code_task": tid, "earlier_item": row["item_id"]} | {
                 k: row[k] for k in ("changes", "reason", "source", "quote", "question", "said", "source_problem")}
-            gate = self._raise_gate(c, pid, scenario_change.GATE, f"Change scenarios of {item} for {tid}",
+            if not row["item_id"]:
+                payload |= {"changes": [], "files": [x["file"] for x in row["changes"]]}
+            gate = self._raise_gate(c, pid, scenario_change.GATE, f"Change scenarios of {item} for {tid}" if item else
+                                    f"May the project's tests change with {tid}? {', '.join(payload['files'])[:120]}",
                                     agent_id=agent_id, payload=payload)
             row["approval_id"] = gate["approval"]["id"]
             scenario_change.asked(c, pid, row["id"], row["approval_id"])
@@ -5025,9 +5071,13 @@ class FlowService:
         if outside:
             payload["outside_owns"] = outside
         payload |= reviewed.changes_since(c, p, tid, main_sha, head_sha)
+        pinned = (earlier and earlier[0].get("head") == head_sha and earlier[0].get("scenario_changes")) or []
+        if pinned:  # the merge compares them too
+            payload["scenario_changes"] = pinned
         if tests := earlier and earlier[0].get("tests_with"):  # the merge still compares them
             payload["tests_with"] = tests
-            if beside := acceptance.outside_tests(repo, main_sha, tests["commit"]):
+            named = {path for x in pinned for path in x.get("named", [])}
+            if beside := [f for f in acceptance.outside_tests(repo, main_sha, tests["commit"]) if f not in named]:
                 payload["tests_outside"] = beside
         if setup := self._steers_tests(p, main_sha, head_sha, seen):
             payload["test_setup"] = setup
@@ -5798,8 +5848,8 @@ class FlowService:
                 await self._drop_kept_tips(pid, ev["task_id"])
                 if ev.get("status") == "cancelled":
                     self._later(self._withdraw_changes, pid, ev["task_id"])
-            if pid and ev.get("kind") == "task" and ev.get("status") in ("cancelled", "stuck"):
-                self._later(self.release_holds, pid)  # a hold that names this task acts now
+            if pid and ev.get("kind") == "task" and ev.get("status") in ("cancelled", "stuck", "review"):
+                self._later(self.release_holds, pid)  # a hold that names this task, or is this task's, acts now
             if pid and ev.get("kind") == "task" and ev.get("status") not in (None, *plan_scope.RUNNING):
                 self._later(self.deliver_planner_notes, pid)  # a build that ended frees the notes that wait for it
             if not pid or not self.advisor_auto:
