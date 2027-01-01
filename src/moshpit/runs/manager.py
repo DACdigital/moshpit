@@ -1501,21 +1501,26 @@ class RunManager:
         """A start of the agent would be refused now: a stop, a pause or a seat that waits."""
         return bool(self._blocked(pid, None, agent_id, False, stops.asked()))
 
-    def _reader_ended(self, pid: str, run_id: str, role_id: str | None, reason: str, folder: str | None = None) -> None:
-        """Tell the reading that a reader run is over. Never raises: ending the run matters more."""
-        if role_id == reader.ROLE and self.reader_ended_hook:
+    @staticmethod
+    def _is_reader(run: "_Entry | _Live") -> bool:
+        """Only a run that says it has the reader's role is one: code that ends a run needs no role for the others."""
+        return getattr(run, "role_id", None) == reader.ROLE
+
+    def _reader_ended(self, run: "_Entry | _Live", reason: str, folder: str | None = None) -> None:
+        """Tell the reading that a reader run is over, nothing for another run. Never raises: ending the run matters
+        more."""
+        if self._is_reader(run) and self.reader_ended_hook:
             try:
-                self.reader_ended_hook(pid, run_id, reason, folder)
+                self.reader_ended_hook(run.project_id, run.run_id, reason, folder)
             except Exception:
-                log.exception("the end of reader run %s was not recorded", run_id)
+                log.exception("the end of reader run %s was not recorded", run.run_id)
 
     def _tell_reading(self, live: _Live) -> None:
         """Once for each run, and before it stops counting as running: else the reading takes its area for one that
         nothing told of."""
-        if live.role_id == reader.ROLE and not live.reading_told:
+        if self._is_reader(live) and not live.reading_told:
             live.reading_told = True
-            self._reader_ended(live.project_id, live.run_id, live.role_id, live.exit_reason or "completed",
-                               live.entry.snapshot)
+            self._reader_ended(live, live.exit_reason or "completed", live.entry.snapshot)
 
     def busy_agents(self, pid: str) -> set[str]:
         """The agents with a live, queued or still launching run."""
@@ -1866,7 +1871,7 @@ class RunManager:
                 if getattr(e, "code", None) == stops.STOPPED:  # cut off by a stop: as one still queued, not a failure
                     self._set_agent(nxt.project_id, nxt.agent_id, status="paused", step=None)
                     self._ready_again(nxt)
-                    self._reader_ended(nxt.project_id, nxt.run_id, nxt.role_id, "stopped")
+                    self._reader_ended(nxt, "stopped")
                     if nxt.lead:
                         self._chat_given_back(nxt.project_id, nxt.run_id)
                     continue
@@ -2241,7 +2246,7 @@ class RunManager:
             self._event(e.project_id, e.run_id, "error", {"kind": kind, "message": message})
             self._set_agent(e.project_id, e.agent_id, status="paused" if kind == "auth" else "failed", step=message)
         self._count_failed_run(e.project_id, e.agent_id, e.run_id, f"the run did not start ({kind})")
-        self._reader_ended(e.project_id, e.run_id, e.role_id, "failed")
+        self._reader_ended(e, "failed")
 
     def _seat(self, c, agent: dict) -> Seat:
         """The seat of a run: the agent's own, else the project owner's (never the ambient login of the server)."""
@@ -3675,7 +3680,7 @@ class RunManager:
                     self._set_agent(pid, q.agent_id, status="paused", step=None)
                     self._ready_again(q)
                     self._no_review(q)
-                    self._reader_ended(pid, run_id, q.role_id, "stopped")
+                    self._reader_ended(q, "stopped")
                     if q.lead:
                         self._chat_given_back(pid, run_id)
                         self._lead_gone(pid, stopped=True, dropped=True)
@@ -3781,7 +3786,7 @@ class RunManager:
         self.queue.clear()
         for e in queued:
             self._set_agent(e.project_id, e.agent_id, status="paused", step=None)
-            self._reader_ended(e.project_id, e.run_id, e.role_id, "stopped")
+            self._reader_ended(e, "stopped")
             if e.lead:
                 self._chat_given_back(e.project_id, e.run_id)
         for pid in {e.project_id for e in queued if e.lead}:  # a live lead's own end says it for its project
