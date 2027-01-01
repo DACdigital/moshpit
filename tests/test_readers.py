@@ -348,3 +348,15 @@ def test_a_start_that_the_seat_refuses_fails_the_area_and_stops_the_reading(proj
     _start(f)
     _over(f, "stopped")
     assert list(_states(f).values()) == ["failed"] + ["not_read"] * 4
+
+
+def test_a_start_that_breaks_after_the_copy_leaves_no_copy(project, monkeypatch):
+    f = project
+
+    def broken(files):
+        raise RuntimeError("broken")
+
+    monkeypatch.setattr(readers, "cut", broken)
+    with pytest.raises(RuntimeError):
+        _start(f)
+    assert not list(snapshot.root(_mgr(f).run_dir).iterdir())

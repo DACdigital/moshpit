@@ -105,6 +105,7 @@ class Readers:
     async def _copy(self, project_id: str, repo: str, commit: str) -> snapshot.Snapshot:
         copy = self._copies.get(project_id)
         if copy is None or copy.commit != commit or not snapshot.is_copy(self.mgr.run_dir, copy.path):
+            self._drop_copy(project_id)
             copy = await asyncio.to_thread(snapshot.make, repo, commit, self.mgr.run_dir)
             self._copies[project_id] = copy
         return copy
@@ -120,7 +121,7 @@ class Readers:
         self.mgr.reader_ended_hook = self.ended
         async with self._lock(project_id):
             with self.mgr._db() as c:
-                project =c.execute("SELECT repo_path FROM project WHERE id = ?", (project_id,)).fetchone()
+                project = c.execute("SELECT repo_path FROM project WHERE id = ?", (project_id,)).fetchone()
                 row = c.execute("SELECT * FROM reading WHERE project_id = ?", (project_id,)).fetchone()
             if project is None:
                 raise GateError(404, "PROJECT_NOT_FOUND", f"project '{project_id}' not found")
@@ -129,35 +130,37 @@ class Readers:
             if row and row["commit_sha"] != commit:
                 raise GateError(409, "READING_OTHER_COMMIT", "this project was read at another commit")
             copy = await self._copy(project_id, project["repo_path"], commit)
-            if row:
-                known = None
-                with self.mgr._db() as c:
-                    known = {a["name"] for a in reading.areas(c, project_id)}
-            else:
-                files = await asyncio.to_thread(commit_files, Path(project["repo_path"]), commit)
-                found = [(safe_text(shown(a["name"]), secrets=True),
-                          [f for f in a["files"] if (copy.path / f).is_file()])
-                         for a in (await asyncio.to_thread(cut, files))["areas"]]
-                known = {name for name, _ in found}
-            if names is not None and not set(names) <= known:
-                self._drop_copy(project_id)
-                raise GateError(422, "UNKNOWN_AREA", "an area you named is not one of this project's")
-            with self.mgr._db() as c:
-                db.begin_write(c)
+            try:
                 if row:
-                    for a in reading.areas(c, project_id):
-                        if a["state"] in ("not_read", "failed") and (names is None or a["name"] in names):
-                            c.execute("UPDATE reading_area SET state = 'waiting' WHERE project_id = ? AND n = ?",
-                                      (project_id, a["n"]))
-                    c.execute("UPDATE reading SET state = 'running', limit_usd_micro = ? WHERE project_id = ?",
-                              (round(limit_usd * 1e6), project_id))
+                    with self.mgr._db() as c:
+                        known = {a["name"] for a in reading.areas(c, project_id)}
                 else:
-                    reading.new_reading(c, project_id, commit, limit_usd, [
-                        (name, inside, "waiting" if inside and (names is None or name in names) else "not_read")
-                        for name, inside in found])
-                audit.record(c, project_id, "started reading", "project", project_id,
-                             {"commit": commit, "limit_usd": limit_usd}, actor_id=actor_id)
-                c.commit()
+                    files = await asyncio.to_thread(commit_files, Path(project["repo_path"]), commit)
+                    found = [(safe_text(shown(a["name"]), secrets=True),
+                              [f for f in a["files"] if (copy.path / f).is_file()])
+                             for a in (await asyncio.to_thread(cut, files))["areas"]]
+                    known = {name for name, _ in found}
+                if names is not None and not set(names) <= known:
+                    raise GateError(422, "UNKNOWN_AREA", "an area you named is not one of this project's")
+                with self.mgr._db() as c:
+                    db.begin_write(c)
+                    if row:
+                        for a in reading.areas(c, project_id):
+                            if a["state"] in ("not_read", "failed") and (names is None or a["name"] in names):
+                                c.execute("UPDATE reading_area SET state = 'waiting' WHERE project_id = ? AND n = ?",
+                                          (project_id, a["n"]))
+                        c.execute("UPDATE reading SET state = 'running', limit_usd_micro = ? WHERE project_id = ?",
+                                  (round(limit_usd * 1e6), project_id))
+                    else:
+                        reading.new_reading(c, project_id, commit, limit_usd, [
+                            (name, inside, "waiting" if inside and (names is None or name in names) else "not_read")
+                            for name, inside in found])
+                    audit.record(c, project_id, "started reading", "project", project_id,
+                                 {"commit": commit, "limit_usd": limit_usd}, actor_id=actor_id)
+                    c.commit()
+            except BaseException:  # no reading will remove this copy
+                self._drop_copy(project_id)
+                raise
         await self.advance(project_id)
 
     async def advance(self, project_id: str) -> None:
@@ -223,8 +226,8 @@ class Readers:
                 reading.assign(c, project_id, area["n"], run_id)
                 c.commit()
 
-        run = await self.mgr.start_phase_run(project_id, ready[0],first_message(area["name"], area["files"], copy.note()),
-                                             on_run_id=assign, snapshot=str(copy.path))
+        message = first_message(area["name"], area["files"], copy.note())
+        run = await self.mgr.start_phase_run(project_id, ready[0], message, on_run_id=assign, snapshot=str(copy.path))
         if run["status"] == "failed":  # it did not start: no seat, no sandbox
             self._halt(project_id)
         return True

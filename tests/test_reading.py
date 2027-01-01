@@ -49,6 +49,7 @@ def _run(f, script):
     _reading(f)
     snap = copy_of(f)
     mgr = f.c.app.state.flow.get_mgr()
+    mgr.reader_ended_hook = None  # the store alone: flow/readers, which also moves the area at a run's end, is not here
 
     def note(run_id):
         with _conn(f) as c:
@@ -99,7 +100,7 @@ def test_a_report_that_names_what_is_no_file_of_the_copy_stores_nothing(build, n
 
     _run(f, script)
     assert len(said) == 1 and "not in your copy" in said[0] and name.split("/")[-1] not in said[0]
-    assert _lines(f) == [] and _area(f)["state"] == "failed"  # the run ended with no report stored
+    assert _lines(f) == [] and _area(f)["state"] == "reading"
 
 
 def _opened(f, calls):
