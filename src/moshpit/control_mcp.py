@@ -328,8 +328,8 @@ def install(app: FastAPI) -> MCPServer:
     @tool
     async def decide(ctx: Context, project_id: str, approval_id: str, outcome: str, reason: str,
                      note: str | None = None, answer: dict | str | list | None = None, covers: str | None = None,
-                     seen: dict[str, str] | None = None) -> dict:
-        """Decide an approval: outcome approve, reject, answer (questions and stuck gates) or withdraw (a gate raised by mistake: no replan, nothing sent to anyone). Refused unless a human
+                     seen: dict[str, str] | None = None, until: str | None = None) -> dict:
+        """Decide an approval: outcome hold (a merge waits until the task `until` has merged), approve, reject, answer (questions and stuck gates) or withdraw (a gate raised by mistake: no replan, nothing sent to anyone). Refused unless a human
         turned on mcp_can_decide for the project. A reason is required; it goes to the audit log with your name.
         `covers` (approve only) records a PO decision that answers the same narrow gates from now on, e.g.
         "risky Bash(npm install*)" or "spec T-35": one command or one spec, no wider wildcards. To approve the
@@ -360,7 +360,7 @@ def install(app: FastAPI) -> MCPServer:
 
                 a = approvals.decide(c, app.state.bus, project_id, approval_id, outcome, decider_kind="mcp",
                                      decider_id=caller_of(ctx), note=note, answer=answer, reason=reason, effects=effects,
-                                     seen=seen)
+                                     seen=seen, until=until)
             record(ctx, "decide", project_id, approval_id=approval_id, outcome=outcome, reason=reason, note=note,
                    answer=answer)
             return {**a, "effects": fx} if fx else a

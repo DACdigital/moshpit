@@ -797,7 +797,20 @@ CREATE TABLE IF NOT EXISTS built_line (
   PRIMARY KEY (project_id, id)
 );
 
--- The first reading of a project (schema 54, flow/reading.py): one reading, its areas, and every run that read one.
+-- A merge held until the task `waits_for` has merged.
+CREATE TABLE IF NOT EXISTS merge_hold (
+  project_id TEXT NOT NULL REFERENCES project(id),
+  task_id TEXT NOT NULL,
+  waits_for TEXT NOT NULL,
+  gate_id TEXT NOT NULL,
+  by TEXT NOT NULL,
+  note TEXT,
+  told INTEGER NOT NULL DEFAULT 0,  -- the lead was told that `waits_for` is stuck
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (project_id, task_id)
+);
+
+-- The first reading of a project (schema 55, flow/reading.py): one reading, its areas, and every run that read one.
 CREATE TABLE IF NOT EXISTS reading (
   project_id TEXT PRIMARY KEY REFERENCES project(id),
   commit_sha TEXT NOT NULL,

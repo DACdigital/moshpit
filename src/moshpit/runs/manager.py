@@ -4548,9 +4548,9 @@ class _Tools:
         return out
 
     async def decide(self, approval_id: str, decision: str, reason: str, inside_scope: bool | None = None,
-                     to_person: bool = False) -> str:
-        if decision not in ("approve", "reject"):
-            raise ValueError("decision must be approve or reject")
+                     to_person: bool = False, until: str | None = None) -> str:
+        if decision not in ("approve", "reject", "hold"):
+            raise ValueError("decision must be approve, reject or hold")
         self._lead_only()
         read, upto = self.lv.reading.get(approval_id, (None, 0))
         if read is not None:
@@ -4559,7 +4559,7 @@ class _Tools:
                     read = None  # not read to the end
         out = await self.m.gate.decide(approval_id, decision, reason, self.lv.agent_id,
                                        project_id=self.lv.project_id, inside_scope=inside_scope,
-                                       to_person=to_person, seen=read)
+                                       to_person=to_person, seen=read, until=until)
         return json.dumps(out)
 
     async def escalate(self, approval_id: str, recommendation: str) -> str:
