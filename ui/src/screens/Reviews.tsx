@@ -12,7 +12,7 @@ const KIND = { role_text: 'Add to the role text', agent_text: 'Add to the extra 
 const GATE = { waiting: 'waiting at gate', applied: 'applied by gate', refused: 'refused at gate', undone: 'undone, gate' }
 export const WRITER = 'appraiser'
 
-type Name = (subject: string) => string
+type Name = (subject: string) => string | null
 const pct = (v: number) => `${Math.round(v * 100)}%`
 const NUMBERS: [keyof ReviewFigures, string, (v: number) => string][] = [
   ['tasks_done', 'Done', String], ['first_pass', 'First pass', pct], ['review_rounds', 'Review rounds', (v) => v.toFixed(1)],
@@ -20,7 +20,7 @@ const NUMBERS: [keyof ReviewFigures, string, (v: number) => string][] = [
   ['merge_fails', 'Merge fails', String], ['stopped', 'Stopped', String],
 ]
 
-const mvpText = (m: Mvp, name: Name) => ('none' in m ? `No MVP: ${m.none}` : `MVP: ${name(m.agent)}`)
+const mvpText = (m: Mvp, name: Name): string | null => ('none' in m ? `No MVP: ${m.none}` : name(m.agent) ? `MVP: ${name(m.agent)}` : null)
 
 function Evidence({ ids, review }: { ids: string[]; review: Review }) {
   return (
@@ -34,6 +34,11 @@ function Evidence({ ids, review }: { ids: string[]; review: Review }) {
 }
 
 interface Where { pid: string; rid: string; section: ReviewSection; item: number; reload: () => void }
+
+const modelName = (m: string): string => {
+  const [, endpoint, model] = /^local:([^/]+)\/(.+)$/.exec(m) ?? []
+  return endpoint ? `${model} (local, on ${endpoint})` : m
+}
 
 /** The person's change of a proposed text. For a text of an agent or a role it shows the difference to the one in use. */
 function Change({ p, pid, text, setText }: { p: ReviewProposal; pid: string; text: string; setText: (t: string) => void }) {
@@ -49,7 +54,7 @@ function Change({ p, pid, text, setText }: { p: ReviewProposal; pid: string; tex
   useEffect(() => { if (kind) show() }, []) // eslint-disable-line react-hooks/exhaustive-deps -- the proposed text, once
   return (
     <>
-      <textarea aria-label={kind ? 'Text to add' : 'Decision'} rows={4} value={text} readOnly={act.busy}
+      <textarea aria-label={kind ? 'Text to add' : p.kind === 'model' ? 'New model' : 'Decision'} rows={p.kind === 'model' ? 1 : 4} value={text} readOnly={act.busy}
         onChange={(e) => { setText(e.target.value); setDiff(null) }} />
       {diff !== null && (diff ? <Diff text={diff} /> : <p>No difference to the current text.</p>)}
       {kind && diff === null && <button type="button" className="btn btn-line" disabled={act.busy} onClick={show}>Show the difference</button>}
@@ -58,12 +63,16 @@ function Change({ p, pid, text, setText }: { p: ReviewProposal; pid: string; tex
   )
 }
 
-function Proposal({ p, where, name }: { p: ReviewProposal; where: Where; name: Name }) {
+/** `said`: the text of the problem above it, so a reason that repeats it is shown once. */
+function Proposal({ p, where, name, said }: { p: ReviewProposal; where: Where; name: Name; said?: string }) {
   const { pid, rid, section, item, reload } = where
   const [text, setText] = useState<string | null>(null) // not null while the person changes it
   const [sent, setSent] = useState(false) // decided: the buttons stay off until the review is read again
   const act = useAction()
-  const off = act.busy || sent
+  const who = name(p.agent)
+  const { detail } = useProject()
+  const old = detail?.agents.find((a) => a.id === p.agent)?.model
+  const off = act.busy || sent || !who // the proposal names nobody yet (the detail has not loaded): the buttons wait
   // a refusal reads the review again: it says how the proposal stands now
   const decide = (action: 'accept' | 'reject') => act.run(async () => {
     try {
@@ -74,24 +83,26 @@ function Proposal({ p, where, name }: { p: ReviewProposal; where: Where; name: N
   })
   return (
     <>
-      <p><b>{p.kind === 'none' ? KIND.none : `Proposal for ${name(p.agent)}: ${KIND[p.kind]}`}</b></p>
-      {p.text && <pre>{p.text}</pre>}
-      <p>{p.reason}</p>
-      {p.kind !== 'none' && (
+      <p><b>{p.kind === 'none' ? KIND.none : `Proposal${who ? ` for ${who}` : ''}: ${KIND[p.kind]}`}</b></p>
+      {p.kind === 'model'
+        ? <p>{p.state === 'open' && old ? `Model: ${modelName(old)} -> ${modelName(text ?? p.text ?? '')}` : `Proposed model: ${modelName(p.text ?? '')}`}</p>
+        : p.text && <pre>{p.text}</pre>}
+      {p.reason !== said && <p>{p.reason}</p>}
+      {p.state !== 'open' && ( // while it is open, the buttons say so
         <p className="sub">
-          {p.state === 'accepted' && p.kind === 'task_mix' ? 'accepted, recorded for the planner' : p.state}
+          {p.state === 'accepted' && p.kind === 'task_mix' ? 'accepted, recorded for the planner'
+            : p.state === 'accepted' && p.kind === 'model' ? 'accepted, the model is changed' : p.state}
           {p.gate && p.approval_id && <>, <Link to={`/p/${pid}/approvals`}>{GATE[p.gate]} {p.approval_id}</Link></>}
         </p>
       )}
       {p.kind !== 'none' && p.state === 'open' && (
         <>
           {text !== null && <Change p={p} pid={pid} text={text} setText={setText} />}
-          {p.kind === 'model' && <p className="sub">moshpit cannot change an agent&apos;s model yet.</p>}
           <div className="row">
-            {p.kind !== 'model' && <button type="button" className="btn btn-go" disabled={off} onClick={() => decide('accept')}>Accept</button>}
-            {p.kind !== 'model' && (text === null
+            <button type="button" className="btn btn-go" disabled={off} onClick={() => decide('accept')}>Accept</button>
+            {text === null
               ? <button type="button" className="btn btn-line" disabled={off} onClick={() => setText(p.text ?? '')}>Change</button>
-              : <button type="button" className="btn btn-line" disabled={off} onClick={() => setText(null)}>Cancel</button>)}
+              : <button type="button" className="btn btn-line" disabled={off} onClick={() => setText(null)}>Cancel</button>}
             <button type="button" className="btn btn-line" disabled={off} onClick={() => decide('reject')}>Reject</button>
           </div>
         </>
@@ -102,23 +113,34 @@ function Proposal({ p, where, name }: { p: ReviewProposal; where: Where; name: N
 }
 
 function Item({ item, review, where, name }: { item: ReviewItem; review: Review; where: Where; name: Name }) {
+  const who = name(item.agent)
   return (
     <div className="card">
       <h3>{item.title}</h3>
-      <p className="sub">{name(item.agent)}</p>
+      {/* a no-break space holds the line open until the name arrives, so the arriving name does not push what is below it down */}
+      <p className="sub">{who ?? '\u00A0'}</p>
       <p>{item.text ?? item.why}</p>
       <Evidence ids={item.evidence} review={review} />
-      {item.proposal && <Proposal p={item.proposal} where={where} name={name} />}
+      {item.proposal && <Proposal p={item.proposal} where={where} name={name} said={item.text ?? item.why} />}
     </div>
   )
 }
 
 function One({ pid, rid, name }: { pid: string; rid: string; name: Name }) {
-  const { tick } = useProject()
+  const { tick, detail, detailError } = useProject()
   const q = useAsync(() => api.review(pid, rid), [pid, rid], tick)
   const d = q.data
   const r = d?.report
   const asked = d?.numbers.now.questions
+  const who = d ? name(d.subject) : null
+  // the line waits for the project's detail to name the agent: the `name` closure would keep a left agent's id
+  const changeLines = (d?.last_change ?? []).map((ch) => {
+    const named = detail?.agents.find((a) => a.id === ch.agent)?.stage_name
+    const [, label, fmt] = NUMBERS.find(([k]) => k === ch.target)!
+    const shown = (v: number | null) => (v === null ? 'n/a' : fmt(v))
+    const tail = ch.early ? ' Too early to say.' : ` ${label}: ${shown(ch.before)} before, ${shown(ch.after)} after.`
+    return named ? <p className="sub" key={ch.agent}>{`Last change for ${named}: ${KIND[ch.kind]}.${tail}`}</p> : null
+  })
   const items = (section: ReviewSection, empty: string) => (r![section].length
     ? r![section].map((i, n) => <Item key={n} item={i} review={d!} where={{ pid, rid, section, item: n, reload: q.reload }} name={name} />)
     : <p>{empty}</p>)
@@ -128,9 +150,10 @@ function One({ pid, rid, name }: { pid: string; rid: string; name: Name }) {
   }
   return (
     <>
-      <PageHead title="Review" sub={d ? `${name(d.subject)}, ${periodName(d.period)}` : undefined}>
+      <PageHead title="Review" sub={d ? (who ? `${who}, ${periodName(d.period)}` : periodName(d.period)) : undefined}>
         <Link to={`/p/${pid}/reviews`}>All reviews</Link>
       </PageHead>
+      {detailError ? <ErrorBox error={detailError} what="Could not load the project." /> : null}
       <Guard loading={q.loading} error={q.error} what="the review">
         {d && (
           <div className="reviews">
@@ -138,11 +161,18 @@ function One({ pid, rid, name }: { pid: string; rid: string; name: Name }) {
             {r && (
               <>
                 <p>{r.summary}</p>
+                {changeLines.some(Boolean) && (
+                  <>
+                    <h2>Did the last change help?</h2>
+                    <div className="changes">{changeLines}</div>
+                  </>
+                )}
                 {r.mvp && (
                   <>
                     <h2>Most valuable agent</h2>
                     <div className="card">
-                      <h3>{mvpText(r.mvp, name)}</h3>
+                      {/* as above: the heading's line is held open until the name arrives */}
+                      <h3>{mvpText(r.mvp, name) ?? '\u00A0'}</h3>
                       {'reasons' in r.mvp && r.mvp.reasons.map((x, n) => <div key={n}><p>{x.text}</p><Evidence ids={x.evidence} review={d} /></div>)}
                     </div>
                   </>
@@ -162,7 +192,7 @@ function One({ pid, rid, name }: { pid: string; rid: string; name: Name }) {
                 <tbody>
                   {Object.entries(d.numbers.now.agents).sort(([a], [b]) => Number(b === d.subject) - Number(a === d.subject)).map(([aid, f]) => (
                     <tr key={aid}>
-                      <td><b>{name(aid)}</b>{aid === d.subject && ' (reviewed)'}</td>
+                      <td>{name(aid) && <><b>{name(aid)}</b>{aid === d.subject && ' (reviewed)'}</>}</td>
                       {NUMBERS.map(([k, , fmt]) => <td key={k} className="num">{figure(f, d.numbers.before?.agents[aid], k, fmt)}</td>)}
                     </tr>
                   ))}
@@ -177,12 +207,14 @@ function One({ pid, rid, name }: { pid: string; rid: string; name: Name }) {
 }
 
 function Listed({ pid, v, name }: { pid: string; v: ReviewListed; name: Name }) {
+  const who = v.subject === 'crew' ? 'Whole crew' : name(v.subject)
+  const mvp = v.mvp && mvpText(v.mvp, name)
   return (
     <li className="card">
-      <p><Link to={`/p/${pid}/reviews/${v.id}`}><b>{v.subject === 'crew' ? 'Whole crew' : name(v.subject)}</b>, {periodName(v.period)}</Link> <Time ts={v.created_at} /></p>
+      <p><Link to={`/p/${pid}/reviews/${v.id}`}>{who && <><b>{who}</b>, </>}{periodName(v.period)}</Link> <Time ts={v.created_at} /></p>
       {v.state !== 'done' && <p>{STATE[v.state]}</p>}
       {v.summary && <p>{v.summary}</p>}
-      {v.mvp && <p>{mvpText(v.mvp, name)}</p>}
+      {mvp && <p>{mvp}</p>}
       {v.state === 'done' && <p className="sub">{v.open} open, {v.accepted} accepted, {v.rejected} rejected</p>}
     </li>
   )
@@ -201,11 +233,13 @@ export default function Reviews() {
   const agents = detail?.agents.filter((a) => a.role_id !== WRITER) ?? []
   // a link can name what cannot be picked: the writer, or an agent that left. What the box shows is what is sent.
   const who = agents.some((a) => a.id === subject) ? subject : 'crew'
-  const name: Name = (s) => (s === 'crew' ? 'the whole crew' : detail?.agents.find((a) => a.id === s)?.stage_name ?? s)
+  // An agent's name comes with the project's detail: until that is there, no name at all — never the id. A detail
+  // that is there but does not list the agent keeps its id: the agent has left, and the id is all that is known.
+  const name: Name = (s) => (s === 'crew' ? 'the whole crew' : detail ? detail.agents.find((a) => a.id === s)?.stage_name ?? s : null)
   if (rv) return <One pid={pid} rid={rv} name={name} />
   const running = q.data?.items.find((v) => v.state === 'running')
-  // an agent's name comes with the project's detail: until that is there, say nobody rather than the id
-  const whose = running && (running.subject === 'crew' || detail) ? name(running.subject) : null
+  const suggestions = q.data?.suggestions ?? []
+  const whose = running ? name(running.subject) : null
   // a refused start reads the list again: somebody else's review may be the reason
   const start = () => act.run(async () => { try { await api.startReview(pid, who, period) } finally { q.reload() } })
   return (
@@ -236,6 +270,16 @@ export default function Reviews() {
           )}
           {detailError ? <ErrorBox error={detailError} what="Could not load the project." /> : null}
           {act.error ? <ErrorBox error={act.error} what="The review did not start." /> : null}
+          {suggestions.slice(0, 3).map((s) => {
+            const named = name(s.agent)  // no line until the project's detail is there: never an id
+            return named ? (
+              <p className="sub" key={s.agent}>
+                <button type="button" onClick={() => setSubject(s.agent)}>{named}</button>
+                : {s.count} finished tasks{s.since_last ? ' since the last review' : ', not reviewed yet'}. Time for a review.
+              </p>
+            ) : null
+          })}
+          {detail && suggestions.length > 3 && <p className="sub">and {suggestions.length - 3} more</p>}
         </div>
         <Guard loading={q.loading} error={q.error} what="the reviews">
           {q.data?.items.length === 0 && <Empty icon="activity" title="No review yet">A review you start shows here.</Empty>}

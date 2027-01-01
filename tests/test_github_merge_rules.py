@@ -129,8 +129,10 @@ def test_the_rules_are_read_again_for_the_main_that_was_taken(m):
                 return taken[0]
             return github_main.take(c, project, bus=m.app.flow.bus)
 
-        got = github_merge.step(c, project, m.tid, bus=m.app.flow.bus, memory=Quiet(), runner=m, actor_type="human",
-                                actor_id="owner", auto_review=True, take_main=take)
+        # the settings on main changed, so the flow runs the merge check again before the step merges
+        got = m.app.flow._merge_on_checked_main(c, "demo", m.tid, lambda: {"step": github_merge.step(
+            c, project, m.tid, bus=m.app.flow.bus, memory=Quiet(), runner=m, actor_type="human", actor_id="owner",
+            auto_review=True, take_main=take)})["step"]
     assert got == github_merge.Step("done", "merged") and run_git(repo, "branch", "--list", f"task/{m.tid}")
 
 
@@ -147,12 +149,12 @@ def test_a_merged_pull_request_is_taken_over_when_main_already_has_it(m):
 
 # a person merged the pull request -> the step's answer, or the code of the refusal
 MERGED_BUT = {
-    "another head": (pull(head={"sha": "b" * 40}), ("stop", "head_moved")),
-    "another base": (pull(base={"ref": "release"}), ("stop", "base")),
+    "another head": (pull(head={"sha": "b" * 40}), ("stop", "merged_head")),
+    "another base": (pull(base={"ref": "release"}), ("stop", "merged_base")),
     "the gate is withdrawn": (gate("withdrawn"), "GATE_REQUIRED"),
     "the gate names another commit": (lambda m: sql(
         m, f"UPDATE approval SET payload = json_set(payload, '$.head', '{'b' * 40}') WHERE gate = 'merge'"),
-        ("stop", "head_moved")),
+        ("stop", "merged_head")),
     "the review asked for changes": (newer_review_asks_for_changes, "REVIEW_CHANGES"),
 }
 

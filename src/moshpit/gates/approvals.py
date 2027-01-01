@@ -15,13 +15,14 @@ from dataclasses import dataclass
 from datetime import datetime, UTC
 from typing import Any, Callable
 
+from moshpit.flow import merge_hold
 from moshpit import audit, db, gitsafe, prompt_edit, role_edit, stops
 from moshpit.flow import autopilot
 from moshpit.digest import cut_words
 from moshpit.gates import phases, tasks
 from moshpit.gates.engine import Decision, decide_mode, load_policy
 from moshpit.gates.errors import GateError
-from moshpit.gates.proposals import why_for_the_human
+from moshpit.gates.proposals import SAID_OUTSIDE, why_for_the_human
 from moshpit.gates.routing import (classify, is_crew_question, known_kind, settle_prompt, settle_proposal,
                                     settle_question)
 from moshpit.gitsafe import host_env, no_programs
@@ -29,10 +30,10 @@ from moshpit.safe_read import write_bytes_under
 
 log = logging.getLogger(__name__)
 
-GATES = ("phase", "spec", "risky", "merge", "budget", "stuck", "role", "question", "proposal", "dependency")
+GATES = ("phase", "spec", "risky", "merge", "budget", "stuck", "role", "question", "proposal", "dependency", "scenario_change")
 ANSWERABLE = ("stuck", "question")
 UNPARKED_VIA = "answered"  # on the transition that takes a parked task back
-OUTCOMES = {"approve": "approved", "reject": "rejected", "answer": "answered", "withdraw": "withdrawn"}
+OUTCOMES = {"approve": "approved", "reject": "rejected", "answer": "answered", "withdraw": "withdrawn", "hold": "withdrawn"}
 
 
 @dataclass
@@ -79,11 +80,13 @@ def branch_commit(repo: str, branch: str | None) -> str | None:
         return None
 
 
-def step_failures(conn: sqlite3.Connection, project_id: str, approval_id: str | None = None) -> dict[str, StepFailures]:
+def step_failures(conn: sqlite3.Connection, project_id: str, approval_id: str | None = None,
+                  superseded: frozenset[str] = frozenset()) -> dict[str, StepFailures]:
     """Approval id -> what failed after the decision: its note, cover or exception entry (or accepted design file) was
     not saved, or its merge did not happen. A merge counts until the task is done or its branch has another commit. Derived from the failure audit
     rows, so it holds after a reload, in another tab and for another human. A reverse of the approval starts it over:
-    the warning is gone until a step fails again. The text has no path."""
+    the warning is gone until a step fails again. The text has no path. `superseded`: approvals whose kept reason for no
+    merge no longer holds."""
     sql = "SELECT object_id, action, detail FROM audit_event WHERE project_id = ? AND object_type = 'approval' AND action IN (?, ?)"
     args: list = [project_id, STEP_FAILED, "reversed approval"]
     if approval_id:
@@ -96,6 +99,8 @@ def step_failures(conn: sqlite3.Connection, project_id: str, approval_id: str | 
         d = json.loads(r["detail"] or "{}")
         if d.get("message"):
             steps.setdefault(r["object_id"], {})[d.get("step", "")] = d
+    for aid in superseded & steps.keys():
+        steps[aid].pop(MERGE_STEP, None)
     retry = set()
     for aid in [k for k, by_step in steps.items() if MERGE_STEP in by_step]:
         r = conn.execute("SELECT t.status, t.branch, p.repo_path, NOT EXISTS (SELECT 1 FROM approval b WHERE"
@@ -118,25 +123,50 @@ def step_failures(conn: sqlite3.Connection, project_id: str, approval_id: str | 
 
 def _with_failures(a: dict, failures: dict[str, StepFailures]) -> dict:
     f = failures.get(a["id"])
-    a["decision_warning"], a["merge_retry"] = (f.warning, f.merge_retry) if f else (None, False)
+    a["decision_warning"], a["merge_retry"] = (f.warning or None, f.merge_retry) if f else (None, False)
+    return a
+
+
+def _card_failures(conn: sqlite3.Connection, project_id: str, approval_id: str | None,
+                   merge_on_github: bool) -> tuple[dict, dict[str, StepFailures]]:
+    """What a reader of cards shows: (the gates that are merged on GitHub, what failed per approval). On such a gate
+    "Retry merge" is offered when moshpit stopped, not while it waits."""
+    merges = {}
+    if merge_on_github:
+        from moshpit.flow import github_wait  # it imports this package's modules
+
+        merges = github_wait.cards(conn, project_id)
+    failures = step_failures(conn, project_id, approval_id, frozenset(g for g, c in merges.items() if c.moving))
+    for gate, card in merges.items():
+        f = failures.get(gate)
+        failures[gate] = StepFailures(f.warning if f else "", bool(card.wait and card.wait["try_again"]))
+    return merges, failures
+
+
+def _card(row: sqlite3.Row, merges: dict, failures: dict[str, StepFailures]) -> dict:
+    a = _with_failures(_approval(row), failures)
+    if a["id"] in merges:
+        a["merge_wait"] = merges[a["id"]].wait
     return a
 
 
 def list_approvals(conn: sqlite3.Connection, project_id: str, status: str | None = None,
-                   inbox: bool | None = None, waiting: bool = False) -> list[dict]:
+                   inbox: bool | None = None, waiting: bool = False, *,
+                   merge_on_github: bool = False) -> list[dict]:
     """Newest first. inbox=False leaves out PO questions and proposals, inbox=True gives only those. waiting=True gives
-    only what waits for a person: the open ones and the approved merges to retry."""
+    only what waits for a person: the open ones and the approved merges to retry. `merge_on_github`: that way of merging
+    is on, so what a gate on it offers comes from the merge step, and `merge_wait` says where it stands."""
     sql, args = "SELECT * FROM approval WHERE project_id = ?", [project_id]
     if status:
         sql, args = sql + " AND status = ?", [*args, status]
     if inbox is not None:
         sql += (" AND gate IN ('question','proposal')" if inbox else " AND gate NOT IN ('question','proposal')")
-    failures = step_failures(conn, project_id)
+    merges, failures = _card_failures(conn, project_id, None, merge_on_github)
     if waiting:
         retry = [aid for aid, f in failures.items() if f.merge_retry]
         sql, args = sql + f" AND (status = 'open' OR id IN ({','.join('?' * len(retry))}))", [*args, *retry]
-    return mark_gone(conn, project_id,
-                     [_with_failures(_approval(r), failures) for r in conn.execute(sql + " ORDER BY rowid DESC", args)])
+    return mark_gone(conn, project_id, [_card(r, merges, failures)
+                                        for r in conn.execute(sql + " ORDER BY rowid DESC", args)])
 
 
 def mark_gone(conn: sqlite3.Connection, project_id: str, items: list[dict]) -> list[dict]:
@@ -153,11 +183,11 @@ def mark_gone(conn: sqlite3.Connection, project_id: str, items: list[dict]) -> l
     return items
 
 
-def waiting_for_person(conn: sqlite3.Connection, project_id: str) -> dict[str, int]:
+def waiting_for_person(conn: sqlite3.Connection, project_id: str, *, merge_on_github: bool = False) -> dict[str, int]:
     """What waits for a person, split as the screens list it: passes on Approvals; agent questions on Open questions
     together with PO inbox questions; PO inbox proposals."""
     out = dict.fromkeys(("approvals", "questions", "proposals"), 0)
-    for a in list_approvals(conn, project_id, waiting=True):
+    for a in list_approvals(conn, project_id, waiting=True, merge_on_github=merge_on_github):
         if a["merge_retry"]:  # approved, and Approvals still lists it under "Waiting for you"
             out["approvals"] += 1
         elif a["status"] == "open" and a["mode"] == "human":
@@ -185,12 +215,12 @@ def draft_answer(conn: sqlite3.Connection, project_id: str, approval_id: str, te
     return get(conn, project_id, approval_id)
 
 
-def get(conn: sqlite3.Connection, project_id: str, approval_id: str) -> dict:
+def get(conn: sqlite3.Connection, project_id: str, approval_id: str, *, merge_on_github: bool = False) -> dict:
     row = conn.execute("SELECT * FROM approval WHERE project_id = ? AND id = ?",
                        (project_id, approval_id)).fetchone()
     if not row:
         raise GateError(404, "APPROVAL_NOT_FOUND", f"approval '{approval_id}' not found")
-    return _with_failures(_approval(row), step_failures(conn, project_id, approval_id))
+    return _card(row, *_card_failures(conn, project_id, approval_id, merge_on_github))
 
 
 def _publish(bus, event: str, a: dict) -> None:
@@ -327,6 +357,13 @@ def withdraw_gates_with_tests(conn, project_id: str, test_task: str, *, note: st
         " AND json_extract(payload, '$.tests_with.task') = ? ORDER BY rowid", (project_id, test_task)).fetchall(), note)
 
 
+def withdraw_change_gate(conn, project_id: str, approval_id: str, *, note: str) -> list[dict]:
+    """Close the open card of an ordered scenario change, as `withdraw_merge_gates` does."""
+    return _withdraw(conn, project_id, conn.execute(
+        "SELECT id FROM approval WHERE project_id = ? AND id = ? AND status = 'open'", (project_id, approval_id)).fetchall(),
+        note)
+
+
 def _withdraw(conn, project_id: str, rows: list, note: str) -> list[dict]:
     for r in rows:
         _update(conn, project_id, r["id"], status="withdrawn", decided_by="moshpit", decision_note=note,
@@ -342,15 +379,16 @@ def raise_gate(conn: sqlite3.Connection, bus, project_id: str, gate: str, title:
                role: str | None = None, action: str | None = None, task_id: str | None = None,
                agent_id: str | None = None, run_id: str | None = None, request_id: str | None = None,
                payload: dict | None = None, expires_at: str | None = None, prompt: dict | None = None,
-               new_role: dict | None = None, defer: list | None = None,
+               new_role: dict | None = None, milestone_round: dict | None = None, defer: list | None = None,
                effects: Callable[[dict], None] | None = None) -> GateResult:
     """A gate fires. The engine picks who decides; deny creates no approval, auto approves at once.
 
     `defer` is a list: the caller owns the transaction. Nothing is committed or published here; the events
     are appended to the list as (event, approval) for the caller to publish after its own commit.
     `effects(approval)` runs for a gate approved at once, before "decided", as in `decide`; not with `defer`.
-    `prompt` is a checked prompt change (prompt_edit.proposal) and `new_role` a checked role (role_edit.proposal); a
-    payload cannot carry either of its own."""
+    `prompt` is a checked prompt change (prompt_edit.proposal), `new_role` a checked role (role_edit.proposal) and
+    `milestone_round` the signature of a milestone round (flow/rounds.py: {number, lead_may}); a payload cannot carry
+    any of them on its own."""
     if gate not in GATES:
         raise GateError(422, "UNKNOWN_GATE", f"unknown gate '{gate}'")
     payload = dict(payload or {})
@@ -361,13 +399,17 @@ def raise_gate(conn: sqlite3.Connection, bus, project_id: str, gate: str, title:
     payload.pop("lead_note", None)
     payload.pop("round", None)
     payload.pop("for_person", None)  # set when the lead's acceptance was passed to the human
+    payload.pop("milestone_round", None)
+    if milestone_round is not None:
+        payload["milestone_round"] = milestone_round
     crew_question = is_crew_question(gate, payload)
     if crew_question:  # every crew question is classified: no kind, or one we do not know, is "not classified"
         payload["kind"] = known_kind(payload.get("kind"))
     role = role or _agent_role(conn, project_id, agent_id)
     policy, autonomy = load_policy(conn, project_id)
-    # someone looks at these files, at a gate raised again, at a mobile check, or at changes no reviewer read: no auto, no cover
-    outside = gate == "merge" and ("human" if any(payload.get(k) for k in ("outside_owns", "reopened", *LEAD_WHEN_AUTONOMOUS))
+    # someone looks at these files, at a gate raised again, at a mobile check, at files that steer the test run, at
+    # waived or changed scenarios, or at changes no reviewer read: no auto, no cover
+    outside = gate == "merge" and ("human" if any(payload.get(k) for k in ("outside_owns", "reopened", "waived", *LEAD_WHEN_AUTONOMOUS))
                                    else "lead" if payload.get("since_review") else None)
     decision = decide_mode(policy, gate, role=role, action=action, autonomy=autonomy,
                            amount=payload.get("requested") if gate == "budget" else None, no_auto=outside or None)
@@ -390,7 +432,7 @@ def raise_gate(conn: sqlite3.Connection, bus, project_id: str, gate: str, title:
     autonomous = autonomy == "autonomous"
     if human_only(gate, payload, autonomous):
         decision = Decision(decision.configured_mode, "human", decision.level, reason="always the PO")
-    if gate == "proposal":
+    if gate == "proposal" and not _round_of_a_person(payload):  # that one is the person's: the lead is not asked
         decision, why = settle_proposal(conn, project_id, decision, role=role, lead_role=policy.lead_role,
                                         autonomy=autonomy)
         if why:
@@ -614,8 +656,9 @@ def _side_effects_rejected(conn, bus, a: dict, actor_type: str, actor_id: str) -
 # ---- decide ----
 
 # What a merge gate can carry that only a person may decide
-MERGE_HUMAN_KEYS = ("dependency_files", "gates_changed", "config_changed", "mobile_checked", "github_main")
-LEAD_WHEN_AUTONOMOUS = ("mobile_checked",)  # the lead's in an autonomous project, never automatic
+MERGE_HUMAN_KEYS = ("dependency_files", "gates_changed", "config_changed", "mobile_checked", "test_setup", "github_main",
+                    "waived", "scenario_changes")
+LEAD_WHEN_AUTONOMOUS = ("mobile_checked", "test_setup", "scenario_changes")  # the lead's in an autonomous project, never automatic
 LEAD_REJECTIONS = 2  # design gates the lead may reject before the next one is the person's
 
 
@@ -640,11 +683,13 @@ def lead_rejects(conn, pid: str, phase: str) -> tuple[int, str | None]:
 
 
 def human_only(gate: str, payload: dict, autonomous: bool = False) -> bool:
-    """A card of the chat, a proposal the lead passed on, new dependencies (D-29), blocking PO questions, a design or Discovery gate after
-    the lead's rejections and a merge that changes the project's own setup (merge_guard.config_changes) always go to the
+    """A card of the chat, a proposal the lead passed on, new dependencies (D-29), blocking PO questions, a design or
+    Discovery gate after the lead's rejections, a merge with scenarios a person waived and a merge that changes the
+    project's own setup (merge_guard.config_changes) always go to the
     human (the PO), whatever the rules and the autonomy mode say. Only the human can decide them. A merge that went
-    through the mobile check is the human's too, unless `autonomous` (the project is autonomous and the lead or moshpit
-    asks): then it is the lead's.
+    through the mobile check, changes files that steer the test run or changes scenarios of an earlier item, is the
+    human's too, unless `autonomous` (the
+    project is autonomous and the lead or moshpit asks): then it is the lead's.
 
     A question or stuck gate whose payload has a `kind` key follows its kind (gates/routing.py), with or without a
     question text: only how, what and why may go to an agent seat, a blocking one included ("blocking" means the asker
@@ -654,11 +699,18 @@ def human_only(gate: str, payload: dict, autonomous: bool = False) -> bool:
         return classify(payload["kind"]).to_human
     if gate == "role":  # a prompt change the lead may not decide (routing.settle_prompt), or a role that needs a person
         return bool((payload.get("prompt") or {}).get("human") or (payload.get("new_role") or {}).get("why_person"))
-    return (gate == "dependency" or (gate == "proposal" and bool(payload.get("for_person") or payload.get("card"))) or (gate == "question" and bool(payload.get("blocking")))
+    if gate == "proposal" and _round_of_a_person(payload):
+        return True
+    return (gate in ("dependency", "scenario_change") or (gate == "proposal" and bool(payload.get("for_person") or payload.get("card"))) or (gate == "question" and bool(payload.get("blocking")))
             or (gate == "phase" and bool(payload.get("override") or payload.get("lead_rounds")))
             or (gate == "merge" and (any(payload.get(k) for k in MERGE_HUMAN_KEYS
                                          if not (autonomous and k in LEAD_WHEN_AUTONOMOUS))
                                      or bool(payload.get("reopened")) and payload.get("lead_may") is not True)))
+
+
+def _round_of_a_person(payload: dict) -> bool:
+    """The signature of a milestone round that moshpit does not leave to the lead. Fails closed."""
+    return "milestone_round" in payload and payload["milestone_round"].get("lead_may") is not True
 
 
 def _check_open(conn, bus, a: dict) -> None:
@@ -699,8 +751,9 @@ def _announce_decided(conn, bus, a: dict, effects: Callable[[dict], None] | None
 def decide(conn: sqlite3.Connection, bus, project_id: str, approval_id: str, outcome: str, *,
            decider_kind: str, decider_id: str, note: str | None = None, answer=None,
            reason: str | None = None, effects: Callable[[dict], None] | None = None,
-           inside_scope: bool | None = None, to_person: bool = False, seen: dict[str, str] | None = None) -> dict:
-    """`seen` is the fingerprint of the brief, the architecture and the estimate the signer read
+           inside_scope: bool | None = None, to_person: bool = False, seen: dict[str, str] | None = None,
+           until: str | None = None) -> dict:
+    """`until`: with outcome hold, the task a merge gate waits for. `seen` is the fingerprint of the brief, the architecture and the estimate the signer read
     (discovery.fingerprint); an approval of the Discovery gate needs it.
 
     `effects(approval)` is what the caller does with the decision. It runs before "decided" is published, so who
@@ -722,6 +775,11 @@ def decide(conn: sqlite3.Connection, bus, project_id: str, approval_id: str, out
         raise GateError(403, "LEAD_CANNOT_WITHDRAW", "the lead agent rejects or escalates; only a human withdraws a gate")
     if outcome == "withdraw":
         _check_withdraw_safe(a)
+    if outcome == "hold":
+        if a["gate"] != "merge" or not a["task_id"]:
+            raise GateError(422, "HOLD_MERGE_ONLY", "only a merge is held")
+        db.begin_write(conn)  # two holds at once must not make a cycle
+        until = merge_hold.check(conn, project_id, a["task_id"], until)
     lead_in_autonomy = decider_kind == "lead" and load_policy(conn, project_id)[1] == "autonomous"
     if decider_kind in ("lead", "mcp") and outcome != "withdraw" and human_only(a["gate"], a["payload"], lead_in_autonomy):
         raise GateError(403, "HUMAN_ONLY", f"approval {approval_id} is always the human's call; "
@@ -747,7 +805,10 @@ def decide(conn: sqlite3.Connection, bus, project_id: str, approval_id: str, out
         if inside_scope is None:
             raise GateError(422, "SCOPE_REQUIRED", "say inside_scope: true if this stays inside the agreed scope and "
                             "cost and changes no earlier decision of the person, else false")
-        why = why_for_the_human(a["payload"], inside_scope=inside_scope)
+        if "milestone_round" in a["payload"]:  # only raise_gate's own argument sets it: moshpit judged the texts
+            why = None if inside_scope else SAID_OUTSIDE
+        else:
+            why = why_for_the_human(a["payload"], inside_scope=inside_scope)
         if why and not to_person:  # the lead chooses knowingly: a harmless word must not call a person by chance
             raise GateError(409, "GOES_TO_A_PERSON", f"This would go to a person, because {why}. Turn it down with a "
                             "reason, or send it again with to_person true.")
@@ -776,6 +837,9 @@ def decide(conn: sqlite3.Connection, bus, project_id: str, approval_id: str, out
                   **({"inside_scope": inside_scope} if a["gate"] == "proposal" and inside_scope is not None else {}),
                   **({"reason": reason} if decider_kind == "mcp" else {})}, **actor)
     a = get(conn, project_id, approval_id)
+    if outcome == "hold":
+        merge_hold.store(conn, project_id, a["task_id"], str(until), gate_id=approval_id, by=decider_id, note=note)
+        audit.record(conn, project_id, "merge held", "task", a["task_id"], {"until": until, "note": note}, **actor)
     unparked = _unpark(conn, a, **actor)  # first: what the decision does expects the task where it was
     with audit.approved(decider_kind, decider_id):
         if status == "approved":

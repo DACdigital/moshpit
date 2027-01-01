@@ -15,7 +15,9 @@ if TYPE_CHECKING:
 
 BUSY_CODES = ("TURN_RUNNING", "SEAT_PAUSED", "RUN_NOT_ACTIVE", "AGENT_BUSY")
 HOW = ("The person wrote to you in the chat. Answer with moshpit_chat_answer(message_id, text): the chat shows only "
-       "that, nothing else you write.")
+       "that, nothing else you write. If the message asks for a change of the plan or the brief, change nothing: make "
+       "a card with moshpit_chat_propose first, then answer. Before Build there are no cards: point to the Discovery "
+       "chat.")
 REMINDER = "You ended your turn without answering this chat message. Answer it now with moshpit_chat_answer."
 
 

@@ -1,6 +1,6 @@
 """The change list of a chat card: what the lead asks to change in the roadmap and the brief. moshpit checks every id
 against the database and makes the card's lines from its own data, so a card cannot show another thing than what is
-there. The same check is meant to run again when a person accepts. No caller yet."""
+there. The same check runs again when an accepted card is applied."""
 
 import difflib
 import json
@@ -15,8 +15,10 @@ from moshpit.privacy import scrub_paths
 from moshpit.safe_read import ReadError
 
 MAX_CHANGES = 30
+LANES = ("now", "next", "later")
 MAX_TITLE = 200
 MAX_WHAT = 500
+MAX_LINES = 2000  # of a section, old or new: the comparison of more can take seconds
 FIELDS = {"new": {"milestone", "title", "what", "after"}, "changed": {"item", "what"},
           "moved": {"item", "milestone", "place"}, "cut": {"item"}}
 OPTIONAL = {"new": {"after"}, "moved": {"milestone"}}
@@ -197,17 +199,21 @@ def _roadmap(conn: sqlite3.Connection, pid: str, changes: list[dict]) -> dict:
             _bad(f"after these moves: {'; '.join(new[:3])}")
 
     rank = {"new": 0, "changed": 1, "moved": 2, "cut": 3}
-    shown = [{"id": mid, "name": names[mid], "lines": sorted(ls, key=lambda ln: rank[ln["kind"]])}
-             for mid, ls in lines.items() if ls]
+    unfinished = [m["id"] for m in road if m["id"] not in closed | later]  # as the roadmap page: now, next, later
+    shown = [{"id": mid, "name": names[mid], "lane": LANES[min(unfinished.index(mid), len(LANES) - 1)],
+              "lines": sorted(ls, key=lambda ln: rank[ln["kind"]])} for mid, ls in lines.items() if ls]
     touched = {m["id"] for m in shown} | {items[i][0] for i in named}
     running = [t["id"] for _, item in items.values() for t in item["tasks"] if t["status"] in RUNNING]
     return {"milestones": shown, "running": running,
             "untouched": {"milestones": len(road) - len(touched), "items": len(items) - len(named)}}
 
 
-def _line_diff(was: str, new: str) -> list[dict]:
+def _lines(text: str) -> list[str]:
+    return [ln.rstrip() for ln in text.splitlines() if ln.strip()]
+
+
+def _line_diff(a: list[str], b: list[str]) -> list[dict]:
     """The lines that go and come. Whole lines only: a comparison of characters takes minutes on a long list."""
-    a, b = ([ln.rstrip() for ln in t.splitlines() if ln.strip()] for t in (was, new))
     out: list[dict] = []
     for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b).get_opcodes():
         if tag != "equal":
@@ -215,8 +221,9 @@ def _line_diff(was: str, new: str) -> list[dict]:
     return out
 
 
-def _brief(project: dict, brief: dict) -> list[dict]:
-    """The new section texts next to the signed ones, with the lines that go and come."""
+def brief_part(project: dict, brief: dict) -> list[dict]:
+    """The new section texts next to the signed ones, with the lines that go and come. It reads files only, so a
+    caller can do it before it locks the database."""
     out, repo = [], Path(project["repo_path"])
     for section, text in brief.items():
         if section not in discovery.DOC_OF:
@@ -234,7 +241,10 @@ def _brief(project: dict, brief: dict) -> list[dict]:
             m = re.match(r"^## (.+?)\s*$", ln)
             if m and m.group(1) in headings:
                 _bad(f"{section}: the text must not hold the line '## {m.group(1)}', the heading of a section")
-        lines = _line_diff(was, new)
+        a, b = _lines(was), _lines(new)
+        if max(len(a), len(b)) > MAX_LINES:
+            _bad(f"{section}: a card compares at most {MAX_LINES} lines; the old or the new text has more")
+        lines = _line_diff(a, b)
         if not lines:
             _bad(f"{section}: the text does not change")
         out.append({"section": section, "title": discovery.DOCS[doc][section][0], "was": was, "text": new,
@@ -242,11 +252,13 @@ def _brief(project: dict, brief: dict) -> list[dict]:
     return out
 
 
-def card(conn: sqlite3.Connection, project: dict, changes: object, brief: object) -> dict:
-    """Check a change list and new brief texts and turn them into the content of a card."""
+def card(conn: sqlite3.Connection, project: dict, changes: object, brief: object,
+         compared: list[dict] | None = None) -> dict:
+    """Check a change list and new brief texts and turn them into the content of a card. `compared` is
+    `brief_part` of the same brief, made already."""
     if not isinstance(changes, list) or not isinstance(brief, dict) or not (changes or brief):
         _bad("give a list of changes, new brief texts ({section: text}), or both")
     if len(changes) > MAX_CHANGES:
         _bad(f"a card holds at most {MAX_CHANGES} changes; put the rest in a later one")
     checked = [_shape(c) for c in changes]
-    return {"changes": checked, **_roadmap(conn, project["id"], checked), "brief": _brief(project, brief)}
+    return {"changes": checked, **_roadmap(conn, project["id"], checked), "brief": brief_part(project, brief) if compared is None else compared}

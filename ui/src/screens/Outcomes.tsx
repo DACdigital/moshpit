@@ -1,6 +1,6 @@
 import { Link, Navigate, useParams, useSearchParams } from 'react-router-dom'
-import { api, type AcceptanceItem, type ScenarioView, type TaskEvidence } from '../api'
-import { useAsync } from '../hooks'
+import { api, type AcceptanceItem, type ScenarioView, type TaskEvidence, type TaskPictures } from '../api'
+import { useAsync, type Async } from '../hooks'
 import { Icon } from '../lib/avatar'
 import { useProject } from '../Shell'
 import { Empty, Guard, PageHead, Time, useAction } from '../ui'
@@ -55,6 +55,7 @@ function ItemOutcome({ pid, item, tick }: { pid: string; item: string; tick: num
 
 function TaskOutcome({ pid, tid, tick }: { pid: string; tid: string; tick: number }) {
   const q = useAsync(() => api.acceptanceTask(pid, tid), [pid, tid], tick)
+  const pics = useAsync(() => api.taskPictures(pid, tid), [pid, tid], tick)
   const d = q.data
   return (
     <>
@@ -64,7 +65,8 @@ function TaskOutcome({ pid, tid, tick }: { pid: string; tid: string; tick: numbe
         {d && (
           <>
             {d.done_summary && <div className="card"><div className="t">What changed</div><p className="detail">{d.done_summary}</p></div>}
-            {d.evidence && <EvidenceCard e={d.evidence} />}
+            <MoshpitPictures pid={pid} tid={tid} r={pics.data} />
+            {d.evidence && <EvidenceCard e={d.evidence} pics={pics} />}
             <ItemBody pid={pid} it={d} />
           </>
         )}
@@ -73,7 +75,7 @@ function TaskOutcome({ pid, tid, tick }: { pid: string; tid: string; tick: numbe
   )
 }
 
-function EvidenceCard({ e }: { e: TaskEvidence }) {
+function EvidenceCard({ e, pics }: { e: TaskEvidence; pics: Async<TaskPictures | null> }) {
   return (
     <section className="card" aria-label="What the builder ran">
       <div className="t">What the builder ran</div>
@@ -90,7 +92,84 @@ function EvidenceCard({ e }: { e: TaskEvidence }) {
           {s.output && <pre>{s.output}</pre>}
         </article>
       ))}
-      {e.no_pictures && <p className="detail">No pictures yet.</p>}
+      {/* "yet": the line stands only when no section shows pictures of its own, and not while that fetch is still running */}
+      {e.no_pictures && !pics.loading && !pics.data && <p className="detail">No pictures yet.</p>}
+    </section>
+  )
+}
+
+/** The path of the address a page ended on: the record stores the full address, the reader wants the path, the query
+ * holds what was typed in and the hash is the app's own routing, so it shows when there is one. A value that is no
+ * address shows as it is, as text. */
+function reachedPath(address: string): string {
+  try {
+    const u = new URL(address)
+    return u.pathname + u.hash
+  } catch {
+    return address
+  }
+}
+
+/** The path of a value, asked for or ended on: the query holds what was typed in and the hash is the app's own
+ * routing, so the page and the address it ended on agree when their paths agree. */
+function pathOf(value: string): string {
+  try {
+    return new URL(value, "http://app").pathname
+  } catch {
+    return value
+  }
+}
+
+/** moshpit's own pictures of the commit, from the record of the latest result. No record, no section. */
+function MoshpitPictures({ pid, tid, r }: { pid: string; tid: string; r: TaskPictures | null }) {
+  if (!r) return null
+  const pages: { page: string; ended: string; same: boolean; shots: typeof r.shots }[] = []
+  for (const s of r.shots) {
+    const p = pages.find((x) => x.page === s.page)
+    if (p) p.shots.push(s)
+    else pages.push({ page: s.page, ended: reachedPath(s.reached), same: pathOf(s.page) === pathOf(s.reached), shots: [s] })
+  }
+  return (
+    <section className="card pics" aria-label="moshpit's pictures">
+      <div className="t">moshpit's pictures</div>
+      <p className="detail">Taken by moshpit from commit <span className="mono">{r.commit.slice(0, 7)}</span>, in a fresh copy and a new browser. A picture shows a page after it loads.</p>
+      {r.old_packages && (
+        <>
+          <p className="verdict open">Packages are from main</p>
+          <p className="detail">The pictures below use the packages from before the change.</p>
+        </>
+      )}
+      {r.shots.length === 0
+        ? <p className="verdict open">No pictures: {r.reason}</p>
+        : (
+          <>
+            {r.reason && <p className="verdict open">Not every page: {r.reason}</p>}
+            {pages.map((p) => (
+              <div key={p.page}>
+                <div className="pair-h">
+                  <b className="mono">{p.page}</b>
+                  {p.same
+                    ? <span className="detail">ended on {p.ended}</span>
+                    : <span className="verdict open">ended on {p.ended}</span>}
+                  <span className="detail"><Time ts={r.at} /></span>
+                </div>
+                <div className="pair">
+                  {(['desktop', 'phone'] as const).map((size) => {
+                    const s = p.shots.find((x) => x.size === size)
+                    if (!s) return null
+                    const url = `/v1/projects/${pid}/tasks/${tid}/pictures/${encodeURIComponent(s.file)}`
+                    return (
+                      <figure key={size} className={size}>
+                        <a href={url} target="_blank" rel="noreferrer"><img src={url} alt={`moshpit's picture of ${p.page} at ${size}`} loading="lazy" /></a>
+                        <figcaption>{size}</figcaption>
+                      </figure>
+                    )
+                  })}
+                </div>
+              </div>
+            ))}
+          </>
+        )}
     </section>
   )
 }
@@ -115,6 +194,9 @@ function ItemBody({ pid, it }: { pid: string; it: AcceptanceItem }) {
 
 function ScenarioCard({ s }: { s: ScenarioView }) {
   const shot = s.evidence.screenshot[s.evidence.screenshot.length - 1]
+  const shots = s.evidence.screenshot.length
+  const vids = s.evidence.video.length
+  const countLine = [shots > 0 ? `${shots} picture${shots === 1 ? '' : 's'}` : '', vids > 0 ? `${vids} video${vids === 1 ? '' : 's'}` : ''].filter(Boolean).join(', ')
   return (
     <article className={`card scenario s-${s.status}`} aria-label={`${s.id}: ${s.title}, ${s.status}`}>
       <div className="row wrap">
@@ -132,20 +214,26 @@ function ScenarioCard({ s }: { s: ScenarioView }) {
       {s.message && s.status === 'fail' && <pre className="fail-msg">{s.message}</pre>}
       {s.message && s.status === 'not-run' && <p className="detail">Not run: {s.message}.</p>}
       {s.evidence.screenshot.length + s.evidence.video.length > 0 && (  // evidence holds every file, by_viewport only groups them
-        <p className="detail">From the project's tests: agents write those tests, so a picture or video here can show anything.</p>
+        <details className="scn">
+          <summary>
+            <span className="detail" style={{ margin: 0 }}>From the project's tests: {countLine}, {s.status === 'pass' ? 'passed' : s.status === 'fail' ? 'failed' : 'not run'}</span>
+            {s.status === 'fail' && <span className="verdict rejected">fail</span>}
+          </summary>
+          <p className="detail">Agents write those tests, so a picture or video here can show anything.</p>
+          {Object.keys(s.by_viewport ?? {}).length > 0
+            ? Object.entries(s.by_viewport ?? {}).map(([vp, ev]) => (
+                <div key={vp}>
+                  <p className="detail"><strong>{vp}</strong></p>
+                  {ev.screenshot.slice(-1).map((u) => <a key={u} href={u} target="_blank" rel="noreferrer"><img className="shot" src={u} alt={`Screenshot of ${s.id} at ${vp}`} loading="lazy" /></a>)}
+                  {ev.video.map((v) => <video key={v} className="shot" src={v} controls preload="none" />)}
+                </div>
+              ))
+            : <>
+                {shot && <a href={shot} target="_blank" rel="noreferrer"><img className="shot" src={shot} alt={`Screenshot of ${s.id}`} loading="lazy" /></a>}
+                {s.evidence.video.map((v) => <video key={v} className="shot" src={v} controls preload="none" />)}
+              </>}
+        </details>
       )}
-      {Object.keys(s.by_viewport ?? {}).length > 0
-        ? Object.entries(s.by_viewport ?? {}).map(([vp, ev]) => (
-            <div key={vp}>
-              <p className="detail"><strong>{vp}</strong></p>
-              {ev.screenshot.slice(-1).map((u) => <a key={u} href={u} target="_blank" rel="noreferrer"><img className="shot" src={u} alt={`Screenshot of ${s.id} at ${vp}`} loading="lazy" /></a>)}
-              {ev.video.map((v) => <video key={v} className="shot" src={v} controls preload="none" />)}
-            </div>
-          ))
-        : <>
-            {shot && <a href={shot} target="_blank" rel="noreferrer"><img className="shot" src={shot} alt={`Screenshot of ${s.id}`} loading="lazy" /></a>}
-            {s.evidence.video.map((v) => <video key={v} className="shot" src={v} controls preload="none" />)}
-          </>}
       <div className="row wrap">
         {s.evidence.trace.map((t) => <a key={t} className="btn btn-line btn-sm" href={t} download><Icon name="folder" />Trace</a>)}
         {s.ran_at && <span className="detail" style={{ margin: 0 }}>Ran <Time ts={s.ran_at} />{s.task_id ? ` for ${s.task_id}` : ''}</span>}

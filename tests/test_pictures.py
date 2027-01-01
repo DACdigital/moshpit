@@ -4,6 +4,7 @@ The app tells what it saw by the address it sends the page to."""
 import os
 import shutil
 import struct
+import threading
 from pathlib import Path
 
 import pytest
@@ -159,6 +160,64 @@ def test_a_changed_dependency_file_says_the_packages_are_old(project):
     repo, base, builder = project
     head = commit(builder, {"requirements.txt": "httpx\n"})
     assert take(repo, base, head).old_packages is True
+
+
+def test_a_changed_file_with_a_name_that_is_not_utf8_does_not_cost_the_pictures(project):
+    repo, base, builder = project
+    head = commit(builder, {os.fsdecode(b"caf\xe9.txt"): "x\n", "requirements.txt": "httpx\n"})
+    taken = take(repo, base, head)
+    assert [s.size for s in taken.shots] == ["phone", "desktop"] and taken.old_packages is True and taken.reason is None
+
+
+class Session:
+    def __init__(self, stop):
+        self.stop, self.opened = stop, []
+
+    def open(self, page):
+        self.opened.append(page)
+        self.stop.set()
+        return page
+
+    def picture(self, size):
+        return b"png"
+
+    def close(self):
+        return True
+
+
+def test_a_stop_during_setup_ends_it_and_starts_no_app(project):
+    repo, base, builder = project
+    head = commit(builder, {"x.txt": "x\n"})
+    stop, started, took = threading.Event(), [], []
+    threading.Timer(1, stop.set).start()
+    taking = threading.Thread(target=lambda: took.append(take(
+        repo, base, head, setup=["python3", "-c", "import threading; threading.Event().wait(90)"], stop=stop,
+        start=lambda *a, **kw: started.append(1))), daemon=True)
+    taking.start()
+    taking.join(45)  # well before the command would end by itself
+    assert not taking.is_alive()
+    assert started == [] and took[0].shots == [] and took[0].reason == pictures.STOPPED
+
+
+def test_a_stop_between_two_pages_opens_no_second_one(project):
+    repo, base, _ = project
+    stop = threading.Event()
+    session = Session(stop)
+    taken = take(repo, base, base, pages=("/a", "/b"), setup=None, stop=stop, start=lambda *a, **kw: session)
+    assert session.opened == ["/a"] and taken.reason == pictures.STOPPED
+
+
+def test_a_token_in_a_failed_pages_path_is_not_in_the_reason(project):
+    repo, base, _ = project
+    token = "sk-ant-api03-" + "A" * 40
+
+    class Fails(Session):
+        def open(self, page):
+            raise browser.Refused("bad_path")
+
+    taken = take(repo, base, base, pages=(f"/reset/{token}",), setup=None,
+                 start=lambda *a, **kw: Fails(threading.Event()))
+    assert token not in taken.reason and taken.reason.startswith("/reset/<secret>: ")
 
 
 def test_the_checkout_enters_no_submodule_and_runs_no_filter_or_hook_of_the_project(project, tmp_path):

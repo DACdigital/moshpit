@@ -98,7 +98,7 @@ CREATE TABLE IF NOT EXISTS rule_set (
 CREATE TABLE IF NOT EXISTS gate_rule (
   project_id TEXT NOT NULL REFERENCES project(id),
   uid TEXT NOT NULL UNIQUE,
-  gate TEXT NOT NULL CHECK (gate IN ('phase','spec','risky','merge','budget','stuck','role','question','proposal','dependency')),
+  gate TEXT NOT NULL CHECK (gate IN ('phase','spec','risky','merge','budget','stuck','role','question','proposal','dependency','scenario_change')),
   role_id TEXT,
   action_pattern TEXT,
   mode TEXT NOT NULL CHECK (mode IN ('human','lead','reviewer','auto','deny')),
@@ -214,7 +214,7 @@ CREATE TABLE IF NOT EXISTS approval (
   project_id TEXT NOT NULL REFERENCES project(id),
   id TEXT NOT NULL,
   uid TEXT NOT NULL UNIQUE,
-  gate TEXT NOT NULL CHECK (gate IN ('phase','spec','risky','merge','budget','stuck','role','question','proposal','dependency')),
+  gate TEXT NOT NULL CHECK (gate IN ('phase','spec','risky','merge','budget','stuck','role','question','proposal','dependency','scenario_change')),
   title TEXT NOT NULL,
   task_id TEXT,
   agent_id TEXT,
@@ -324,6 +324,29 @@ CREATE TABLE IF NOT EXISTS discovery (
   lead_silent INTEGER NOT NULL DEFAULT 0,
   updated_at TEXT NOT NULL
 );
+
+-- The round of a milestone kept for later (schema 51, flow/rounds.py). One open round per project.
+CREATE TABLE IF NOT EXISTS milestone_round (
+  project_id TEXT NOT NULL REFERENCES project(id),
+  number INTEGER NOT NULL,
+  milestone_id TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('questions','sign','design','plan','closed','dropped')),
+  seen TEXT NOT NULL,  -- JSON {section: fingerprint} of the signed texts the agents were shown
+  analyst_run TEXT,
+  architect_run TEXT,
+  architect_seen TEXT,  -- fingerprint of the analyst's proposal the architect was shown
+  planner_run TEXT,
+  delivers TEXT,
+  screens INTEGER,
+  data_access INTEGER,  -- 1 yes, 0 no, NULL not known: treat as yes
+  brief_changes TEXT,  -- JSON {section: new text}
+  architecture_changes TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (project_id, number)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS milestone_round_open ON milestone_round (project_id)
+  WHERE status NOT IN ('closed','dropped');
 
 CREATE TABLE IF NOT EXISTS milestone (
   project_id TEXT NOT NULL REFERENCES project(id),
@@ -522,6 +545,28 @@ CREATE TABLE IF NOT EXISTS scenario_set (
   PRIMARY KEY (project_id, item_id)
 );
 
+-- A wanted change of scenarios of an earlier item (schema 49, flow/scenario_change.py).
+CREATE TABLE IF NOT EXISTS scenario_change (
+  project_id TEXT NOT NULL REFERENCES project(id),
+  id TEXT NOT NULL,
+  code_task TEXT NOT NULL,
+  item_id TEXT NOT NULL,
+  scenarios TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  source TEXT,
+  quote TEXT,
+  question TEXT,  -- the question, or the section of the brief, the quote answers
+  said TEXT,  -- the person's whole words there
+  decider TEXT,
+  test_task TEXT,  -- the task that writes its new tests
+  handed INTEGER,  -- the last audit row when the test task got it: only a later review counts
+  failed_before INTEGER NOT NULL DEFAULT 0,  -- failed test runs of the code task when it was ordered
+  status TEXT NOT NULL CHECK (status IN ('proposed','approved','rejected','withdrawn','merged')),
+  approval_id TEXT,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (project_id, id)
+);
+
 -- Operator command store (schema 29). Only the operator writes it (commands.py); agent text from the repo becomes a
 -- command_proposal and is never run. Names: setup, test, acceptance, mobile_start, eval:<role>.
 CREATE TABLE IF NOT EXISTS project_command (
@@ -703,4 +748,90 @@ CREATE TABLE IF NOT EXISTS phone (
 CREATE TABLE IF NOT EXISTS phone_address (
   id INTEGER PRIMARY KEY CHECK (id = 1),
   origin TEXT NOT NULL
+);
+
+-- An existing project that is looked at before a yes (schema 50, attach_routes.py). It is not a project yet: no other
+-- table and no run knows it, so nothing writes into its folder.
+CREATE TABLE IF NOT EXISTS attach (
+  id TEXT PRIMARY KEY,  -- the id the project gets
+  name TEXT NOT NULL,
+  repo_path TEXT NOT NULL UNIQUE,
+  state TEXT NOT NULL CHECK (state IN ('looking','reading','to_sign','signed','skipped')),
+  branch TEXT NOT NULL,  -- the main branch a yes commits on
+  commit_sha TEXT NOT NULL,
+  project_type TEXT,  -- a JSON list, the person's choice; with max_agents and share, for .moshpit/ at the yes
+  max_agents INTEGER,
+  share REAL,
+  note TEXT,  -- what the person wrote while waiting
+  fetched_at TEXT,
+  fetch_problem TEXT,
+  created_at TEXT NOT NULL
+);
+
+-- The test run of an attached project on main, before its first task (schema 52, flow/first_tests.py). One per
+-- project: a new run replaces it.
+CREATE TABLE IF NOT EXISTS first_test_run (
+  project_id TEXT PRIMARY KEY REFERENCES project(id),
+  commit_sha TEXT NOT NULL,  -- the one commit of main that was tested
+  command TEXT NOT NULL,  -- the accepted test command that ran, and the accepted setup command before it
+  setup TEXT,
+  outcome TEXT NOT NULL CHECK (outcome IN ('green','red','not_run')),
+  reason TEXT,  -- why it did not run
+  runner TEXT,  -- pytest, unittest, jest or vitest when the names of the red tests could be read
+  red_tests TEXT,  -- a JSON list of names; NULL when they could not be read
+  log_tail TEXT NOT NULL,
+  ran_at TEXT NOT NULL
+);
+
+-- The lines of "What's built" (schema 53, built_store.py). Append-only: a correction is a new row whose corrects
+-- names the line it replaces in the view; the named row stays. Ids are L-1, L-2, ... per project.
+CREATE TABLE IF NOT EXISTS built_line (
+  project_id TEXT NOT NULL REFERENCES project(id),
+  id TEXT NOT NULL,
+  area TEXT NOT NULL,
+  text TEXT NOT NULL,
+  author TEXT NOT NULL CHECK (author IN ('reader','person')),
+  commit_sha TEXT NOT NULL,
+  corrects TEXT,  -- the line this one replaces in the view; NULL when it corrects nothing
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (project_id, id)
+);
+
+-- A merge held until the task `waits_for` has merged.
+CREATE TABLE IF NOT EXISTS merge_hold (
+  project_id TEXT NOT NULL REFERENCES project(id),
+  task_id TEXT NOT NULL,
+  waits_for TEXT NOT NULL,
+  gate_id TEXT NOT NULL,
+  by TEXT NOT NULL,
+  note TEXT,
+  told INTEGER NOT NULL DEFAULT 0,  -- the lead was told that `waits_for` is stuck
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (project_id, task_id)
+);
+
+-- The first reading of a project (schema 55, flow/reading.py): one reading, its areas, and every run that read one.
+CREATE TABLE IF NOT EXISTS reading (
+  project_id TEXT PRIMARY KEY REFERENCES project(id),
+  commit_sha TEXT NOT NULL,
+  limit_usd_micro INTEGER NOT NULL,  -- at this cost no new run starts
+  state TEXT NOT NULL CHECK (state IN ('running','stopped','done')),
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS reading_area (
+  project_id TEXT NOT NULL REFERENCES project(id),
+  n INTEGER NOT NULL,
+  name TEXT NOT NULL,
+  files TEXT NOT NULL,  -- a JSON list of the area's files that are in the copy
+  state TEXT NOT NULL CHECK (state IN ('waiting','reading','read','failed','not_read')),
+  run_id TEXT,  -- the run that reads or read it
+  summary TEXT,
+  opened INTEGER NOT NULL DEFAULT 0,  -- files of the area that the run read, from its tool calls
+  PRIMARY KEY (project_id, n)
+);
+CREATE TABLE IF NOT EXISTS reading_run (
+  project_id TEXT NOT NULL REFERENCES project(id),
+  run_id TEXT NOT NULL,
+  n INTEGER NOT NULL,
+  PRIMARY KEY (project_id, run_id)
 );

@@ -19,7 +19,7 @@ from typing import Any
 import yaml
 
 from moshpit import db
-from moshpit.flow import discovery, po
+from moshpit.flow import built_text, discovery, po
 from moshpit.flow.gitio import snapshot
 from moshpit.safe_read import ReadError
 
@@ -131,7 +131,7 @@ def check(conn, project: dict) -> list[dict]:
         if row and row["t"]:
             add(f"scope:brief:{row['t']}", "scope", "the brief scope changed after Discovery was signed")
     for ph in conn.execute("SELECT id, name FROM phase WHERE project_id = ? AND status = 'done'"
-                           " AND id IN ('discovery','design') ORDER BY position", (pid,)):
+                           " AND id IN ('discovery','design') AND ended_at IS NOT NULL ORDER BY position", (pid,)):
         add(f"phase:{ph['id']}", "phase", f"the {ph['name']} gate was signed; the next phase starts")
     for m in _roadmap(project["repo_path"]):
         items = [str(i.get("id")) for i in m.get("items") or [] if isinstance(i, dict)]
@@ -209,7 +209,7 @@ def prompt(conn, project: dict, triggers: list[dict], note: str | None = None) -
     out = [f"Advisor check for project '{project['name']}'. Why now: {why}."]
     if note:
         out.append(f"The PO asks: {note}")
-    out += ["", "## Goal, brief and architecture", discovery.documents_text(conn, project)]
+    out += ["", "## Goal, brief and architecture", built_text.documents(conn, project)]
     ch = discovery.read_challenge(repo)
     out += ["", "## Challenge round"]
     out += [f"### {name} (verdict: {e['verdict']})\n{e['text']}" for k, (_, name) in discovery.CHALLENGES.items()

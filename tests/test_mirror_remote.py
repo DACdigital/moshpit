@@ -786,6 +786,11 @@ PUBLIC = {
     "push_ref": lambda d, key: mirror_remote.push_ref(d, PID, MAIN, remote=REMOTE_URL, key=key,
                                                      ref="refs/heads/task/a", sha=_held(d)),
     "server_main": lambda d, key: mirror_remote.server_main(d, PID, MAIN, remote=REMOTE_URL, key=key),
+    "plan_ref": lambda d, key: mirror_remote.plan_ref(1, MAIN),
+    "push_plan_ref": lambda d, key: mirror_remote.push_plan_ref(d, PID, MAIN, remote=REMOTE_URL, key=key, number=1,
+                                                               sha=_held(d)),
+    "plan_on_server": lambda d, key: mirror_remote.plan_on_server(d, PID, MAIN, remote=REMOTE_URL, key=key, number=1),
+    "check_plan_ready": lambda d, key: mirror_remote.check_plan_ready(d, PID, MAIN, number=1, sha=ANY),
     "pushed_sha": lambda d, key: mirror_remote.pushed_sha(d, PID, MAIN, remote=REMOTE_URL, ref="refs/heads/task/a"),
     "set_pushed": lambda d, key: mirror_remote.set_pushed(d, PID, MAIN, remote=REMOTE_URL, ref="refs/heads/task/a", sha=ANY),
     "check_ready": lambda d, key: mirror_remote.check_ready(d, PID, MAIN, ref="refs/heads/task/a", sha=ANY),
@@ -802,8 +807,8 @@ PUBLIC = {
     "check_main": lambda d, key: mirror_remote.check_main(d, PID, "main"),
     "fetch_main": lambda d, key: mirror_remote.fetch_main(d, PID, MAIN, remote=REMOTE_URL, key=key),
 }
-NETWORK = ["ls_remote", "push_ref", "server_main", "fetch_main"]
-LOCAL = ["pushed_sha", "set_pushed", "check_ready", "contains", "count_ahead", "adds_nothing"]  # on the mirror only
+NETWORK = ["ls_remote", "push_ref", "push_plan_ref", "plan_on_server", "server_main", "fetch_main"]
+LOCAL = ["pushed_sha", "set_pushed", "check_ready", "check_plan_ready", "contains", "count_ahead", "adds_nothing"]  # on the mirror only
 
 
 def _fixed(err: mirror.MirrorUnavailable, tmp_path: Path, category: str) -> None:
@@ -836,6 +841,7 @@ def trusted(made, data, remote, tmp_path, monkeypatch) -> Path:
     monkeypatch.setattr(gitsafe, "SSH", str(prog))
     mirror_remote.trust_host(data, PID, KEY_LINE, confirmed_fingerprint=KEY_FPR)
     put_task_branch(made, remote)
+    git(made, "update-ref", "refs/moshpit/plan/1", _held(data))
     return log
 
 
@@ -864,6 +870,10 @@ def test_a_time_limit_that_is_none_is_named_as_such(call, timeout, trusted, data
     with pytest.raises(mirror.MirrorUnavailable) as e:
         if call == "push_ref":
             mirror_remote.push_ref(data, PID, MAIN, ref="refs/heads/task/a", sha=_held(data), **kw)
+        elif call == "push_plan_ref":
+            mirror_remote.push_plan_ref(data, PID, MAIN, number=1, sha=_held(data), **kw)
+        elif call == "plan_on_server":
+            mirror_remote.plan_on_server(data, PID, MAIN, number=1, **kw)
         else:
             getattr(mirror_remote, call)(data, PID, MAIN, **kw)
     _fixed(e.value, tmp_path, "bad_timeout")

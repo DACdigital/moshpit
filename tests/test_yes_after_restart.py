@@ -106,7 +106,7 @@ def test_a_merge_that_ends_while_it_is_asked_for_again_leaves_no_second_gate(bui
         if asked:
             assert asked[0].result(30).json()["error"]["code"] == "NOT_IN_REVIEW"
         else:
-            r.f.until(lambda: r.actions("auto merge request failed") or len(merge_gates(r.f)) > 1, "the second request ends")
+            r.f.until(lambda: r.actions("auto merge request waits") or len(merge_gates(r.f)) > 1, "the second request ends")
     assert merge_gates(r.f) == [("approved", gate["payload"]["head"])]
 
 

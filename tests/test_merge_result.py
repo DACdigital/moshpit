@@ -9,7 +9,7 @@ from moshpit.flow import merge, service
 from moshpit.gates.errors import GateError
 from tests.conftest import run_git
 from tests.decide_failures import db_fails
-from tests.flow_env import noop
+from tests.flow_env import main_counts_as_checked, noop
 from tests.test_flow import build_flow, build_one  # noqa: F401  (fixture and helper)
 
 
@@ -89,6 +89,7 @@ def test_a_conflict_says_why_and_offers_no_retry(gate):
     (f.repo / "add.py").write_text("main's own version")
     run_git(f.repo, "add", "add.py")
     run_git(f.repo, "commit", "-q", "-m", "main's own add.py")
+    main_counts_as_checked(f, aid)
     f.ok(f.decide(aid))
     warning, retry = shown(f, aid)
     assert "conflicts with main" in warning and not retry and f.task(tid)["status"] == "stuck"
@@ -183,6 +184,7 @@ def test_a_conflict_offers_no_retry_after_the_rework(gate):
     (f.repo / "add.py").write_text("main's own version")
     run_git(f.repo, "add", "add.py")
     run_git(f.repo, "commit", "-q", "-m", "main's own add.py")
+    main_counts_as_checked(f, aid)
     f.ok(f.decide(aid))
     assert "conflicts with main" in shown(f, aid)[0]
     reworked(f, tid)

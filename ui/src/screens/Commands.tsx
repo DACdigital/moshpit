@@ -46,6 +46,7 @@ const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 const TO_REVIEW = 'Commands to review'  // the server's messages name the section by these words
 const ACCEPTED = 'Accepted commands'
 const ARCHITECT = 'named by the architect'  // the server's reason on a command that no file holds yet
+const FOUND = "found by moshpit in the project's test files, nothing runs until you accept it"  // a test command moshpit found: adopting stores it, no file is written
 // what the architect can name: the words for it, and what accepting it puts into project.yaml
 const NAMED: Record<string, { what: string; adds: string }> = {
   test: { what: 'test command', adds: 'this line' },
@@ -55,7 +56,7 @@ const SETUP_REACH = "This command also runs on an agent's changes before anyone 
   "Install scripts can read the project's code and its history."
 // Said before every yes that lets builders run a command on their own, on every card that offers one. Such a yes is
 // recorded by commands.adopt(..., unasked=True) with the accept, or by commands.allow_unasked after it.
-export const UNASKED = 'Builders then run exactly this command without asking you, and files in the task folder can change what it does.'
+export const UNASKED = 'Builders then run this command without asking you, also with a quiet or verbose flag after it, and files in the task folder can change what it does.'
 
 // Said on the start command, before the yes and after it: an earlier yes counts too.
 const START_RUNS = 'moshpit runs this command in its sandbox when it checks the merge of a task that changes the UI. Builders of such a task also run it while they build, without asking you, and files in the task folder can change what it does (agent_browser: false in .moshpit/project.yaml stops that). A start command that does not work can stop a merge.'
@@ -69,7 +70,7 @@ export function ToCommands({ detail, listed }: { detail?: string; listed: boolea
     card?.scrollIntoView({ block: 'start' })
     card?.focus({ preventScroll: true })
   }
-  return <button className="btn btn-go btn-big" disabled={!listed} onClick={go}>Show the command<Icon name="chevron" /></button>
+  return <button className="btn btn-line btn-big" disabled={!listed} onClick={go}>Show the command<Icon name="chevron" /></button>
 }
 
 /** The commands in force. Removing one takes a second click, about the words that were on screen at the first. */
@@ -166,7 +167,7 @@ export function CommandsCard({ pid, tick, onListed, fold, children }: { pid: str
   const first = d?.proposals.filter((p) => !(p.name in held)) ?? []
   if (first.length) setHeld({ ...held, ...Object.fromEntries(first.map((p) => [p.name, p])) })
   // Their own adoption is done once the list no longer has it: what comes next under that name is shown as it is.
-  if (saved && held[saved.name]?.sha256 === saved.sha256 && d && !d.proposals.some((p) => p.name === saved.name)) {
+  if (saved && held[saved.name] && held[saved.name].sha256 === saved.sha256 && d && !d.proposals.some((p) => p.name === saved.name)) {
     const { [saved.name]: _, ...rest } = held
     setHeld(rest)
   }
@@ -176,21 +177,32 @@ export function CommandsCard({ pid, tick, onListed, fold, children }: { pid: str
   if (!d) return page(null, null)
   const adopt = async (p: Proposal) => {
     setSaved(null)
-    const line = p.reason === ARCHITECT ? typed[p.name] : undefined
+    const line = p.reason === ARCHITECT || p.reason === FOUND ? typed[p.name] : undefined
     if (await act.run(() => api.adoptCommand(pid, p.name, p.sha256, !!p.may_unask, line)) !== undefined) {
       setSaved(p)
       setTyped(({ [p.name]: _, ...rest }) => rest)
     }
     q.reload()
   }
+  // the field alone: no proposal to accept, so the typed line itself is stored, and nothing runs before this yes
+  const adoptTyped = async () => {
+    setSaved(null)
+    if (await act.run(() => api.adoptCommand(pid, 'test', undefined, false, typed['test'])) !== undefined) {
+      setSaved({ name: 'test' } as Proposal)
+      setTyped(({ test: _, ...rest }) => rest)
+    }
+    q.reload()
+  }
   const inForce = saved && d.accepted.some((c) => c.name === saved.name)  // not once it is removed, here or elsewhere
-  const review = d.proposals.length > 0 || d.skipped.length > 0 || inForce
+  // nothing was found and nothing is accepted: the field to type a test command stands in the card alone
+  const fieldAlone = !d.proposals.some((p) => p.name === 'test') && !d.accepted.some((c) => c.name === 'test')
+  const review = d.proposals.length > 0 || d.skipped.length > 0 || inForce || fieldAlone
   return page(
       review && <>
       <h2 className="sec">{TO_REVIEW} <small>{d.proposals.length} proposed</small></h2>
       <section className="card stack cmds" aria-label={TO_REVIEW} tabIndex={-1}>
         {act.error && <ErrorBox error={act.error} what="Not saved." />}
-        {inForce && <div className="note" role="status">Saved {title(saved.name)}.</div>}
+        {inForce && <div className="note" role="status">Saved {NAMED[saved.name]?.what ?? title(saved.name)}.</div>}
         {d.proposals.map((latest) => {
           const p = held[latest.name] ?? latest
           const changed = p.sha256 !== latest.sha256
@@ -212,11 +224,11 @@ export function CommandsCard({ pid, tick, onListed, fold, children }: { pid: str
                   <div><Setting name={p.name} value={p.value} /></div>
                   <div className="cmd-meta">In force until you decide: <Setting name={p.name} value={latest.current} /></div>
                 </>}
-            {p.reason === ARCHITECT && <>
+            {(p.reason === ARCHITECT || p.reason === FOUND) && <>
               <label className="cmd-meta">Or type the {NAMED[p.name]?.what} yourself
                 <input type="text" value={typed[p.name] ?? p.text} onChange={(e) => setTyped({ ...typed, [p.name]: e.target.value })} />
               </label>
-              <div className="cmd-meta">Adopting adds {NAMED[p.name]?.adds} to .moshpit/project.yaml, commits only that and then accepts it.</div>
+              {p.reason === ARCHITECT && <div className="cmd-meta">Adopting adds {NAMED[p.name]?.adds} to .moshpit/project.yaml, commits only that and then accepts it.</div>}
             </>}
             <div className="cmd-meta">
               {p.source_file && <>From <Exact text={p.source_file} />{p.source_commit && ` at ${p.source_commit.slice(0, 10)}`}. </>}
@@ -226,12 +238,23 @@ export function CommandsCard({ pid, tick, onListed, fold, children }: { pid: str
             {p.name === 'setup' && <div className="note">{SETUP_REACH}</div>}
             {p.name === 'mobile_start' && <div className="note">{START_RUNS}</div>}
             {latest.problem && <div className="errbox"><Icon name="alert" /><div>{latest.problem}</div></div>}
-            <button className="btn btn-go cmd-act" disabled={act.busy || changed || !!latest.problem || (p.reason === ARCHITECT && typed[p.name]?.trim() === '')} onClick={() => adopt(p)}>
+            <button className="btn btn-go cmd-act" disabled={act.busy || changed || !!latest.problem || ((p.reason === ARCHITECT || p.reason === FOUND) && typed[p.name]?.trim() === '')} onClick={() => adopt(p)}>
               <Icon name="check" />Adopt {title(p.name)}
             </button>
           </div>
           )
         })}
+        {fieldAlone &&
+          <div role="group" aria-label="Type a test command">
+            <h3>{title('test')}</h3>
+            <div className="cmd-meta">No test command is accepted yet. Type one; nothing runs until you accept it.</div>
+            <label className="cmd-meta">Test command
+              <input type="text" value={typed['test'] ?? ''} onChange={(e) => setTyped({ ...typed, test: e.target.value })} />
+            </label>
+            <button className="btn btn-go cmd-act" disabled={act.busy || !(typed['test'] ?? '').trim()} onClick={adoptTyped}>
+              <Icon name="check" />Adopt test command
+            </button>
+          </div>}
         {d.skipped.map((s) => (
           <div key={s.name} role="group" aria-label={`Skipped command ${s.name}`}>
             <h3>Skipped: <Exact text={title(s.name)} /></h3>

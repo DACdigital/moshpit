@@ -260,6 +260,11 @@ def _cap(text: str, size: int = TEXT_CAP, *, last: bool = False) -> str:
     return text[-size:] if last else text[:size].rstrip()
 
 
+def cut_queries(text: str) -> str:
+    """Every full URL (with `://`) without its query. A route without a host keeps its text."""
+    return _URL.sub(lambda url: url[0].partition("?")[0], text)
+
+
 def safe_text(text: str, *, last: int | None = None, wrapped: bool = False, long_tokens: bool = False,
               secrets: bool = False) -> str:
     """Process output or exception text for an agent or an audit row. The order is fixed: unwrap, hide tokens and
@@ -272,7 +277,7 @@ def safe_text(text: str, *, last: int | None = None, wrapped: bool = False, long
         text = _unwrap(text)
     if secrets:
         text = _hide_config_secrets(text)
-    text = _TOKEN.sub("<secret>", _URL.sub(lambda url: url[0].partition("?")[0], text))
+    text = _TOKEN.sub("<secret>", cut_queries(text))
     if long_tokens:
         text = _LONG_TOKEN.sub("<secret>", text)
     text = hide_paths(scrub_paths(text))

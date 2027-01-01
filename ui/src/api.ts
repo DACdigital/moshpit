@@ -85,10 +85,16 @@ export type Autonomy = 'supervised' | 'autonomous'
 
 export interface PhaseInfo { id: string; name: string; fun?: string; status?: 'done' | 'active' | 'todo' | string }
 export interface Progress { done: number; total: number; label?: string }
+/** Scenarios of an earlier item that a refused merge check named. */
+export type WaiveReason = 'broke' | 'red' | 'not_run'
+export interface Waivable { item: string; reason: WaiveReason; scenarios: string[] }
+/** Why the merge check did not pass a scenario, as a person reads it. */
+export const WAIVE_REASON: Record<WaiveReason, string> = { broke: 'broken by this change', red: 'already failing on main', not_run: 'could not run' }
+
 export interface NextAction {
-  kind: string; title: string; detail?: string; screen: string | null; count?: number; primary: string | null; item?: string; retry_task?: string; restart_task?: string; replan?: boolean; retry_item?: string; waive_item?: string
+  kind: string; title: string; detail?: string; screen: string | null; count?: number; primary: string | null; item?: string; retry_task?: string; restart_task?: string; replan?: boolean; waivable?: Waivable[]; retry_item?: string; waive_item?: string
   do?: 'plan' | 'plan_more' | 'dispatch' | 'sync' | 'spec_gate'  // what the card's button does itself
-  also?: { do: 'plan'; primary: string }  // a second button
+  on_break?: boolean  // a wait while nothing runs: the home page's small line says "On a break", not "The band is playing"
 }
 export interface StalledTask { id: string; title: string; status: string; minutes: number; hint: string }
 export type Unchecked = { text: string; crew: boolean }
@@ -102,11 +108,15 @@ export interface Done {
 
 export interface TryIt { command: string; address: string | null; folder: string }
 
+/** Why an approved task is not merged on GitHub; `try_again`: moshpit stopped and a person can ask once more. */
+export interface MergeWait { text: string; try_again: boolean }
+
 export interface Next {
   phase: string; phases: PhaseInfo[]; progress: Progress; action: NextAction; waiting_on?: string
   done?: Done | null
   stalled?: StalledTask[]
   not_pushed?: { id: string; title: string; text: string }[]  // the last push of the task branch did not happen
+  merge_waits?: ({ id: string; title: string } & MergeWait)[]  // approved tasks that are not merged on GitHub yet
   pr_note?: string | null  // supervised, and autonomous mode would open pull requests
   unchecked?: Unchecked[]  // merges without an acceptance check
   github_main?: { ahead: number | null; looked?: boolean } | null  // null: the project is not on GitHub
@@ -125,6 +135,7 @@ export interface MeterSeat { seat: string; five_hour?: MeterWindow | number | nu
 export interface SandboxStatus { ok: boolean; missing: string[]; notes?: string[]; message: string | null }
 export interface Overview {
   projects: OverviewProject[]; meter?: MeterSeat[]; queue?: { cap: number | null; running: number; split?: { project_id: string; running: number; of: number; share: number }[] }; sandbox?: SandboxStatus; version?: string; settings_problem?: string | null
+  not_started?: { id: string; name: string }[]  // folders that were looked at and have not started yet
 }
 export interface ProjectRow { id: string; name: string; repo_path: string; current_phase: string; synced_commit?: string }
 
@@ -138,7 +149,7 @@ export interface Agent {
   status: string; silent?: string | null; step?: string | null; task_id?: string | null; started_at?: string | null; ended_at?: string | null; model?: string | null; runs_on?: string; worker?: string | null
 }
 export interface AgentDetail {
-  id: string; stage_name: string; status: string; step: string | null; role: { id: string; name: string; purpose: string }
+  id: string; stage_name: string; status: string; step: string | null; role: { id: string; name: string; purpose: string; model: string }
   model: string; seat: string; mode: string; tools: { allow: string[]; deny: string[]; added: string[] }
   mcp_servers: string[]; limits: Record<string, number>
   worktree: { task_id: string; branch: string; path: string | null } | null
@@ -153,9 +164,16 @@ export interface ReviewHead {
   run_id: string | null; created_at: string
 }
 export type ReviewListed = ReviewHead & { summary: string | null; mvp: Mvp | null; open: number; accepted: number; rejected: number }
+export interface ReviewSuggestion { agent: string; count: number; since_last: boolean }
 export interface ReviewProposal {
   agent: string; kind: 'role_text' | 'agent_text' | 'model' | 'task_mix' | 'none'; text: string | null; reason: string
   state: 'open' | 'accepted' | 'rejected'; approval_id: string | null; gate: 'waiting' | 'applied' | 'refused' | 'undone' | null
+}
+/** The last applied change of one agent and its number over the tasks done since: `early` when too few tasks
+ *  were done since the change for a number; a `before` or `after` of null says the figure was not there. */
+export interface ReviewChange {
+  agent: string; kind: 'role_text' | 'agent_text' | 'model' | 'task_mix'; target: 'first_pass' | 'review_rounds' | 'test_fail_rate' | 'stuck'
+  before: number | null; after: number | null; early: boolean
 }
 export type ReviewSection = 'great' | 'problems'
 export interface ReviewItem { agent: string; title: string; text?: string; why?: string; evidence: string[]; proposal: ReviewProposal | null }
@@ -166,6 +184,7 @@ export type Review = ReviewHead & {
   numbers: { now: { agents: Record<string, ReviewFigures>; questions?: { to_person: number; waited_seconds: number } }; before: { agents: Record<string, ReviewFigures> } | null }
   report: { summary: string; mvp: Mvp | null; great: ReviewItem[]; problems: ReviewItem[] } | null
   evidence: { id: string; text: string; link: string }[]
+  last_change: ReviewChange[] | null
 }
 /** A text a person can edit. `text` and `base` are null when it cannot be edited here; `problem` says why. A `problem`
  *  beside a text: the agents still run an older one. */
@@ -213,7 +232,9 @@ export interface Approval {
   effects?: Record<string, unknown>  // only in the reply to a decision
   decision_warning?: string | null  // a step after the decision failed (note, cover entry, accepted file) or its merge did not happen; no path
   merge_retry?: boolean  // the approved merge did not happen and can be tried again
+  merge_wait?: MergeWait  // the merge on GitHub waits or stopped
   asker_gone?: boolean  // an open question whose asking run has ended
+  card?: ChatCardView  // a proposal that is a card of the chat, in the PO inbox
 }
 export interface Decision {
   id: string; question: string; answer: string; kind?: string; asked_by?: string; by?: string; approval_id?: string | null
@@ -273,6 +294,11 @@ export interface TaskEvidence {
   no_runtime_change?: string
   scenarios?: { title: string; command: string; result: string; note: string; output: string; marks: string[] }[]
 }
+/** moshpit's own pictures of a task: the record of the latest result, null when there is none. */
+export interface TaskPictures {
+  kind: string; commit: string; at: string; reason?: string | null; old_packages?: boolean
+  shots: { file: string; page: string; reached: string; size: string }[]
+}
 export interface AcceptanceItem {
   item_id: string; status: string; path?: string | null; uncovered: number[]; no_criteria: boolean; note?: string | null
   approval_id?: string | null; test_task_id?: string | null; test_task_status?: string | null; warning?: string | null; merge_waits?: boolean
@@ -319,9 +345,19 @@ export interface Discovery {
   material?: { name: string; size: number }[]; runs?: Record<string, string | null>; sources?: SourceInfo[]
 }
 export interface LeadChatNumbers { phase: string; tasks: Record<string, number>; scenarios: { pass: number; total: number }; waiting_for_person: number; stuck: string[] }
+/** A card of the chat: what it changes on the roadmap and in the brief, and where it stands. */
+export interface ChatCardLine { kind: 'new' | 'changed' | 'moved' | 'cut'; item: string | null; title: string; note: string; after?: string[] }
+export interface ChatCardView {
+  id: string; at: string; decided_at: string | null; reason: string | null; tasks: string[]; specs_wait: boolean
+  state: 'open' | 'accepted' | 'planning' | 'applied' | 'not_applied' | 'rejected' | 'withdrawn' | 'expired'
+  title: string; why: string; cost: string; risk: string; running: string[]; untouched: { milestones: number; items: number }
+  milestones: { id: string; name: string; lane: 'now' | 'next' | 'later'; lines: ChatCardLine[] }[]
+  brief: { title: string; lines: { kind: 'new' | 'out'; text: string }[] }[]
+}
 export interface LeadChatMessage {
   id: string; who: 'person' | 'lead'; text: string; at: string; reply_to: string | null; run_id: string | null
   state: 'saved' | 'with_lead' | 'answered' | null; no_answer: boolean; numbers: LeadChatNumbers | null
+  cards: ChatCardView[]
 }
 export interface DiscoveryMessage {
   id: string; run_id?: string; from: 'human' | 'agent'; role?: string; agent_id?: string; text: string; type?: string
@@ -363,6 +399,18 @@ export interface Phones { address: string | null; items: Phone[] }
 /** `qr` is the picture of the link, as an image address. */
 export interface PhoneCode { link: string; qr: string; ends_at: number }
 export interface FeedbackNote { id: string; project_id: string; project: string; text: string; page: string; author: string; created_at: string; taken_at: string | null }
+/** One area of an attached folder: the files the cut put together, and how many of them are source and tests. */
+export interface AttachArea { name: string; source: number; tests: number; files: string[] }
+/** An attached folder as the page shows it: the state, the areas its files cut into and what is left out with the
+ * reason and its true total, and the folder as it is now. `note` is what the person wrote while waiting.
+ * `first_look.fetch_problem` is what the look that made the record found about the remote: when it is set, the
+ * GitHub state is not known and the page does not show the lines. */
+export interface AttachView {
+  id: string; name: string; state: string; branch: string; commit: string;
+  note: string | null; areas: AttachArea[]; left_out: [string, string][]; left_out_total: number;
+  first_look: { at: string; fetch_problem: string | null };
+  folder: { upstream: string | null; ahead: number | null; behind: number | null; github: boolean; changed: string[]; untracked: string[] };
+}
 
 export const api = {
   thisPhone: () => get<{ phone: Phone | null }>('/v1/phone'),
@@ -380,6 +428,16 @@ export const api = {
   deleteNote: (id: string) => req<unknown>('DELETE', `/v1/notes/${id}`),
   putNoteBack: (id: string) => post<unknown>(`/v1/notes/${id}/put-back`),
   writeNote: (pid: string, text: string, page: string) => post<FeedbackNote>(`${P(pid)}/notes`, { text, page }),
+  /** Does the typed folder already hold code? A folder whose attach row still waits answers that row's id. */
+  checkFolder: (path: string) => get<{ holds_code: boolean; attach_id?: string }>(`/v1/check-folder${q({ path })}`),
+  /** The attached folder and its areas. GET only; nothing is read from disk or written. */
+  attach: (aid: string) => get<AttachView>(`/v1/attach/${encodeURIComponent(aid)}`),
+  /** Make the attach row for an existing folder: the wizard's "Look at it first". */
+  createAttach: (b: { name: string; repo_path: string }) => post<{ id: string }>('/v1/attach', b),
+  /** Skip reading the folder and start the project anyway. */
+  skipAttach: (aid: string) => post<{ project_id: string; state: string }>(`/v1/attach/${encodeURIComponent(aid)}/skip`),
+  /** The note the person writes while waiting, kept on the attach row. */
+  saveAttachNote: (aid: string, note: string) => post<{ id: string; note: string | null; state: string }>(`/v1/attach/${encodeURIComponent(aid)}/note`, { note }),
   projects: (signal?: AbortSignal) => get<{ items: ProjectRow[] }>('/v1/projects', signal),
   project: (pid: string) => get<ProjectDetail>(P(pid)),
   createProject: (b: CreateProjectBody, signal?: AbortSignal) => post<ProjectDetail>('/v1/projects', b, signal),
@@ -387,6 +445,7 @@ export const api = {
   chooseFolder: () => post<{ cancelled: boolean; path: string | null }>('/v1/fs/choose-folder'),
   createAgent: (pid: string, b: CreateAgentBody) => post<Agent>(`${P(pid)}/agents`, b),
   agent: (pid: string, aid: string) => get<AgentDetail>(`${P(pid)}/agents/${encodeURIComponent(aid)}`),
+  setModel: (pid: string, aid: string, model: string | null) => put<AgentDetail>(`${P(pid)}/agents/${encodeURIComponent(aid)}/model`, { model }),
   prompt: (pid: string, kind: PromptKind, id: string) => get<PromptView>(promptPath(pid, kind, id)),
   previewPrompt: (pid: string, kind: PromptKind, id: string, text: string) => post<{ diff: string }>(`${promptPath(pid, kind, id)}/preview`, { text }),
   savePrompt: (pid: string, kind: PromptKind, id: string, b: { text: string; base: string; reason: string }) => put<PromptView>(promptPath(pid, kind, id), b),
@@ -397,6 +456,9 @@ export const api = {
     post<unknown>(`${P(pid)}/roadmap/item/${encodeURIComponent(item)}/done`, { note }),
   mergeTask: (pid: string, tid: string) => post<unknown>(`${P(pid)}/tasks/${encodeURIComponent(tid)}/merge`, {}),
   waiveAcceptance: (pid: string, item: string, note: string) => post<unknown>(`${P(pid)}/acceptance/items/${encodeURIComponent(item)}/waive`, { note }),
+  tryMergeAgain: (pid: string, tid: string) => post<unknown>(`${P(pid)}/tasks/${encodeURIComponent(tid)}/merge/try-again`, {}),
+  waiveScenarios: (pid: string, tid: string, what: Waivable, note: string) =>
+    post<unknown>(`${P(pid)}/tasks/${encodeURIComponent(tid)}/acceptance-waiver`, { ...what, note }),
   retryScenarios: (pid: string, item: string) => post<unknown>(`${P(pid)}/acceptance/items/${encodeURIComponent(item)}/retry`, {}),
   retryReview: (pid: string, tid: string) => post<unknown>(`${P(pid)}/tasks/${encodeURIComponent(tid)}/retry-review`, {}),
   restartTask: (pid: string, tid: string) => post<unknown>(`${P(pid)}/tasks/${encodeURIComponent(tid)}/restart`, {}),
@@ -426,9 +488,10 @@ export const api = {
         return a
       }),
   commands: (pid: string) => get<Commands>(`${P(pid)}/commands`),
-  /** `sha256` is of the proposal text shown to the operator: any other is refused. */
-  adoptCommand: (pid: string, name: string, sha256: string, unasked = false, line?: string) =>
-    post<{ name: string; argv?: string[]; value?: SettingValue }>(`${P(pid)}/commands/adopt`, { name, sha256, unasked, line }),
+  /** `sha256` is of the proposal text shown to the operator: any other is refused. A typed test command with no
+   *  proposal to accept sends no `sha256`: the route stores the `line` itself and accepts it. */
+  adoptCommand: (pid: string, name: string, sha256?: string | null, unasked = false, line?: string) =>
+    post<{ name: string; argv?: string[]; value?: SettingValue }>(`${P(pid)}/commands/adopt`, { name, sha256: sha256 ?? null, unasked, line }),
   keepAsking: (pid: string, line: string) => post<{ name: string }>(`${P(pid)}/commands/asking`, { line }),
   askEachTime: (pid: string) => post<{ name: string }>(`${P(pid)}/commands/ask-each-time`),
   allowUnasked: (pid: string, line: string) => post<{ name: string }>(`${P(pid)}/commands/unasked`, { line }),
@@ -440,6 +503,7 @@ export const api = {
   acceptanceItem: (pid: string, item: string) => get<AcceptanceItem>(`${P(pid)}/acceptance/items/${encodeURIComponent(item)}`),
   acceptanceTask: (pid: string, tid: string) =>
     get<AcceptanceItem & { task: { id: string; title: string; status: string; role_id: string; item_id: string }; done_summary?: string | null; evidence?: TaskEvidence | null }>(`${P(pid)}/acceptance/tasks/${encodeURIComponent(tid)}`),
+  taskPictures: (pid: string, tid: string) => get<TaskPictures | null>(`${P(pid)}/tasks/${encodeURIComponent(tid)}/pictures`),
   specReview: (pid: string) => get<{ items: SpecReviewItem[] }>(`${P(pid)}/spec-review`),
   reverse: (pid: string, aid: string, note?: string) => post<Approval>(`${P(pid)}/approvals/${aid}/reverse`, { note }),
   takeOver: (pid: string, aid: string) => post<Approval>(`${P(pid)}/approvals/${aid}/take-over`),
@@ -449,7 +513,7 @@ export const api = {
     get<{ items: AuditEvent[]; nextCursor: number | null }>(`${P(pid)}/audit${q({ cursor, limit })}`),
   compare: (pid: string, role?: string) => get<Compare>(`${P(pid)}/compare${q({ role })}`),
   time: (pid: string, filters: { period: TimePeriod; role?: string; model?: string }) => get<TimeStats>(`${P(pid)}/time${q(filters)}`),
-  reviews: (pid: string) => get<{ items: ReviewListed[] }>(`${P(pid)}/appraisals`),
+  reviews: (pid: string) => get<{ items: ReviewListed[]; suggestions: ReviewSuggestion[] }>(`${P(pid)}/appraisals`),
   review: (pid: string, rid: string) => get<Review>(`${P(pid)}/appraisals/${encodeURIComponent(rid)}`),
   decideProposal: (pid: string, rid: string, section: ReviewSection, item: number, b: { action: 'accept' | 'reject'; text?: string }) =>
     post<unknown>(`${P(pid)}/appraisals/${encodeURIComponent(rid)}/proposals/${section}/${item}`, b),

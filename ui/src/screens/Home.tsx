@@ -9,6 +9,7 @@ export default function Home() {
   const { overview, overviewError, overviewLoading, fallback } = useStore()
   const nav = useNavigate()
   const list = overview?.projects ?? []
+  const notStarted = overview?.not_started ?? []
   return (
     <>
       <PageHead title="All projects" sub="The whole tour at a glance">
@@ -18,7 +19,7 @@ export default function Home() {
       {overview?.settings_problem && <div className="errbox" role="alert" style={{ marginBottom: 14 }}><Icon name="alert" /><div>{overview.settings_problem}</div></div>}
       {overviewLoading && !overview && <Loading />}
       {fallback && <div className="note" style={{ marginBottom: 14 }}>The backend has no overview endpoint yet, so progress and next actions are simplified.</div>}
-      {overview && list.length === 0 && (
+      {overview && list.length === 0 && notStarted.length === 0 && (
         <Empty icon="disc" title="No tour dates yet"
           action={<Link to="/new" className="btn btn-go btn-big"><Icon name="plus" />Start a new project</Link>}>
           Every project you create shows up here as a card with its phase, progress, waiting approvals and the one thing to do next. The wizard takes three steps.
@@ -53,7 +54,7 @@ export default function Home() {
                 {split && <span title="Your share of the agent slots while other projects are busy too">{split}</span>}
               </div>
               <div className="next">
-                <span className="plain">{p.waiting_on === 'agents' ? 'The band is playing' : 'Your move'}</span>
+                <span className="plain">{p.next.on_break ? 'On a break' : p.waiting_on === 'agents' ? 'The band is playing' : 'Your move'}</span>
                 <span className="t">{p.next.title}</span>
                 <div>
                   <button className="btn btn-go" onClick={() => nav(screenPath(p.id, p.next.screen ?? 'home'))}>{p.next.primary ?? 'Open'}</button>
@@ -62,6 +63,15 @@ export default function Home() {
             </article>
           )
         })}
+        {notStarted.map((f) => (
+          <article key={f.id} className="card fcard">
+            <div className="row">
+              <h3><Link to={`/attach/${f.id}`}>{f.name}</Link></h3>
+              <span className="grow" />
+              <span className="chip">Not started yet</span>
+            </div>
+          </article>
+        ))}
       </div>
     </>
   )

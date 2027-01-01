@@ -216,7 +216,8 @@ def test_why_the_folder_could_not_be_made_names_no_path(t):
 # the real `start_review` up to past the take-over, started from a run end that queues it while the loop closes
 REVIEW_AS_THE_LOOP_CLOSES = """
 import asyncio
-from unittest.mock import MagicMock
+from functools import partial
+from unittest.mock import AsyncMock, MagicMock
 from moshpit.flow import service
 
 for name in ("tasks", "takeover", "checks", "branch_sha", "git", "codemap", "hygiene", "task_evidence"):
@@ -226,6 +227,9 @@ service.checks.latest.return_value = {}
 service.hygiene.outside_owns.return_value = []
 m = MagicMock()
 m.project.return_value = {"repo_path": ".", "main_branch": "main"}
+m._take_over_own_folder = partial(service.FlowService._take_over_own_folder, m)  # the real take-over
+m.picture_task = AsyncMock()
+m._rejected_unchanged = AsyncMock(return_value=False)
 
 async def main():
     reached = asyncio.Event()

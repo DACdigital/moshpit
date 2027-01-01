@@ -248,7 +248,7 @@ def test_repository_texts_that_cannot_be_a_command_are_named_as_skipped(server, 
     skipped = card.get_by_role("group", name="Skipped command test")
     assert "pytest {nope}[U+200B]" in skipped.inner_text()
     assert "unknown placeholder {nope}" in skipped.inner_text()
-    assert card.get_by_role("button").count() == 0
+    assert skipped.get_by_role("button").count() == 0  # the field to type a test command stands beside it, with its own button
 
 
 def test_a_list_that_cannot_be_loaded_is_said_not_hidden(server, open_home):
@@ -262,6 +262,7 @@ def test_a_list_that_cannot_be_loaded_is_said_not_hidden(server, open_home):
 
 def test_with_nothing_to_review_there_is_no_card(server, open_home):
     change(server[1])
+    accept(server[1], "test", "pytest")  # accepted: nothing to review, and no field to type one
     page, card = open_home()
     page.get_by_role("heading", name="Dispatcher").wait_for()
     with page.expect_response("**/commands"):
@@ -425,9 +426,17 @@ def test_remove_is_off_while_a_removal_is_on_its_way(server, open_home):
 
 
 def test_a_card_about_something_else_has_no_button_to_the_commands(server, open_home):
+    """The setup card's words name the commands section, so the card here is faked: a card whose text names no
+    section shows no button to the commands."""
     change(server[1], propose=[("setup", "uv sync")])
     page, review = open_home()
     review.wait_for()
+    page.get_by_role("region", name="Your move").wait_for()
+    page.route("**/next", lambda route: route.fulfill(json={
+        "phase": "build", "phases": [], "progress": {"done": 0, "total": 0}, "waiting_on": "you",
+        "action": {"kind": "stuck", "title": "A task is stuck", "detail": "The review step could not run.",
+                   "screen": None, "primary": None}}))
+    page.reload()
     page.get_by_role("region", name="Your move").wait_for()
     assert page.get_by_role("button", name="Show the command").count() == 0
 
@@ -435,6 +444,7 @@ def test_a_card_about_something_else_has_no_button_to_the_commands(server, open_
 def test_the_card_of_an_accepted_command_that_cannot_run_leads_to_it(server, open_home):
     change(server[1])
     accept(server[1], "setup", "make", "{port}")
+    accept(server[1], "test", "pytest")  # nothing waits: the field to type a test command is not there either
     conn = db.connect(server[1])
     said = commands.refusal(conn, DEMO_ID, "setup")
     conn.close()
@@ -593,7 +603,7 @@ def test_kept_hosts_say_nobody_accepted_them(server, open_home):
     assert "Agent shell commands have no network." in kept.inner_text() and "Nobody accepted it yet" in kept.inner_text()
 
 
-SENTENCE = "Builders then run exactly this command without asking you"
+SENTENCE = "Builders then run this command without asking you, also with a quiet or verbose flag after it"
 
 
 def synced(path, text):

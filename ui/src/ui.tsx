@@ -54,6 +54,16 @@ export function Loading({ text = 'Tuning up' }: { text?: string }) {
   return <div className="spin" role="status">{text}...</div>
 }
 
+/** A reload failed and the screen still shows what it had: say so, and offer the reload again. */
+export function Stale({ error, what, retry }: { error: unknown; what: string; retry: () => void }) {
+  return (
+    <>
+      <ErrorBox error={error} what={`Could not load ${what}.`} />
+      <p className="note">This is the list from before. It may be out of date. <button className="btn btn-line btn-sm" onClick={retry}>Try again</button></p>
+    </>
+  )
+}
+
 export function Guard({ loading, error, what, children }: { loading: boolean; error: unknown; what: string; children: ReactNode }) {
   if (error && isMissing(error)) return <NotBuilt what={what} error={error} />
   if (error) return <ErrorBox error={error} what={`Could not load ${what}.`} />
@@ -95,8 +105,8 @@ export function Confirm({ title, text, ok, danger, onOk, onCancel }: { title: st
 }
 
 /** Dialog with a note field (reject with a reason, request changes). */
-export function NoteDialog({ title, text, ok, required, onOk, onCancel }: { title: string; text?: ReactNode; ok: string; required?: boolean; onOk: (note: string) => void; onCancel: () => void }) {
-  const [note, setNote] = useState('')
+export function NoteDialog({ title, text, ok, required, initial = '', onOk, onCancel }: { title: string; text?: ReactNode; ok: string; required?: boolean; initial?: string; onOk: (note: string) => void; onCancel: () => void }) {
+  const [note, setNote] = useState(initial)
   return (
     <Modal title={title} onClose={onCancel}>
       {text && <p>{text}</p>}
@@ -156,8 +166,10 @@ export function Time({ ts, className }: { ts?: string | null; className?: string
   return <time className={className} dateTime={new Date(ms).toISOString()} title={ago(ts)}>{formatStamp(ts)}</time>
 }
 
-export function Toast({ text, kind = 'ok', onDone }: { text: string; kind?: 'ok' | 'err'; onDone: () => void }) {
-  useEffect(() => { const t = setTimeout(onDone, kind === 'err' ? 8000 : 3500); return () => clearTimeout(t) }, [text, kind, onDone])
+export function Toast({ text, kind = 'ok', n, onDone }: { text: string; kind?: 'ok' | 'err'; n?: number; onDone: () => void }) {
+  const done = useRef(onDone)
+  done.current = onDone // Shell hands a new closure every render: the timer calls the newest one, but re-renders from live events do not restart it
+  useEffect(() => { const t = setTimeout(() => done.current(), kind === 'err' ? 8000 : 3500); return () => clearTimeout(t) }, [text, kind, n]) // n is Shell's number for the message: a new message, the same words included, gets a new timer; the text restarts the boxes that carry no number
   return <div className="toast" role="status">{kind === 'err' ? <div className="errbox"><Icon name="alert" /><div>{text}</div></div> : <div className="note" style={{ background: 'var(--card)', color: 'var(--card-text)' }}>{text}</div>}</div>
 }
 

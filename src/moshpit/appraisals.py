@@ -151,7 +151,7 @@ def _writer(db_path: str, pid: str, actor: str) -> str:
 async def history(pid: str, request: Request, c: sqlite3.Connection = Conn) -> dict:
     _project(c, pid)
     _settle(c, request.app.state.runs, pid)
-    return {"items": appraisal_store.history(c, pid)}
+    return {"items": appraisal_store.history(c, pid), "suggestions": appraisal_numbers.suggestions(c, pid)}
 
 
 @router.get("/{aid}")
@@ -159,6 +159,8 @@ async def one(pid: str, aid: str, request: Request, c: sqlite3.Connection = Conn
     _project(c, pid)
     _settle(c, request.app.state.runs, pid)
     if found := appraisal_store.get(c, pid, aid):
+        # the last change is computed when the review is read, and only a done review answers one
+        found["last_change"] = appraisal_numbers.last_change(c, pid, found) if found["state"] == "done" else None
         return found
     raise GateError(404, "REVIEW_NOT_FOUND", f"review '{aid}' not found")
 
@@ -171,7 +173,8 @@ def decide(pid: str, aid: str, section: Literal["problems", "great"], item: int,
     if refused := refuse_unless_operator_ui(request):
         return refused
     state = request.app.state
-    appraisal_decide.decide(c, state.bus, pid, aid, section, item, body.action == "accept", body.text, state.actor)
+    appraisal_decide.decide(c, state.bus, pid, aid, section, item, body.action == "accept", body.text, state.actor,
+                            state.runs.data_dir)
     return appraisal_store.get(c, pid, aid) or {}
 
 
