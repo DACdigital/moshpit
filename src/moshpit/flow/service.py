@@ -1482,13 +1482,23 @@ class FlowService:
             "SELECT 1 FROM audit_event WHERE project_id = ? AND action = 'started design version' AND object_id = ?"
             " AND json_extract(detail, '$.round') = ?", (pid, f"v{version}", number)).fetchone())
 
-    def design_start_offered(self, c, pid: str) -> bool:
-        """The page's own start of a round's design: its version is a copy, so it has screens before anybody worked."""
+    def design_of_round(self, c, pid: str) -> dict | None:
+        """What the design page says in a round: the milestone's name, and in `copy_of` the version that the current one
+        is still an unchanged copy of."""
         number = phases.round_in_design(c, pid)
+        if number is None:
+            return None
         v = design.current_version(c, pid)
-        return bool(number and v and not c.execute(
-            "SELECT 1 FROM audit_event WHERE project_id = ? AND action = 'wrote mockup' AND object_id LIKE ?",
-            (pid, f"v{v}/%")).fetchone() and not self.design_start_refused(c, pid))
+        name = c.execute("SELECT m.name FROM milestone_round r JOIN milestone m ON m.project_id = r.project_id AND m.id ="
+                         " r.milestone_id WHERE r.project_id = ? AND r.number = ?", (pid, number)).fetchone()["name"]
+        copy_of = None
+        if self._round_first(c, pid, v) and not c.execute(
+                "SELECT 1 FROM audit_event WHERE project_id = ? AND action = 'wrote mockup' AND object_id LIKE ?",
+                (pid, f"v{v}/%")).fetchone():
+            copy_of = c.execute(
+                "SELECT json_extract(detail, '$.from') FROM audit_event WHERE project_id = ? AND action = 'started"
+                " design version' AND object_id = ?", (pid, f"v{v}")).fetchone()[0]
+        return {"name": name, "copy_of": copy_of}
 
     def _asked_changes(self, c, pid: str, version: int) -> str | None:
         """What was asked of this version, from the database, so a start after a restart says it again: the lead's

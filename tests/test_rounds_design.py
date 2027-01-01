@@ -67,7 +67,11 @@ def test_the_round_gets_its_own_version_as_a_copy_of_the_accepted_one(designing)
     assert sorted(got) == [1, 2]
     assert got[1]["accepted"] and not got[2]["accepted"]
     assert page(f, 2) == page(f, 1)
-    assert design(f)["start"]
+    assert design(f)["round"] == {"name": "Export", "copy_of": 1} and not design(f)["start_refused"]
+    [old], [new] = got[1]["screens"], got[2]["screens"]
+    for key in ("png_url", "phone_png_url"):  # the copy shows the same pictures
+        a, b = (f.c.get(s[key]) for s in (old, new))
+        assert (b.status_code, b.content) == (200, a.content)
     assert f.phase() == {"discovery": "done", "design": "done", "build": "active"}
 
 
@@ -82,9 +86,10 @@ def test_the_designer_changes_the_screens_and_the_approval_moves_the_round_on(de
     f = designing
     tools = start_designer(f)
     assert f.mid in f.designer[0] and "A CSV download." in f.designer[0]
-    assert not design(f)["start"]
+    assert design(f)["start_refused"]
     write(f, tools, "Export")
     assert "Export" in page(f, 2) and "Export" not in page(f, 1)
+    assert design(f)["round"] == {"name": "Export", "copy_of": None}
     a = approval(f)
     assert a["title"] == "Approve design v2"
     assert f.phase()["design"] == "done"  # the project's phase does not move
@@ -105,6 +110,7 @@ def test_changes_asked_for_copy_the_version_at_hand(designing):
     write(f, start_designer(f), "Export")
     f.ok(f.post("/design/request-changes", {"note": "bigger"}), 201)
     assert "Export" in page(f, 3)
+    assert design(f)["round"]["copy_of"] is None  # a later version is not "still a copy" of what was accepted
 
 
 def test_a_rejected_design_leaves_the_round_in_design(designing):
@@ -185,7 +191,7 @@ def test_design_outside_a_round_is_refused(signing, path, body):  # noqa: F811
     f = signing
     r = f.post(f"/design/{path}", body)
     assert (r.status_code, code(r)) == (409, "WRONG_PHASE")
-    assert not design(f)["open"] and not design(f)["start"]
+    assert not design(f)["open"] and design(f)["round"] is None
 
 
 def test_design_is_not_open_before_the_round_is_signed(signing):  # noqa: F811

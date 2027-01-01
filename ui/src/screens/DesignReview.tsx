@@ -51,7 +51,9 @@ export default function DesignReview() {
   const feas = v?.feasibility
   const designOpen = !!q.data?.open  // the Design phase, or a milestone's round in Build
   const start = () => act.run(() => api.designStart(pid)).then(q.reload)
-  const offerStart = !!q.data?.start && v?.version === q.data.current && v.screens.length > 0
+  const round = q.data?.round
+  const copyOf = round?.copy_of  // the current version is still that one: starting the designer is the next move
+  const offerStart = !!round && v?.version === q.data?.current && v.screens.length > 0 && !q.data.start_refused
   const askChanges = (note?: string) => { setDlg(null); act.run(() => api.designRequestChanges(pid, note)).then(() => { q.reload(); cm.reload() }) }
   const dead = v?.dead_links ?? []
 
@@ -59,12 +61,13 @@ export default function DesignReview() {
     <>
       <PageHead title="Design review" sub="Album art: look at the mockups">
         {v && <>
-          {offerStart && <button className="btn btn-go" disabled={act.busy} onClick={start} title="The designer changes these screens for the new milestone"><Icon name="play" />Start the design</button>}
+          {offerStart && <button className={`btn ${copyOf ? 'btn-go' : 'btn-line'}`} disabled={act.busy} onClick={start} title="The designer changes these screens for the new milestone"><Icon name="play" />Start the design</button>}
           <button className="btn btn-line" disabled={act.busy || open.length === 0} onClick={() => setDlg('changes')} title="Send the open pins to the designer for the next version"><Icon name="rework" />Request changes{open.length ? ` (${open.length})` : ''}</button>
           <button className="btn btn-line" disabled={act.busy || !designOpen || v.version !== q.data?.current || v.screens.length === 0} onClick={() => setDlg('clickable')} title="Ask the designer to link the screens in the next version"><Icon name="play" />Make it clickable</button>
-          <button className="btn btn-go" disabled={act.busy || v.screens.length === 0} onClick={() => setDlg('approve')} title={v.screens.length === 0 ? 'Nothing to approve: this version has no screens' : undefined}><Icon name="check" />Approve v{v.version}</button>
+          <button className={`btn ${copyOf ? 'btn-line' : 'btn-go'}`} disabled={act.busy || v.screens.length === 0} onClick={() => setDlg('approve')} title={v.screens.length === 0 ? 'Nothing to approve: this version has no screens' : undefined}><Icon name="check" />Approve v{v.version}</button>
         </>}
       </PageHead>
+      {round && <p className="muted" style={{ overflowWrap: 'anywhere' }}>For milestone {round.name}.{copyOf ? ` v${q.data?.current} is still a copy of v${copyOf}: start the design to change it.` : ''}</p>}
       <Guard loading={q.loading && !q.data} error={q.error} what="the design">
         {versions.length === 0 ? (
           <Empty icon="image" title="No mockups yet"
