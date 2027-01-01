@@ -109,7 +109,8 @@ def builder_prompt(c: sqlite3.Connection, task: dict, note: str | None = None, d
         parts.append(scenarios)
     project = c.execute("SELECT * FROM project WHERE id = ?", (pid,)).fetchone()
     owns = task.get("owns") or []
-    if built := built_text.for_builder(c, project, json.loads(owns) if isinstance(owns, str) else owns):
+    owns = json.loads(owns) if isinstance(owns, str) else owns
+    if built := built_text.for_builder(c, project, None if acceptance.is_test_task(c, project, task) else owns):
         parts.append(built)
     reviewed, findings = _findings(c, pid, tid)
     if note:

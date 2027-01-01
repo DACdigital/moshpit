@@ -14,7 +14,7 @@ from moshpit.flow.codemap import shown
 from moshpit.flow.gitio import git
 from moshpit.gates.errors import GateError
 from moshpit.marks import unmark
-from moshpit.privacy import safe_text
+from moshpit.privacy import hide_secrets
 
 TOOL = "moshpit_built_read"
 # Roles that never get it: they read pages anybody can write, write the documents or scenarios that are signed, or
@@ -44,7 +44,11 @@ def _groups(conn: sqlite3.Connection, project: dict) -> list[dict]:
 
 def _safe(text: str) -> str:
     """One line of text of the project, for a prompt: no secret, home folder, mark of moshpit or line break."""
-    return shown(unmark(safe_text(text, secrets=True)))
+    return shown(unmark(hide_secrets(text)))  # routes and paths stay: they are what a line of code is about
+
+
+def _name(area: str) -> str:
+    return _safe(area)[:MAX_NAME]
 
 
 def _line(line: dict) -> str:
@@ -54,7 +58,7 @@ def _line(line: dict) -> str:
 def _block(groups: list[dict], room: int) -> list[str]:
     """The areas with their lines in at most `room` characters. The areas take turns, so a long one does not push the
     others out; what does not fit is counted."""
-    heads = [f"## {_safe(g['area'])[:MAX_NAME]}" for g in groups]
+    heads = [f"## {_name(g['area'])}" for g in groups]
     texts = [[_line(x) for x in g["lines"]] for g in groups]
     used = len(HEAD) + len(END) + 2 + sum(len(h) + 60 for h in heads)  # 60: the line that counts what was left out
     kept = [0] * len(groups)
@@ -95,9 +99,10 @@ def area_text(conn: sqlite3.Connection, project: dict, area: str) -> str:
     groups = _groups(conn, project)
     if not groups:
         return "This project has no What's built."
-    found = [g for g in groups if area in (g["area"], _safe(g["area"]))]
+    found = [g for g in groups if area in (g["area"], _safe(g["area"]), _name(g["area"]))]
     if not found:
-        return "There is no area of that name. The areas: " + ", ".join(_safe(g["area"]) for g in groups)[:MAX_AREA // 2]
+        names = ", ".join(_name(g["area"]) for g in groups)[:MAX_AREA // 2]
+        return "\n".join([HEAD, f"There is no area of that name. The areas: {names}", END])
     return "\n".join(_block(found, MAX_AREA))
 
 
@@ -119,9 +124,10 @@ def _areas_of(repo: str, commit: str, paths: list[str]) -> tuple[list[dict], set
     return code, hit
 
 
-def for_builder(conn: sqlite3.Connection, project: dict, owns: list[str]) -> str:
+def for_builder(conn: sqlite3.Connection, project: dict, owns: list[str] | None) -> str:
     """How to test, and the lines of the areas the task owns with those of the page's sections that are no area of
-    the code (how to run, for one). Empty for a project that is not signed."""
+    the code (how to run, for one). `owns` None: a task that writes tests, which gets no lines of any code area, as
+    its tests are judged against the scenarios. Empty for a project that is not signed."""
     if not signed(conn, project):
         return ""
     out = []
@@ -133,15 +139,16 @@ def for_builder(conn: sqlite3.Connection, project: dict, owns: list[str]) -> str
         return "\n".join(out)
     commit = conn.execute("SELECT commit_sha FROM attach WHERE repo_path = ?", (project["repo_path"],)).fetchone()[0]
     try:
-        code, owned = _areas_of(project["repo_path"], commit, owns)
-    except (GateError, OSError):
-        return "\n".join([*out, overview(conn, project)])  # which lines are the task's cannot be told
-    # a reader's area name is stored scrubbed (built_store), so the names of the cut are compared the same way
-    names = {safe_text(a["name"], secrets=True): a["name"] in owned for a in code}
+        code, owned = _areas_of(project["repo_path"], commit, owns or [])
+    except (GateError, OSError):  # which lines are the task's cannot be told
+        return "\n".join(out if owns is None else [*out, overview(conn, project)])
+    # a reader's area name is stored without secrets (built_store), so the names of the cut are compared the same way
+    names = {hide_secrets(a["name"]): a["name"] in owned for a in code}
     mine = [g for g in groups if names.get(g["area"], True)]
+    block = _block(mine, MAX_BUILDER) if mine else [HEAD, END]
     if not owned:
-        out.append("Areas of the code: " + ", ".join(_safe(g["area"]) for g in groups if g["area"] in names))
-    return "\n".join([*out, *(_block(mine, MAX_BUILDER) if mine else [HEAD, END])])
+        block.insert(-1, "Areas of the code: " + ", ".join(_name(g["area"]) for g in groups if g["area"] in names))
+    return "\n".join([*out, *block])
 
 
 def review_map(repo: str, main_sha: str, head_sha: str, signed_project: bool) -> str:

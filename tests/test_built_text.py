@@ -5,7 +5,7 @@ import json
 import pytest
 
 from moshpit import built_store, digest
-from moshpit.flow import acceptance, advisor, attach, builder_prompt, built_text, codemap, discovery, rounds
+from moshpit.flow import advisor, attach, builder_prompt, built_text, codemap, discovery, rounds
 from moshpit.marks import PERSON_MARK
 from moshpit.workers.mcp import build_tools
 from tests.conftest import run_git
@@ -176,11 +176,15 @@ def test_the_area_names_are_cut_and_stand_inside_the_marked_data(f):
         assert "y" * built_text.MAX_NAME not in text
 
 
-def test_a_test_task_gets_no_lines_of_the_areas_it_owns(f, monkeypatch):
+def test_a_test_task_gets_no_lines_of_the_areas_it_owns(f):
     sign(f)
-    monkeypatch.setattr(acceptance, "is_test_task", lambda conn, project, task: True)
-    task = {"project_id": "demo", "id": "T-1", "title": "t", "branch": "b", "owns": json.dumps(["billing"])}
+    settings = f.repo / ".moshpit" / "project.yaml"
+    settings.write_text(settings.read_text().replace("acceptance: false\n", ""))  # the acceptance flow is on
+    task = {"project_id": "demo", "id": "T-1", "item_id": "R-1", "title": "t", "branch": "b", "role_id": "test-agent",
+            "owns": json.dumps(["billing"])}
     with f.c.app.state.flow.conn() as c:
+        c.execute("INSERT INTO scenario_set (project_id, item_id, status, test_task_id, updated_at)"
+                  " VALUES ('demo', 'R-1', 'writing', 'T-1', 'now')")
         text = builder_prompt.builder_prompt(c, task)
         c.execute("UPDATE attach SET commit_sha = ?", ("0" * 40,))
         gone = builder_prompt.builder_prompt(c, task)
