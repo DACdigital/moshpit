@@ -9,8 +9,8 @@ import time
 from datetime import datetime
 
 from moshpit import commands, seat
-from moshpit.flow import (acceptance, autopilot, buildstart, design, discovery, discovery_next, done, forge_flow, github_main,
-                          plan, replan, retry, stall)
+from moshpit.flow import (acceptance, autopilot, buildstart, design, discovery, discovery_next, done, forge_flow, github_main, github_wait,
+                          plan, plan_run, replan, retry, rounds, stall, waiver)
 from moshpit.gates import approvals, routing
 from moshpit.gates.errors import GateError
 from moshpit.integrations import review_post
@@ -23,6 +23,11 @@ STALL_S = 15 * 60  # a task with no change for this long while no agent works is
 
 def _now() -> float:
     return time.time()
+
+
+def _day_time(at: float) -> str:
+    d = datetime.fromtimestamp(at)  # the local clock, as "2 Jan, 02:00"
+    return f"{d.day} {d:%b}, {d:%H:%M}"
 
 
 def _ts(iso: str | None) -> float:
@@ -185,7 +190,7 @@ def _failed_planning(conn: sqlite3.Connection, pid: str) -> str | None:
         else "Planning failed. Start planning to try again."
 
 
-def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
+def compute(conn: sqlite3.Connection, project_id: str, mgr=None, *, merge_on_github: bool = False) -> dict:
     p = dict(conn.execute("SELECT * FROM project WHERE id = ?", (project_id,)).fetchone())
     pid, phase = project_id, p["current_phase"]
     phases = [{"id": r["id"], "name": r["name"], "fun": FUN.get(r["id"], r["name"]), "status": _phase_status(r["status"]),
@@ -199,9 +204,11 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
         "SELECT * FROM approval WHERE project_id = ? AND status = 'open' AND mode = 'human' ORDER BY rowid", (pid,))]
     role_of = {r["id"]: r["role_id"] for r in conn.execute("SELECT id, role_id FROM agent WHERE project_id = ?", (pid,))}
     stale = mgr.stale_agents(conn, pid) if mgr is not None else set()
-    running = sum(r["id"] not in stale for r in conn.execute(
+    queued_entries = [e for e in mgr.queue if e.project_id == pid] if mgr is not None else []
+    queued_agents = {e.agent_id for e in queued_entries}  # a queued run's agent row says "starting": the queue entry counts it, the row must not
+    running = sum(r["id"] not in stale and r["id"] not in queued_agents for r in conn.execute(
         "SELECT id FROM agent WHERE project_id = ? AND status IN ('starting', 'running')", (pid,)))
-    queued = sum(1 for e in mgr.queue if e.project_id == pid) if mgr is not None else 0
+    queued = len(queued_entries)
     flow = getattr(mgr, "flow", None) if mgr is not None else None
     checking = sorted((t, k) for (p_, t), k in dict(getattr(flow, "checking", None) or {}).items() if p_ == pid)
     busy = running + queued + len(checking)  # moshpit running tests or a merge check is work in progress
@@ -227,8 +234,10 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
         busy_leads = set(leads) & mgr.busy_agents(pid)
         lead_on = len(busy_leads & stall.working(mgr, pid)) if busy_leads else 0
 
-    def act(kind, title, detail, screen, primary, count=None, waiting_on="you", do=None):
-        """`do`: what the card's button does itself (the page knows: plan, plan_more, dispatch, sync, spec_gate)."""
+    def act(kind, title, detail, screen, primary, count=None, waiting_on="you", do=None, on_break=False):
+        """`do`: what the card's button does itself (the page knows: plan, plan_more, dispatch, sync, spec_gate).
+        `on_break`: the wait is a pause — nothing runs and the project goes on by itself; the home page's small line
+        above the heading says "On a break"."""
         if screen == "home":  # the card is shown on home: a button to it goes nowhere, so it has one only to `do`
             screen, primary = None, primary if do else None
         a = {"kind": kind, "title": title, "detail": detail, "screen": screen, "primary": primary}
@@ -236,6 +245,8 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
             a["do"] = do
         if count is not None:
             a["count"] = count
+        if on_break:
+            a["on_break"] = True
         return a, waiting_on
 
     # the autonomous flow: who has the step, and why when nobody has
@@ -395,16 +406,18 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
         setup = setup or unrun
         # a stuck task already carries the same words
         if setup and not stuck_or_stalled:
-            # a command that waits for its acceptance is named in the words, and the page shows it
-            a, w = act("setup", "Build cannot check its work yet", setup, "home", "Sync the project",
-                       do=None if commands.WHERE in setup else "sync")
+            if not busy and not auto and not planned() and commands.WHERE not in setup:
+                # nothing to accept yet, and the planner needs no test command: its start is the way on
+                a, w = act("setup", "Start with your wish", setup, "home", "Start planning", do="plan")
+                if line := _failed_planning(conn, pid):  # the card says too when the last planner run failed
+                    a["detail"] = f"{a['detail']} {line}"
+            else:
+                # a command that waits for its acceptance is named in the words, and the page shows it
+                a, w = act("setup", "Build cannot check its work yet", setup, "home", "Sync the project",
+                           do=None if commands.WHERE in setup else "sync")
             # a person who cannot give the command may let an item merge without its check
             if unrun and (items := acceptance.items_to_check(conn, pid)):  # read again: the last task may have ended
                 a["waive_item"] = items[0]
-            if not busy and not auto and not planned():  # the planner needs no test command
-                a["also"] = {"do": "plan", "primary": "Start planning"}
-                if line := _failed_planning(conn, pid):  # the card says too when the last planner run failed
-                    a["detail"] = f"{a['detail']} {line}"
             return a, w
         if phase == "build" and not busy and not planned():
             if auto:
@@ -485,6 +498,8 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
                        f"{s['hint']}{more}", "runs", "Look", len(stuck_or_stalled))
             if retry.review_step_stuck(conn, pid, s["id"]):  # only the review step's cause has a retry
                 a["retry_task"] = s["id"]
+                if offer := waiver.offered(conn, p, s["id"]):
+                    a["waivable"] = offer
             return a, w
         if held_up:
             return scenarios_card(held_up)
@@ -503,16 +518,51 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
             return act("lead_waits", f"{_plural(waiting, 'approval waits', 'approvals wait')} for the lead",
                        "The lead is not working on it now. Take a pass over in Approvals to decide it yourself.", "approvals",
                        "Open", waiting)
+        if round_ := rounds.open_round(conn, pid):  # no button yet: the milestone's card brings one
+            role = "planner" if round_["status"] == "plan" else "analyst" if round_["delivers"] is None else "architect"
+            if round_["status"] in ("questions", "plan") and mgr and rounds.at_work(conn, mgr, pid, round_, role):
+                return act("wait", f"The crew is preparing {round_['milestone_id']}",
+                           "It is being planned." if round_["status"] == "plan" else
+                           "The crew works out what it changes; you sign that before it is planned.", "home", "Open",
+                           waiting_on="agents")
         if by_itself and not busy:  # about to start, or waiting for something that ends without a person
             return act("wait", f"moshpit sends {_plural(len(by_itself), 'ready task', 'ready tasks')} to the crew",
                        by_itself[0]["reason"] or "You will see a card here when the crew needs you.", "home", "Open",
                        len(by_itself), "agents")
-        if busy and not running + queued:
+        if checking and not running:
             return act("wait", "Nothing for you. moshpit is running " + ", ".join(f"the {k} for {t}" for t, k in checking)
-                       + ".", "You will see a card here when the crew needs you.", "home", "Open", busy, "agents")
-        if busy:
-            return act("wait", f"Nothing for you. {_plural(busy, 'agent is', 'agents are')} on it.",
-                       "You will see a card here when the crew needs you.", "home", "Open", busy, "agents")
+                       + ".", "You will see a card here when the crew needs you.", "home", "Open", len(checking), "agents")
+        if queued and not running and not checking:  # every queued run waits for the usage limit: the card says so and when it goes on
+            limit = p["queue_at"]
+            paused = conn.execute("SELECT 1 FROM dispatch_state WHERE project_id = ? AND paused_at IS NOT NULL",
+                                  (pid,)).fetchone()
+            if paused:  # the dispatcher waits for a person to resume it, not for the limit
+                return act("wait", "Dispatcher is paused.", "Resume the dispatcher to let the queue go on.",
+                           "home", "Open", queued, "you")
+            if all(mgr.seat_paused(e.seat_key) or mgr.utilization(e.seat_key) >= limit for e in queued_entries):
+                # the run goes on at the latest reset of the windows over the limit of its seat (and the pause of the
+                # seat, if it is paused): the earliest of those across the seats of the queue
+                times = []
+                for entry in queued_entries:
+                    seat = mgr.seats.get(entry.seat_key, {})
+                    later = [w["resets_at"] for w in seat.get("windows", {}).values()
+                             if w.get("utilization") is not None and w["utilization"] >= limit
+                             and w.get("resets_at") and w["resets_at"] > _now()]
+                    if mgr.seat_paused(entry.seat_key):
+                        later.append(seat["paused_until"])
+                    if later:
+                        times.append(max(later))
+                detail = ("Goes on by itself on " + _day_time(min(times)) + ".") if times \
+                    else "Goes on by itself when the usage limit resets."
+                return act("wait", "Waiting for the usage limit", detail, "home", "Open", queued, "agents",
+                           on_break=True)
+            # queued but the limit does not hold it: a stale reading, a full cap or the wake has not come yet —
+            # the dispatcher lets the queue go on by itself, there is no date to promise
+            return act("wait", "Waiting to start", "It starts by itself as soon as there is room.",
+                       "home", "Open", queued, "agents", on_break=True)
+        if running:
+            return act("wait", f"Nothing for you. {_plural(running, 'agent is', 'agents are')} on it.",
+                       "You will see a card here when the crew needs you.", "home", "Open", running, "agents")
         if phase == "discovery" and st["stage"] in ("working", "challenge", "verdict"):
             # supervised now, after the lead's last reject: the crew got no note
             if autopilot.rejected_out(conn, pid) and (why := _gave_up(conn, pid, phase)):
@@ -548,5 +598,6 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
             "done": finished or None,
             "stalled": stuck_or_stalled, "not_pushed": [*forge_flow.waiting(conn, dict(p)), *review_post.not_posted(conn, pid),
                                                          *github_main.on_page(conn, dict(p))],
+            "merge_waits": [*plan_run.on_page(conn, dict(p)), *github_wait.on_page(conn, dict(p))] if merge_on_github else [],
             "pr_note": forge_flow.supervised_note(conn, p),
             "unchecked": acceptance.unchecked(conn, p)}

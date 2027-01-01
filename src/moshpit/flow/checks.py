@@ -9,7 +9,9 @@ import time
 from pathlib import Path
 
 from moshpit import audit, commands, db, gitsafe, sandbox
-from moshpit.flow import acceptance, mobilecheck
+from moshpit.flow import acceptance, mobilecheck, scenario_change, waiver
+from moshpit.flow import earlier as earlier_runs
+from moshpit.flow.earlier import overlay
 from moshpit.flow.discovery import publish
 from moshpit.gates.errors import GateError
 from moshpit.safe_read import ReadError, rmtree_under, write_bytes_under
@@ -44,9 +46,10 @@ def commands_for(conn, pid: str, task: dict) -> list[tuple[str, list[str]]]:
     return [("tests", test)] + ([("eval", ev)] if ev else [])
 
 
-def merge_commands(conn, project: dict, task: dict, acceptance_spec: dict | None) -> dict:
-    """The arguments of `merged_with_main` that name a command: `test`, `acceptance_spec` and `mobile_spec`, each with
-    the accepted command. Refuses when one of them is not accepted yet, or is in the file and no sync has read it."""
+def merge_commands(conn, project: dict, task: dict, acceptance_spec: dict | None,
+                   earlier: list[dict] | tuple = ()) -> dict:
+    """The arguments of `merged_with_main` that name a command: `test`, `acceptance_spec`, `earlier` and `mobile_spec`,
+    each with the accepted command. Refuses when one of them is not accepted yet, or is in the file and no sync has read it."""
     pid = project["id"]
     test = dict(commands_for(conn, pid, task))["tests"]
 
@@ -55,18 +58,21 @@ def merge_commands(conn, project: dict, task: dict, acceptance_spec: dict | None
         if argv is None and spec["offers_command"]:
             raise GateError(409, "COMMAND_NOT_ACCEPTED", commands.unread(name))
         return argv
-    if acceptance_spec:
-        command = accepted("acceptance", acceptance_spec) or acceptance.default_command(test)
+    def with_command(spec: dict) -> dict:
+        command = accepted("acceptance", spec) or acceptance.default_command(test)
         if command is None:
             raise GateError(409, "NO_ACCEPTANCE_COMMAND", acceptance.no_command(test))
-        acceptance_spec = {**acceptance_spec, "command": command}
+        return {**spec, "command": command}
+    if acceptance_spec:
+        acceptance_spec = with_command(acceptance_spec)
+    earlier = [with_command(spec) for spec in earlier]
     mobile = mobilecheck.plan(conn, project, task)
     if mobile and mobile["config"]:
         start = accepted("mobile_start", mobile)
         mobile = {**mobile, "start": start} if start else mobilecheck.NOT_CONFIGURED
     setup = runnable(conn, pid, "setup")
     return {"test": test, "acceptance_spec": acceptance_spec, "mobile_spec": mobile,
-            **({"setup": setup} if setup else {})}
+            **({"setup": setup} if setup else {}), **({"earlier": earlier} if earlier else {})}
 
 
 def require_worktree(project: dict, task: dict, what: str) -> Path:
@@ -87,12 +93,13 @@ def run_checks(conn, bus, project: dict, task: dict, data_dir: Path, *, timeout:
     pid = project["id"]
     wt = require_worktree(project, task, "the checks did not run")
     cmds = commands_for(conn, pid, task)
-    if acceptance.is_test_task(conn, project, task):  # no code yet: its merge check runs the tests
-        cmds = [c for c in cmds if c[0] != "tests"]
+    if acceptance.is_test_task(conn, project, task) or scenario_change.writes_new_tests(conn, pid, task["id"]):
+        cmds = [c for c in cmds if c[0] != "tests"]  # no code yet: the merge check of the code runs the tests
     if not cmds:
         return []
     setup = runnable(conn, pid, "setup")
     repo = project["repo_path"]
+    new = scenario_change.new_tests(conn, project, task["id"])
     # The commit is resolved from the main repo before the run, and the run sees exactly it, in a scratch checkout.
     # Nothing asks git for HEAD afterwards inside a tree the agent can write.
     commit = branch_sha(repo, task["branch"])
@@ -106,6 +113,7 @@ def run_checks(conn, bus, project: dict, task: dict, data_dir: Path, *, timeout:
             run_setup(project, scratch, setup)
         except SetupFailed as e:  # not a test result: nothing of the branch was tested
             raise setup_refused(data_dir, task, e) from None
+        overlay(lambda *a: gitsafe.run(repo, *a, cwd=scratch), new)
         return _run_cmds(conn, bus, project, task, data_dir, cmds, scratch, commit, timeout)
     finally:
         with _repo_lock(repo):
@@ -188,9 +196,11 @@ def _run_cmds(conn, bus, project: dict, task: dict, data_dir: Path, cmds: list, 
     return out
 
 
-def merged_with_main(project: dict, task: dict, *, test: list[str] | None, timeout: int = TIMEOUT_S, acceptance_spec: dict | None = None,
-                     data_dir: Path | None = None, mobile_spec: dict | None = None,
-                     main_sha: str | None = None, head_sha: str | None = None, setup: list[str] | None = None) -> dict:
+def merged_with_main(project: dict, task: dict, *, test: list[str] | None, timeout: int = TIMEOUT_S,
+                     acceptance_spec: dict | None = None, data_dir: Path | None = None, mobile_spec: dict | None = None,
+                     main_sha: str | None = None, head_sha: str | None = None, setup: list[str] | None = None,
+                     earlier: list[dict] | None = None, earlier_limit: float = earlier_runs.LIMIT_S,
+                     waived: dict | None = None, new_tests: list[tuple[str, str]] | None = None) -> dict:
     """Merge the task branch into the current main in a scratch worktree and run the tests there.
     Each branch can pass alone and still clash with what main got since it started. Blocking: call it from a thread.
     `test` is the accepted test command; None checks only the merge.
@@ -198,10 +208,17 @@ def merged_with_main(project: dict, task: dict, *, test: list[str] | None, timeo
     `merge_commands` gives the three arguments that name a command.
     with `acceptance_spec` (see acceptance.should_run) and `data_dir`, the item's acceptance tests run too
     when the tests pass; a failing scenario gives reason "acceptance_fail" and `scenarios` in the result.
+    `earlier` (see acceptance.earlier_items) then runs the tests of the items already on main, on main plus this branch
+    only, since that is what the merge makes: not with the item's other tasks or the unmerged tests, which could hide a
+    break or bring other tests. A scenario that does not pass gives reason "earlier_fail" (`broke`: main passes it),
+    "earlier_not_run" (`not_run`) or "main_red" (`red`: main does not pass it either), see earlier.run; with reason
+    "acceptance_fail" when the task's own item fails too. `waived` (see waiver.waived): scenarios of earlier items a
+    person let go for this commit; they refuse nothing and come back in `waived`.
     with `setup` (the accepted setup command) the merged checkout is set up first, with the network; a failure gives
     reason "setup_fail" with `message` (no output) and the output in `log_tail`: nothing of the branch was tested.
     with `mobile_spec` (see mobilecheck.plan) the mobile check runs after the tests; findings give reason
-    "mobile_fail" and `findings`. Warnings (not configured, no browser) come back in `warnings` and do not fail."""
+    "mobile_fail" and `findings`. Warnings (not configured, no browser) come back in `warnings` and do not fail.
+    `new_tests` (see scenario_change.new_tests): the project tests run with these in place of main's."""
     repo = project["repo_path"]
     # Commit ids, not names: a tag named like a branch would win. The caller passes the ids its gate pins.
     main = main_sha or branch_sha(repo, project["main_branch"])
@@ -213,7 +230,8 @@ def merged_with_main(project: dict, task: dict, *, test: list[str] | None, timeo
         return gitsafe.run(repo, *args, cwd=cwd)  # pinned git dirs, fsmonitor and hooks off
 
     with _repo_lock(repo):  # add, remove and prune of one repo take turns: they all write its .git/worktrees
-        _remove_stale(repo, base, task["id"], timeout + 300, git)  # margin for a slow merge
+        _remove_stale(repo, base, task["id"], timeout + earlier_limit + SETUP_TIMEOUT_S + 300,  # margin: a slow merge
+                      git)
         r = git("worktree", "add", "--detach", str(wt), main)
     if r.returncode != 0:
         return {"ok": False, "reason": "error", "log_tail": (r.stdout + r.stderr)[-LOG_TAIL:]}
@@ -224,6 +242,7 @@ def merged_with_main(project: dict, task: dict, *, test: list[str] | None, timeo
             files = git("diff", "--name-only", "--diff-filter=U", cwd=wt).stdout.split()
             git("merge", "--abort", cwd=wt)
             return {"ok": False, "reason": "conflict", "files": files, "log_tail": (r.stdout + r.stderr)[-LOG_TAIL:]}
+        alone = git("rev-parse", "HEAD", cwd=wt).stdout.strip()  # main with this branch, before anything else joins
         tests = (acceptance_spec or {}).get("tests")  # the reviewed, unmerged branch of the test task
         extras = [branch_sha(repo, b) for b in (acceptance_spec or {}).get("extra") or []]  # finished tasks of the item
         for extra in extras + ([tests["commit"]] if tests else []):
@@ -241,6 +260,7 @@ def merged_with_main(project: dict, task: dict, *, test: list[str] | None, timeo
             return {"ok": False, "reason": "setup_fail", "message": e.said, "log_tail": e.output}
         text = ""
         if test:
+            overlay(lambda *a: git(*a, cwd=wt), new_tests or [])
             t = sandbox.run_project_command(test, kind="merge_check", cwd=wt, timeout=timeout,
                                             data_dir=data_dir, repo=repo)
             ok, text = t.ok, (t.reason if t.limit else t.output)
@@ -262,13 +282,51 @@ def merged_with_main(project: dict, task: dict, *, test: list[str] | None, timeo
         extra = {"warnings": warnings} if warnings else {}
         if mobile_ran:
             extra["mobile_checked"] = True  # someone then decides: this pass is not a final approval (human_only)
+        own, failed = None, None
+        let_go: dict[str, set[str]] = {}  # {item: scenario ids a person waived in this check}: they did not pass
         if acceptance_spec and data_dir:
-            a = acceptance.run(project, acceptance_spec, wt, data_dir, task_id=task["id"], commit=merged,
-                               timeout=timeout)
-            if not a["ok"]:
-                return {"ok": False, "reason": "acceptance_fail", "item": acceptance_spec["item"], "scenarios": a["scenarios"],
-                        "log_tail": a["log_tail"][-LOG_TAIL:], **extra}
-            return {"ok": True, "reason": "acceptance_pass", "scenarios": a["scenarios"], "log_tail": text[-LOG_TAIL:],
+            own = acceptance.run(project, acceptance_spec, wt, data_dir, task_id=task["id"], commit=merged,
+                                 timeout=timeout)
+            if not own["ok"]:  # the earlier items run too: the builder gets one full list
+                failed = {"ok": False, "reason": "acceptance_fail", "item": acceptance_spec["item"],
+                          "scenarios": own["scenarios"], "log_tail": own["log_tail"][-LOG_TAIL:], **extra}
+        if earlier and data_dir:
+            ran = earlier_runs.run(project, earlier, wt, data_dir, git, alone=alone, main=main, task_id=task["id"],
+                                 timeout=timeout, limit=earlier_limit,
+                                 install=lambda: run_setup(project, wt, setup))
+            if "error" in ran:
+                return {"ok": False, "reason": "error", "log_tail": ran["error"][-LOG_TAIL:]}
+            found = {k: ran[k] for k in waiver.NAMED}
+            if taken := waiver.apply(found, waived or {}):
+                extra["waived"] = taken
+                for w in taken:
+                    let_go.setdefault(w["item"], set()).update(w["scenarios"])
+            ran |= found
+            extra["earlier_runs"] = {"seconds": ran["seconds"], "on_main": ran["on_main"]}
+            lists = {k: ran[k] for k in ("broke", "red", "not_run") if ran[k]}
+            reason = "earlier_fail" if ran["broke"] else "earlier_not_run" if ran["not_run"] else "main_red" if lists else None
+            if reason and not failed:
+                return {"ok": False, "reason": reason, **lists, "log_tail": ran["log_tail"][-LOG_TAIL:], **extra}
+            if failed:
+                return failed | lists | extra
+        if failed:
+            return failed | extra
+        lines = [{"item": acceptance_spec["item"], "passed": sum(s["outcome"] == "pass" for s in own["scenarios"]),
+                 "total": len(own["scenarios"]), "own": True}] if own and acceptance_spec else []
+        if data_dir:  # reached only when every earlier item passed
+            for ent in earlier or []:
+                # a wanted change counts the scenarios that ran after it: the new ones, less what a person waived
+                ids = [s["id"] for s in ent.get("new_scenarios", ent["scenarios"])]
+                waived_ids = let_go.get(ent["item"], set()) & set(ids)  # a person let these go: they did not pass
+                line = {"item": ent["item"], "passed": sum(1 for i in ids if i not in waived_ids), "total": len(ids)}
+                if waived_ids:
+                    line["waived"] = len(waived_ids)
+                if ids:  # a wanted change that leaves no scenario has no line
+                    lines.append(line)
+        if lines:
+            extra["acceptance"] = lines
+        if own:
+            return {"ok": True, "reason": "acceptance_pass", "scenarios": own["scenarios"], "log_tail": text[-LOG_TAIL:],
                     **extra}
         if not test:
             return {"ok": True, "reason": "merged", **extra}
@@ -315,8 +373,10 @@ def latest(conn, pid: str, task_id: str) -> dict[str, dict]:
 
 
 def failed_runs(conn, pid: str, task_id: str) -> int:
-    return conn.execute("SELECT COUNT(*) AS n FROM test_result WHERE project_id = ? AND task_id = ? AND kind = 'tests'"
-                        " AND outcome != 'pass'", (pid, task_id)).fetchone()["n"]
+    """The failed test runs that count: the ordering of a scenario change starts the count again."""
+    before = conn.execute("SELECT MAX(failed_before) FROM scenario_change WHERE project_id = ? AND code_task = ? AND"
+                          " status != 'rejected'", (pid, task_id)).fetchone()[0]
+    return scenario_change.all_failed_runs(conn, pid, task_id) - (before or 0)
 
 
 def passing(conn, project: dict, task: dict, head: str | None = None, *, at_merge_check: bool = False

@@ -8,6 +8,7 @@ from tests.tool_helpers import tool_names
 
 class Recorder:
     lead_findings = True  # the setting is on, so every tool the lead may use is built
+    scenario_changes = True  # likewise
 
     def __init__(self):
         self.calls = []
@@ -38,7 +39,7 @@ class Recorder:
         self.calls.append(("done", summary, commits))
         return "done"
 
-    async def decide(self, approval_id, decision, reason, inside_scope=None, to_person=False):
+    async def decide(self, approval_id, decision, reason, inside_scope=None, to_person=False, until=None):
         self.calls.append(("decide", approval_id, decision, reason))
         return "decided"
 
@@ -96,8 +97,8 @@ EVERY_WORKER = {"moshpit_status", "moshpit_ask", "moshpit_ask_po", "moshpit_hand
                 "moshpit_html_text", "moshpit_propose_prompt", "moshpit_ask_batch"}
 LEAD_ONLY = {"moshpit_decide", "moshpit_escalate", "moshpit_propose_role", "moshpit_verdict_write", "moshpit_answer",
              "moshpit_brief_amend", "moshpit_replan", "moshpit_proposal_applied", "moshpit_retry_review",
-             "moshpit_task_restart", "moshpit_tests_send_back", "moshpit_findings_list", "moshpit_finding_drop",
-             "moshpit_approval_read", "moshpit_chat_answer", "moshpit_send_to_builder"}
+             "moshpit_task_restart", "moshpit_tests_send_back", "moshpit_scenario_change", "moshpit_findings_list", "moshpit_finding_drop",
+             "moshpit_approval_read", "moshpit_chat_answer", "moshpit_chat_propose", "moshpit_send_to_builder"}
 
 
 @pytest.mark.parametrize("role, own", [(None, set()), ("backend-dev", {"moshpit_add_dependency"})])
@@ -155,10 +156,13 @@ def test_discovery_tools_are_routed_by_role():
             "moshpit_propose_prompt", "moshpit_ask_batch"}
     assert "moshpit_ask_po" not in tool_names(False, "fetcher")              # the fetcher never asks the PO
     assert "moshpit_answer" in tool_names(True, "lead") and "moshpit_answer" not in analyst
-    assert set(analyst) == base | {"moshpit_brief_update", "moshpit_discovery_ready", "moshpit_challenge_write"}
+    assert set(analyst) == base | {"moshpit_brief_update", "moshpit_discovery_ready", "moshpit_challenge_write",
+                                   "moshpit_change_write"}
     assert set(architect) == base | {"moshpit_architecture_update", "moshpit_estimate_write", "moshpit_discovery_ready",
                                      "moshpit_challenge_write", "moshpit_feasibility_write",
-                                     "moshpit_roadmap_draft_write"}
+                                     "moshpit_roadmap_draft_write", "moshpit_change_write"}
+    for role in ("designer", "planner", "reviewer", "po-agent", "fetcher", "advisor", "backend-dev", None):
+        assert "moshpit_change_write" not in tool_names(False, role)
     assert "moshpit_verdict_write" in tool_names(True, "lead") and "moshpit_verdict_write" not in analyst + architect
     for role in ("designer", "planner", "reviewer", "backend-dev", None):
         names = tool_names(False, role)

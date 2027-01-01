@@ -131,7 +131,7 @@ def check(conn, project: dict) -> list[dict]:
         if row and row["t"]:
             add(f"scope:brief:{row['t']}", "scope", "the brief scope changed after Discovery was signed")
     for ph in conn.execute("SELECT id, name FROM phase WHERE project_id = ? AND status = 'done'"
-                           " AND id IN ('discovery','design') ORDER BY position", (pid,)):
+                           " AND id IN ('discovery','design') AND ended_at IS NOT NULL ORDER BY position", (pid,)):
         add(f"phase:{ph['id']}", "phase", f"the {ph['name']} gate was signed; the next phase starts")
     for m in _roadmap(project["repo_path"]):
         items = [str(i.get("id")) for i in m.get("items") or [] if isinstance(i, dict)]

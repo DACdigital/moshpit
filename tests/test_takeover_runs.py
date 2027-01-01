@@ -153,7 +153,7 @@ async def main():
         try:
             await asyncio.sleep(60)
         finally:
-            launch = asyncio.create_task(manager.RunManager._launch_inner(m, MagicMock(resume_session_id=None, done_only=False)))
+            launch = asyncio.create_task(manager.RunManager._launch_inner(m, MagicMock(resume_session_id=None, done_only=False, snapshot=None)))
             await asyncio.wait([launch, asyncio.create_task(reached.wait())], return_when=asyncio.FIRST_COMPLETED)
 
     task = asyncio.create_task(run_that_ends())

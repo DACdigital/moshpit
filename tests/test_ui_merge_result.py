@@ -22,6 +22,11 @@ ROLE = ".moshpit/roles/backend-dev.md"
 SIZES = {"phone": {"width": 390, "height": 844}, "desktop": {"width": 1280, "height": 800}}
 
 
+def _merge_card(repo, head):
+    """The payload of the merge card: its check ran on main as it is."""
+    return json.dumps({"branch": "task/T-2", "head": head, "main_head": run_git(repo, "rev-parse", "main").strip()})
+
+
 def _approving_review(conn, head):
     """A review of T-2 at this commit approved it: a merge waits for one."""
     run = f"reviewed-{head[:8]}"
@@ -52,7 +57,7 @@ def served(tmp_path):
     conn = db.connect(path)
     conn.execute("UPDATE task SET branch = 'task/T-2' WHERE project_id = ? AND id = 'T-2'", (DEMO_ID,))
     conn.execute("UPDATE approval SET payload = ? WHERE project_id = ? AND gate = 'merge'",
-                 (json.dumps({"branch": "task/T-2", "head": head}), DEMO_ID))
+                 (_merge_card(repo, head), DEMO_ID))
     conn.execute("INSERT INTO test_result (project_id, uid, task_id, kind, command, commit_sha, outcome, ran_at)"
                  " VALUES (?,?,'T-2','tests','fake-test',?,'pass',?)", (DEMO_ID, db.new_uid(), head, db.now()))
     set_command(conn, "test", "fake-test", DEMO_ID)
@@ -76,7 +81,7 @@ def _only_setup_change(repo, tmp_path, text):
     head = commit(repo, "refs/heads/task/T-2", "task/T-2", {ROLE: (FILE, text)})
     with contextlib.closing(db.connect(tmp_path / "db" / "m.db")) as conn:
         conn.execute("UPDATE approval SET payload = ? WHERE project_id = ? AND gate = 'merge'",
-                     (json.dumps({"branch": "task/T-2", "head": head}), DEMO_ID))
+                     (_merge_card(repo, head), DEMO_ID))
         conn.execute("UPDATE test_result SET commit_sha = ? WHERE project_id = ? AND task_id = 'T-2'", (head, DEMO_ID))
         _approving_review(conn, head)
     return head

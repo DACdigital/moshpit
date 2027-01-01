@@ -18,6 +18,7 @@ from fastapi import APIRouter, Request
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
+from moshpit.flow import merge_hold
 from moshpit import audit
 from moshpit.flow import acceptance, discovery, order_move, order_view, plan, po, roadmap_draft
 from moshpit.flow.gitio import REPO_LOCK, commit_paths, git, snapshot
@@ -80,13 +81,13 @@ def _tasks(conn: sqlite3.Connection, pid: str, live: list[dict], times: dict[str
     owns = {r["id"]: json.loads(r["owns"] or "[]")
             for r in conn.execute("SELECT id, owns FROM task WHERE project_id = ?", (pid,))}
     before: dict[str, set[str]] = {}  # task -> everything it waits for, followed to the end
-    out = []
+    out, held = [], merge_hold.held(conn, pid)
     for t in live:
         waits = [e for e in before if plan.overlaps(owns[t["id"]], owns[e])]
         before[t["id"]] = set(waits).union(*(before[e] for e in waits))
         implied = set().union(*(before[e] for e in waits))
         out.append({"id": t["id"], "title": t["title"], "status": t["status"], "covers": t["covers"],
-                    "waits_for": [e for e in waits if e not in implied],
+                    "waits_for": [e for e in waits if e not in implied] + ([held[t["id"]]] if t["id"] in held else []),
                     "started_at": times.get(t["id"], {}).get("started_at"),
                     "ended_at": times.get(t["id"], {}).get("ended_at") if t["status"] == "done" else None})
     return out

@@ -23,6 +23,7 @@ from tests.flow_env import BAD_ADD, GOOD_ADD, PLAN, builder, commit_in
 from tests import task_helpers as tasks
 
 OLD = "2020-01-01T00:00:00+00:00"
+MISSING = "moshpit does not know your test command yet. Accept or type it under Commands to review"
 
 
 @pytest.fixture
@@ -47,8 +48,8 @@ def test_a_review_step_that_fails_marks_the_task_and_tells_the_card_and_the_lead
     f.wait_task(tid, "stuck")
     card = f.until(lambda: (a := f.get("/next").json()["action"])["kind"] == "stuck" and a, "stuck card")
     assert tid in card["title"] and "Implement add()" in card["title"]
-    assert "Set test_command in project.yaml" in card["detail"]
-    f.until(lambda: [t for role, t in f.script.calls if role == "lead" and "Set test_command in project.yaml" in t
+    assert MISSING in card["detail"]
+    f.until(lambda: [t for role, t in f.script.calls if role == "lead" and MISSING in t
                      and tid in t], "message to the lead that names the task")
     stalled = f.get("/next").json()["stalled"]
     assert [(s["id"], s["hint"]) for s in stalled] == [(tid, card["detail"])]  # the panel and the card agree
@@ -180,7 +181,7 @@ def test_the_table_lists_every_card_kind_next_action_can_return():
 
 
 # cards of the home screen whose button does the thing itself: kind -> what it does
-DOES = {"plan": "plan", "dispatch": "dispatch", "idle": "plan_more", "setup": "sync", "draft_spec": "spec_gate"}
+DOES = {"plan": "plan", "dispatch": "dispatch", "idle": "plan_more", "setup": "plan", "draft_spec": "spec_gate"}
 
 
 def assert_the_card_can_be_acted_on(act):
@@ -243,21 +244,29 @@ def test_a_lead_that_is_running_is_said_to_be_deciding(conn, pid):
     assert (card["action"]["title"], card["waiting_on"]) == ("The lead is deciding", "agents")
 
 
-@pytest.mark.parametrize("command", ["none", "waits for acceptance", "planned", "autonomous"])
-def test_the_setup_card_also_starts_the_planner_while_nothing_is_planned(conn, pid, monkeypatch, command):
+@pytest.mark.parametrize("command", ["none", "waits for acceptance", "planned", "autonomous", "busy"])
+def test_the_setup_card_button_follows_what_is_missing(conn, pid, monkeypatch, command):
     clear(conn, "test")
     if command == "waits for acceptance":
         commands.propose(conn, "demo", "test", "make test", None, None, "from the repository")
     if command == "planned":
         _task(conn, "done")
+    if command == "busy":
+        conn.execute("UPDATE agent SET status = 'running' WHERE project_id = 'demo' AND role_id <> 'lead'")
+        # moshpit is working: the planner start waits for the quiet
     if command == "autonomous":
         monkeypatch.setattr("moshpit.flow.autopilot.AUTOPILOT", True)
         conn.execute("UPDATE project SET autonomy = 'autonomous' WHERE id = 'demo'")
     conn.commit()
     act = next_action.compute(conn, pid)["action"]
     assert act["kind"] == "setup"
-    offered = command in ("none", "waits for acceptance")
-    assert act.get("also") == ({"do": "plan", "primary": "Start planning"} if offered else None)
+    assert_the_card_can_be_acted_on(act)
+    if command == "none":  # nothing to accept yet, and the planner needs no test command: its start is the way on
+        assert (act["primary"], act["do"]) == ("Start planning", "plan")
+    elif command == "waits for acceptance":  # the words name the command; the page shows it under Commands to review
+        assert act["primary"] is None and "do" not in act
+    else:  # planned, autonomous or busy: the button that was already there
+        assert (act["primary"], act["do"]) == ("Sync the project", "sync")
 
 
 def test_planning_that_moshpit_gave_up_on_can_be_started_by_a_person(conn, pid, monkeypatch):
@@ -369,7 +378,7 @@ def test_a_queued_review_with_a_known_fix_is_stuck_at_the_first_refusal(build_ap
         f.wait_task(tid, "stuck")
         f.until(lambda: len(_notices(f, tid)) == 1, "one notice")
         assert f.sql("SELECT 1 FROM start_queue") == []
-        assert "Set test_command" in f.get("/next").json()["action"]["detail"]
+        assert MISSING in f.get("/next").json()["action"]["detail"]
 
 
 def test_a_review_start_refused_for_a_reason_that_is_not_busy_after_a_build_is_stuck_at_once(build_api, monkeypatch):
@@ -618,9 +627,11 @@ def test_a_broken_end_of_run_hook_never_stops_the_run_from_finishing(build_api, 
             def boom(self, *a):
                 raise RuntimeError("hook broke")
             runs.flow = type("F", (), {"on_review_run_ended": boom, "_take_over": lambda *a: None,
-                                      "builder_starts": lambda *a: None})()
+                                      "builder_starts": lambda *a: None,
+                                      "kept_note_at_launch": lambda *a: None})()
         else:
-            runs.flow = type("Bare", (), {"_take_over": lambda *a: None, "builder_starts": lambda *a: None})()  # no on_review_run_ended at all
+            runs.flow = type("Bare", (), {"_take_over": lambda *a: None, "builder_starts": lambda *a: None,
+                                          "kept_note_at_launch": lambda *a: None})()  # no on_review_run_ended at all
         with caplog.at_level("ERROR", logger="moshpit.runs"):
             f.ok(f.post(f"/tasks/{tid}/review/start"), 201)
             f.until(lambda: "end-of-run hook" in caplog.text, "the failure is logged")

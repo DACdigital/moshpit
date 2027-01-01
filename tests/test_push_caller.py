@@ -685,7 +685,7 @@ def test_which_runs_ask_for_a_push(build_flow, monkeypatch, role, task, lead, sh
     monkeypatch.setattr(runs, "_finish_steps", steps)
     build_flow.c.portal.call(runs._finish, SimpleNamespace(
         project_id="demo", run_id="A-05.1", task_id=task, role_id=role, lead=lead, shadow=shadow, exit_reason=None,
-        cut_by_person=False, cut_noted=False))
+        cut_by_person=False, cut_noted=False, entry=SimpleNamespace(kept_note=None)))
     assert asked == ([("demo", "T-1", "A-05.1")] if asks else [])
 
 

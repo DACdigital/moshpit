@@ -25,10 +25,17 @@ def open_home(world):  # noqa: F811
     return page
 
 
-def test_with_nothing_waiting_there_is_no_box_about_commands(world):  # noqa: F811
+def test_with_nothing_accepted_the_field_to_type_a_test_command_stands_alone(world):  # noqa: F811
     change(world.path)
     page = open_home(world)
-    assert page.get_by_role("region", name="Commands to review").count() == 0
+    card = page.get_by_role("region", name="Commands to review")
+    card.wait_for()
+    group = card.get_by_role("group", name="Type a test command")
+    group.wait_for()
+    assert group.get_by_text("No test command is accepted yet").is_visible()
+    assert group.get_by_text("nothing runs until you accept it").is_visible()
+    assert group.get_by_role("button", name="Adopt test command").is_disabled()
+    assert fits(page)
     assert page.get_by_text("Could not load the commands").count() == 0
 
 

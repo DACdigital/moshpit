@@ -92,8 +92,9 @@ h2.sec small { font: 700 12px/1 var(--cond); letter-spacing: .14em; text-transfo
 
 .pcard { display: flex; flex-direction: column; gap: 12px; transition: transform .15s ease; }
 .pcard:hover { transform: translateY(-2px) rotate(-.3deg); }
-.pcard h3 { margin: 0; font: 400 26px/1 var(--display); color: var(--text); text-shadow: 0 2px 0 var(--ink-hard); }
-.pcard h3 a { text-decoration: none; }
+.pcard h3, .fcard h3 { margin: 0; font: 400 26px/1 var(--display); color: var(--text); text-shadow: 0 2px 0 var(--ink-hard); }
+.pcard h3 a, .fcard h3 a { text-decoration: none; }
+.fcard { align-self: start; }
 .pcard .stats { display: flex; gap: 14px; flex-wrap: wrap; font: 700 13px/1 var(--cond); letter-spacing: .08em; text-transform: uppercase; color: var(--text-2); }
 .pcard .stats b { color: var(--text); font-size: 15px; }
 .pcard .next { display: flex; flex-direction: column; gap: 4px; padding-top: 10px; border-top: 1.5px dashed var(--seam-soft); }
@@ -187,6 +188,14 @@ h2.sec small { font: 700 12px/1 var(--cond); letter-spacing: .14em; text-transfo
 .agentview dl { display: grid; grid-template-columns: minmax(96px, max-content) minmax(0, 1fr); gap: 6px 14px; margin: 12px 0 16px; font-size: 14px; }
 .agentview dt { color: var(--card-text-2); }
 .agentview dd { margin: 0; overflow-wrap: anywhere; }
+.agentview .modelnow, .agentview .modelpick, .agentview .modelpick .acts { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.agentview .modelpick p, .agentview .modelpick [role='alert'] { flex-basis: 100%; margin: 0; }
+.agentview .modelpick select { width: auto; }
+@media (max-width: 600px) {  /* the choice takes the whole width, under its label */
+  .agentview dt:has(+ dd .modelpick), .agentview dd:has(.modelpick) { grid-column: 1 / -1; }
+  .agentview .modelpick select, .agentview .modelpick .acts { width: 100%; }
+  .agentview .modelpick .acts .btn { flex: 1; justify-content: center; }
+}
 .agentview summary { cursor: pointer; padding: 8px 0; font-weight: 700; }
 .agentview .note, .agentview .row { margin: 10px 0; }
 .agentview .versions { margin: 0; padding-left: 20px; }
@@ -208,6 +217,9 @@ h2.sec small { font: 700 12px/1 var(--cond); letter-spacing: .14em; text-transfo
 .pass .top2 .age { margin-left: auto; white-space: nowrap; overflow-wrap: normal; }
 .pass .t { font-weight: 700; font-size: 16px; margin: 6px 0 8px; }
 .pass .detail { font-size: 13px; color: var(--card-text-2); margin: 0 0 8px; white-space: pre-wrap; }
+.pass .merge-checks { list-style: none; padding: 0; margin: 0 0 8px; font-size: 13px; color: var(--card-text-2); }
+.pass .merge-checks li { margin: 2px 0; overflow-wrap: anywhere; }
+.pass .merge-checks a { color: var(--card-text); }
 .pass .acts { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .pass .btn-no { color: var(--card-text); border-color: var(--card-text); }
 .pass.done { opacity: .85; }
@@ -326,6 +338,18 @@ time { text-transform: none; }  /* "19 Dec 22:41", also inside the uppercase hea
 .chat.lead .c-in textarea { flex: 1; }
 .chat.lead .rlb .band { color: inherit; }  /* not the colour of a card's text: this is a panel */
 .chat .looked { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 8px; }
+/* a card of the chat: the lines of the change, on the card's own colours */
+.chat .msg.wide { width: 92%; } .chat .msg.wide > div { flex: 1; min-width: 0; } .chat .msg .rcard { margin-top: 8px; }
+.rcard { text-align: left; overflow-wrap: anywhere; } .rcard.done { opacity: 1; } .rcard .row { margin-top: 8px; } .rcard .acts { margin-top: 10px; }
+.rcard .pill:not(.cyan), .rcard .verdict, .rcard summary { color: var(--card-text); } .rcard .pill.cyan { color: var(--card-text); }
+.c-h { margin: 12px 0 6px; font: 700 12px/1 var(--cond); letter-spacing: .1em; text-transform: uppercase; color: var(--card-text-2); }
+.c-m { display: flex; gap: 8px; align-items: center; margin: 8px 0 4px; }
+.c-l { list-style: none; margin: 0 0 6px; padding: 0; }
+.c-l li { display: grid; grid-template-columns: 78px 1fr; gap: 8px; padding: 6px 0; border-top: 1px solid var(--card-2); align-items: start; }
+.c-l .rl { justify-self: start; } .c-n { display: block; font-size: 13px; color: var(--card-text-2); }
+.c-e { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; font-size: 13px; margin: 10px 0 0; }
+.c-e span:nth-child(odd) { color: var(--card-text-2); }
+.rcard .row + .detail { margin-top: 8px; }
 .doc .sec { padding: 10px 0; border-bottom: 1px dashed var(--seam-soft); }
 .doc .sec h4 { margin: 0 0 6px; display: flex; align-items: center; gap: 8px; font: 700 14px/1 var(--cond); letter-spacing: .1em; text-transform: uppercase; }
 .doc .sec .txt { white-space: pre-wrap; font-size: 14.5px; }
@@ -589,6 +613,8 @@ pre.diff .del { color: var(--danger); }
   .chat.lead .log { padding: 0 0 130px; overflow: visible; }
   .chat.lead .compose { position: fixed; left: 0; right: 0; bottom: calc(var(--tabs-h) + var(--strip-h)); z-index: 70; padding-right: 80px; }  /* the note button floats at its right end */
   .chat.lead .compose .hint { display: none; }
+  .chat .msg.wide { width: 100%; max-width: 100%; flex-wrap: wrap; } .chat .msg.wide:not(.me) .rcard { margin-left: -50px; }
+  .rcard summary { padding: 18px 0; }
   .chat.lead .compose textarea { min-height: 48px; }
   .legs { overflow-x: auto; }
   .leg { flex: none; }
@@ -626,6 +652,22 @@ pre.diff .del { color: var(--danger); }
 .ran-summary { white-space: pre-wrap; overflow-wrap: anywhere; }
 .ran .verdict { margin: 0 6px 4px 0; }
 details.scn summary { cursor: pointer; min-height: 44px; display: flex; align-items: center; gap: 6px; }
+details.scn > summary::after { content: '+'; margin-left: auto; font-size: 18px; }
+details.scn[open] > summary::after { content: '−'; }
+
+/* moshpit's pictures of a task: one block per page; desktop beside phone on a wide screen, phone first on a phone */
+.pics { overflow-wrap: anywhere; }  /* the addresses in here are as long as the record holds them */
+.pics .pair-h { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 14px 0 6px; }
+.pics .pair-h .detail { margin: 0; }
+.pics .pair { display: grid; grid-template-columns: minmax(0, 3.55fr) minmax(0, 1fr); gap: 10px; align-items: start; }
+.pics figure { margin: 0; min-width: 0; }
+.pics figure img { display: block; width: 100%; border: 2px solid var(--card-2); border-radius: 8px; }
+.pics figcaption { font-size: 12px; opacity: .85; margin-top: 2px; }
+.pics .mono { font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace; }
+@media (max-width: 600px) {
+  .pics .pair { grid-template-columns: minmax(0, 1fr); }
+  .pics .pair figure.phone { order: -1; max-width: 190px; }
+}
 
 /* time statistics: three tables, one under the other */
 .timeview { display: grid; gap: 18px; }
@@ -636,10 +678,15 @@ details.scn summary { cursor: pointer; min-height: 44px; display: flex; align-it
 /* reviews of the crew: one column */
 .reviews { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; overflow-wrap: anywhere; }
 .reviews .row { flex-wrap: wrap; }
+.reviews .changes { display: grid; gap: 5px; }  /* the last-change lines sit close together as one list under their heading */
+.reviews .changes p { margin: 0; }
 .reviews ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; }
 .reviews pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .reviews .box { overflow-x: auto; }
 .reviews .btn { white-space: normal; min-height: 44px; }
+.reviews .sub button { background: none; border: 0; padding: 0; color: inherit; font: inherit; text-decoration: underline; cursor: pointer; }  /* the name in a suggestion line selects the agent under Who */
+/* A text button is under 44 px: on phones and coarse pointers the name reserves the touch height like the other controls. */
+@media (max-width: 900px), (pointer: coarse) { .reviews .sub button { min-height: 44px; } }
 .reviews th, .reviews td { white-space: nowrap; overflow-wrap: normal; }  /* the box scrolls, no word is cut */
 
 /* phones: the page on the computer, and the sign-in on a phone, which stands alone without the frame */
@@ -675,4 +722,38 @@ details.scn summary { cursor: pointer; min-height: 44px; display: flex; align-it
   .qrbox { grid-template-columns: minmax(0, 1fr); }
   .linkrow { flex-wrap: wrap; }
   .phones .btn { min-height: 44px; }
+}
+
+/* attached-folder page: two columns on the computer, one on a phone */
+.attach { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+.attach-col { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.attach section { background: var(--panel); border: 1.5px dashed var(--seam-soft); border-radius: 6px; padding: 16px 18px; min-width: 0; }
+.attach section h2 { margin: 0 0 10px; font: 700 13px/1 var(--cond); letter-spacing: .14em; text-transform: uppercase; color: var(--text-2); }
+.attach section p { margin: 0 0 10px; font-size: 14px; color: var(--text-2); }
+.attach section textarea { margin-top: 4px; }
+.attach section .btn { margin-top: 12px; }
+.attach-areas { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 12px; }
+.attach-area-row { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; font: 700 15px/1.2 var(--body); color: var(--text); }
+.attach-area-row span { margin-left: auto; font: 600 12px/1 var(--cond); letter-spacing: .1em; text-transform: uppercase; color: var(--text-2); white-space: nowrap; }
+.attach-files { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 12px; }
+.attach-files code, .attach-left code { font: 600 12.5px/1.4 var(--body); color: var(--text-2); overflow-wrap: anywhere; }
+.attach-left { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; font-size: 14px; color: var(--text-2); }
+.attach-saved { margin: 8px 0 0; font: 700 13px/1 var(--cond); letter-spacing: .1em; text-transform: uppercase; color: var(--text); }
+/* folded file lists: the summary opens them, with the app's fold marker, + closed and − open */
+.attach details > summary { cursor: pointer; list-style: none; }
+.attach details > summary::-webkit-details-marker { display: none; }
+.attach details > summary::after { content: '+'; font-size: 18px; color: var(--text-2); }
+.attach details[open] > summary::after { content: '−'; }
+.attach-left-fold > summary { display: flex; align-items: baseline; gap: 8px; font-size: 14px; color: var(--text-2); }
+.attach-left-fold > summary::after { margin-left: auto; }
+.attach section .attach-more { margin: 6px 0 0; font: 600 12.5px/1.4 var(--body); color: var(--text-2); }
+@media (max-width: 900px) {
+  .attach { grid-template-columns: minmax(0, 1fr); }
+  /* on a phone the sections keep their order across the columns: found, note and start come before the file lists */
+  .attach-col { display: contents; }
+  .attach-found { order: 1; }
+  .attach-note { order: 2; }
+  .attach-start { order: 3; }
+  .attach-areas-panel { order: 4; }
+  .attach-left-panel { order: 5; }
 }

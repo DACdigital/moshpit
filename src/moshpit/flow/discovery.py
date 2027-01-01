@@ -210,7 +210,7 @@ def _write_doc(repo: Path, doc: str, sections: dict[str, str]) -> None:
     _write(repo, f"{doc}.md", scrub_paths("\n".join(parts)))
 
 
-def _check_text(doc: str, text: str) -> None:
+def check_text(doc: str, text: str) -> None:
     """A new section text. A line that reads as another section's heading would rewrite that section, unseen."""
     if not isinstance(text, str) or not text.strip() or len(text) > MAX_SECTION_CHARS:
         raise GateError(422, "BAD_SECTION_TEXT", f"text must not be empty or longer than {MAX_SECTION_CHARS} characters")
@@ -244,7 +244,7 @@ def update_section(conn: sqlite3.Connection, bus, project: dict, section: str, t
     if text is None and complete is None:
         raise GateError(422, "NOTHING_TO_UPDATE", "give text, complete, or both")
     if text is not None:
-        _check_text(doc, text)
+        check_text(doc, text)
     pid, repo = project["id"], Path(project["repo_path"])
     title = DOCS[doc][section][0]
     commit = None
@@ -316,7 +316,7 @@ def apply_brief_changes(conn: sqlite3.Connection, bus, project: dict, changes: d
     for section, text in changes.items():
         if section not in DOC_OF:
             raise GateError(422, "UNKNOWN_SECTION", f"unknown section '{section}'; use one of {', '.join(DOC_OF)}")
-        _check_text(DOC_OF[section], text)
+        check_text(DOC_OF[section], text)
     pid, repo = project["id"], Path(project["repo_path"])
     if not conn.in_transaction:
         db.begin_write(conn)  # the approval and the documents stay as they are until the write is noted
@@ -645,11 +645,15 @@ def fix_rounds(conn: sqlite3.Connection, pid: str) -> int:
 
 
 def lost_notes(conn: sqlite3.Connection, pid: str) -> set[str]:
-    """Roles that did not get the note of the running fix round: nothing works on it for them."""
+    """Roles that did not get the note of the running fix round: nothing works on it for them. A note that was
+    delivered or dropped afterwards is no longer lost: the row that resolved it comes after."""
     return {r["object_id"] for r in conn.execute(
         "SELECT object_id FROM audit_event WHERE project_id = ?1 AND action = 'fix note not delivered' AND rowid > "
         "(SELECT COALESCE(MAX(rowid), 0) FROM audit_event WHERE project_id = ?1 AND action IN"
-        " ('opened fix round', 'sent back discovery'))", (pid,))}
+        " ('opened fix round', 'sent back discovery'))"
+        " AND NOT EXISTS (SELECT 1 FROM audit_event later WHERE later.project_id = audit_event.project_id"
+        " AND later.object_id = audit_event.object_id AND later.action IN ('fix note delivered', 'fix note dropped')"
+        " AND later.rowid > audit_event.rowid)", (pid,))}
 
 
 def write_verdict(conn: sqlite3.Connection, bus, project: dict, best: bool, summary: str, tradeoffs: list[str], *,

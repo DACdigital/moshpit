@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 from starlette.types import Receive, Scope, Send
 
 from moshpit import audit, db, notes, stops
-from moshpit.flow import (acceptance, autopilot, chat_delivery, design, discovery, future, github_main, lead_chat, plan,
+from moshpit.flow import (acceptance, autopilot, chat_delivery, chat_view, design, discovery, future, github_main, lead_chat, plan,
                           session_import, sources)
 from moshpit.flow import evidence as task_evidence
 from moshpit.flow import picture_store
@@ -20,7 +20,7 @@ from moshpit.flow import next_action as next_mod
 from moshpit.flow.gitio import REPO_LOCK, commit_paths, restore_file
 from moshpit.flow.mockup_server import PAGE_CSP
 from moshpit.flow.service import FlowService
-from moshpit.fs_routes import refuse_unless_moshpit_page, refuse_unless_operator_ui
+from moshpit.fs_routes import refuse_unless_computer, refuse_unless_moshpit_page, refuse_unless_operator_ui
 from moshpit.gates import tasks
 from moshpit.gates.errors import GateError
 from moshpit.privacy import scrub_paths
@@ -331,7 +331,7 @@ async def chat_messages(pid: str, request: Request):
     flow = _flow(request)
     with flow.conn() as c:
         _proj(request, c, pid)
-        items = lead_chat.newest(c, pid)
+        items = chat_view.put_on(c, pid, lead_chat.newest(c, pid))
     return {"items": items, "lead": chat_delivery.lead_coming(flow, pid)}  # on the event loop: the manager's lists
 
 
@@ -342,7 +342,7 @@ def post_chat_message(pid: str, body: LeadMessage, request: Request, c: sqlite3.
     message = lead_chat.send(c, pid, body.text, _flow(request).actor)
     c.commit()
     _flow(request).kick_chat(pid)
-    return message
+    return {**message, "cards": []}  # the shape of a read; a new message has no card
 
 
 # Discovery checks -------------------------------------------------------------------------------
@@ -372,7 +372,8 @@ def send_back_discovery(pid: str, body: SendBack, request: Request, c: sqlite3.C
 def next_action(pid: str, request: Request, c: sqlite3.Connection = Conn):
     """Your move: the one thing the human should do next in this project."""
     p = _proj(request, c, pid)
-    return next_mod.compute(c, pid, request.app.state.runs) | {"github_main": github_main.ahead(c, p)}
+    out = next_mod.compute(c, pid, request.app.state.runs, merge_on_github=_flow(request).merge_on_github)
+    return out | {"github_main": github_main.ahead(c, p)}
 
 
 @router.post("/github-main/look")
@@ -465,7 +466,8 @@ async def start_planning(pid: str, request: Request, body: PlanNote | None = Non
     """Start the planner. A replan passes the PO's note; the planner gets the full context either way. Feedback notes
     in `note_ids` go with it and are marked taken once it started; only moshpit's own page may send them. Text typed on that page is
     saved as a note too: the person's own request. From elsewhere it only goes to the planner.
-    `milestone` lets the planner fill that kept milestone; a start from the page without it takes that back."""
+    `milestone` lets the planner fill that kept milestone; a start from the page with its own text or notes and
+    without it takes that back."""
     flow = _flow(request)
     note, ids = (body.note, list(dict.fromkeys(body.note_ids))) if body else (None, [])
     refused = refuse_unless_moshpit_page(request)
@@ -482,12 +484,14 @@ async def start_planning(pid: str, request: Request, body: PlanNote | None = Non
             note = f"{note}\n\n{notes.source_line(typed_id)}"
         async with flow.noted(pid, note):
             run = await flow.start_planning(pid, note=note, to_open=True,
-                                            kept=None if refused else milestone or "")
+                                            kept=None if refused else milestone or ("" if typed or ids else None))
+        started = run.get("status") != "failed"  # a start that did not start took nothing: the words wait for the next try
         with flow.conn() as c:
-            if typed_id:
-                notes.add(c, pid, typed, f"/p/{pid}", flow.actor, typed_id)
-                ids.append(typed_id)
-            notes.take(c, pid, ids, run["id"], flow.actor)
+            if started:
+                if typed_id:
+                    notes.add(c, pid, typed, f"/p/{pid}", flow.actor, typed_id)
+                    ids.append(typed_id)
+                notes.take(c, pid, ids, run["id"], flow.actor)
             autopilot.clear(c, pid, "planning")  # a person took the step again
             c.commit()
         return run
@@ -642,10 +646,21 @@ def merge_request(pid: str, tid: str, request: Request, c: sqlite3.Connection = 
     return _flow(request).ask_merge(c, pid, tid)
 
 
+@router.post("/tasks/{tid}/merge/try-again", dependencies=PERSON)
+def try_merge_again(pid: str, tid: str, request: Request, c: sqlite3.Connection = Conn):
+    """Try a stopped merge on GitHub again. Only a person at this computer: it can lead to a merge."""
+    if refused := refuse_unless_computer(request):
+        return refused
+    return _flow(request).try_merge_again(c, pid, tid)
+
+
 @router.post("/tasks/{tid}/merge")
 def merge_now(pid: str, tid: str, request: Request, c: sqlite3.Connection = Conn):
     """Merge after the merge gate is approved. Normally done by moshpit at approval; use this to retry."""
-    return _flow(request).merge(c, pid, tid)
+    flow = _flow(request)
+    if flow.github_stopped(c, pid, tid):  # a merge on GitHub that stopped: the same as "Try again"
+        return refused if (refused := refuse_unless_computer(request)) else flow.try_merge_again(c, pid, tid)
+    return flow.merge(c, pid, tid)
 
 
 @router.get("/acceptance")
@@ -701,6 +716,50 @@ def acceptance_waive(pid: str, item: str, body: Waive, request: Request, c: sqli
         return refused
     _proj(request, c, pid)
     return _flow(request).waive_acceptance(c, pid, item, body.note)
+
+
+class ScenarioWaiver(BaseModel):
+    item: str = Field(min_length=1, max_length=20)
+    scenarios: list[str] = Field(max_length=acceptance.MAX_SCENARIOS)
+    note: str = Field(min_length=1, max_length=2000)
+    reason: Literal["broke", "red", "not_run"]  # why the check named them, as the person was shown it
+
+
+@router.post("/tasks/{tid}/acceptance-waiver", status_code=201)
+def acceptance_merge_waiver(pid: str, tid: str, body: ScenarioWaiver, request: Request, c: sqlite3.Connection = Conn):
+    """A person lets the named scenarios of an earlier item go for this merge of the task, with a note (required). Only
+    what the last refused merge check named, for the commit it ran on; a new commit voids it.
+    Returns {item, scenarios, note, head}. Only from moshpit's own UI: a person."""
+    if refused := refuse_unless_operator_ui(request):
+        return refused
+    _proj(request, c, pid)
+    return _flow(request).waive_scenarios(c, pid, tid, body.item, body.scenarios, body.note, body.reason)
+
+
+class ScenarioChange(BaseModel):
+    item: str = Field(min_length=1, max_length=20)
+    scenarios: list[dict] = Field(max_length=acceptance.MAX_SCENARIOS)
+    reason: str = Field(min_length=1, max_length=2000)
+    source: str | None = Field(default=None, max_length=40)
+    quote: str | None = Field(default=None, max_length=2000)
+
+
+@router.post("/tasks/{tid}/scenario-change", status_code=201)
+def scenario_change(pid: str, tid: str, body: ScenarioChange, request: Request, c: sqlite3.Connection = Conn):
+    """A person orders that scenarios of an earlier item change with this task. Only from moshpit's own UI."""
+    if refused := refuse_unless_operator_ui(request):
+        return refused
+    _proj(request, c, pid)
+    return _flow(request).order_scenario_change(c, pid, tid, body.item, body.scenarios, body.reason, body.source, body.quote)
+
+
+@router.post("/scenario-changes/{change_id}/withdraw")
+def withdraw_scenario_change(pid: str, change_id: str, request: Request, c: sqlite3.Connection = Conn):
+    """A person takes back an ordered change that is not merged. Only from moshpit's own UI."""
+    if refused := refuse_unless_operator_ui(request):
+        return refused
+    _proj(request, c, pid)
+    return _flow(request).withdraw_scenario_change(c, pid, change_id)
 
 
 @router.post("/acceptance/items/{item}/retry", status_code=202, dependencies=PERSON)
@@ -796,6 +855,8 @@ def install(app: FastAPI, dispatch_auto: bool = False, **flow_kw) -> FlowService
     app.router.on_startup.append(flow.start_queue_at_boot)  # starts a stopped server left in the queue
     app.router.on_startup.append(flow.tell_lead_of_boot_stuck)  # tasks the restart marked stuck
     app.router.on_startup.append(flow.tell_lead_late_answers)
+    app.router.on_startup.append(flow.start_github_timer)
+    app.router.on_shutdown.append(flow.stop_github_timer)
     app.router.on_shutdown.append(flow.stop_watch)
     app.router.on_shutdown.append(flow.stop_pushes)
     if dispatch_auto:  # moshpit starts ready tasks by itself

@@ -8,7 +8,7 @@ import pytest
 
 from tests.conftest import run_git
 from tests.decide_failures import db_fails
-from tests.flow_env import BAD_ADD, GOOD_ADD, builder, noop
+from tests.flow_env import BAD_ADD, GOOD_ADD, builder, main_counts_as_checked, noop
 from tests.test_branch_delete import merged_flow
 from tests.test_flow import build_flow, build_one, flow, manual  # noqa: F401  (fixtures and helper)
 
@@ -125,6 +125,7 @@ def test_a_real_merge_conflict_names_the_conflict_line_in_the_audit_row(build_fl
     (f.repo / "add.py").write_text(BAD_ADD)  # main's own version of the file the task branch adds: a real conflict
     f.git("add", "add.py")
     f.git("commit", "-q", "-m", "main's own add.py")
+    main_counts_as_checked(f, res["approval"]["id"])
     d = f.ok(f.decide(res["approval"]["id"]))
     m = d["effects"]["merge"]
     assert m["outcome"] == "conflict" and m["files"] == ["add.py"], m
@@ -142,6 +143,7 @@ def test_rerere_enabled_a_real_conflict_still_names_the_conflict_line_in_the_aud
     (f.repo / "add.py").write_text(BAD_ADD)  # main's own version of the file the task branch adds: a real conflict
     f.git("add", "add.py")
     f.git("commit", "-q", "-m", "main's own add.py")
+    main_counts_as_checked(f, res["approval"]["id"])
     d = f.ok(f.decide(res["approval"]["id"]))
     m = d["effects"]["merge"]
     assert m["outcome"] == "conflict" and m["files"] == ["add.py"], m

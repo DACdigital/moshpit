@@ -15,7 +15,7 @@ from pathlib import Path
 
 from moshpit.safe_read import read_text_safe
 
-SCHEMA_VERSION = 48
+SCHEMA_VERSION = 55
 _ULID_CHARS = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
 
@@ -188,7 +188,11 @@ def _add_columns(conn: sqlite3.Connection) -> None:
     v45 adds milestone.goal and features.
     v46 adds feedback_note (a new table only).
     v47 adds task.covers and roadmap_item.criteria_names.
-    v48 adds phone, phone_code and phone_address (new tables only)."""
+    v48 adds phone, phone_code and phone_address (new tables only).
+    v49 adds scenario_change (a new table only).
+    v50 adds attach (a new table only). v51 adds milestone_round (a new table only).
+    v52 adds first_test_run (a new table only). v53 adds built_line (a new table only).
+    v55 adds reading, reading_area and reading_run (new tables only)."""
     cols = lambda t: {r["name"] for r in conn.execute(f"PRAGMA table_info({t})")}  # noqa: E731
     for table, column, decl in (("project", "test_command", "TEXT"), ("role", "eval_command", "TEXT"),
                                 ("task", "role_id", "TEXT"), ("project", "share", "REAL NOT NULL DEFAULT 1"),
@@ -377,8 +381,10 @@ def _widen_checks(conn: sqlite3.Connection, schema: str) -> None:
     """SQLite cannot change a CHECK, so a table is rebuilt from schema.sql when its CHECK lacks a marker. Rows are kept.
     v4 added the gate types question and proposal (approval, gate_rule). v5 adds the decider and actor type `mcp`
     (approval, audit_event). v8 adds the gate type dependency (D-29). v16 adds the approval status withdrawn.
-    v21 adds the advisor trigger kind phase. The audit triggers are created again by the caller (schema.sql)."""
-    wanted = {"approval": ("'question'", "'mcp'", "'dependency'", "'withdrawn'"), "gate_rule": ("'question'", "'dependency'"),
+    v21 adds the advisor trigger kind phase. v49 adds the gate type scenario_change. The audit triggers are created again
+    by the caller (schema.sql)."""
+    wanted = {"approval": ("'question'", "'mcp'", "'dependency'", "'withdrawn'", "'scenario_change'"),
+              "gate_rule": ("'question'", "'dependency'", "'scenario_change'"),
               "audit_event": ("'mcp'",), "scenario_set": ("'waived'",), "advisor_trigger": ("'phase'",)}
     for table, markers in wanted.items():
         sql = conn.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)).fetchone()[0]

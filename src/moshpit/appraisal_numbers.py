@@ -25,6 +25,8 @@ from moshpit import appraisal_writer, compare, run_time, time_api
 
 SIZES = ("1", "2-3", "4+")
 MIN_PER_SIDE = 3
+SUGGEST_AFTER = 10  # done tasks since the last review that make the Reviews view suggest one
+MIN_WINDOW = 5  # done tasks since a change before its number can be said; under that: "Too early to say."
 
 
 def _size(owns: str | None) -> str | None:
@@ -137,6 +139,88 @@ def numbers(c: sqlite3.Connection, pid: str, since: int | None, until: int) -> d
     pieces = time_api._pieces(c, pid, runs)
     return {"now": _period(c, pid, pieces, since or 0, until),
             "before": None if since is None else _period(c, pid, pieces, 2 * since - until, since)}
+
+
+def suggestions(c: sqlite3.Connection, pid: str) -> list[dict]:
+    """One entry per agent of the crew with SUGGEST_AFTER or more tasks done since their last review or a finished review
+    of the whole crew, or since every done task when they never had one: {"agent", "count", "since_last"}, in agent id order.
+    Retired agents and the writer are never named. The Reviews view turns these into a line; nothing starts by itself."""
+    tasks = _tasks(c, pid)
+    finished = time_api._done_tasks(c, pid)
+    out: list[dict] = []
+    for a in c.execute("SELECT id FROM agent WHERE project_id = ? AND role_id != ? AND def_status != 'retired'"
+                       " ORDER BY id", (pid, appraisal_writer.ROLE)):
+        aid = a["id"]
+        last = c.execute("SELECT until FROM appraisal WHERE project_id = ? AND subject IN (?, 'crew')"
+                         " AND state = 'done' ORDER BY rowid DESC LIMIT 1", (pid, aid)).fetchone()
+        since = last["until"] if last else None
+        count = sum(1 for tid, ts in finished.items()
+                    if tid in tasks and tasks[tid]["agent_id"] == aid and (since is None or ts >= since))
+        if count >= SUGGEST_AFTER:
+            out.append({"agent": aid, "count": count, "since_last": since is not None})
+    return out
+
+
+def last_change(c: sqlite3.Connection, pid: str, review: dict) -> list[dict]:
+    """The newest applied change per agent, with its number over the tasks done since the change:
+    {"agent", "kind", "target", "before", "after", "early"}, in agent id order. A change is applied when its
+    proposal is accepted, of a kind that changes something, and carries an applied time: `applied_at` for a change
+    of the model or of the mix of tasks, the decision time of its approval while the approval stands approved for a
+    change of a text. The newest applied time is the last change; a change applied at or after the review's end has
+    no line there. The number is over the agent's done tasks whose first build run started after the change and
+    before the review's end: under MIN_WINDOW of them, early, and no number. Retired agents and agents the project
+    does not list get no line; a review of one agent shows only that agent."""
+    until = review["until"]
+    newest: dict[str, tuple[int, int, sqlite3.Row]] = {}
+    rows = c.execute("SELECT p.agent, p.kind, p.target, p.target_value, p.applied_at, p.rowid,"
+                     " a.status AS gate_status, a.decided_at AS gate_at"
+                     " FROM appraisal_proposal p LEFT JOIN approval a ON a.project_id = p.project_id"
+                     " AND a.id = p.approval_id"
+                     " WHERE p.project_id = ? AND p.state = 'accepted' AND p.kind != 'none'", (pid,)).fetchall()
+    for r in rows:
+        when = r["applied_at"] if r["kind"] in ("model", "task_mix") else (
+            r["gate_at"] if r["gate_status"] == "approved" else None)
+        if when is None:
+            continue
+        sec = run_time.seconds(when)
+        if sec >= until:  # the change landed after the review ended: no line there
+            continue
+        best = newest.get(r["agent"])
+        if best is None or (sec, r["rowid"]) > (best[0], best[1]):
+            newest[r["agent"]] = (sec, r["rowid"], r)
+    live = {a["id"] for a in c.execute("SELECT id FROM agent WHERE project_id = ? AND role_id != ?"
+                                       " AND def_status != 'retired'", (pid, appraisal_writer.ROLE))}
+    out: list[dict] = []
+    for aid in sorted(newest):
+        if aid not in live or (review["subject"] != "crew" and aid != review["subject"]):
+            continue
+        sec, _, p = newest[aid]
+        window = [tid for tid, started in c.execute(
+            "SELECT r.task_id, MIN(r.started_at) FROM run r JOIN task t ON t.project_id = r.project_id"
+            " AND t.id = r.task_id WHERE r.project_id = ? AND r.mode = 'build' AND t.status = 'done'"
+            " AND t.agent_id = ? GROUP BY r.task_id", (pid, aid))
+            if sec < run_time.seconds(started) < until]
+        entry = {"agent": aid, "kind": p["kind"], "target": p["target"], "before": p["target_value"],
+                 "after": None, "early": len(window) < MIN_WINDOW}
+        if not entry["early"]:
+            entry["after"] = _after_change(c, pid, aid, p["target"], set(window), sec, until)
+        out.append(entry)
+    return out
+
+
+def _after_change(c: sqlite3.Connection, pid: str, aid: str, target: str, tids: set[str], since: int,
+                  until: int) -> int | float | None:
+    """The number of a target over the window's tasks: None when there is nothing to measure over them."""
+    marks = ",".join("?" * len(tids))
+    if target == "stuck":
+        return c.execute(f"SELECT COUNT(*) FROM approval WHERE project_id = ? AND {compare.STUCK}"
+                         f" AND task_id IN ({marks}) AND agent_id = ?", (pid, *tids, aid)).fetchone()[0]
+    if target in ("first_pass", "review_rounds"):
+        return time_api._reviews(c, pid, tids, since, until)[target]
+    outcomes = [r["outcome"] for r in c.execute(
+        f"SELECT outcome FROM test_result WHERE project_id = ? AND outcome != 'skipped'"
+        f" AND task_id IN ({marks})", (pid, *tids))]
+    return sum(o != "pass" for o in outcomes) / len(outcomes) if outcomes else None
 
 
 def _findings(stored: str) -> list[dict]:

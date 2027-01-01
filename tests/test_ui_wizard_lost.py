@@ -41,7 +41,9 @@ def fill_wizard(page, repo, message="A reconciler for invoices."):
     page.locator("#w-name").fill(NAME)
     page.locator("#w-repo").fill(repo)
     page.get_by_role("button", name="Next", exact=True).click()
+    page.get_by_role("group", name="Project type").wait_for()  # step 1's Next asks the folder check before it advances
     page.get_by_role("button", name="Next", exact=True).click()
+    page.locator("#w-msg").wait_for()
     page.locator("#w-msg").fill(message)
 
 

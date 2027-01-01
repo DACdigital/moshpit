@@ -1,6 +1,7 @@
 """Every text moshpit gives an agent says to merge main into the task branch, not to rebase it."""
 
 import asyncio
+from functools import partial
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -67,6 +68,7 @@ def test_a_merge_request_that_failed_sends_the_task_back_with_no_order_to_rebase
     flow.request_merge.side_effect = GateError(409, code, message)
     flow._send_back = AsyncMock()
     flow._wait_for_keys = AsyncMock()
+    flow._merge_refused = partial(FlowService._merge_refused, flow)
 
     asyncio.run(FlowService._auto_merge_request(flow, "demo", "T-1"))
 

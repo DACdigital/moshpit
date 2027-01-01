@@ -22,6 +22,7 @@ from moshpit import agent_counts, agent_view, audit, commands, db, gitsafe, mode
 from moshpit import sandbox as project_sandbox
 from moshpit.command_routes import router as command_router
 from moshpit.appraisals import install as install_appraisal_routes
+from moshpit.attach_routes import close as close_attach, router as attach_router
 from moshpit.compare import install as install_compare_routes
 from moshpit.events import EventBus, event_stream
 from moshpit.flow import discovery, next_action
@@ -38,6 +39,7 @@ from moshpit.flow.gitio import clean_error, commit_paths, restore_file, snapshot
 from moshpit.flow.roadmap_view import router as roadmap_view_router
 from moshpit.flow.routes import install as install_flow_routes
 from moshpit.privacy import neutral_actor, scrub_paths
+from moshpit.model_edit import router as model_router
 from moshpit.prompt_edit import router as prompt_router
 from moshpit.gates import approvals, tasks
 from moshpit.gates.errors import GateError
@@ -259,6 +261,13 @@ async def create_project_from(app: FastAPI, conn: sqlite3.Connection, body: Crea
         raise ApiError(422, "VALIDATION_ERROR", str(e))
     if conn.execute("SELECT 1 FROM project WHERE id = ?", (pid,)).fetchone():
         raise ApiError(409, "PROJECT_EXISTS", f"project '{pid}' already exists")
+    if (repo / ".moshpit").is_symlink() and not (repo / ".moshpit").exists():  # first: the attachment cannot help here
+        raise ApiError(409, "PROJECT_CONFLICT", ".moshpit is a link that leads nowhere; remove it, then try again")
+    # an attached folder is not written to before the person's yes; one that holds .moshpit is added as usual
+    if not (repo / ".moshpit").exists() and conn.execute(
+            "SELECT 1 FROM attach WHERE (id = ? OR repo_path = ?) AND state != 'skipped'", (pid, str(repo))).fetchone():
+        raise ApiError(409, "PROJECT_ATTACHED", "this folder or name is attached and waits for your answer: skip the "
+                       "reading there instead of adding it as a project")
     if not is_repo:
         if repo.exists() and (not repo.is_dir() or any(repo.iterdir())):
             raise ApiError(409, "REPO_NOT_EMPTY",
@@ -269,8 +278,6 @@ async def create_project_from(app: FastAPI, conn: sqlite3.Connection, body: Crea
             raise ApiError(409, "REPO_INIT_FAILED", f"cannot create the repository: {e}")
     try:
         # a refused registration leaves the repository's git config as it was: the checks come before the identity
-        if (repo / ".moshpit").is_symlink() and not (repo / ".moshpit").exists():
-            raise TemplateError(".moshpit is a link that leads nowhere; remove it, then try again")
         if not (repo / ".moshpit").exists():
             branch = register_branch(repo)
             check_not_removed(repo)
@@ -282,7 +289,15 @@ async def create_project_from(app: FastAPI, conn: sqlite3.Connection, body: Crea
             pid = sync_project(conn, repo, actor_id=app.state.actor)
         else:
             # the definition's own id, which the typed name need not give
-            pid = sync_project(conn, repo, actor_id=app.state.actor, check=check_committed)
+            looked = conn.execute("SELECT id FROM attach WHERE repo_path = ? AND state = 'looking'",
+                                  (str(repo),)).fetchone()
+
+            def closing(c: sqlite3.Connection, added: str) -> None:  # as a skip, when the definition starts in Build
+                phase = c.execute("SELECT current_phase FROM project WHERE id = ?", (added,)).fetchone()[0]
+                if looked and phase == "build":
+                    close_attach(c, added, looked["id"], app.state.actor)
+
+            pid = sync_project(conn, repo, actor_id=app.state.actor, check=check_committed, then=closing)
             give_identity(repo, pid)  # the project is saved: a locked config is logged, each run start sets it again
         discovery.note_decision_owner(conn, pid, repo)
     except LoadError as e:
@@ -311,11 +326,13 @@ async def create_project_from(app: FastAPI, conn: sqlite3.Connection, body: Crea
 
 
 def overview_data(app: FastAPI, conn: sqlite3.Connection) -> dict:
-    """All projects: phase, progress, waiting approvals, agents and the next action of each."""
+    """All projects: phase, progress, waiting approvals, agents and the next action of each, and the folders
+    that were looked at and have not started yet."""
     mgr = app.state.runs
     out = []
     for p in conn.execute("SELECT id, name, autonomy FROM project ORDER BY id").fetchall():
-        nxt = next_action.compute(conn, p["id"], mgr)
+        on_github = app.state.flow.merge_on_github
+        nxt = next_action.compute(conn, p["id"], mgr, merge_on_github=on_github)
         pending = conn.execute("SELECT COUNT(*) FROM approval WHERE project_id = ? AND status = 'open'"
                                " AND mode = 'human'", (p["id"],)).fetchone()[0]
         total = conn.execute("SELECT COUNT(*) FROM agent WHERE project_id = ? AND def_status = 'active'",
@@ -323,13 +340,20 @@ def overview_data(app: FastAPI, conn: sqlite3.Connection) -> dict:
         agents = agent_counts.count(conn, p["id"], mgr.stale_agents(conn, p["id"]))
         out.append({"id": p["id"], "name": p["name"], "autonomy": p["autonomy"], "phase": nxt["phase"],
                     "phases": nxt["phases"], "progress": nxt["progress"], "pending_approvals": pending,
-                    **{f"waiting_{kind}": n for kind, n in approvals.waiting_for_person(conn, p["id"]).items()},
+                    **{f"waiting_{kind}": n for kind, n in approvals.waiting_for_person(conn, p["id"], merge_on_github=on_github).items()},
                     **{f"agents_{kind}": n for kind, n in agents.items()},
                     "agents_total": total, "next": nxt["action"], "waiting_on": nxt.get("waiting_on"),
                     "stopped": mgr.stopped_line(p["id"]) or give_up_line(conn, p["id"], mgr)})
+    # Folders that were looked at and have not started, and are not a project yet: the All projects screen lists
+    # them with their state. A folder that became a project keeps its row (a definition starting in Discovery, a
+    # CLI add): it is left out, by id and by repo_path, so it is not listed beside its own project card.
+    not_started = [{"id": r["id"], "name": r["name"]}
+                   for r in conn.execute("SELECT id, name FROM attach WHERE state = 'looking'"
+                                         " AND NOT EXISTS (SELECT 1 FROM project WHERE project.id = attach.id"
+                                         " OR project.repo_path = attach.repo_path) ORDER BY id")]
     q = mgr.overview_queue()
-    return {"projects": out, "settings_problem": mgr.keys_problem(), "meter": mgr.meter(), "queue": {"cap": q["cap"], "running": q["running"],
-                                                            "queued": len(q["queued"]), "split": q["split"]},
+    return {"projects": out, "not_started": not_started, "settings_problem": mgr.keys_problem(), "meter": mgr.meter(),
+            "queue": {"cap": q["cap"], "running": q["running"], "queued": len(q["queued"]), "split": q["split"]},
             "sandbox": sandbox_status(), "disk": mgr.disk_status(), "version": moshpit.__version__}
 
 
@@ -391,8 +415,10 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
     app.include_router(roadmap_view_router)
     app.include_router(command_router)
     app.include_router(prompt_router)
+    app.include_router(model_router)
     app.include_router(finding_router)
     app.include_router(note_router)
+    app.include_router(attach_router)
     install_compare_routes(app)
     install_time_routes(app)
     install_appraisal_routes(app)
@@ -483,6 +509,7 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
         if flow:  # a sync can add or activate agents, or drop an unaccepted seat owner: what waited can go now
             flow.dispatch_resumed()
             flow.release_command_waiting(pid)  # it may have dropped what merge requests waited for
+        discovery.publish(app.state.bus, pid, "commands")  # a sync can offer a command; the open page shows it at once
         return project_detail(conn, pid, app.state.runs.data_dir, app.state.runs)
 
     @app.get("/v1/projects/{pid}/agents")
@@ -630,7 +657,9 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
         """inbox=false leaves out PO questions and proposals (the PO inbox shows them), inbox=true gives only those.
         waiting=true gives only the open ones and the approved merges to retry."""
         _project(conn, pid)
-        return {"items": approvals.list_approvals(conn, pid, status, inbox, waiting),
+        items = approvals.list_approvals(conn, pid, status, inbox, waiting,
+                                         merge_on_github=app.state.flow.merge_on_github)
+        return {"items": items,
                 "crew_answered": approvals.crew_answered(conn, pid)}
 
     @app.get("/v1/projects/{pid}/audit")

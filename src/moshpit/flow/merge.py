@@ -1,6 +1,8 @@
 """Merge a reviewed task branch into main, then a guarded push if configured. Conflicts park the task as stuck."""
 
+import json
 import os
+import re
 import sqlite3
 from pathlib import Path
 from typing import NoReturn
@@ -8,7 +10,7 @@ from typing import NoReturn
 import yaml
 
 from moshpit import audit, db, push_scan, sync
-from moshpit.flow import acceptance, checks, forge_flow, hygiene, merge_guard, po, reviewed, team_findings
+from moshpit.flow import acceptance, checks, forge_flow, hygiene, merge_guard, po, reviewed, scenario_change, team_findings
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import REPO_LOCK, branch_sha, git, git_bytes, head
 from moshpit.gates import approvals, tasks
@@ -89,7 +91,8 @@ def _refuse_github_task(conn, project: dict, tid: str) -> None:
     now = False if task["merges_on_github"] or task["pr_number"] else forge_flow.gets_pr(conn, project)
     if now is None:
         raise GateError(409, "MERGES_ON_GITHUB", f"task {tid} was not merged: moshpit cannot tell from "
-                        "integrations.yaml if it is merged on GitHub. Fix the push section, then ask for the merge again")
+                        "integrations.yaml if it is merged on GitHub. Fix the push section (push.task_branches and "
+                        "push.branches must let task/* out), then ask for the merge again")
     if now or task["merges_on_github"] or task["pr_number"]:
         raise GateError(409, "MERGES_ON_GITHUB", f"task {tid} is merged by its pull request on GitHub, not here")
 
@@ -178,6 +181,64 @@ def _approved_commit(repo: str, main: str, task: dict, approval: dict, worktree_
     if any(payload.get(k) != v for k, v in found.items()):
         raise BranchMoved(tid, "the gate did not show this change of the project setup", sha)
     return sha
+
+
+class MainMoved(GateError):
+    """Main is not the commit the merge check of this card ran on. Nothing was merged: the check runs again first."""
+
+    def __init__(self, tid: str, main: str):
+        super().__init__(409, "MAIN_MOVED", f"task {tid}: {main} changed since the merge check of this branch")
+
+
+CHECKED_AGAIN = "merge checked again"  # the audit row of a green check made for a card that had its yes or waited for it
+_COMMIT = re.compile(r"[0-9a-f]{40,64}")
+
+
+def record_checked(conn, pid: str, approval: dict, main_sha: str) -> None:
+    """The merge check of the card's commit passed on `main_sha`. No commit here."""
+    audit.record(conn, pid, CHECKED_AGAIN, "approval", approval["id"],
+                 {"head": approval["payload"].get("head"), "main": main_sha}, actor_type="moshpit", actor_id="moshpit")
+
+
+def checked_main(conn, pid: str, approval: dict) -> str | None:
+    """The main commit on which the last green merge check of the card's commit ran: a later check's, else the card's
+    own. A card raised again ran none: it has the one of the card before it, or None."""
+    payload = approval["payload"]
+    for r in conn.execute("SELECT detail FROM audit_event WHERE project_id = ? AND action = ? AND object_type = 'approval'"
+                          " AND object_id = ? ORDER BY id DESC", (pid, CHECKED_AGAIN, approval["id"])):
+        detail = json.loads(r["detail"])
+        if detail.get("head") == payload.get("head"):
+            return detail.get("main")
+    return payload.get("checked_main") if payload.get("reopened") else payload.get("main_head")
+
+
+def kept_check(conn, pid: str, tid: str, head_sha: str) -> str | None:
+    """For a card raised again: the main of the last green check of `head_sha`, from the task's newest merge card."""
+    last = conn.execute("SELECT id FROM approval WHERE project_id = ? AND task_id = ? AND gate = 'merge'"
+                        " ORDER BY rowid DESC LIMIT 1", (pid, tid)).fetchone()
+    card = approvals.get(conn, pid, last["id"]) if last else None
+    return checked_main(conn, pid, card) if card and card["payload"].get("head") == head_sha else None
+
+
+def _same_for_a_check(repo: str, checked: str, main_sha: str) -> bool:
+    """Main moved from `checked` to `main_sha` only in files of `.moshpit/`, and not in the project settings: the
+    check would run the same code and tests."""
+    r = git_bytes(repo, "diff", "--name-only", "--no-renames", "-z", checked, main_sha, "--")
+    if r.returncode != 0:
+        return False
+    return all(name.startswith(b".moshpit/") and name.lower() != b".moshpit/project.yaml"
+               for name in r.stdout.split(b"\0") if name)
+
+
+def require_checked_main(conn, project: dict, task: dict, approval: dict) -> None:
+    """Only a main on which the card's merge check passed takes the merge. Call it under REPO_LOCK, so the main read
+    here is the main that is merged into."""
+    repo, main = project["repo_path"], project["main_branch"]
+    main_sha, checked = branch_sha(repo, main), checked_main(conn, project["id"], approval)
+    if checked == main_sha:
+        return
+    if not isinstance(checked, str) or not _COMMIT.fullmatch(checked) or not _same_for_a_check(repo, checked, main_sha):
+        raise MainMoved(task["id"], main)
 
 
 def require_review(conn, pid: str, tid: str, *, auto_review: bool) -> None:
@@ -310,11 +371,61 @@ def approved_to_merge(conn, project: dict, task: dict, approval: dict, *, actor_
     require_review(conn, project["id"], tid, auto_review=auto_review)
     sha = _approved_commit(repo, main, task, approval, project["worktree_dir"])
     _require_checks(conn, project, task, sha)
-    changed = acceptance.tests_changed(conn, project, task, approval["payload"].get("tests_with"))
+    changed = acceptance.tests_changed(conn, project, task, approval["payload"].get("tests_with")) or \
+        scenario_change.unpinned(conn, project, tid, approval["payload"].get("scenario_changes"))
     if changed:
         raise GateError(409, "TESTS_CHANGED", f"task {tid}: {changed}. Nothing was merged; ask for the merge again "
                         "after their review")
     return sha, keep
+
+
+class TestsRefused(GateError):
+    """What a test task adds for a wanted change cannot go to main as it is. `task` is that test task: it repairs it."""
+
+    def __init__(self, code: str, message: str, task: str):
+        super().__init__(409, code, message)
+        self.task = task
+
+
+def with_new_tests(conn, project: dict, tid: str, main_sha: str, sha: str, pinned: list[dict] | None) -> str:
+    """The commit a merge of the task takes: `sha`, or with wanted scenario changes a commit that holds main with `sha`
+    merged, their new tests and their scenario files, so that one merge commit brings all of it. What a test task adds
+    goes through the checks of a branch first, and a finding names that task."""
+    if not pinned:
+        return sha
+    repo, pid, main = project["repo_path"], project["id"], project["main_branch"]
+    files = scenario_change.scenario_files(conn, project, pinned)
+    if scenario_change.already_on_main(repo, main_sha, pinned, files):
+        return sha
+    merged = merge_guard.preview(repo, main_sha, sha)
+    if merged.conflict:  # the merge itself says so, as for any branch
+        return sha
+    plain = scenario_change.build(repo, merged.tree, [sha, main_sha], [], {}, f"Merge of {tid} with {main}")
+    for p in pinned:
+        writer = scenario_change.test_task_of(conn, pid, p["id"])
+        try:
+            scenario_change.require_current(repo, main_sha, p["item"], p["commit"], writer)
+        except GateError as e:
+            if e.code != "TESTS_BEHIND":  # git itself failed: nothing the test task can repair
+                raise
+            raise TestsRefused(e.code, e.message, writer) from None
+        added = scenario_change.build(repo, plain, [plain], [(p["item"], p["commit"])], {}, f"New tests of {p['item']}")
+        said = f"task {tid}: the new tests of test task {writer} cannot go to {main}"
+        try:
+            refuse_credentials(repo, plain, added, {"id": writer})
+        except GateError as e:
+            raise GateError(409, e.code, f"{said}. {e.message}") from None
+        found = hygiene.scan(repo, plain, added, hygiene.attribution_rule_on(project))["blockers"]
+        found += [f"not a plain test file: {path}" for path in hygiene.display_keys(
+            scenario_change.not_plain(repo, plain, added))]
+        only = only_a_person(repo, plain, added, merge_guard.preview(repo, plain, added), project["worktree_dir"])
+        found += [f"a test may not bring {path}" for k in ("gates_changed", "dependency_files") for path in only.get(k, [])]
+        if found:
+            raise TestsRefused("MERGE_HYGIENE", f"{said}: {'; '.join(found)[:800]}. Send {writer} back to fix them",
+                               writer)
+    items = ", ".join(p["item"] for p in pinned)
+    return scenario_change.build(repo, plain, [sha, main_sha], [(p["item"], p["commit"]) for p in pinned], files,
+                                 f"Change the scenarios of {items} for {tid}")
 
 
 def approved_gate(conn, pid: str, tid: str) -> dict:
@@ -335,7 +446,10 @@ def _merge_task(conn, bus, project: dict, task: dict, *, actor_type: str, actor_
     main = project["main_branch"]
     sha, keep = approved_to_merge(conn, project, task, approval, actor_type=actor_type, actor_id=actor_id,
                                   auto_review=auto_review)
-    seen = merge_guard.check(repo, branch_sha(repo, main), sha, project["worktree_dir"], tid)
+    require_checked_main(conn, project, task, approval)
+    main_sha, pinned = branch_sha(repo, main), approval["payload"].get("scenario_changes")
+    sha = with_new_tests(conn, project, tid, main_sha, sha, pinned)
+    seen = merge_guard.check(repo, main_sha, sha, project["worktree_dir"], tid)
     if seen.conflict:  # never started, so there is nothing to undo
         _stuck(conn, bus, pid, tid, seen.files, seen.reason)
     msg = scrub_paths(f"Merge {task['branch']}: {task['title']}")
@@ -343,6 +457,7 @@ def _merge_task(conn, bus, project: dict, task: dict, *, actor_type: str, actor_
         merge_commit = merge_checked(repo, main, sha, seen, "--no-ff", "-m", msg)
     except MergeStopped as e:
         _stuck(conn, bus, pid, tid, e.files, e.cause)
+    scenario_change.record_merged(conn, project, tid, pinned)
     return finish_merged(conn, project, task, merge_commit, keep=keep, actor_type=actor_type, actor_id=actor_id)
 
 

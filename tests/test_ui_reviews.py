@@ -4,10 +4,13 @@ on its proposals.
 Skipped when playwright, a browser or ui/dist is missing."""
 
 import json
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 
-from moshpit import appraisal_decide, appraisal_store, db
+from moshpit import appraisal_decide, appraisal_store, db, run_time
+from tests.test_time_api import add as add_row, at  # this file has its own add(): the row helper keeps its name
 from tests.test_ui_compare import DIST, browser  # noqa: F401 - the browser fixture
 from tests.ui_demo import DEMO_ID, seed_demo
 from tests.ui_routes import close_page
@@ -96,6 +99,8 @@ def test_the_history_lists_every_review_and_one_opens(page, server):
 
 
 def test_the_button_says_that_a_review_is_running_and_about_whom(page, server):
+    from playwright.sync_api import expect
+
     url, path = server
     aid = add(path, "running", "A-05")
     detail, held = f"**/v1/projects/{DEMO_ID}", []
@@ -123,8 +128,7 @@ def test_the_button_says_that_a_review_is_running_and_about_whom(page, server):
     c.commit()
     c.close()
     page.reload()
-    page.get_by_role("button", name="Start review").wait_for()
-    assert page.get_by_role("button", name="Start review").is_enabled()
+    expect(page.get_by_role("button", name="Start review")).to_be_enabled()  # off until the page has its data
 
 
 def test_a_review_of_the_whole_crew_is_named_before_the_detail_of_the_project(page, server):
@@ -412,13 +416,51 @@ def test_an_accepted_mix_of_tasks_is_recorded_without_a_gate(page, server):
     assert page.get_by_role("link", name="gate AP-").count() == 0
 
 
-def test_a_change_of_model_can_only_be_rejected(page, server):
+@pytest.mark.parametrize("model, shown", [("opus", "opus"), ("local:box/qwen", "qwen (local, on box)")])
+def test_a_change_of_model_shows_the_old_and_the_new_one_before_the_yes(page, server, model, shown):
     url, path = server
-    aid = propose(path, "model", "a-larger-model")
+    aid = propose(path, "model", model)
     page.goto(f"{url}/reviews/{aid}")
-    button(page, "Reject").wait_for()
-    assert button(page, "Accept").count() == 0 and button(page, "Change").count() == 0
-    assert page.get_by_text("moshpit cannot change an agent's model yet").is_visible()
+    line = page.get_by_text(f"Model: sonnet -> {shown}", exact=True)
+    line.wait_for()
+    assert page.locator(".card", has=line).locator("pre").count() == 0  # no raw setting beside it
+    button(page, "Change").click()
+    page.get_by_label("New model").fill("haiku")
+    page.get_by_text("Model: sonnet -> haiku", exact=True).wait_for()
+    assert fits(page)
+    button(page, "Cancel").click()
+    line.wait_for()
+
+
+def test_the_model_line_names_no_old_model_before_the_agents_are_known(page, server):
+    url, path = server
+    aid = propose(path, "model", "opus")
+    held = []
+    page.route(f"**/v1/projects/{DEMO_ID}", held.append)  # the project's detail, with its agents
+    page.goto(f"{url}/reviews/{aid}")
+    page.get_by_text("Proposed model: opus", exact=True).wait_for()
+    assert page.get_by_text("Model: ", exact=False).filter(has_text="->").count() == 0
+
+
+def test_an_accepted_change_of_model_is_shown_as_done(page, server):
+    url, path = server
+    aid = propose(path, "model", "opus")
+    page.goto(f"{url}/reviews/{aid}")
+    assert decided(page, button(page, "Accept").click).post_data_json == {"action": "accept"}
+    page.get_by_text("accepted, the model is changed").wait_for()
+    # what was written is not kept with the proposal (a person may have changed it), so the card says what was proposed
+    assert page.get_by_text("Proposed model: opus", exact=True).is_visible()
+    assert page.get_by_text("Model: sonnet").count() == 0 and button(page, "Accept").count() == 0
+
+
+def test_an_open_proposal_says_no_state_and_a_reason_that_repeats_the_problem_once(page, server):
+    url, path = server
+    aid = propose(path)  # its reason is the problem's own text
+    page.goto(f"{url}/reviews/{aid}")
+    button(page, "Accept").wait_for()
+    card = page.locator(".card", has=button(page, "Accept"))
+    assert card.get_by_text("Two checks failed.", exact=True).count() == 1
+    assert card.get_by_text("open", exact=True).count() == 0
 
 
 def test_a_refused_decision_says_why_and_shows_how_it_stands(page, server):
@@ -597,3 +639,283 @@ def test_an_older_review_without_these_numbers_still_shows(page, server):
     table = page.locator("table[aria-label='Numbers']")
     table.wait_for()
     assert "n/a" in table.inner_text() and page.get_by_text("Questions to a person").count() == 0
+
+
+def work(path, agent, n, when=100):
+    """`n` tasks of `agent` of the demo project, marked done at `when` seconds and the seconds after."""
+    c = db.connect(path)
+    have = c.execute("SELECT COUNT(*) FROM task WHERE project_id = ?", (DEMO_ID,)).fetchone()[0]
+    for k in range(n):
+        tid = f"U-{have + k + 1}"
+        add_row(SimpleNamespace(db=c), "task", project_id=DEMO_ID, id=tid, uid=tid, phase_id="build", title=tid,
+                status="done", branch=tid, created_by="t", created_at=at(when + k))
+        c.execute("UPDATE task SET agent_id = ?, owns = ? WHERE id = ?", (agent, '["a.py"]', tid))
+        add_row(SimpleNamespace(db=c), "audit_event", project_id=DEMO_ID, uid=f"done-{tid}", ts=at(when + k),
+                actor_type="moshpit", actor_id="moshpit", action="changed task status", object_type="task",
+                object_id=tid, detail='{"to": "done"}', created_at=at(when + k))
+    c.commit()
+    c.close()
+
+
+def test_the_review_view_suggests_a_review_at_ten_done_tasks(page, server):
+    url, path = server
+    work(path, "A-05", 10)
+    page.goto(f"{url}/reviews")
+    page.get_by_text("No review yet").wait_for()  # the view has loaded: the line is either there or not
+    lines = page.locator("p.sub", has_text="Time for a review")
+    assert lines.count() == 1
+    assert lines.first.inner_text().endswith("10 finished tasks, not reviewed yet. Time for a review.")
+    assert fits(page)
+
+
+def ago(seconds):
+    """An ISO timestamp `seconds` ago: the seed clock of the last-change tests, not a wait."""
+    return (datetime.now(UTC) - timedelta(seconds=seconds)).isoformat(timespec="seconds")
+
+
+MIN_REPORT = {"summary": "The last change and the work since it.", "mvp": None, "great": [],
+              "problems": [{"agent": "A-05", "title": "A problem", "text": "Something to fix.", "evidence": [],
+                            "proposal": None}]}  # the seeded proposal attaches to problems[0] when the review is read
+
+
+def seeded(path, *, agent="A-05", kind="model", target="first_pass", before=0.4, tasks=5,
+           verdicts=None, outcomes=None, stuck=0, subject="crew"):
+    """A done review of `subject` with one applied change of `agent` and its window: `tasks` done tasks whose
+    first build run started half an hour ago, so a change applied an hour ago covers them. `verdicts`, `outcomes`
+    and `stuck` fill the window with reviews, test results and stuck gates."""
+    c = db.connect(path)
+    ns = SimpleNamespace(db=c)
+    now = run_time.seconds(db.now())
+    aid = appraisal_store.add(c, DEMO_ID, subject, "all", None, now + 3600, "done", "kit",
+                              {"now": {"agents": {}, "roles": {}}, "before": None})
+    c.execute("UPDATE appraisal SET report = ? WHERE id = ?", (json.dumps(MIN_REPORT), aid))
+    if kind in ("agent_text", "role_text"):
+        add_row(ns, "approval", project_id=DEMO_ID, id=f"AP-{aid}", uid=f"AP-{aid}", gate="role", title="gate",
+                agent_id=agent, payload="{}", configured_mode="human", mode="human", status="approved",
+                decided_at=ago(3600), created_at=ago(7200))
+        add_row(ns, "appraisal_proposal", project_id=DEMO_ID, appraisal_id=aid, section="problems", item=0,
+                agent=agent, kind=kind, text="t", reason="r", target=target, target_value=before,
+                state="accepted", approval_id=f"AP-{aid}")
+    else:
+        add_row(ns, "appraisal_proposal", project_id=DEMO_ID, appraisal_id=aid, section="problems", item=0,
+                agent=agent, kind=kind, text="t", reason="r", target=target, target_value=before,
+                state="accepted", applied_at=ago(3600))
+    have = c.execute("SELECT COUNT(*) FROM task WHERE project_id = ?", (DEMO_ID,)).fetchone()[0]
+    for k in range(tasks):
+        tid = f"W-{have + k + 1}"
+        start = ago(1800 - 10 * k)
+        add_row(ns, "task", project_id=DEMO_ID, id=tid, uid=tid, phase_id="build", title=tid, status="done",
+                branch=tid, created_by="t", created_at=start)
+        c.execute("UPDATE task SET agent_id = ?, owns = ? WHERE id = ?", (agent, '["a.py"]', tid))
+        add_row(ns, "audit_event", project_id=DEMO_ID, uid=f"done-{tid}", ts=start, actor_type="moshpit",
+                actor_id="moshpit", action="changed task status", object_type="task", object_id=tid,
+                detail='{"to": "done"}', created_at=start)
+        add_row(ns, "run", project_id=DEMO_ID, id=f"WR-{tid}", uid=f"WR-{tid}", agent_id=agent, task_id=tid,
+                mode="build", status="finished", exit_reason="completed", started_at=start, ended_at=ago(1700),
+                created_at=start)
+        if verdicts:
+            add_row(ns, "review", project_id=DEMO_ID, uid=f"rv-{tid}", task_id=tid, verdict=verdicts[k % len(verdicts)],
+                    summary="", findings="[]", created_at=ago(1750))
+        if outcomes and k < len(outcomes):
+            add_row(ns, "test_result", project_id=DEMO_ID, uid=f"tr-{tid}", task_id=tid, kind="tests",
+                    command="scripts/test.sh", outcome=outcomes[k], ran_at=ago(1740))
+        if k < stuck:
+            add_row(ns, "approval", project_id=DEMO_ID, id=f"AP-{aid}-s{k}", uid=f"AP-{aid}-s{k}", gate="stuck",
+                    title=f"stuck {k}", agent_id=agent, task_id=tid, payload="{}", configured_mode="human",
+                    mode="human", status="open", created_at=ago(1750))
+    c.commit()
+    c.close()
+    return aid
+
+
+def test_the_last_change_line_shows_each_number_as_the_numbers_table_formats_it(page, server):
+    url, path = server
+    seeded(path, agent="A-01", target="stuck", before=2, stuck=2)
+    seeded(path, agent="A-05", target="first_pass", before=0.4, verdicts=["approve"] * 5)
+    seeded(path, agent="A-06", target="test_fail_rate", before=None, outcomes=["pass", "fail"])
+    seeded(path, agent="A-07", target="review_rounds", before=1.5,
+           verdicts=["approve", "changes", "approve", "changes", "approve"])
+    aid = review_id(path)
+    page.goto(f"{url}/reviews/{aid}")
+    lines = page.locator("p.sub", has_text="Last change for")
+    lines.first.wait_for()  # the review and the project's detail arrive after the page load; all four lines render in one commit
+    assert [t for t in lines.all_inner_texts()] == [
+        "Last change for Riff Raff: Change the model. Stuck: 2 before, 2 after.",
+        "Last change for Garage Gus: Change the model. First pass: 40% before, 100% after.",
+        "Last change for Neon Nina: Change the model. Test fails: n/a before, 50% after.",
+        "Last change for Sir Nitpick: Change the model. Review rounds: 1.5 before, 1.0 after.",
+    ]
+    assert fits(page)
+
+
+def review_id(path):
+    """The id of a done review of the demo project: any of the seeded ones answers the same four lines."""
+    return db.connect(path).execute("SELECT id FROM appraisal WHERE project_id = ? AND state = 'done'"
+                                    " ORDER BY created_at DESC, rowid DESC LIMIT 1", (DEMO_ID,)).fetchone()[0]
+
+
+def test_a_change_with_too_few_tasks_since_says_too_early(page, server):
+    url, path = server
+    aid = seeded(path, tasks=4, verdicts=["approve"] * 4)
+    page.goto(f"{url}/reviews/{aid}")
+    page.get_by_text("Last change for Garage Gus: Change the model. Too early to say.").wait_for()
+    assert fits(page)
+
+
+def test_the_last_change_line_waits_for_the_agents_name(page, server):
+    url, path = server
+    aid = seeded(path, verdicts=["approve"] * 5)
+    held = []
+    page.route(f"**/v1/projects/{DEMO_ID}", held.append)
+    page.goto(f"{url}/reviews/{aid}")
+    page.get_by_role("heading", name="What was great").wait_for()  # the review is shown, the detail still held
+    assert held
+    assert "Last change" not in page.locator("main.content").inner_text()
+    assert page.get_by_role("heading", name="Did the last change help?").count() == 0  # the heading waits for the line
+    for route in held:
+        route.continue_()
+    page.unroute(f"**/v1/projects/{DEMO_ID}")
+    page.get_by_text("Last change for Garage Gus: Change the model. First pass: 40% before, 100% after.").wait_for()
+    assert fits(page)
+
+
+def test_a_long_stage_name_wraps_as_plain_text(page, server):
+    url, path = server
+    aid = seeded(path, verdicts=["approve"] * 5)
+    c = db.connect(path)
+    c.execute("UPDATE agent SET stage_name = ? WHERE id = 'A-05'",
+              ("<b>Garage</b> Gus with a stage name long enough that it must wrap on a narrow phone screen",))
+    c.commit()
+    c.close()
+    page.goto(f"{url}/reviews/{aid}")
+    line = page.locator("p.sub", has_text="Last change for").first
+    line.wait_for()
+    assert "<b>Garage</b> Gus with a stage name long enough" in line.inner_text()  # the raw characters, as text
+    assert line.locator("b").count() == 0  # never as markup
+    assert fits(page)
+
+
+def test_the_last_change_lines_sit_under_their_heading_as_one_list(page, server):
+    url, path = server
+    seeded(path, agent="A-01", target="stuck", before=2, stuck=2)
+    seeded(path, agent="A-05", target="first_pass", before=0.4, verdicts=["approve"] * 5)
+    aid = review_id(path)
+    page.goto(f"{url}/reviews/{aid}")
+    head = page.get_by_role("heading", name="Did the last change help?", level=2)
+    head.wait_for()  # the review and the project's detail arrive after the page load; the heading and the lines render together
+    great = page.get_by_role("heading", name="What was great")
+    assert head.evaluate("el => el.tagName") == great.evaluate("el => el.tagName")  # the same element as "What was great"
+    lines = page.locator("p.sub", has_text="Last change for")
+    lines.last.wait_for()
+    assert lines.count() == 2
+    parents = lines.evaluate_all("els => els.map(el => el.parentElement === els[0].parentElement)")
+    assert all(parents)  # one list: every line in a single container
+    first = lines.nth(0).bounding_box()
+    second = lines.nth(1).bounding_box()
+    assert second["y"] - (first["y"] + first["height"]) <= 8  # close together: the 18 px grid gap between the lines is gone
+    assert fits(page)
+
+
+def test_the_heading_is_gone_when_no_change_helped(page, server):
+    url, path = server
+    aid = seeded(path, kind="none")  # a change of kind none is no change: the review has no last-change line
+    page.goto(f"{url}/reviews/{aid}")
+    page.get_by_role("heading", name="What was great").wait_for()  # the review is shown: the heading is either there or not
+    assert page.get_by_role("heading", name="Did the last change help?").count() == 0
+    assert page.locator("p.sub", has_text="Last change for").count() == 0
+    assert fits(page)
+
+
+def test_the_suggestion_counts_since_the_last_review_and_not_all(page, server):
+    url, path = server
+    work(path, "A-05", 4)  # done before the review: not counted
+    c = db.connect(path)
+    # the review ends at 500 s of the test clock: the four tasks above are before it, the ten below are after
+    appraisal_store.add(c, DEMO_ID, "A-05", "7d", run_time.seconds(at(0)), run_time.seconds(at(500)), "done", "kit", {})
+    c.commit()
+    c.close()
+    work(path, "A-05", 10, when=600)
+    page.goto(f"{url}/reviews")
+    lines = page.locator("p.sub", has_text="Time for a review")
+    lines.first.wait_for()
+    assert lines.count() == 1
+    assert lines.first.inner_text().endswith("10 finished tasks since the last review. Time for a review.")
+    assert fits(page)
+
+
+def test_clicking_the_name_in_the_line_selects_that_agent_under_who(page, server):
+    url, path = server
+    work(path, "A-05", 10)
+    page.goto(f"{url}/reviews")
+    lines = page.locator("p.sub", has_text="Time for a review")
+    lines.first.wait_for()
+    page.get_by_role("button", name="Garage Gus").click()
+    assert page.get_by_label("Who").input_value() == "A-05"
+    assert page.get_by_role("button", name="Start review").is_visible()  # a selection starts nothing
+    assert page.locator("p.sub", has_text="more").count() == 0  # one due: no count line at all
+    assert fits(page)
+
+
+def test_more_than_three_agents_due_show_three_lines_and_a_count(page, server):
+    url, path = server
+    for agent in ("A-01", "A-05", "A-06", "A-08"):
+        work(path, agent, 10)
+    page.goto(f"{url}/reviews")
+    lines = page.locator("p.sub", has_text="Time for a review")
+    lines.first.wait_for()
+    assert lines.count() == 3
+    assert page.get_by_text("and 1 more").is_visible()
+    assert fits(page)
+
+
+def test_the_line_names_no_agent_until_the_project_has_loaded(page, server):
+    url, path = server
+    work(path, "A-05", 10)
+    held = []
+    page.route(f"**/v1/projects/{DEMO_ID}", held.append)  # who A-05 is stands in the detail of the project
+    page.goto(f"{url}/reviews")
+    page.get_by_text("No review yet").wait_for()  # the reviews arrived: a line would be there if the name were known
+    assert held  # the detail had not arrived
+    assert page.locator("p.sub", has_text="Time for a review").count() == 0
+    for route in held:
+        route.continue_()
+    page.unroute(f"**/v1/projects/{DEMO_ID}")
+    page.locator("p.sub", has_text="Time for a review").first.wait_for()
+    assert fits(page)
+
+
+def test_the_name_button_in_the_line_is_tappable_on_a_phone(page, server):
+    url, path = server
+    work(path, "A-05", 10)
+    page.goto(f"{url}/reviews")
+    lines = page.locator("p.sub", has_text="Time for a review")
+    lines.first.wait_for()
+    button = page.get_by_role("button", name="Garage Gus")
+    if page.viewport_size["width"] <= 900:  # the width the touch-height media query lives under
+        assert button.bounding_box()["height"] >= 44  # the height the other controls keep on a phone
+    assert fits(page)
+
+
+def test_the_count_of_more_agents_waits_for_the_project_to_load(page, server):
+    url, path = server
+    for agent in ("A-01", "A-05", "A-06", "A-08"):
+        work(path, agent, 10)
+    held = []
+    page.route(f"**/v1/projects/{DEMO_ID}", held.append)  # the count needs the detail of the project
+    page.goto(f"{url}/reviews")
+    page.get_by_text("No review yet").wait_for()  # the reviews arrived: a count line would be there if the detail were
+    assert held  # the detail had not arrived
+    assert page.get_by_text("and 1 more").count() == 0
+    for route in held:
+        route.continue_()
+    page.unroute(f"**/v1/projects/{DEMO_ID}")
+    page.get_by_text("and 1 more").wait_for()
+    assert fits(page)
+
+
+def test_under_ten_done_tasks_the_review_view_suggests_nothing(page, server):
+    url, path = server
+    work(path, "A-05", 9)
+    page.goto(f"{url}/reviews")
+    page.get_by_text("No review yet").wait_for()
+    assert page.locator("p.sub", has_text="Time for a review").count() == 0

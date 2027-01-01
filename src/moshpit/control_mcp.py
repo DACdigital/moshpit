@@ -298,14 +298,15 @@ def install(app: FastAPI) -> MCPServer:
         `inbox_only`: true gives only PO questions and proposals, false leaves them out."""
         with conn() as c:
             need_project(c, project_id)
-            return {"items": approvals.list_approvals(c, project_id, status, inbox_only)}
+            return {"items": approvals.list_approvals(c, project_id, status, inbox_only,
+                                                      merge_on_github=app.state.flow.merge_on_github)}
 
     @tool
     async def get_approval(project_id: str, approval_id: str) -> dict:
         """One approval with its payload, answer and draft answer. The Discovery gate also gives the brief, the
         architecture and the estimate (`documents`) and their fingerprint (`seen`), which decide needs to approve it."""
         with conn() as c:
-            a = approvals.get(c, project_id, approval_id)
+            a = approvals.get(c, project_id, approval_id, merge_on_github=app.state.flow.merge_on_github)
             seen = signing_print(c, project_id, approval_id)  # first: a write after it refuses the signature
             if seen is not None:
                 p = dict(c.execute("SELECT * FROM project WHERE id = ?", (project_id,)).fetchone())
@@ -327,8 +328,8 @@ def install(app: FastAPI) -> MCPServer:
     @tool
     async def decide(ctx: Context, project_id: str, approval_id: str, outcome: str, reason: str,
                      note: str | None = None, answer: dict | str | list | None = None, covers: str | None = None,
-                     seen: dict[str, str] | None = None) -> dict:
-        """Decide an approval: outcome approve, reject, answer (questions and stuck gates) or withdraw (a gate raised by mistake: no replan, nothing sent to anyone). Refused unless a human
+                     seen: dict[str, str] | None = None, until: str | None = None) -> dict:
+        """Decide an approval: outcome hold (a merge waits until the task `until` has merged), approve, reject, answer (questions and stuck gates) or withdraw (a gate raised by mistake: no replan, nothing sent to anyone). Refused unless a human
         turned on mcp_can_decide for the project. A reason is required; it goes to the audit log with your name.
         `covers` (approve only) records a PO decision that answers the same narrow gates from now on, e.g.
         "risky Bash(npm install*)" or "spec T-35": one command or one spec, no wider wildcards. To approve the
@@ -359,7 +360,7 @@ def install(app: FastAPI) -> MCPServer:
 
                 a = approvals.decide(c, app.state.bus, project_id, approval_id, outcome, decider_kind="mcp",
                                      decider_id=caller_of(ctx), note=note, answer=answer, reason=reason, effects=effects,
-                                     seen=seen)
+                                     seen=seen, until=until)
             record(ctx, "decide", project_id, approval_id=approval_id, outcome=outcome, reason=reason, note=note,
                    answer=answer)
             return {**a, "effects": fx} if fx else a
@@ -376,7 +377,8 @@ def install(app: FastAPI) -> MCPServer:
             out = overview_data(app, c)
             if project_id:
                 need_project(c, project_id)
-                out["next"] = next_action.compute(c, project_id, mgr())
+                out["next"] = next_action.compute(c, project_id, mgr(),
+                                                  merge_on_github=app.state.flow.merge_on_github)
             return out
 
     @tool

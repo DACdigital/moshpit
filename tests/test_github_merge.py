@@ -7,6 +7,7 @@ import subprocess
 import pytest
 
 from moshpit.flow import github_main, github_merge
+from moshpit.gates.errors import GateError
 from tests.test_flow import build_flow  # noqa: F401  (build_flow is a fixture)
 from tests.test_merge_on_github import approved_at_the_gate
 from tests.test_pr_ready import app  # noqa: F401  (app is a fixture)
@@ -98,9 +99,11 @@ def m(app):  # noqa: F811
         now[0] += later
         with app.flow.conn() as c:
             project = app.flow.project(c, "demo")
-            return github_merge.step(
+            # as the flow calls it: a main that moved since the merge check is checked again, then the step runs again
+            return app.flow._merge_on_checked_main(c, "demo", tid, lambda: {"step": github_merge.step(
                 c, project, tid, bus=app.flow.bus, memory=memory, runner=runner, actor_type="human", actor_id="owner",
-                auto_review=True, stopping=stopping, take_main=lambda: github_main.take(c, project, bus=app.flow.bus))
+                auto_review=True, stopping=stopping,
+                take_main=lambda: github_main.take(c, project, bus=app.flow.bus))})["step"]
 
     server.step = step
     server.merge_now = lambda: (step(), step(later=120))[1]  # the first look starts the quiet time
@@ -238,21 +241,39 @@ def test_a_pull_request_that_a_person_merged_is_taken_over(m):
     done(m)
 
 
-def test_the_merge_check_is_not_run_again_while_github_is_waited_for(m, monkeypatch):
+def main_moves(m):
+    """GitHub's main has a commit that the merge check of the card did not see."""
+    repo = m.app.f.repo
+    (repo / "notes.txt").write_text("a note\n")
+    run_git(repo, "add", "notes.txt")
+    run_git(repo, "commit", "-q", "-m", "main moves")
+    run_git(repo, "push", "-q", "-f", str(m.app.server), "main:main")
+
+
+@pytest.mark.parametrize(("moves", "runs"), [(False, []), (True, [1])], ids=["main as checked", "main moved"])
+def test_the_merge_check_runs_once_for_a_main_that_moved(m, monkeypatch, moves, runs):
     from moshpit.flow import checks
 
     ran, real = [], checks.merged_with_main
     monkeypatch.setattr(checks, "merged_with_main", lambda *a, **k: (ran.append(1), real(*a, **k))[1])
+    if moves:
+        main_moves(m)
     m.step()
     m.step(later=1)
-    assert ran == [1]
+    assert ran == runs
+    assert m.step(later=120) == github_merge.Step("done", "merged")
 
 
-def test_a_failed_merge_check_stops(m, monkeypatch):
+def test_a_failed_merge_check_on_a_main_that_moved_withdraws_the_card(m, monkeypatch):
     from moshpit.flow import checks
 
+    main_moves(m)
     monkeypatch.setattr(checks, "merged_with_main", lambda *a, **k: {"ok": False, "reason": "tests_fail"})
-    assert m.step() == github_merge.Step("stop", "merge_check", ("tests_fail",)) and [end for end, _ in m.calls] == ["pull"]
+    with pytest.raises(GateError) as e:
+        m.step()
+    assert e.value.code == "MERGE_CHECK" and "main has moved" in e.value.message
+    assert [end for end, _ in m.calls] == ["pull"] and not m.merge_calls()
+    assert [r["status"] for r in m.app.f.sql("SELECT status FROM approval WHERE gate = 'merge' ORDER BY rowid DESC LIMIT 1")] == ["withdrawn"]
 
 
 def test_the_quiet_time_is_counted_from_the_last_change():
@@ -265,3 +286,12 @@ def test_the_quiet_time_is_counted_from_the_last_change():
     memory.forget("T-1")
     now[0] += 3
     assert memory.unchanged_for("T-1", ("b",)) == 0
+
+
+def test_a_wanted_scenario_change_is_not_merged_on_github(m):
+    # GitHub merges the branch as it is: the new tests of the change would not reach main
+    sql(m, "UPDATE approval SET payload = json_set(payload, '$.scenario_changes', json('[{\"id\": \"SC-1\"}]'))"
+           " WHERE gate = 'merge'")
+    with pytest.raises(GateError) as e:
+        m.step()
+    assert e.value.code == "CHANGE_NOT_ON_GITHUB" and not m.merge_calls()

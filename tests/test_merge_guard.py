@@ -92,7 +92,8 @@ class Case:
                      " VALUES ('p','T-1',?,'ph','t','review','task/T-1','t',?)", (db.new_uid(), now))
         conn.execute("INSERT INTO approval (project_id, id, uid, gate, title, task_id, payload, configured_mode, mode,"
                      " status, decider_kind, created_at) VALUES ('p','A-1',?,'merge','m','T-1',?,'human','human',"
-                     "'approved','human',?)", (db.new_uid(), json.dumps({"head": self.head}), now))
+                     "'approved','human',?)", (db.new_uid(), json.dumps(  # its merge check ran on the main of now
+                         {"head": self.head, "main_head": run_git(repo, "rev-parse", "main").strip()}), now))
         conn.execute("INSERT INTO test_result (project_id, uid, task_id, kind, command, commit_sha, outcome, ran_at)"
                      " VALUES ('p',?,'T-1','tests','fake-test',?,'pass',?)", (db.new_uid(), self.head, now))
         audit.record(conn, "p", "started review", "task", "T-1", {"run": "A-7.1", "commit": self.head}, actor_type="moshpit")
@@ -397,7 +398,8 @@ def test_an_approved_merge_of_a_path_of_moshpit_goes_back_to_the_builder(build_f
     f.c.app.state.flow.auto_review = False  # a person decides without a review: this one has not reported yet
     f.ok(f.post(f"/tasks/{tid}/checks/run"))
     a = open_gate(f.c.app, gate="merge", title="merge", task_id=tid, role=f.task(tid)["role_id"], payload={
-        "branch": f.task(tid)["branch"], "head": run_git(wt, "rev-parse", "HEAD"), "outside_owns": [".worktrees"]})
+        "branch": f.task(tid)["branch"], "head": run_git(wt, "rev-parse", "HEAD"), "outside_owns": [".worktrees"],
+        "main_head": run_git(f.repo, "rev-parse", "main")})
     m = f.ok(f.decide(a["id"]))["effects"]["merge"]
     assert m["outcome"] == "failed" and m["code"] == "MERGE_HYGIENE", m
     f.until(lambda: f.sql("SELECT 1 FROM start_queue WHERE task_id = ?", tid), "the builder waits for the review to end")

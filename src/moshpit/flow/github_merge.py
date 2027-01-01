@@ -1,9 +1,10 @@
-"""Merge an approved task by its pull request on GitHub: one step, which the caller repeats while it says "wait". One step
-at a time per project. Nothing calls it yet.
+"""Merge an approved task by its pull request on GitHub: one step, which the caller (`FlowService.github_pass`) repeats
+while it says "wait". One step at a time per project.
 
 The merge is claimed in the database (`forge_state` 'merging' and an audit row) before the merge call. A claim whose
 answer was lost stays, and the next step asks GitHub first."""
 
+import functools
 import sqlite3
 import threading
 import time
@@ -12,10 +13,11 @@ from dataclasses import dataclass
 
 from moshpit import audit, db, stops
 from moshpit.events import EventBus
-from moshpit.flow import acceptance, checks, forge_flow, merge, merge_checks, merge_guard
+from moshpit.flow import forge_flow, merge, merge_checks, merge_guard
 from moshpit.flow.gitio import REPO_LOCK, branch_sha, git
 from moshpit.gates import tasks
-from moshpit.integrations import config, forge, forge_config, forge_merge
+from moshpit.gates.errors import GateError
+from moshpit.integrations import forge, forge_config, forge_merge
 
 ACTION = "github merge"
 _REFUSED = (405, 409, 422)  # only these say for sure that nothing was merged
@@ -34,7 +36,6 @@ class Memory:
     def __init__(self, clock: Callable[[], float] = time.monotonic):
         self._clock = clock
         self._quiet: dict[str, tuple[tuple, float]] = {}
-        self.checked: dict[str, tuple[str, str]] = {}  # task -> (commit, main) whose merge check passed
 
     def unchanged_for(self, tid: str, snapshot: tuple) -> float:
         seen, since = self._quiet.get(tid, (None, 0.0))
@@ -58,13 +59,12 @@ class _Run:
     take_main: Callable[[], dict | None]
     actor: dict[str, str]
     auto_review: bool
-    timeout: int
     ask: Callable[[], None]  # raises forge.Stopped while a stop holds
 
 
 def step(conn: sqlite3.Connection, project: dict, tid: str, *, bus: EventBus, memory: Memory, take_main: Callable[[], dict | None],
          actor_type: str, actor_id: str, auto_review: bool, runner: forge.Runner = forge.default_runner,
-         stopping: threading.Event | None = None, timeout: int = checks.TIMEOUT_S) -> Step:
+         stopping: threading.Event | None = None) -> Step:
     """`take_main`: `github_main.take` for this project. Raises GateError when a local rule refuses the merge, as a
     local merge does. Call it with no transaction open: it waits for the network."""
     mode = forge_flow._wanted(conn, project)
@@ -80,7 +80,7 @@ def step(conn: sqlite3.Connection, project: dict, tid: str, *, bus: EventBus, me
         host = forge_merge.GitHubMerge(mode.config.owner_repo, mode.config.token(), forge.asked_first(runner, ask),
                                        mode.config.data_dir)
         run = _Run(conn, bus, project, tid, host, memory, take_main,
-                   {"actor_type": actor_type, "actor_id": actor_id}, auto_review, timeout, ask)
+                   {"actor_type": actor_type, "actor_id": actor_id}, auto_review, ask)
         task = tasks.get(conn, pid, tid)
         if task["forge_state"] == "merging" and (out := _ask_first(run, task)):
             return out
@@ -89,6 +89,26 @@ def step(conn: sqlite3.Connection, project: dict, tid: str, *, bus: EventBus, me
         return Step("held", "stopped")
     except (forge.ForgeError, forge_config.TokenFileError):
         return Step("wait", "github")
+
+
+def merged_there(conn: sqlite3.Connection, project: dict, tid: str, *, runner: forge.Runner = forge.default_runner,
+                 stopping: threading.Event | None = None) -> bool:
+    """Is the task's pull request merged on GitHub? One read, no change. False when nobody can tell."""
+    mode = forge_flow._wanted(conn, project)
+    number = tasks.get(conn, project["id"], tid)["pr_number"]
+    if mode is None or not mode.on or mode.config is None or not number:
+        return False
+
+    def ask() -> None:
+        if (stopping is not None and stopping.is_set()) or stops.holds_posts(conn, project["id"], tid):
+            raise forge.Stopped
+
+    try:
+        host = forge_merge.GitHubMerge(mode.config.owner_repo, mode.config.token(), forge.asked_first(runner, ask),
+                                       mode.config.data_dir)
+        return host.pull(int(number)).merged
+    except (forge.Stopped, forge.ForgeError, forge_config.TokenFileError):
+        return False
 
 
 def _merge(run: _Run) -> Step:
@@ -106,6 +126,10 @@ def _merge(run: _Run) -> Step:
     try:
         with REPO_LOCK:  # refuse before the slow work; the claim asks again, so nothing here is kept
             approval = merge.approved_gate(conn, pid, tid)
+            if approval["payload"].get("scenario_changes"):
+                raise GateError(409, "CHANGE_NOT_ON_GITHUB", f"task {tid} carries a wanted scenario change, and a merge "
+                                "on GitHub cannot bring its new tests. Turn merging on GitHub off for this merge, or "
+                                "withdraw the change")
             sha, _ = merge.approved_to_merge(conn, project, task, approval, auto_review=run.auto_review, **run.actor)
     finally:
         conn.rollback()
@@ -116,15 +140,8 @@ def _merge(run: _Run) -> Step:
     with REPO_LOCK:
         main_sha = branch_sha(project["repo_path"], main)
         merge_guard.check(project["repo_path"], main_sha, sha, project["worktree_dir"], tid)
-    if run.memory.checked.get(tid) != (sha, main_sha):  # not again while GitHub's checks run
-        spec = acceptance.should_run(conn, project, task)
-        commands = checks.merge_commands(conn, project, task, spec)
-        conn.commit()
-        merged = checks.merged_with_main(project, task, **commands, timeout=run.timeout, main_sha=main_sha, head_sha=sha,
-                                         data_dir=config.data_dir_of(conn))
-        if not merged["ok"]:
-            return Step("stop", "merge_check", (merged["reason"],))
-        run.memory.checked[tid] = (sha, main_sha)
+        # the main just taken is not the checked one: merge.MainMoved, and the caller runs the merge check again
+        merge.require_checked_main(conn, project, task, approval)
 
     # Everything below is read now, right before the claim: no stored answer decides.
     ours = {r["github_review_id"] for r in conn.execute(
@@ -170,6 +187,7 @@ def _merge(run: _Run) -> Step:
         if got_sha != sha or branch_sha(project["repo_path"], main) != main_sha:
             return None
         merge_guard.check(project["repo_path"], main_sha, sha, project["worktree_dir"], tid)
+        merge.require_checked_main(conn, project, task, approval)
         return keep
 
     claim = _claim(run, {"commit": sha, "pr": number, "was": task["forge_state"]}, still)
@@ -188,13 +206,26 @@ def _merge(run: _Run) -> Step:
     return _take_back(run, claim, commit)
 
 
+def _on_merged[**P](part: Callable[P, Step]) -> Callable[P, Step]:
+    """`part` runs when GitHub has the merge: a local rule that refuses there says so."""
+    @functools.wraps(part)
+    def marked(*args: P.args, **kwargs: P.kwargs) -> Step:
+        try:
+            return part(*args, **kwargs)
+        except GateError as e:
+            e.merged = True
+            raise
+    return marked
+
+
+@_on_merged
 def _take_over(run: _Run, task: dict, pull: forge_merge.Pull) -> Step:
     """A person merged the pull request. The gate and the review must cover what they merged."""
     conn, project, pid, tid = run.conn, run.project, run.project["id"], run.tid
     if pull.base != project["main_branch"]:
-        return Step("stop", "base")
+        return Step("stop", "merged_base")
     if merge.approved_gate(conn, pid, tid)["payload"].get("head") != pull.head:
-        return Step("stop", "head_moved")
+        return Step("stop", "merged_head")
 
     def covered(task: dict) -> bool | None:
         merge.approved_gate(conn, pid, tid)  # still approved; its head was compared above
@@ -217,7 +248,7 @@ def _ask_first(run: _Run, task: dict) -> Step | None:
     claim = {"commit": row["commit_id"], "pr": row["pr"], "keep": bool(row["keep"]), "was": row["was"]}
     pull = run.host.pull(claim["pr"])
     if pull.merged:
-        return _take_back(run, claim, str(pull.merge_commit)) if pull.head == claim["commit"] else Step("stop", "head_moved")
+        return _take_back(run, claim, str(pull.merge_commit)) if pull.head == claim["commit"] else Step("stop", "merged_head")
     _release(run, claim, "not merged")
     return None if pull.state == "open" else Step("stop", "closed")
 
@@ -259,6 +290,7 @@ def _release(run: _Run, claim: dict, why: str, words: str = "") -> None:
     run.conn.commit()
 
 
+@_on_merged
 def _take_back(run: _Run, claim: dict, merge_commit: str) -> Step:
     """GitHub has the merge. The task is done once the project's main has it too."""
     conn, project, pid, tid = run.conn, run.project, run.project["id"], run.tid

@@ -43,6 +43,8 @@ ARCHITECT = "named by the architect"  # the reason of a test command no file hol
 # Lock files whose setup line moshpit suggests. Such a suggestion holds nothing back until a person accepts it.
 LOCK_FILES = {"uv.lock": "uv sync", "package-lock.json": "npm ci"}
 SUGGESTED = "suggested by moshpit because of this lock file, nothing runs until you accept it"
+FOUND = "found by moshpit in the project's test files, nothing runs until you accept it"
+FOUND_COMMAND = "python3 -m unittest"  # the command the test files it finds can run (flow/sync.py)
 
 
 def suggestions() -> list[str]:
@@ -348,18 +350,23 @@ def skipped(conn: sqlite3.Connection, project_id: str) -> list[dict[str, str]]:
 
 def accepted(conn: sqlite3.Connection, project_id: str) -> list[dict]:
     """The operator's commands (`argv`) and settings (`value`); the other key is None. `dropped`: the repository no
-    longer has it, and it stays in force until removed."""
-    rows = conn.execute("SELECT c.name, c.argv, c.value, c.set_by, c.set_at, r.name IS NULL AS gone FROM"
+    longer has it, and it stays in force until removed. A command typed in the page was never in the repository: its
+    adoption (reason FOUND, no source file) says so, and nothing about it is dropped."""
+    rows = conn.execute("SELECT c.name, c.argv, c.value, c.set_by, c.set_at, r.name IS NULL AS gone,"
+                        " p.reason AS adopted_reason, p.source_file AS adopted_from FROM"
                         " (SELECT project_id, name, argv, NULL AS value, set_by, set_at FROM project_command UNION ALL"
                         " SELECT project_id, key, NULL, value, set_by, set_at FROM project_setting) c"
                         " LEFT JOIN repo_command r ON r.project_id = c.project_id AND r.name = c.name"
+                        " LEFT JOIN command_proposal p ON p.id = (SELECT MAX(id) FROM command_proposal cp"
+                        " WHERE cp.project_id = c.project_id AND cp.name = c.name AND cp.state = 'adopted')"
                         " WHERE c.project_id = ? ORDER BY c.value IS NOT NULL, c.name", (project_id,)).fetchall()
     line = _unasked_line(conn, project_id)
-    unasked = bool(line) and _allowed_unasked(conn, project_id)
+    unasked = bool(line and _allowed_unasked(conn, project_id))
     test = {"unasked": unasked, "offer": None if unasked or _declined(conn, project_id) else line}
     return [{**(test if r["name"] == "test" else {}), "name": r["name"], "argv": r["argv"] and json.loads(r["argv"]),
              "value": None if r["value"] is None else json.loads(r["value"]), "set_by": r["set_by"], "set_at": r["set_at"],
-             "dropped": bool(r["gone"])} for r in rows]
+             "dropped": bool(r["gone"]) and not (r["adopted_reason"] == FOUND and r["adopted_from"] is None)}
+            for r in rows]
 
 
 _PLAIN_WORD = re.compile(r"[A-Za-z0-9_.,:/@%+=-]+\Z")  # a shell reads such a word as it is written
@@ -379,23 +386,35 @@ def _unasked_line(conn: sqlite3.Connection, project_id: str) -> str | None:
     return line if line and repo and not repo["code"] and repo["text"].strip() == line else None
 
 
-def _allowed_unasked(conn: sqlite3.Connection, project_id: str) -> bool:
+def _allowed_unasked(conn: sqlite3.Connection, project_id: str) -> dict | None:
     """A person accepted this command knowing that builders run it without asking. The newest answer of a person
-    decides, and one that does not say yes (every accept before the sentence) means no."""
+    decides, and one that does not say yes (every accept before the sentence) means no. Returns that yes: only one
+    with `flags` was given to the sentence that names the verbosity flags."""
     accept = conn.execute("SELECT actor_type, detail FROM audit_event WHERE project_id = ? AND object_id = 'test'"
                           " AND action IN ('command.adopted', 'command.set', 'command.unasked',"
                           " 'command.asking', 'command.ask_each_time') ORDER BY id DESC LIMIT 1", (project_id,)).fetchone()
     if not accept or accept["actor_type"] != "human":
-        return False
+        return None
     detail = json.loads(accept["detail"])
-    return detail.get("unasked") is True and detail.get("argv") == get(conn, project_id, "test")
+    yes = detail.get("unasked") is True and detail.get("argv") == get(conn, project_id, "test")
+    return detail if yes else None
 
 
-def runs_unasked(conn: sqlite3.Connection, project_id: str, command: str) -> bool:
-    """Whether an agent may run this shell command without a card. Only blanks, tabs and newlines are trimmed, which
-    a shell ignores too: any other character is part of a word."""
+# They only change how much a test run prints.
+_VERBOSITY = frozenset({"-q", "-qq", "--quiet", "-v", "-vv", "--verbose"})
+
+
+def runs_unasked(conn: sqlite3.Connection, project_id: str, command: str) -> str | None:
+    """The accepted line when an agent may run this shell command without a card: that line, alone or with verbosity
+    flags after it when the yes covers them. Only blanks, tabs and newlines are trimmed, which a shell ignores too: any other character is part
+    of a word."""
     line = _unasked_line(conn, project_id)
-    return command.strip(" \t\n") == line and _allowed_unasked(conn, project_id)
+    text = command.strip(" \t\n")
+    if not line or text != line and not (
+            text.startswith(line + " ") and all(w in _VERBOSITY for w in text[len(line) + 1:].split(" "))):
+        return None
+    yes = _allowed_unasked(conn, project_id)
+    return line if yes and (text == line or yes.get("flags") is True) else None
 
 
 def _declined(conn: sqlite3.Connection, project_id: str) -> bool:
@@ -438,7 +457,8 @@ def allow_unasked(conn: sqlite3.Connection, project_id: str, line: str, by: str)
         raise CommandError("PROPOSAL_CHANGED", "the test command changed since it was shown",
                            "reload the project commands and review it")
     audit.record(conn, project_id, "command.unasked", "command", "test",
-                 {"name": "test", "argv": get(conn, project_id, "test"), "unasked": True}, actor_type="human",
+                 {"name": "test", "argv": get(conn, project_id, "test"), "unasked": True, "flags": True},
+                 actor_type="human",
                  actor_id=by)
 
 
@@ -466,6 +486,8 @@ def waiting(conn: sqlite3.Connection, project_id: str, name: str) -> str | None:
         return None
     if offer_ and offer_["reason"] == ARCHITECT:
         return f"The {_label(name)} the architect named is not accepted yet. Accept it under {WHERE}."
+    if offer_ and offer_["reason"] == FOUND:
+        return f"The {_label(name)} moshpit found is not accepted yet. Accept it under {WHERE}."
     if offer_ or (row and row["code"] is None):
         return f"The {_label(name)} from the repository is not accepted yet. Accept it under {WHERE}."
     if row:
@@ -555,7 +577,7 @@ def adopt(conn: sqlite3.Connection, project_id: str, name: str, sha256: str, by:
     previous = _store(conn, project_id, name, argv, by)
     audit.record(conn, project_id, f"{kind(name)}.adopted", kind(name), name,
                  {"name": name, "sha256": sha256, **_detail(name, argv), "previous": previous,
-                  **({"unasked": True} if unasked and name == "test" else {})}, actor_type="human", actor_id=by)
+                  **({"unasked": True, "flags": True} if unasked and name == "test" else {})}, actor_type="human", actor_id=by)
     return argv
 
 
@@ -574,6 +596,13 @@ def remove(conn: sqlite3.Connection, project_id: str, name: str, by: str) -> Non
     row = conn.execute("SELECT * FROM repo_command WHERE project_id = ? AND name = ? AND code IS NULL",
                        (project_id, name)).fetchone()
     if row:
-        reason = SUGGESTED if row["source_file"] in LOCK_FILES else "from the repository"
+        from moshpit.sync import PROJECT_FILE  # sync imports this module, so it is imported here
+        adopted = conn.execute("SELECT reason FROM command_proposal WHERE project_id = ? AND name = ? AND state ="
+                               " 'adopted' ORDER BY id DESC LIMIT 1", (project_id, name)).fetchone()
+        # what the person accepted decides how it is offered again: a found command comes back as found, and the page
+        # shows its typed field beside it; anything else keeps its reason. The row's own source file has the last word:
+        # a project.yaml line was not found in test files, so it never comes back as found either
+        reason = (FOUND if adopted is not None and adopted["reason"] == FOUND and row["source_file"] != PROJECT_FILE
+                  else SUGGESTED if row["source_file"] in LOCK_FILES else "from the repository")
         propose(conn, project_id, name, row["text"], row["source_file"], row["source_commit"], reason,
                 actor_type="human", actor_id=by)
