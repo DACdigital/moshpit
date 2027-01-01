@@ -431,13 +431,22 @@ def test_a_stop_while_a_start_makes_the_copy_starts_nothing(project, monkeypatch
     monkeypatch.setattr(snapshot, "make", slow_copy)
     started = f.c.portal.start_task_soon(lambda: _readers(f).start("demo", commit))
     assert made.wait(30)
-    if how == "stop":
-        f.c.portal.call(lambda: _readers(f).stop("demo"))
+    stopping = None
+    if how == "stop":  # it returns only after the start let go, so it is not waited for here
+        stopping = f.c.portal.start_task_soon(lambda: _readers(f).stop("demo"))
+
+        def pressed():
+            with _conn(f) as c:
+                return c.execute("SELECT 1 FROM audit_event WHERE action = 'stopped reading'").fetchone()
+
+        f.until(pressed, "the stop was pressed")
     else:
         f.ok(f.c.post("/v1/stop-all"), 200)
     release.set()
     with pytest.raises(GateError) as e:
         started.result(30)
+    if stopping:
+        stopping.result(30)
     assert e.value.code == stops.STOPPED
     assert len(agents.messages) == int(read_before) and not _mgr(f).live and not _mgr(f).queue
     assert not list(snapshot.root(_mgr(f).run_dir).iterdir())

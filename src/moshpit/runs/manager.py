@@ -1857,6 +1857,7 @@ class RunManager:
                 if getattr(e, "code", None) == stops.STOPPED:  # cut off by a stop: as one still queued, not a failure
                     self._set_agent(nxt.project_id, nxt.agent_id, status="paused", step=None)
                     self._ready_again(nxt)
+                    self._reader_ended(nxt.project_id, nxt.run_id, nxt.role_id, "stopped")
                     if nxt.lead:
                         self._chat_given_back(nxt.project_id, nxt.run_id)
                     continue
@@ -3061,6 +3062,9 @@ class RunManager:
         try:
             await self._finish_steps(live)
         finally:  # every end path tells the flow, also when a step above raised. Each hook is guarded on its own.
+            # before the run stops counting as running: the reading would take its area for one nothing told of
+            self._reader_ended(live.project_id, live.run_id, live.role_id, live.exit_reason or "completed",
+                               live.entry.snapshot)
             self._finishing.discard((live.project_id, live.run_id))  # raised or not: the run is not finishing any more
             self._handing.pop((live.project_id, live.run_id), None)
             if live.role_id == "reviewer" and live.task_id and not live.shadow and self.flow:
@@ -3156,8 +3160,8 @@ class RunManager:
             self._lead_exited(live, live.run_id, reason)  # else the old run's end reports it, once the old lead is gone
         if live.lead:
             self._lead_gone(live.project_id, stopped=reason == "stopped")
-        self._reader_ended(live.project_id, live.run_id, live.role_id, reason, live.entry.snapshot)
-        self._finishing.discard((live.project_id, live.run_id))  # before other runs start: that can take a minute
+        if live.role_id != reader.ROLE:  # a reader counts until `_finish` has told the reading
+            self._finishing.discard((live.project_id, live.run_id))  # before other runs start: that can take a minute
         await self._drain()
 
     async def held(self, *folders: str) -> bool:

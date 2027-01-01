@@ -3,7 +3,8 @@
 A person starts and stops a reading. What is stored (flow/reading.py) says where it is, so it goes on after a restart:
 an area whose run was cut off is read again, in a new copy of the same commit. At the limit no new run starts; the
 runs that work then go on to their own end, each within the budget of its role. A run that fails leaves its area
-'failed' and the others go on. A start that fails, or that a stop of the project holds, stops the whole reading.
+'failed' and the others go on. A start that fails, or that a stop of the project holds, stops the whole reading and
+ends its runs. A person's stop of one run that still starts leaves only its area unread.
 
 The readers are agents of the project's database only: nothing is written to the repository."""
 
@@ -17,7 +18,7 @@ from importlib import resources
 from pathlib import Path
 from typing import Any
 
-from moshpit import audit, db, reader
+from moshpit import audit, db, reader, stops
 from moshpit.flow import reading, snapshot
 from moshpit.flow.areas import cut
 from moshpit.flow.attach import commit_files
@@ -87,6 +88,7 @@ class Readers:
         self._copies: dict[str, snapshot.Snapshot] = {}
         self._locks: dict[str, asyncio.Lock] = {}
         self._tasks: set[asyncio.Task] = set()
+        self._stops: dict[str, int] = {}  # a person's stops of a project's reading, also of one not yet written
 
     @property
     def mgr(self) -> RunManager:
@@ -117,8 +119,17 @@ class Readers:
     async def start(self, project_id: str, commit: str, names: list[str] | None = None, limit_usd: float = LIMIT_USD,
                     actor_id: str = "local") -> None:
         """A person's start: read the areas `names` of `commit`, all areas for None. A reading that ended takes more
-        of its areas the same way. GateError when one runs, or when the commit or a name is not what was read."""
+        of its areas the same way. GateError when one runs, when the commit or a name is not what was read, or when a
+        stop was pressed while the start was made."""
         self.mgr.reader_ended_hook = self.ended
+        kills, asked = stops.decided(self.mgr.kills), self._stops.get(project_id, 0)
+        with stops.decision(kills):  # a Kill after this refuses every run of the start
+            await self._write_reading(project_id, commit, names, limit_usd, actor_id, (kills, asked))
+            await self.advance(project_id)
+
+    async def _write_reading(self, project_id: str, commit: str, names: list[str] | None, limit_usd: float,
+                             actor_id: str, seen: tuple[int, int]) -> None:
+        """Make the copy and set the reading to 'running'. `seen`: the Kills and stops when the start was asked."""
         async with self._lock(project_id):
             with self.mgr._db() as c:
                 project = c.execute("SELECT repo_path FROM project WHERE id = ?", (project_id,)).fetchone()
@@ -142,6 +153,8 @@ class Readers:
                     known = {name for name, _ in found}
                 if names is not None and not set(names) <= known:
                     raise GateError(422, "UNKNOWN_AREA", "an area you named is not one of this project's")
+                if seen != (self.mgr.kills, self._stops.get(project_id, 0)):  # no await from here to the write
+                    raise GateError(409, stops.STOPPED, "stopped by you while it was starting")
                 with self.mgr._db() as c:
                     db.begin_write(c)
                     if row:
@@ -161,7 +174,6 @@ class Readers:
             except BaseException:  # no reading will remove this copy
                 self._drop_copy(project_id)
                 raise
-        await self.advance(project_id)
 
     async def advance(self, project_id: str) -> None:
         """Start the runs that may start now; end the reading when nothing is left."""
@@ -204,7 +216,7 @@ class Readers:
             return await self._start_one(project_id, waiting[0], self._copies[project_id])
         except Exception as e:  # the next area would fail the same way
             log.warning("a reading was stopped, a run could not start: %s", getattr(e, "code", type(e).__name__))
-            self._halt(project_id)
+            await self._fail(project_id)
             return True
 
     async def _start_one(self, project_id: str, area: dict, copy: snapshot.Snapshot) -> bool:
@@ -227,9 +239,19 @@ class Readers:
                 c.commit()
 
         message = first_message(area["name"], area["files"], copy.note())
-        run = await self.mgr.start_phase_run(project_id, ready[0], message, on_run_id=assign, snapshot=str(copy.path))
+        try:
+            run = await self.mgr.start_phase_run(project_id, ready[0], message, on_run_id=assign,
+                                                 snapshot=str(copy.path))
+        except RunError as e:
+            with self.mgr._db() as c:
+                # a person's stop of this one run, which holds its reader: the other areas are still read
+                if e.code != stops.STOPPED or not stops.work_stopped_at(c, project_id, ready[0]):
+                    raise
+                self._set_area(c, project_id, area["n"], "not_read")
+                c.commit()
+            return True
         if run["status"] == "failed":  # it did not start: no seat, no sandbox
-            self._halt(project_id)
+            await self._fail(project_id)
         return True
 
     @staticmethod
@@ -245,16 +267,32 @@ class Readers:
                       (project_id,))
             c.commit()
 
-    async def stop(self, project_id: str, actor_id: str = "local") -> None:
-        """A person's stop: nothing new starts, the runs end now, and what was read stays."""
-        self._halt(project_id)  # no lock: a start that holds it reads the state again before the next run
+    async def _fail(self, project_id: str) -> None:
+        """A start failed: no more runs, and the ones that work or wait end now."""
+        self._halt(project_id)
+        await self._end_runs(project_id)
+
+    async def _end_runs(self, project_id: str) -> None:
+        """End the reading's runs by moshpit, so nothing is held after it. Their areas are not read."""
         with self.mgr._db() as c:
-            runs = [a["run_id"] for a in reading.areas(c, project_id) if a["state"] == "reading"]
-            audit.record(c, project_id, "stopped reading", "project", project_id, {}, actor_id=actor_id)
-            c.commit()
+            runs = [a["run_id"] for a in reading.areas(c, project_id)
+                    if a["state"] == "reading" and self.mgr.has_run(project_id, a["run_id"])]
         for run_id in runs:
             with suppress(RunError):  # it ended meanwhile
                 await self.mgr.stop(project_id, run_id, by_moshpit=True)
+        with self.mgr._db() as c:
+            c.executemany("UPDATE reading_area SET state = 'not_read' WHERE project_id = ? AND run_id = ?"
+                          " AND state = 'reading'", [(project_id, run_id) for run_id in runs])
+            c.commit()
+
+    async def stop(self, project_id: str, actor_id: str = "local") -> None:
+        """A person's stop: nothing new starts, the runs end now, and what was read stays."""
+        self._stops[project_id] = self._stops.get(project_id, 0) + 1
+        self._halt(project_id)  # no lock: a start that holds it reads the state again before the next run
+        with self.mgr._db() as c:
+            audit.record(c, project_id, "stopped reading", "project", project_id, {}, actor_id=actor_id)
+            c.commit()
+        await self._end_runs(project_id)
         with self.mgr._db() as c:
             c.execute("UPDATE reading_area SET state = 'not_read' WHERE project_id = ? AND state = 'reading'",
                       (project_id,))
@@ -265,14 +303,16 @@ class Readers:
         """The run manager's word that a reader run is over. `folder`: its copy, None when it never started."""
         if self.mgr.closing:
             return  # the next start of moshpit reads its area again
-        with self.mgr._db() as c:
-            if folder:
-                reading.count_opened(c, project_id, run_id, folder)
-            # no report came: a person's stop of the run is not a failure of the area
-            c.execute("UPDATE reading_area SET state = ? WHERE project_id = ? AND run_id = ? AND state = 'reading'",
-                      ("not_read" if reason == "stopped" else "failed", project_id, run_id))
-            c.commit()
-        self._later(self.advance(project_id))
+        try:
+            with self.mgr._db() as c:
+                if folder:
+                    reading.count_opened(c, project_id, run_id, folder)
+                # no report came: a person's stop of the run is not a failure of the area
+                c.execute("UPDATE reading_area SET state = ? WHERE project_id = ? AND run_id = ? AND state = 'reading'",
+                          ("not_read" if reason == "stopped" else "failed", project_id, run_id))
+                c.commit()
+        finally:  # the next step also settles an area that could not be written here
+            self._later(self.advance(project_id))
 
     async def resume(self) -> None:
         """At the start of moshpit: the runs are gone and so are the copies. A running reading goes on."""
