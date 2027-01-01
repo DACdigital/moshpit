@@ -85,7 +85,7 @@ class RunTools(Protocol):
     @property
     def scenario_changes(self) -> bool: ...  # the lead may order a change of an earlier scenario
     async def scenario_change(self, task_id: str, item: str, scenarios: list[dict], reason: str, source: str,
-                              quote: str) -> str: ...
+                              quote: str, files: list[str] | None = None) -> str: ...
     async def findings_list(self) -> str: ...
     async def finding_drop(self, finding_id: str, reason: str) -> str: ...
     async def decide(self, approval_id: str, decision: str, reason: str, inside_scope: bool | None = None,
@@ -394,19 +394,25 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None,
 
     if lead and getattr(tools, "scenario_changes", False):
         @tool("moshpit_scenario_change",
-              "Lead only: a wanted change of behaviour makes a scenario of an earlier item wrong. Builders cannot change "
-              "tests; order the change here. Give the code task, the earlier item, the scenarios ({id, given, when, then} "
-              "or {id, removed: true}), why, and the source: the id of a question the person answered, or \"brief\" "
-              "for the brief a person signed, with the exact words that ask for it in quote. Without such a source a "
-              "person decides.",
+              "Lead only: a wanted change of behaviour makes a scenario of an earlier item wrong, or a test file of the "
+              "project that has no spec. Builders cannot change tests; order the change here. Give the code task, why, "
+              "and either the earlier item and its scenarios ({id, given, when, then} or {id, removed: true}), or files: "
+              "the paths of the project's own test files (the test agent edits only those, and they merge with the "
+              "code). The source is the id of a question the person answered or \"brief\" for the brief a person signed; "
+              "for files also a recorded decision of a person (D-n), the id of a note with what the person asked for, "
+              "or \"spec\" for the spec of the task's item, only when a person approved it (your own approval is not "
+              "enough: name the words it goes back to). Give the exact words that ask for the change in quote. Without "
+              "such a source a person decides.",
               {"type": "object", "properties": {
                   "task_id": {"type": "string"}, "item": {"type": "string"},
-                  "scenarios": {"type": "array", "items": {"type": "object"}}, "reason": {"type": "string"},
+                  "scenarios": {"type": "array", "items": {"type": "object"}},
+                  "files": {"type": "array", "items": {"type": "string"}}, "reason": {"type": "string"},
                   "source": {"type": "string"}, "quote": {"type": "string"}},
-               "required": ["task_id", "item", "scenarios", "reason"]})
+               "required": ["task_id", "reason"]})
         async def scenario_change(args):
-            return await guarded(tools.scenario_change, args["task_id"], args["item"], args["scenarios"], args["reason"],
-                                 args.get("source") or "", args.get("quote") or "")
+            return await guarded(tools.scenario_change, args["task_id"], args.get("item") or "",
+                                 args.get("scenarios") or [], args["reason"], args.get("source") or "",
+                                 args.get("quote") or "", args.get("files"))
 
         all_tools.append(scenario_change)
 

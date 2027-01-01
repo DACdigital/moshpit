@@ -27,16 +27,16 @@ def _without(a: dict, named: list[str]) -> dict:
 
 
 def overlay(git: Callable, new: list[tuple[str, str]]) -> None:
-    """Put the new acceptance tests of a changed scenario in place of the old ones, in a scratch checkout."""
-    for item, commit in new:
-        folder = f"tests/acceptance/{item}"
-        r = git("rm", "-r", "-q", "--ignore-unmatch", "--", folder)
+    """Put the new tests of a wanted change ((path, commit): a folder or a file) in place of the old ones, in a scratch
+    checkout."""
+    for path, commit in new:
+        r = git("rm", "-r", "-q", "--ignore-unmatch", "--", path)
         if r.returncode == 0:
-            r = git("ls-tree", "--name-only", commit, "--", folder)
+            r = git("ls-tree", "--name-only", commit, "--", path)
             if r.returncode == 0 and r.stdout.strip():  # a commit git cannot read never counts as "no tests"
-                r = git("checkout", "-q", commit, "--", folder)
+                r = git("checkout", "-q", commit, "--", path)
         if r.returncode != 0:
-            raise GateError(409, "GIT_FAILED", f"the new tests of {item} could not be put in place: {r.stderr.strip()[:300]}")
+            raise GateError(409, "GIT_FAILED", f"the new tests at {path} could not be put in place: {r.stderr.strip()[:300]}")
 
 
 def run(project: dict, specs: list[dict], tree: Path, data_dir: Path | str, git: Callable, *, alone: str, main: str,
@@ -112,7 +112,7 @@ def run(project: dict, specs: list[dict], tree: Path, data_dir: Path | str, git:
                 failing.append((spec, a, before, m))
                 out["log_tail"] += a["log_tail"]
             if spec.get("new") and spec["new_scenarios"]:  # the new tests: every scenario there is now must pass
-                b = at(alone, spec | {"scenarios": spec["new_scenarios"]}, new=((item, spec["new"]),))
+                b = at(alone, spec | {"scenarios": spec["new_scenarios"]}, new=((f"tests/acceptance/{item}", spec["new"]),))
                 if not b["ok"]:
                     titles = {s["id"]: s.get("title", "") for s in spec["new_scenarios"]}
                     bad = [s | {"title": titles[s["id"]], "message": "new test of the wanted change" + (

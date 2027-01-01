@@ -737,8 +737,9 @@ def acceptance_merge_waiver(pid: str, tid: str, body: ScenarioWaiver, request: R
 
 
 class ScenarioChange(BaseModel):
-    item: str = Field(min_length=1, max_length=20)
-    scenarios: list[dict] = Field(max_length=acceptance.MAX_SCENARIOS)
+    item: str | None = Field(default=None, min_length=1, max_length=20)  # with scenarios; or else files
+    scenarios: list[dict] = Field(default=[], max_length=acceptance.MAX_SCENARIOS)
+    files: list[str] = Field(default=[], max_length=20)
     reason: str = Field(min_length=1, max_length=2000)
     source: str | None = Field(default=None, max_length=40)
     quote: str | None = Field(default=None, max_length=2000)
@@ -746,11 +747,13 @@ class ScenarioChange(BaseModel):
 
 @router.post("/tasks/{tid}/scenario-change", status_code=201)
 def scenario_change(pid: str, tid: str, body: ScenarioChange, request: Request, c: sqlite3.Connection = Conn):
-    """A person orders that scenarios of an earlier item change with this task. Only from moshpit's own UI."""
+    """A person orders that scenarios of an earlier item, or test files of the project, change with this task. Only from
+    moshpit's own UI."""
     if refused := refuse_unless_operator_ui(request):
         return refused
     _proj(request, c, pid)
-    return _flow(request).order_scenario_change(c, pid, tid, body.item, body.scenarios, body.reason, body.source, body.quote)
+    return _flow(request).order_scenario_change(c, pid, tid, body.item, body.scenarios, body.reason, body.source, body.quote,
+                                              files=body.files)
 
 
 @router.post("/scenario-changes/{change_id}/withdraw")

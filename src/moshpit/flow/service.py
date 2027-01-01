@@ -4181,6 +4181,10 @@ class FlowService:
         own = merge_guard.moshpit_paths(seen.changes, p["worktree_dir"])
         if own:  # the builder can fix it now; the merge itself checks again
             found["blockers"].insert(0, merge_guard.moshpit_paths_message(own))
+        kept = scenario_change.kept_out(c, pid, tid) & {x.path.decode(errors="replace") for x in seen.changes}
+        if kept:
+            found["blockers"].append(f"{', '.join(sorted(kept))}: these test files go to main only with the code of "
+                                     "their wanted change, not with this task. Put them back as they are on main.")
         if found["blockers"]:  # D-30 (attribution only when switched on): build output, home paths never reach main
             audit.record(c, pid, "merge hygiene failed", "task", tid, found, actor_type="moshpit", actor_id="moshpit")
             c.commit()
@@ -4217,7 +4221,7 @@ class FlowService:
             except merge.TestsRefused as e:
                 raise MergeCheckFailed(e.code, e.message, e.task, e.message) from None
             scenario_change.judged(run.get("earlier") or [], pinned)
-            new_tests = [(x["item"], x["commit"]) for x in pinned]
+            new_tests = [(path, x["commit"]) for x in pinned for path in scenario_change.pinned_paths(x)]
             merged = checks.merged_with_main(p, t, **run, new_tests=new_tests, timeout=self.check_timeout, data_dir=self.get_mgr().data_dir,
                                              main_sha=main_sha, head_sha=head_sha,  # the pinned commits
                                              earlier_limit=self.earlier_limit_s,
@@ -4596,19 +4600,24 @@ class FlowService:
         if why := stops.blocked(c, pid, task_id=tid, agent_id=tid, lead=False, person=False, handoff=False):
             raise GateError(409, *why)
 
-    def order_scenario_change(self, c, pid: str, tid: str, item: str, scenarios, reason: str, source: str | None,
-                              quote: str | None, *, agent_id: str | None = None) -> dict:
-        """An order to change scenarios of an earlier item (flow/scenario_change.py), by the lead `agent_id` or by the
-        person (None). A person is asked when the order alone does not decide it."""
+    def order_scenario_change(self, c, pid: str, tid: str, item: str | None, scenarios, reason: str, source: str | None,
+                              quote: str | None, *, agent_id: str | None = None, files: list | None = None) -> dict:
+        """An order to change scenarios of an earlier item, or `files`, test files of the project
+        (flow/scenario_change.py), by the lead `agent_id` or by the person (None). A person is asked when the order alone
+        does not decide it."""
         if not self.scenario_changes:
             raise GateError(409, "NOT_AVAILABLE", "changing a scenario of an earlier item is not available yet")
         db.begin_write(c)
         row = scenario_change.order(c, self.project(c, pid), tid, item, scenarios, reason, source, quote,
-                                    actor_type="agent" if agent_id else "human", actor_id=agent_id or self.actor)
+                                    actor_type="agent" if agent_id else "human", actor_id=agent_id or self.actor,
+                                    files=files)
         if row["status"] == "proposed":
-            payload = {"change_id": row["id"], "code_task": tid, "earlier_item": item} | {
+            payload = {"change_id": row["id"], "code_task": tid, "earlier_item": row["item_id"]} | {
                 k: row[k] for k in ("changes", "reason", "source", "quote", "question", "said", "source_problem")}
-            gate = self._raise_gate(c, pid, scenario_change.GATE, f"Change scenarios of {item} for {tid}",
+            if not row["item_id"]:
+                payload |= {"changes": [], "files": [x["file"] for x in row["changes"]]}
+            gate = self._raise_gate(c, pid, scenario_change.GATE, f"Change scenarios of {item} for {tid}" if item else
+                                    f"May the project's tests change with {tid}? {', '.join(payload['files'])[:120]}",
                                     agent_id=agent_id, payload=payload)
             row["approval_id"] = gate["approval"]["id"]
             scenario_change.asked(c, pid, row["id"], row["approval_id"])
@@ -5797,8 +5806,8 @@ class FlowService:
                 await self._drop_kept_tips(pid, ev["task_id"])
                 if ev.get("status") == "cancelled":
                     self._later(self._withdraw_changes, pid, ev["task_id"])
-            if pid and ev.get("kind") == "task" and ev.get("status") in ("cancelled", "stuck"):
-                self._later(self.release_holds, pid)  # a hold that names this task acts now
+            if pid and ev.get("kind") == "task" and ev.get("status") in ("cancelled", "stuck", "review"):
+                self._later(self.release_holds, pid)  # a hold that names this task, or is this task's, acts now
             if pid and ev.get("kind") == "task" and ev.get("status") not in (None, *plan_scope.RUNNING):
                 self._later(self.deliver_planner_notes, pid)  # a build that ended frees the notes that wait for it
             if not pid or not self.advisor_auto:

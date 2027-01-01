@@ -1,5 +1,6 @@
-"""A wanted change of behaviour makes a scenario of an earlier item wrong. Here it is ordered and decided: by a person,
-or in an autonomous project by the lead when a person's own words ask for it. Nothing on main changes here."""
+"""A wanted change of behaviour makes a scenario of an earlier item wrong, or a test file of the project that has no
+spec. Here the change is ordered and decided: by a person, or in an autonomous project by the lead when a person's own
+words ask for it. Nothing on main changes here. A row of project files has no item: its `scenarios` are the files."""
 
 import ast
 import json
@@ -10,7 +11,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import NoReturn
 
-from moshpit import audit, db, gitsafe
+from moshpit import audit, db, gitsafe, notes
 from moshpit.flow import acceptance, forge_flow, po
 from moshpit.gates import approvals, tasks
 from moshpit.gates.errors import GateError
@@ -24,6 +25,9 @@ MAX_SOURCE, MAX_QUOTE = 40, 2000
 QUOTE_WORDS = 4  # a shorter quote must be the whole text
 PUNCTUATION = ".,;:!?\"'()[]{}<>*`"
 FIELDS = ("given", "when", "then")
+MAX_FILES, MAX_PATH = 20, 200
+SAFE_PATH = re.compile(r"[A-Za-z0-9_@+-][A-Za-z0-9_@+.-]*(/[A-Za-z0-9_@+-][A-Za-z0-9_@+.-]*)*")  # no dot folder, no glob
+TEST_PATH = re.compile(r"(.*/)?((tests?|__tests__)/.+|test_[^/]*\.py|[^/]*_test\.(py|go)|[^/]*\.(test|spec)\.[cm]?[jt]sx?)")
 
 
 def _words(text: str) -> list[str]:
@@ -92,19 +96,68 @@ def all_failed_runs(conn: sqlite3.Connection, pid: str, tid: str) -> int:
                         " AND outcome != 'pass'", (pid, tid)).fetchone()["n"]
 
 
-def check_source(conn: sqlite3.Connection, pid: str, source: str | None, quote: str) -> tuple[str | None, str | None,
-                                                                                               str | None]:
+def _spec(conn: sqlite3.Connection, pid: str, item: str) -> Source:
+    """The spec of the item, only as a person approved it: the one place that says who may have approved it."""
+    row = conn.execute("SELECT body FROM spec WHERE project_id = ? AND item_id = ? AND status = 'approved'",
+                       (pid, item)).fetchone()
+    if not row:
+        return f"{item} has no approved spec", []
+    by = conn.execute("SELECT json_extract(detail, '$.approval') AS aid FROM audit_event WHERE project_id = ? AND"
+                      " action = 'approved spec' AND object_id = ? AND json_extract(detail, '$.by') = 'human' AND"
+                      " json_extract(detail, '$.sha') = ? ORDER BY id DESC LIMIT 1",
+                      (pid, item, approvals.spec_sha(row["body"]))).fetchone()
+    if not by:
+        return f"no person approved the spec of {item} as it is now: name the person's words it goes back to", []
+    return None, [(f"spec of {item}, approved by a person in {by['aid']}", part, part)
+                  for part in re.split(r"\n\s*\n", row["body"])]
+
+
+def _decision(conn: sqlite3.Connection, pid: str, did: str) -> Source:
+    """A recorded decision a person made: the answers of its question, else the note they decided it with."""
+    row = conn.execute("SELECT json_extract(detail, '$.approval') AS aid FROM audit_event WHERE project_id = ? AND"
+                       " action = 'recorded decision' AND object_id = ? ORDER BY id DESC LIMIT 1", (pid, did)).fetchone()
+    a = row and conn.execute("SELECT gate, decider_kind, decision_note FROM approval WHERE project_id = ? AND id = ?",
+                             (pid, row["aid"])).fetchone()
+    if not a:
+        return f"{did} is not a recorded decision", []
+    if a["gate"] in ("question", "stuck"):
+        return _answer(conn, pid, row["aid"])
+    if conn.execute("SELECT 1 FROM audit_event WHERE project_id = ? AND action = 'overrode decision' AND object_id = ?",
+                    (pid, did)).fetchone():
+        return f"{did} was replaced", []
+    if a["decider_kind"] != "human" or not a["decision_note"]:
+        return f"{did} holds no words of a person", []
+    return None, [(did, a["decision_note"], a["decision_note"])]
+
+
+def _project_source(conn: sqlite3.Connection, pid: str, source: str, item: str) -> Source | None:
+    """The sources that only a change of project files has: the spec of the task's item, a recorded decision, and what
+    the person typed for a planning. None for another one."""
+    if source == "spec":
+        return _spec(conn, pid, item)
+    if source.startswith("D-"):
+        return _decision(conn, pid, source)
+    if notes.is_request(conn, pid, source):
+        text = conn.execute("SELECT text FROM feedback_note WHERE id = ?", (source,)).fetchone()["text"]
+        return None, [("what the person asked for", text, text)]
+    return None
+
+
+def check_source(conn: sqlite3.Connection, pid: str, source: str | None, quote: str,
+                 files_of: str | None = None) -> tuple[str | None, str | None, str | None]:
     """(why `source` is not a person's word for `quote` or None, the question or section, the whole text).
-    `source` is "brief" or the id of an answered question."""
+    `source` is "brief" or the id of an answered question. `files_of`: the item of a change of project files, which has
+    more sources (`_project_source`)."""
     if not source:
         return "no source is given", None, None
-    why, texts = _signed_brief(conn, pid) if source == "brief" else _answer(conn, pid, source)
+    own = _project_source(conn, pid, source, files_of) if files_of else None
+    why, texts = own or (_signed_brief(conn, pid) if source == "brief" else _answer(conn, pid, source))
     if why:
         return why, None, None
     for about, words, said in texts:
         if _quotes(quote, words):
             return None, about, said
-    if source == "brief":
+    if own or source == "brief":
         return f"the quoted words are not in {source}", None, None
     answers = "; ".join(said for _, _, said in texts)  # who is asked to decide reads what did not hold the quote
     return f"the quoted words are not in {source}", texts[0][0], answers
@@ -134,6 +187,45 @@ def clean_changes(raw: object, old: dict[str, dict]) -> list[dict]:
     return list(out.values())
 
 
+def _is_file(repo: Path | str, commit: str, path: str) -> bool:
+    """`path` is a plain file at `commit`: no folder, no link."""
+    meta, _, name = _git(repo, "ls-tree", commit, "--", path).partition("\t")
+    return name == path and meta.split()[0] in ("100644", "100755")
+
+
+def clean_files(repo: str, main: str, raw: object) -> list[str]:
+    """The test files of the project an order may name: on main, plain, none that moshpit keeps for itself or that
+    steers a test run."""
+    if not isinstance(raw, list) or not 0 < len(raw) <= MAX_FILES:
+        raise GateError(422, "BAD_CHANGE", f"name the test files to change: a list of at most {MAX_FILES} paths")
+    for path in map(str, raw):
+        name = path.rsplit("/", 1)[-1]
+        if (len(path) > MAX_PATH or not SAFE_PATH.fullmatch(path) or not TEST_PATH.fullmatch(path)
+                or path.startswith(acceptance.PROTECTED) or acceptance.STEERS_RE.fullmatch(path)
+                or name in ("conftest.py", "__init__.py") or not _is_file(repo, main, path)):
+            raise GateError(422, "NOT_A_TEST_FILE", f"'{path[:MAX_PATH]}' is not a test file of the project on main that "
+                            "an order may name (a plain file under tests/ or named like a test; not an acceptance test, "
+                            "not a file that steers the test run)")
+    return list(dict.fromkeys(map(str, raw)))
+
+
+def paths(item: str, changes: list[dict]) -> list[str]:
+    """What the merge of the code takes from the test task's commit: the item's test folder, or the named files."""
+    return [f"tests/acceptance/{item}"] if item else [c["file"] for c in changes]
+
+
+def pinned_paths(pin: dict) -> list[str]:
+    return pin.get("named") or [f"tests/acceptance/{pin['item']}"]
+
+
+def kept_out(conn: sqlite3.Connection, pid: str, tid: str) -> set[str]:
+    """The project files named in any change the task wrote: its own merge never changes them, in any state of the
+    change. Only the merge of the code brings them."""
+    rows = conn.execute("SELECT scenarios FROM scenario_change WHERE project_id = ? AND test_task = ? AND item_id = ''",
+                        (pid, tid)).fetchall()
+    return {c["file"] for r in rows for c in json.loads(r["scenarios"])}
+
+
 def open_test_task(conn: sqlite3.Connection, pid: str, task: dict) -> str | None:
     """The test task of the task's own item while it can still write tests, else None."""
     s = acceptance.get_set(conn, pid, task["item_id"]) if task["item_id"] else None
@@ -145,33 +237,49 @@ def open_test_task(conn: sqlite3.Connection, pid: str, task: dict) -> str | None
 def hand_to_tests(conn: sqlite3.Connection, pid: str, change_id: str) -> None:
     """Write an approved change into the task of its test task, which its writer and its reviewer read."""
     r = conn.execute("SELECT * FROM scenario_change WHERE project_id = ? AND id = ?", (pid, change_id)).fetchone()
+    changes = json.loads(r["scenarios"])
     folder = f"tests/acceptance/{r['item_id']}"
-    lines = [f"Wanted change {change_id} of the scenarios of {r['item_id']} (it wins over the scenario file and the"
-             f" spec). Change only the tests of these scenarios, in {folder}/; leave every other test there as it is.",
-             f"Why: {r['reason']}"]
+    if r["item_id"]:
+        head = (f"Wanted change {change_id} of the scenarios of {r['item_id']} (it wins over the scenario file and the"
+                f" spec). Change only the tests of these scenarios, in {folder}/; leave every other test there as it is.")
+    else:
+        head = (f"Wanted change {change_id} of test files of the project: {', '.join(paths('', changes))}. Change only "
+                "these files, and in them only the lines the new behaviour needs; remove, skip or loosen no other test. "
+                f"They go to main with the code of {r['code_task']}, never with your branch.")
+    lines = [head, f"Why: {r['reason']}"]
     if r["quote"]:
         lines.append(f'The words that ask for it: "{r["quote"]}"')
     if r["said"]:
         lines.append(f"The whole text they are from{f' ({r['question']})' if r['question'] else ''}: {r['said']}")
-    for s in json.loads(r["scenarios"]):
+    for s in changes if r["item_id"] else []:
         old, new = s["old"], s["new"]
         lines.append(f"- {s['id']} is removed: delete its tests." if new is None else
                      f"- {s['id']} was: given {old['given']}; when {old['when']}; then {old['then']}.\n"
                      f"  {s['id']} is now: given {new['given']}; when {new['when']}; then {new['then']}.")
     owns = json.loads(tasks.get(conn, pid, r["test_task"])["owns"] or "[]")
     conn.execute("UPDATE task SET description = COALESCE(description, '') || ?, owns = ? WHERE project_id = ? AND id = ?",
-                 ("\n\n" + "\n".join(lines), json.dumps(list(dict.fromkeys([*owns, folder]))), pid, r["test_task"]))
+                 ("\n\n" + "\n".join(lines), json.dumps(list(dict.fromkeys([*owns, *paths(r["item_id"], changes)]))), pid,
+                  r["test_task"]))
     conn.execute("UPDATE scenario_change SET handed = (SELECT COALESCE(MAX(id), 0) FROM audit_event) WHERE project_id = ?"
                  " AND id = ?", (pid, change_id))
 
 
 def review_question(conn: sqlite3.Connection, pid: str, tid: str) -> str:
     """What the reviewer of a test task with a wanted change is asked in addition."""
-    if not writes_new_tests(conn, pid, tid):
-        return ""
-    return ("This task changes tests of an earlier item (see \"Wanted change\" in its scope). For each scenario named "
-            "there: does the new test ask exactly what the quoted words ask, nothing weaker? If no, or you are not "
-            "sure, that is blocking (verdict changes). So is a change to any other test of that folder.\n")
+    kinds = {bool(r["item_id"]) for r in conn.execute(
+        f"SELECT item_id FROM scenario_change WHERE project_id = ? AND test_task = ? AND {OPEN}", (pid, tid))}
+    out = ""
+    if True in kinds:
+        out += ("This task changes tests of an earlier item (see \"Wanted change\" in its scope). For each scenario named "
+                "there: does the new test ask exactly what the quoted words ask, nothing weaker? If no, or you are not "
+                "sure, that is blocking (verdict changes). So is a change to any other test of that folder.\n")
+    if False in kinds:
+        out += ("This task changes test files of the project (see \"Wanted change\" in its scope). Read their diff: is "
+                "every changed line needed for the new behaviour the quoted words ask, and does each test ask that, "
+                "nothing weaker? A test removed, skipped or loosened beyond that, or a doubt, is blocking (verdict "
+                "changes). Where its scope quotes words as the source, check that they really ask for this change: words "
+                "that do not are blocking too.\n")
+    return out
 
 
 def test_folders(conn: sqlite3.Connection, project: dict, tid: str, own: str | None) -> str | tuple[str, ...] | None:
@@ -181,7 +289,7 @@ def test_folders(conn: sqlite3.Connection, project: dict, tid: str, own: str | N
     pid = project["id"]
     out = [own] if own else []
     for r in conn.execute("SELECT item_id FROM scenario_change WHERE project_id = ? AND test_task = ? AND status ="
-                          " 'merged' ORDER BY rowid", (pid, tid)).fetchall():
+                          " 'merged' AND item_id != '' ORDER BY rowid", (pid, tid)).fetchall():
         folder = f"tests/acceptance/{r['item_id']}/"
         # only as it went to main with the code: the test task cannot take a change there on its own
         if gitsafe.run(project["repo_path"], "diff", "--quiet", project["main_branch"],
@@ -197,8 +305,8 @@ def decider(*, by_person: bool, autonomous: bool, source_problem: str | None, re
     return "lead" if autonomous and not source_problem and not removes_last else None
 
 
-def order(conn: sqlite3.Connection, project: dict, tid: str, item: str, scenarios: object, reason: str, source: str | None,
-          quote: str | None, *, actor_type: str, actor_id: str) -> dict:
+def order(conn: sqlite3.Connection, project: dict, tid: str, item: str | None, scenarios: object, reason: str, source: str | None,
+          quote: str | None, *, actor_type: str, actor_id: str, files: list | None = None) -> dict:
     """Check and record an order. The caller holds the write lock, and asks a person when the status is "proposed"."""
     pid = project["id"]
     reason, quote = (reason or "").strip(), (quote or "").strip()
@@ -214,19 +322,28 @@ def order(conn: sqlite3.Connection, project: dict, tid: str, item: str, scenario
     if t["merges_on_github"] or t["pr_number"] or forge_flow.gets_pr(conn, project) is not False:
         raise GateError(409, "NOT_AVAILABLE", "a scenario cannot be changed yet in a project that merges on GitHub")
     main = gitsafe.branch_sha(project["repo_path"], project["main_branch"])
-    held = {x["item"]: x["scenarios"] for x in acceptance.earlier_items(conn, project, t, main)}  # as the merge check
-    if item == t["item_id"] or item not in held:
-        raise GateError(409, "NOT_AN_EARLIER_ITEM", f"{item[:40]} is not an earlier item whose tests are on main")
-    changes = clean_changes(scenarios, {x["id"]: x for x in held[item]})
+    if bool(item) == (files is not None and files != []) or not item and scenarios:
+        raise GateError(422, "BAD_CHANGE", "name an earlier item and its scenarios, or test files of the project")
+    item = item or ""
+    if item:
+        held = {x["item"]: x["scenarios"] for x in acceptance.earlier_items(conn, project, t, main)}  # as the merge check
+        if item == t["item_id"] or item not in held:
+            raise GateError(409, "NOT_AN_EARLIER_ITEM", f"{item[:40]} is not an earlier item whose tests are on main")
+        changes = clean_changes(scenarios, {x["id"]: x for x in held[item]})
+    else:
+        changes = [{"file": f} for f in clean_files(project["repo_path"], main, files)]
     if not (test_task := open_test_task(conn, pid, t)):
         raise GateError(409, "NO_OPEN_TEST_TASK", f"no open test task can write the new tests for {tid}: the tests of "
-                        f"its own item are merged, or it has none. To merge {tid} all the same, a person can waive "
-                        f"the failing scenarios of {item}.")
-    if open_ := conn.execute(f"SELECT code_task FROM scenario_change WHERE project_id = ? AND item_id = ? AND {OPEN}",
-                             (pid, item)).fetchone():  # two tasks changing one folder would wait for each other
-        raise GateError(409, "CHANGE_OPEN", f"{open_['code_task']} has an open change for {item} already")
-    problem, question, said = check_source(conn, pid, source, quote)
-    removes_last = {x["id"] for x in held[item]} <= {c["id"] for c in changes if c["new"] is None}
+                        "its own item are merged, or it has none."
+                        + (f" To merge {tid} all the same, a person can waive the failing scenarios of {item}."
+                           if item else ""))
+    for open_ in conn.execute(f"SELECT code_task, item_id, scenarios FROM scenario_change WHERE project_id = ? AND {OPEN}",
+                              (pid,)).fetchall():  # two tasks changing one path would wait for each other
+        if set(paths(open_["item_id"], json.loads(open_["scenarios"]))) & set(paths(item, changes)):
+            raise GateError(409, "CHANGE_OPEN", f"{open_['code_task']} has an open change for "
+                            f"{item or 'one of these files'} already")
+    problem, question, said = check_source(conn, pid, source, quote, None if item else t["item_id"])
+    removes_last = bool(item) and {x["id"] for x in held[item]} <= {c["id"] for c in changes if c["new"] is None}
     who = decider(by_person=actor_type == "human", autonomous=project["autonomy"] == "autonomous",
                   source_problem=problem, removes_last=removes_last)
     row = {"id": f"SC-{db.next_id(conn, pid, 'scenario_change')}", "code_task": tid, "item_id": item,
@@ -274,10 +391,10 @@ def decided(conn: sqlite3.Connection, a: dict) -> dict:
 
 
 def new_tests(conn: sqlite3.Connection, project: dict, tid: str) -> list[tuple[str, str]]:
-    """[(item, commit)]: the reviewed new tests of the open changes of this code task. Raises PENDING while one of them
+    """[(path, commit)]: the reviewed new tests of the open changes of this code task. Raises PENDING while one of them
     has none yet: the old tests must not judge the new behaviour."""
-    out = []
-    for r in conn.execute(f"SELECT id, item_id, status, test_task, handed FROM scenario_change WHERE project_id = ? AND"
+    out: list[tuple[str, str]] = []
+    for r in conn.execute(f"SELECT id, item_id, scenarios, status, test_task, handed FROM scenario_change WHERE project_id = ? AND"
                           f" code_task = ? AND {OPEN} ORDER BY rowid", (project["id"], tid)).fetchall():
         commit = r["status"] == "approved" and r["test_task"] and acceptance.reviewed_commit(conn, project, r["test_task"])
         if commit and not conn.execute("SELECT 1 FROM audit_event WHERE project_id = ? AND object_type = 'task' AND"
@@ -285,8 +402,9 @@ def new_tests(conn: sqlite3.Connection, project: dict, tid: str) -> list[tuple[s
                                        (project["id"], r["test_task"], r["handed"] or 0)).fetchone():
             commit = None  # reviewed before the reviewer was asked about the change
         if not commit:
-            raise GateError(409, PENDING, f"task {tid} waits for the new tests of {r['item_id']} ({r['id']})")
-        out.append((r["item_id"], commit))
+            raise GateError(409, PENDING, f"task {tid} waits for the new tests of "
+                            f"{r['item_id'] or 'the project'} ({r['id']})")
+        out += [(path, commit) for path in paths(r["item_id"], json.loads(r["scenarios"]))]
     return out
 
 
@@ -298,13 +416,21 @@ def pins(conn: sqlite3.Connection, project: dict, tid: str) -> list[dict]:
                         f" code_task = ? AND {OPEN} ORDER BY rowid", (project["id"], tid)).fetchall()
     out = []
     for r in rows:
-        item, changes, commit = r["item_id"], json.loads(r["scenarios"]), commits[r["item_id"]]
+        item, changes = r["item_id"], json.loads(r["scenarios"])
+        commit = commits[paths(item, changes)[0]]
+        if not item:
+            names = paths(item, changes)
+            out.append({"id": r["id"], "item": "", "commit": commit, "changes": [], "named": names, "reason": r["reason"],
+                        "quote": r["quote"], "writer": r["test_task"],
+                        **beyond(project["repo_path"], project["main_branch"], names, commit, [], [])})
+            continue
         s = acceptance.get_set(conn, project["id"], item)
         assert s  # an order is for an item with a scenario set
         ids = list(dict.fromkeys([x["id"] for x in s["scenarios"]] + [c["id"] for c in changes]))
         out.append({"id": r["id"], "item": item, "commit": commit, "changes": changes, "reason": r["reason"],
-                    "quote": r["quote"], "writer": r["test_task"], **beyond(project["repo_path"], project["main_branch"], item, commit, ids,
-                                                  [c["id"] for c in changes])})
+                    "quote": r["quote"], "writer": r["test_task"],
+                    **beyond(project["repo_path"], project["main_branch"], [f"tests/acceptance/{item}/"], commit, ids,
+                             [c["id"] for c in changes])})
     return out
 
 
@@ -343,20 +469,29 @@ def _tree_of(repo: str, commit: str, folder: str) -> str:
     return _git(repo, "ls-tree", commit, "--", folder).partition("\t")[0]
 
 
-def require_current(repo: str, main: str, item: str, commit: str, test_task: str) -> None:
-    """Refuse when main's tests of the item are not the ones the test task started from: putting its folder in place
+def require_current(repo: str, main: str, path: str, commit: str, test_task: str) -> None:
+    """Refuse when main's tests at `path` are not the ones the test task started from: putting its version in place
     would undo what main got since."""
-    folder = f"tests/acceptance/{item}"
-    there = _tree_of(repo, main, folder)
-    if there not in (_tree_of(repo, _git(repo, "merge-base", main, commit), folder), _tree_of(repo, commit, folder)):
-        raise GateError(409, "TESTS_BEHIND", f"main has newer files in {folder}/ than test task {test_task} started "
+    there = _tree_of(repo, main, path)
+    if there not in (_tree_of(repo, _git(repo, "merge-base", main, commit), path), _tree_of(repo, commit, path)):
+        raise GateError(409, "TESTS_BEHIND", f"main has newer content in {path} than test task {test_task} started "
                         f"from: send {test_task} back to merge main into its branch")
+
+
+def require_files(repo: str, pin: dict, test_task: str) -> None:
+    """A named file that the test task removed would leave main with the code: refused."""
+    for path in pin.get("named", []):
+        if not _is_file(repo, pin["commit"], path):
+            raise GateError(409, "TESTS_REMOVED", f"test task {test_task} removed {path}, or made it a link: send "
+                            f"{test_task} back to change it instead")
 
 
 def scenario_files(conn: sqlite3.Connection, project: dict, pinned: list[dict]) -> dict[str, str]:
     """The scenario files of the changed items as they are after the change, by path."""
     pid, out = project["id"], {}
     for p in pinned:
+        if not p["item"]:
+            continue
         s = acceptance.get_set(conn, pid, p["item"])
         assert s  # the pin was made from it
         title = conn.execute("SELECT title FROM roadmap_item WHERE project_id = ? AND id = ?", (pid, p["item"])).fetchone()
@@ -368,17 +503,21 @@ def scenario_files(conn: sqlite3.Connection, project: dict, pinned: list[dict]) 
 
 def build(repo: str, start: str, parents: list[str], folders: list[tuple[str, str]], files: dict[str, str],
           message: str) -> str:
-    """A commit with the tree of `start`, where the test folders of `folders` ((item, commit)) and `files` are in place.
+    """A commit with the tree of `start`, where the test paths of `folders` ((path, commit): a folder or a file) and
+    `files` are in place.
     The checkout and its index are not touched, and the same input gives the same commit."""
     with tempfile.TemporaryDirectory(prefix="moshpit-merge-") as tmp:
         when = _git(repo, "show", "-s", "--format=%cI", parents[0])
         env = {"GIT_INDEX_FILE": f"{tmp}/index", "GIT_AUTHOR_DATE": when, "GIT_COMMITTER_DATE": when}
         _git(repo, "read-tree", start, env=env)
-        for item, commit in folders:
-            folder = f"tests/acceptance/{item}"
-            _git(repo, "rm", "-r", "-q", "-f", "--cached", "--ignore-unmatch", "--", folder, env=env)
-            if _tree_of(repo, commit, folder):
-                _git(repo, "read-tree", f"--prefix={folder}/", f"{commit}:{folder}", env=env)
+        for path, commit in folders:
+            _git(repo, "rm", "-r", "-q", "-f", "--cached", "--ignore-unmatch", "--", path, env=env)
+            if entry := _tree_of(repo, commit, path):
+                mode, kind, blob = entry.split()
+                if kind == "blob":
+                    _git(repo, "update-index", "--add", "--cacheinfo", f"{mode},{blob},{path}", env=env)
+                else:
+                    _git(repo, "read-tree", f"--prefix={path}/", f"{commit}:{path}", env=env)
         for path, text in files.items():
             blob = _git(repo, "hash-object", "-w", "--stdin", data=text)
             _git(repo, "update-index", "--add", "--cacheinfo", f"100644,{blob},{path}", env=env)
@@ -398,7 +537,7 @@ def not_plain(repo: str, before: str, after: str) -> list[str]:
 def already_on_main(repo: str, main: str, pinned: list[dict], files: dict[str, str]) -> bool:
     """Main has the new tests and scenarios already, as after a merge whose follow-up failed: the code head alone is
     what is left to merge."""
-    folders = [(f"tests/acceptance/{p['item']}", p["commit"]) for p in pinned]
+    folders = [(path, p["commit"]) for p in pinned for path in pinned_paths(p)]
     return all(_tree_of(repo, main, f) == _tree_of(repo, c, f) for f, c in folders) and all(
         _tree_of(repo, main, path).endswith(_git(repo, "hash-object", "--stdin", data=text))
         for path, text in files.items())
@@ -413,6 +552,11 @@ def record_merged(conn: sqlite3.Connection, project: dict, tid: str, pinned: lis
     """After the merge that carried the changes: the item's scenarios are the new ones."""
     pid = project["id"]
     for p in pinned or []:
+        if not p["item"]:
+            conn.execute("UPDATE scenario_change SET status = 'merged' WHERE project_id = ? AND id = ?", (pid, p["id"]))
+            audit.record(conn, pid, "changed project tests", "task", tid, {"change": p["id"], "files": p["named"]},
+                         actor_type="moshpit", actor_id="moshpit")
+            continue
         s = acceptance.get_set(conn, pid, p["item"])
         assert s  # the merge commit was made from it
         scenarios = _applied(s["scenarios"], p["changes"])
@@ -474,12 +618,11 @@ def _head(node: ast.AST) -> str:
     return type(node).__name__ + "".join(map(ast.dump, parts))
 
 
-def beyond(repo: str, main: str, item: str, commit: str, ids: list[str], named: list[str]) -> dict:
-    """What the new folder changes: `files`, removed first, and `others`, the test functions that change and belong to
-    no named scenario. Against the commit the test task started from, so it reads the same after the merge."""
+def beyond(repo: str, main: str, where: list[str], commit: str, ids: list[str], named: list[str]) -> dict:
+    """What the new tests change under `where`: `files`, removed first, and `others`, the test functions that change and
+    belong to no named scenario. Against the commit the test task started from, so it reads the same after the merge."""
     base = _git(repo, "merge-base", main, commit)
-    listed = _git(repo, "diff", "--name-status", "--no-renames", "-z", base, commit, "--",
-                  f"tests/acceptance/{item}/").split("\0")
+    listed = _git(repo, "diff", "--name-status", "--no-renames", "-z", base, commit, "--", *where).split("\0")
     words = {"D": "removed", "A": "added"}
     found = sorted(((words.get(k, "changed"), path) for k, path in zip(listed[::2], listed[1::2], strict=False)),
                    key=lambda f: (f[0] != "removed", f[1]))
@@ -499,7 +642,7 @@ def beyond(repo: str, main: str, item: str, commit: str, ids: list[str], named: 
 def withdraw(conn: sqlite3.Connection, bus: object, pid: str, change_id: str) -> str | None:
     """End a change that is not merged, inside the caller's transaction. Returns the test task that had it and is to
     undo its tests, else None."""
-    r = conn.execute("SELECT item_id, status, test_task, approval_id FROM scenario_change WHERE project_id = ? AND id = ?",
+    r = conn.execute("SELECT item_id, scenarios, status, test_task, approval_id FROM scenario_change WHERE project_id = ? AND id = ?",
                      (pid, change_id)).fetchone()
     if not r or r["status"] not in ("proposed", "approved"):
         raise GateError(409, "NOT_OPEN", f"{change_id[:40]} is not an open change")
@@ -509,9 +652,9 @@ def withdraw(conn: sqlite3.Connection, bus: object, pid: str, change_id: str) ->
         for a in approvals.withdraw_change_gate(conn, pid, r["approval_id"], note=f"{change_id} is withdrawn"):
             db.after_commit(lambda a=a: approvals.publish(bus, "decided", a))
         return None
-    folder = f"tests/acceptance/{r['item_id']}/"
+    where = f"tests/acceptance/{r['item_id']}/" if r["item_id"] else ", ".join(paths("", json.loads(r["scenarios"])))
     conn.execute("UPDATE task SET description = COALESCE(description, '') || ? WHERE project_id = ? AND id = ?",
-                 (f"\n\n{change_id} is withdrawn: undo your changes in {folder}, so that it is as it is on main.",
+                 (f"\n\n{change_id} is withdrawn: undo your changes in {where}, so that it is as it is on main.",
                   pid, r["test_task"]))
     return r["test_task"]
 

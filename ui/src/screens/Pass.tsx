@@ -134,7 +134,7 @@ export function PassCard({ a, d, pid, onDone, readOnly }: { a: Approval; d: Proj
         {a.gate === 'scenario_change' && <ScenarioChange item={a.payload?.earlier_item} {...a.payload} />}
         {a.gate === 'merge' && Array.isArray(a.payload?.scenario_changes) && (
           <>
-            <p className="detail">Changes scenarios of earlier items. Their new tests passed on the merged code and go to main with it.</p>
+            <p className="detail">{a.payload.scenario_changes.some((c: any) => c.item) ? 'Changes scenarios of earlier items.' : 'Changes test files of the project.'} Their new tests passed on the merged code and go to main with it.</p>
             {a.payload.scenario_changes.map((c: any) => <ScenarioChange key={c.id} {...c} />)}
           </>
         )}
@@ -250,7 +250,7 @@ function ScenarioChange({ item, changes, reason, quote, question, said, source_p
       {said && <p className="detail">{question ? `Asked: ${question}. ` : ''}Answered: {String(said)}</p>}
       {source_problem && <div className="note warn-note">Not checked against a person's words: {String(source_problem)}.</div>}
       {Array.isArray(others) && others.length > 0 && (
-        <div className="note warn-note">Also changes tests that no changed scenario names: {others.join('; ')}.</div>
+        <div className="note warn-note">{item ? 'Also changes tests that no changed scenario names' : 'Tests it changes'}: {others.join('; ')}.</div>
       )}
       {Array.isArray(files) && <p className="detail">Test files: {files.join('; ')}</p>}
     </div>
