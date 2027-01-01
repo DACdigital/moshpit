@@ -133,6 +133,16 @@ def test_the_go_ahead_ends_when_goal_or_features_change(ready, over):
     refused(f, "NO_GO_AHEAD")
 
 
+@pytest.mark.parametrize("over", [{"goal": "Another goal."}, {"features": ["CSV file", "PDF file"]}],
+                         ids=["goal", "features"])
+def test_the_old_goal_or_features_written_back_do_not_revive_it(ready, over):
+    f = ready
+    edit(f, **over)
+    edit(f)
+    assert ticked(f) == set()
+    refused(f, "NO_GO_AHEAD")
+
+
 def test_a_new_name_keeps_it(ready):
     f = ready
     edit(f, name="Take it out")
@@ -313,7 +323,7 @@ def test_an_older_database_gets_the_column(tmp_path):
     db.init_db(path)
     with contextlib.closing(db.connect(path)) as c:
         c.execute("ALTER TABLE milestone DROP COLUMN go_ahead")
-        c.execute("UPDATE schema_version SET version = 55")
+        c.execute("UPDATE schema_version SET version = 56")
         c.commit()
     db.init_db(path)
     with contextlib.closing(db.connect(path)) as c:
