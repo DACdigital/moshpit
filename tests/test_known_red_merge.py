@@ -31,6 +31,9 @@ def f(tmp_path, repo, monkeypatch):
                       " ('demo', 'Demo', ?, 'skipped', 'main', ?, '')", (str(repo), run_git(repo, "rev-parse", "HEAD")))
             c.commit()
         assert first_tests.run(app.db_path, app.bus, app.runs.data_dir, "demo")["red"] == [KNOWN]
+        commit_in(repo, {"notes.txt": "x\n"}, "before the first task")  # no task yet: a new run replaces the stored one
+        assert first_tests.run(app.db_path, app.bus, app.runs.data_dir, "demo")["commit"] == run_git(
+            repo, "rev-parse", "HEAD").strip()
         flow.ok(flow.c.post("/v1/projects/demo/known-red", json={"names": [KNOWN]}, headers=UI))
         yield flow
 
@@ -52,3 +55,22 @@ def test_from_the_task_check_to_the_merge(f, fix, card, after):
     assert results[-1]["outcome"] == "pass" and results[-1].get("left_out") == card
     assert f.ok(f.decide(gate["id"]))["effects"]["merge"]["outcome"] == "merged"
     assert f.ok(f.c.get("/v1/projects/demo/known-red", headers=UI))["accepted"] == after
+
+
+@pytest.mark.parametrize("stored", [True, False], ids=["a stored run", "no run yet"])
+def test_after_the_first_task_started_no_run_is_stored(f, stored):
+    app = f.c.app.state
+    f.plan_and_approve_specs()
+    f.script.on["backend-dev"] = builder({"add.py": "def add(a, b):\n    return a + b\n"})
+    f.ok(f.post("/tasks/T-1/assign"), 201)
+    f.wait_task("T-1", "review")
+    if not stored:
+        with app.flow.conn() as c:
+            c.execute("DELETE FROM first_test_run")
+            c.commit()
+    before = f.sql("SELECT commit_sha, ran_at FROM first_test_run")
+    commit_in(f.repo, {"notes.txt": "y\n"}, "after the first task")
+    assert first_tests.run(app.db_path, app.bus, app.runs.data_dir, "demo") is None
+    assert [tuple(r.values()) for r in map(dict, f.sql("SELECT commit_sha, ran_at FROM first_test_run"))] == [
+        tuple(dict(r).values()) for r in before]
+    assert len(before) == int(stored)

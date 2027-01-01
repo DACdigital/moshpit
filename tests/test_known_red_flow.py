@@ -2,12 +2,17 @@
 with no other, and the list only gets shorter. Real bubblewrap and kernel; no network."""
 
 import shlex
+import threading
 
 import pytest
 
-from moshpit.flow import checks, known_red
-from tests.test_first_tests import AID, TESTS, UI, accept, code, env, name, pytestmark  # noqa: F401
+from moshpit import audit
+from moshpit.flow import checks, first_tests, known_red
+from tests.command_store import accept as accept_all
 from tests.conftest import run_git
+from tests.test_first_tests import (AID, JOIN_S, TESTS, UI, accept, code, env, name, pytestmark,  # noqa: F401
+                                    shown)
+from tests.waiting import until
 
 RED = f"/v1/projects/{AID}/known-red"
 KNOWN = "test_pay.Pay.test_sum"
@@ -79,7 +84,7 @@ def test_another_setup_command_has_no_list(env, code):
 def test_only_what_is_offered_can_be_accepted_and_only_by_a_person(env, code):
     start(env, code)
     assert yes(env, [KNOWN, "test_pay.Pay.test_rounds"]).status_code == 409
-    assert env.c.post(RED, json={"names": [KNOWN]}).status_code == 403
+    assert env.c.post(RED, json={"names": [KNOWN]}).status_code == env.c.get(RED).status_code == 403
     assert env.ok(env.c.get(RED, headers=UI)) == {"offered": [KNOWN], "accepted": None}
     assert env.ok(yes(env, [KNOWN])) == {"offered": [], "accepted": [KNOWN]}
 
@@ -115,3 +120,22 @@ def test_the_task_check(env, code, tests, outcome, left):
         said = [r[0] for r in c.execute("SELECT action FROM audit_event WHERE action LIKE '%left out'")]
         assert said == (["tests passed, 1 red test accepted before left out"] if left else [])
         assert shlex.split(c.execute("SELECT command FROM test_result").fetchone()[0]) == cmd
+
+
+def test_a_run_going_when_the_first_task_starts_does_not_write_over_the_stored_one(env, code):
+    name(env, code, test="python3 says.py old 0")
+    accept(env, "test")
+    name(env, code, test="python3 waits.py")
+    app, out = env.c.app.state, []
+    with app.flow.conn() as c:
+        accept_all(c, AID)
+    run = threading.Thread(target=lambda: out.append(first_tests.run(app.db_path, app.bus, app.runs.data_dir, AID)))
+    run.start()
+    started = until(lambda: next(iter((code / ".worktrees").glob("_first-*/started")), None), "the test command runs")
+    with app.flow.conn() as c:  # the row a task start writes
+        audit.record(c, AID, "changed task status", "task", "T-1", {"from": "ready", "to": "building"},
+                     actor_type="moshpit", actor_id="moshpit")
+        c.commit()
+    (started.parent / "go").write_text("")
+    run.join(JOIN_S)
+    assert not run.is_alive() and out == [None] and shown(env)["command"] == "python3 says.py old 0"
