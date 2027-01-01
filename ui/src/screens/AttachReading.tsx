@@ -24,7 +24,7 @@ export default function AttachReading({ aid, view, listing, poll, reload }: {
 }) {
   const run = useAction()
   const [unticked, setUnticked] = useState<string[]>([])
-  // what a start may spend: the person's figure stays for "Read the rest", also after the page is opened again
+  // the total the reading may cost: the person's figure stays for "Read the rest", also after the page is opened again
   const [limit, setLimit] = useState(String(view.limit_usd ?? 10))
   const areas = view.areas ?? []
   const price = view.price_usd!
@@ -40,7 +40,9 @@ export default function AttachReading({ aid, view, listing, poll, reload }: {
     try { await fn() } finally { reload() }
   })
   const limitUsd = Number(limit)
-  const limitOk = limitUsd > 0 && limitUsd <= 1000
+  const spent = view.cost_usd ?? 0
+  const left = limitUsd - spent  // what the next start may spend
+  const limitOk = left > 0 && limitUsd <= 1000
   const seat = 'On a Claude seat nothing is billed, but it uses the plan’s limit.'
   const readOnly = 'The readers only read: nothing of your project is run or changed.'
   const limitField = (label: string) => <label className="read-limit">{label}
@@ -110,9 +112,10 @@ export default function AttachReading({ aid, view, listing, poll, reload }: {
         Stop and use what is read</button>}
       {!running && rest > 0 && <>
         <p>What was read is kept. Reading the rest costs about {estimate(price, rest)}.</p>
-        {limitField('Start no new reader after another $')}
+        {limitField('Start no new reader after a total of $')}
+        {left <= 0 && <p>{money(spent)} is already spent: type a higher total to read the rest.</p>}
         <button className="btn btn-go" disabled={run.busy || !limitOk}
-          onClick={() => act(() => api.startReading(aid, { limit_usd: limitUsd }))}>Read the rest</button>
+          onClick={() => act(() => api.startReading(aid, { limit_usd: left }))}>Read the rest</button>
       </>}
     </section>
   )
