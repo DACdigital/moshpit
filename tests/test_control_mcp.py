@@ -905,3 +905,23 @@ def test_audit_tool_reads_the_log(mc):
     m.ok("add_sources", project_id="demo", text_sources=["one"])
     items = m.ok("audit", project_id="demo", limit=5)["items"]
     assert items[0]["action"] == "mcp add_sources" and items[0]["actor_type"] == "mcp"
+
+
+@pytest.mark.parametrize("cursor", [pytest.param(2**63, id="past-int64"), pytest.param(-1, id="negative")])
+def test_audit_tool_refuses_a_cursor_sqlite_cannot_bind(mc, cursor):
+    """The cursor is an audit row id and sqlite binds an int as int64: one past that edge raises OverflowError and the
+    call dies with an internal error, a negative one is taken and silently answers with an empty page. Both are
+    refused instead, with the code the REST route uses and a line that names the field and the range."""
+    f, m = mc
+    err, text = m.call("audit", project_id="demo", cursor=cursor)
+    assert err, "the tool answered instead of refusing"
+    assert "VALIDATION_ERROR" in text, text
+    assert "cursor must be between 0 and 9223372036854775807" in text, text
+
+
+def test_audit_tool_cursor_at_the_int64_edge_still_reads(mc):
+    """The control for the bound above: the largest cursor sqlite can hold is a good request and, newest first, gives
+    the same page as no cursor at all."""
+    f, m = mc
+    m.ok("add_sources", project_id="demo", text_sources=["one"])
+    assert m.ok("audit", project_id="demo", cursor=2**63 - 1) == m.ok("audit", project_id="demo")
