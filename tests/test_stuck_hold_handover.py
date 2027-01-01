@@ -9,7 +9,7 @@ from moshpit import stops
 from moshpit.flow import checks, forge_flow, merge_hold, retry
 from moshpit.gates.errors import GateError
 from tests.flow_env import commit_in
-from tests.scenario_change_env import order, question
+from tests.scenario_change_env import approve, order, question
 from tests.test_acceptance_earlier import two_items  # noqa: F401 - the fixture
 from tests.test_stuck_hold import (  # noqa: F401 - the fixtures
     BOTH,
@@ -191,11 +191,10 @@ def test_an_order_that_does_not_help_replace_a_task_says_and_keeps_nothing(held_
     f.aid = question(f)
     adds_a_line(f)
     item = "R-5" if why == "none of its files" else "R-0"
-    assert "replaces" not in title_of(f, order(f, item=item, scenarios=same(f, item), source=f.aid))
-    order(f, by="person", item="R-0" if item == "R-5" else "R-5",
-          scenarios=same(f, "R-0" if item == "R-5" else "R-5"), source=None, quote=None)
-    wrote = "Replaced task T-3" in f.task("T-2")["description"]
-    assert wrote == (why == "none of its files")  # the R-0 order of the first case is one of its files
+    out = order(f, item=item, scenarios=same(f, item), source=f.aid)
+    assert "replaces" not in title_of(f, out)
+    f.ok(approve(f, out["approval_id"]))
+    assert "Replaced task" not in f.task("T-2")["description"]
 
 
 @BOTH
@@ -214,7 +213,11 @@ def test_the_refusal_names_no_step_that_would_be_refused(held_setup, monkeypatch
     else:
         stick(f, "T-3", retry.VIA)
 
-        def refuse(*a):
-            raise GateError(409, "COMMAND_NOT_ACCEPTED", "the setup command waits")
+        real = checks.runnable
+
+        def refuse(c, pid, name):
+            if name == "setup":
+                raise GateError(409, "COMMAND_NOT_ACCEPTED", "the setup command waits")
+            return real(c, pid, name)
         monkeypatch.setattr(checks, "runnable", refuse)
     assert said in says(f)
