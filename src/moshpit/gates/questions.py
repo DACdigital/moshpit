@@ -17,7 +17,6 @@ MAX_QUESTION, MAX_WHY, MAX_SUGGESTED, MAX_OPTION, MAX_OPTIONS = 500, 300, 300, 1
 PLAIN_QUESTION, PLAIN_WHY, OPTION_EFFECT = 300, 300, 300
 MIN_PLAIN_OPTIONS, MAX_PLAIN_OPTIONS = 2, 4
 FIELDS = ("question", "why", "suggested_answer", "options", "option_effects", "kind")
-PLAIN_FIELDS = ("question", "why", "options", "option_effects")
 TEXT_LIMITS = (("question", MAX_QUESTION), ("why", MAX_WHY), ("suggested_answer", MAX_SUGGESTED))
 KIND_ASK = f"set kind to {KINDS_TEXT}"
 MAX_KIND_ASKS = 10  # per run: rewording a question cannot keep it going round for ever
