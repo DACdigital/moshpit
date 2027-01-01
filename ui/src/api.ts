@@ -425,6 +425,8 @@ export interface ReadingView {
 }
 
 export const api = {
+  knownRed: (pid: string) => get<{ offered: string[]; accepted: string[] | null }>(`${P(pid)}/known-red`),
+  acceptRed: (pid: string, names: string[]) => post(`${P(pid)}/known-red`, { names }),
   reading: (aid: string) => get<ReadingView>(`/v1/attach/${encodeURIComponent(aid)}/reading`),
   startReading: (aid: string, b: { areas?: string[] | null; quick?: boolean; limit_usd?: number }) =>
     post<{ id: string }>(`/v1/attach/${encodeURIComponent(aid)}/reading`, b),

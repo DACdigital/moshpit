@@ -15,6 +15,7 @@ from moshpit import audit, db, notes, stops
 from moshpit.flow import (acceptance, autopilot, chat_delivery, chat_view, design, discovery, future, github_main, lead_chat, plan,
                           session_import, sources)
 from moshpit.flow import evidence as task_evidence
+from moshpit.flow import known_red
 from moshpit.flow import picture_store
 from moshpit.flow import next_action as next_mod
 from moshpit.flow.gitio import REPO_LOCK, commit_paths, restore_file
@@ -628,6 +629,8 @@ def task_checks(pid: str, tid: str, request: Request, c: sqlite3.Connection = Co
     tasks.get(c, pid, tid)
     results = [dict(r) for r in c.execute("SELECT * FROM test_result WHERE project_id = ? AND task_id = ? ORDER BY rowid",
                                           (pid, tid))]
+    left = known_red.of_results(c, pid)  # a "pass" with red tests a person accepted before says which
+    results = [r | {"left_out": left[r["uid"]]} if r["uid"] in left else r for r in results]
     return {"results": results, "reviews": _flow(request).review_of(c, pid, tid)}
 
 

@@ -7,6 +7,7 @@ import { Md } from '../lib/md'
 import { useProject } from '../Shell'
 import { waitLine } from '../lib/waits'
 import { UncheckedNotes } from '../lib/unchecked'
+import { RedAccept } from '../lib/RedAccept'
 import { WaiveAcceptance, WaiveScenarios } from '../lib/waive'
 import { PHASE_FUN, useStore } from '../store'
 import { Bar, Empty, ErrorBox, Guard, Loading, PageHead, PhaseBar, Time, screenPath, useAction } from '../ui'
@@ -152,6 +153,7 @@ export default function ProjectHome() {
       {detail.lfs_note && <div className="note" role="note" style={{ marginBottom: 14 }}>{detail.lfs_note}</div>}
       {next?.pr_note && !detail.lfs_note && <div className="note" role="note" style={{ marginBottom: 14 }}>{next.pr_note}</div>}
       <UncheckedNotes pid={pid!} lines={next?.unchecked} />
+      <RedAccept pid={pid!} />
       {detail.remote_token && (
         <section className="card" aria-label="Token in a remote address" style={{ marginBottom: 14 }}>
           <div className="eyebrow"><Icon name="alert" />A git remote address seems to hold a token or password</div>
