@@ -116,10 +116,13 @@ def test_redirect_over_http(api):
 
 
 @pytest.mark.parametrize("after_seq", [pytest.param(2**63, id="past-int64"),
-                                       pytest.param(99999999999999999999, id="far-past")])
+                                       pytest.param(99999999999999999999, id="far-past"),
+                                       pytest.param(-1, id="negative"),
+                                       pytest.param(-(2**63) - 1, id="below-int64")])
 def test_run_detail_refuses_an_after_seq_sqlite_cannot_bind(api, after_seq):
-    """`after_seq` is a run_event seq and sqlite binds an int as int64: one past that edge raises OverflowError, which
-    no handler catches, so the run answers 500. It is a bad request instead: a 422 that names the field."""
+    """`after_seq` is a run_event seq and sqlite binds an int as int64: one past either edge raises OverflowError, which
+    no handler catches, so the run answers 500. Below zero there is no such seq, and `seq > -1` would answer the whole
+    log to a request that named one. Both ends are a bad request instead: a 422 that names the field."""
     rid = api.post("/v1/projects/demo/runs", json={"agent_id": "A-05", "task_id": api.task}).json()["id"]
     r = api.get(f"/v1/projects/demo/runs/{rid}", params={"after_seq": after_seq})
     assert r.status_code == 422, r.text

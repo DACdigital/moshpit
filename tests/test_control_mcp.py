@@ -901,10 +901,14 @@ def test_run_log_leaves_out_the_call_records_before_it_cuts_to_the_limit(mc):
 
 
 @pytest.mark.parametrize("after_seq", [pytest.param(2**63, id="past-int64"),
-                                       pytest.param(99999999999999999999, id="far-past")])
+                                       pytest.param(99999999999999999999, id="far-past"),
+                                       pytest.param(-1, id="negative"),
+                                       pytest.param(-(2**63) - 1, id="below-int64")])
 def test_run_log_tool_refuses_an_after_seq_sqlite_cannot_bind(mc, after_seq):
-    """`after_seq` is a run_event seq and sqlite binds an int as int64: one past that edge raises OverflowError and the
-    call dies with an internal error. The tool refuses it first, with the code the run route answers with."""
+    """`after_seq` is a run_event seq and sqlite binds an int as int64: one past either edge raises OverflowError and the
+    call dies with an internal error. Below zero there is no such seq, and the whole log would come back to a request
+    that named one. Both ends are refused first, with the code the run route answers with and a line that names the
+    field and the range."""
     f, m = mc
     m.ok("discovery_post", project_id="demo", text="go", to="analyst")
     f.until(lambda: f.get("/runs").json()["items"], "a run")
@@ -912,7 +916,7 @@ def test_run_log_tool_refuses_an_after_seq_sqlite_cannot_bind(mc, after_seq):
     err, text = m.call("run_log", project_id="demo", run_id=rid, after_seq=after_seq)
     assert err, "the tool answered instead of refusing"
     assert "VALIDATION_ERROR" in text, text
-    assert "after_seq must be at most 9223372036854775807" in text, text
+    assert "after_seq must be between 0 and 9223372036854775807" in text, text
 
 
 def test_audit_tool_reads_the_log(mc):
