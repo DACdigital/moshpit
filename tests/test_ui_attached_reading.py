@@ -6,7 +6,6 @@ the server is up.
 
 Skipped when playwright, a browser or ui/dist is missing."""
 
-import json
 import re
 from pathlib import Path
 from types import SimpleNamespace
@@ -20,11 +19,12 @@ from tests.test_ui_attached_page import AREAS, _many_files, open_attach, sideway
 from tests.test_ui_mobile import PHONE, browser  # noqa: F401  (the browser fixture)
 from tests.ui_routes import close_page
 from tests.ui_server import serve
-from tests.waiting import until
 
 DIST = Path(__file__).resolve().parents[1] / "ui" / "dist"
 DESKTOP = {"width": 1280, "height": 900}
 AID = "invoice-desk"
+STARTS = re.compile(rf".*/v1/attach/{AID}/reading$")
+T0 = 1_000_000  # page clock, in seconds
 
 
 @pytest.fixture
@@ -79,18 +79,19 @@ def _seed(site, states, reading_state="running", cost_usd=1.23):
     return names
 
 
-def _caught(page) -> list:
-    """Answer a start press in the browser, and keep what it sent."""
-    sent = []
+def _is_start(request) -> bool:
+    return request.method == "POST" and bool(STARTS.match(request.url))
+
+
+def _caught(page) -> None:
+    """Answer a start press in the browser, so no reader runs."""
 
     def answer(route):
         if route.request.method != "POST":
             return route.fallback()
-        sent.append(json.loads(route.request.post_data))
         return route.fulfill(status=201, json={"id": AID})
 
-    page.route(re.compile(rf".*/v1/attach/{AID}/reading$"), answer)
-    return sent
+    page.route(STARTS, answer)
 
 
 @pytest.mark.parametrize("viewport", [PHONE, DESKTOP], ids=["phone", "desktop"])
@@ -99,7 +100,7 @@ def test_before_the_start_a_person_ticks_areas_and_sees_the_cost(browser, site, 
 
     ctx, page = open_attach(browser, site.base, viewport, AID)
     try:
-        sent = _caught(page)
+        _caught(page)
         areas = page.get_by_role("region", name="Areas of your project")
         expect(areas.get_by_role("checkbox")).to_have_count(3)
         expect(areas.get_by_text("about $2.53 to $3.32")).to_be_visible()
@@ -110,11 +111,13 @@ def test_before_the_start_a_person_ticks_areas_and_sees_the_cost(browser, site, 
         areas.get_by_role("checkbox").first.uncheck()
         expect(areas.get_by_text("about $2.01 to $2.61")).to_be_visible()
         areas.get_by_role("spinbutton").fill("4")
-        areas.get_by_role("button", name="Read the ticked areas").click()
-        areas.get_by_role("button", name="Quick look").click()
-        until(lambda: len(sent) == 2, "both starts were sent", pump=lambda: page.wait_for_timeout(50))
-        assert len(sent[0]["areas"]) == 2 and sent[0]["limit_usd"] == 4
-        assert sent[1] == {"quick": True, "limit_usd": 4}
+        with page.expect_request(_is_start) as ticked:
+            areas.get_by_role("button", name="Read the ticked areas").click()
+        with page.expect_request(_is_start) as quick:
+            areas.get_by_role("button", name="Quick look").click()
+        body = ticked.value.post_data_json
+        assert len(body["areas"]) == 2 and body["limit_usd"] == 4
+        assert quick.value.post_data_json == {"quick": True, "limit_usd": 4}
 
         for box in areas.get_by_role("checkbox").all()[1:]:
             box.uncheck()
@@ -149,10 +152,57 @@ def test_a_running_reading_shows_each_area_and_can_be_stopped(browser, site, vie
         expect(progress.get_by_role("listitem").get_by_text("Not read", exact=True)).to_have_count(2)
         expect(progress.get_by_text("Reading the rest costs about $2.01 to $2.61")).to_be_visible()
 
-        sent = _caught(page)
+        _caught(page)
+        with page.expect_request(_is_start) as rest:
+            progress.get_by_role("button", name="Read the rest").click()
+        assert rest.value.post_data_json == {}
+    finally:
+        close_page(page)
+        ctx.close()
+
+
+@pytest.mark.parametrize("viewport", [PHONE, DESKTOP], ids=["phone", "desktop"])
+def test_the_top_bar_counts_the_readers_without_waiting_for_its_own_look(browser, site, viewport):  # noqa: F811
+    """The page is not a project's, so the bar gets no events there. The page's clock is held, so the bar's own
+    look every 15 s cannot be what brings a new count."""
+    from playwright.sync_api import expect
+
+    _seed(site, ["read", "reading", "waiting"])
+    now = {"running": 0}
+
+    def overview(route):
+        body = route.fetch().json()
+        for project in body["projects"]:
+            project["agents_running"] = now["running"]
+        route.fulfill(json=body)
+
+    touch = viewport["width"] < 500
+    ctx = browser.new_context(viewport=viewport, is_mobile=touch, has_touch=touch)
+    page = ctx.new_page()
+    try:
+        page.route("**/v1/overview", overview)
+        _caught(page)
+        page.clock.install(time=T0)
+        page.goto(f"{site.base}/#/attach/{AID}")
+        progress = page.get_by_role("region", name="Reading by area")
+        expect(progress).to_be_visible()
+        page.clock.pause_at(T0 + 5)
+
+        def bar(count):
+            return page.get_by_text(re.compile(rf"^{count} running")).filter(visible=True).first
+
+        expect(bar(0)).to_be_visible()
+        now["running"] = 2
+        page.clock.run_for(2000)  # the page's own look at the reading
+        expect(bar(2)).to_be_visible()
+
+        now["running"] = 0
+        progress.get_by_role("button", name="Stop and use what is read").click()
+        expect(bar(0)).to_be_visible()
+
+        now["running"] = 1
         progress.get_by_role("button", name="Read the rest").click()
-        until(lambda: sent, "the start was sent", pump=lambda: page.wait_for_timeout(50))
-        assert sent[0] == {}
+        expect(bar(1)).to_be_visible()
     finally:
         close_page(page)
         ctx.close()
