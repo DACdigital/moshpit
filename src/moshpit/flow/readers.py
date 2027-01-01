@@ -204,7 +204,7 @@ class Readers:
                         known = {a["name"] for a in reading.areas(c, project_id)}
                 else:
                     files = await asyncio.to_thread(commit_files, Path(project["repo_path"]), commit)
-                    found = [(safe_text(shown(a["name"]), secrets=True),
+                    found = [(reader.area_name(safe_text(shown(a["name"]), secrets=True)),
                               [f for f in a["files"] if (copy.path / f).is_file()])
                              for a in (await asyncio.to_thread(cut, files))["areas"]]
                     known = {name for name, _ in found}
@@ -319,6 +319,8 @@ class Readers:
                     raise
                 self._set_area(c, project_id, area["n"], "not_read")
                 c.commit()
+            if area["n"] < 0:  # no other run takes its place: the page stays as it is
+                self._halt(project_id)
             return True
         if run["status"] == "failed":  # it did not start: no seat, no sandbox
             await self._fail(project_id)
@@ -381,8 +383,14 @@ class Readers:
                 if folder:
                     reading.count_opened(c, project_id, run_id, folder)
                 # no report came: a person's stop of the run is not a failure of the area
-                c.execute("UPDATE reading_area SET state = ? WHERE project_id = ? AND run_id = ? AND state = 'reading'",
-                          ("not_read" if reason == "stopped" else "failed", project_id, run_id))
+                ended = c.execute(
+                    "UPDATE reading_area SET state = ? WHERE project_id = ? AND run_id = ? AND state = 'reading'",
+                    ("not_read" if reason == "stopped" else "failed", project_id, run_id))
+                # a stopped join or check leaves a page that is not checked: the reading is not done
+                if reason == "stopped" and ended.rowcount:
+                    c.execute("UPDATE reading SET state = 'stopped' WHERE project_id = ? AND state = 'running' AND"
+                              " EXISTS (SELECT 1 FROM reading_area WHERE project_id = ? AND run_id = ? AND n < 0)",
+                              (project_id, project_id, run_id))
                 c.commit()
         finally:  # the next step also settles an area that could not be written here
             self._later(self.advance(project_id))

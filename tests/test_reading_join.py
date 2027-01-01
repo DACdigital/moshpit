@@ -2,8 +2,9 @@
 
 import pytest
 
-from moshpit import built_store, reader
-from moshpit.flow import readers, reading, snapshot
+from moshpit import built_store, reader, stops
+from moshpit.flow import built_text, readers, reading, snapshot
+from moshpit.flow.reading import next_step  # by name: without the join and check runs this file fails to import
 from tests.test_appraisal_writer import build  # noqa: F401
 from tests.test_readers import Agents, _commit, _conn, _mgr, _over, _page, _readers, _start, _state, _states, project  # noqa: F401
 from tests.test_snapshot import _checksum
@@ -84,8 +85,91 @@ def test_a_stop_while_a_step_works(project, step, how):
     else:
         [live] = _mgr(f).live.values()
         f.c.portal.call(lambda: _mgr(f).stop("demo", live.run_id))
-    _over(f, "stopped" if how == "stop" else "done")  # with nothing else waiting, as for a last area
+    _over(f, "stopped")  # the page is not checked, so the reading is not done
     assert _step_states(f)[step] == "not_read" and _which(agents) == STEPS[:STEPS.index(step) + 1]
+
+
+@pytest.mark.parametrize("step", STEPS)
+def test_a_persons_stop_of_a_step_that_still_starts_stops_the_reading(project, monkeypatch, step):
+    f = project
+    Agents(f)
+    mgr = _mgr(f)
+    real, calls = mgr.start_phase_run, []
+    at = 2 + STEPS.index(step)
+
+    async def start_phase_run(project_id, agent_id, *args, **kw):
+        calls.append(agent_id)
+        if len(calls) < at:
+            return await real(project_id, agent_id, *args, **kw)
+        with _conn(f) as c:
+            stops.stop_work(c, project_id, agent_id)
+            c.commit()
+        raise readers.RunError(409, stops.STOPPED, "stopped by you")
+
+    monkeypatch.setattr(mgr, "start_phase_run", start_phase_run)
+    _start(f, names=["a"])
+    _over(f, "stopped")
+    assert len(calls) == at and _step_states(f)[step] == "not_read"
+
+
+def test_a_stop_while_an_area_is_read_joins_nothing(project):
+    f = project
+    agents = Agents(f, held_steps=["b"])
+    _start(f, names=["a", "b"])
+    f.until(lambda: _states(f)["a"] == "read" and agents.working == {"b"}, "one area is read, one is")
+    f.c.portal.call(lambda: _readers(f).stop("demo"))
+    _over(f, "stopped")
+    assert _step_states(f) == {} and not agents.steps
+
+
+def test_a_start_with_nothing_more_to_read_runs_nothing_again(project):
+    f = project
+    agents = Agents(f)
+    _start(f)
+    _over(f)
+    _start(f)
+    _over(f)
+    assert _which(agents) == STEPS and len(agents.messages) == 5
+
+
+def test_a_join_whose_run_is_gone_without_a_word_fails(project):
+    f = project
+    agents = Agents(f)
+    with _conn(f) as c:
+        reading.new_reading(c, "demo", _commit(f), 10, [("a", ["a/a.py"], "read")])
+        next_step(c, "demo")
+        reading.assign(c, "demo", reading.STEPS["join"], "A-90.1")
+        c.commit()
+    f.c.portal.call(lambda: _readers(f).advance("demo"))
+    assert _step_states(f) == {"join": "failed"} and _state(f) == "done" and not agents.steps
+
+
+def test_an_area_named_as_a_section_of_the_page_gets_another_name(project, monkeypatch):
+    f = project
+    monkeypatch.setattr(readers, "cut", lambda files: {"areas": [
+        {"name": "Parts", "files": ["a/a.py"]}, {"name": "Questions for you", "files": ["b/b.py"]}]})
+    agents = Agents(f)
+    agents.area_name = {"Parts (folder)": "a", "Questions for you (folder)": "b"}
+    agents.pages["join"] = [_page("Parts", "Mine.", "L-1")]
+    _start(f)
+    _over(f)
+    with _conn(f) as c:
+        assert [a["name"] for a in reading.areas(c, "demo")] == ["Parts (folder)", "Questions for you (folder)"]
+    assert agents.answers[0] != "stored" and _page_of(f) == {}  # the line of the area is not the page's to replace
+
+
+def test_a_renamed_area_is_still_an_area_of_the_code_for_a_builder(project, monkeypatch):
+    f = project
+    monkeypatch.setattr(built_text, "signed", lambda conn, project: True)
+    monkeypatch.setattr(built_text, "_areas_of", lambda *args: ([{"name": "Parts", "files": ["a/a.py"]}], set()))
+    with _conn(f) as c:
+        built_store.add_line(c, "demo", reader.area_name("Parts"), "a is 1.", "reader", _commit(f))
+        c.execute("INSERT INTO attach (id, name, repo_path, state, branch, commit_sha, created_at)"
+                  " VALUES ('x', 'x', ?, 'signed', 'main', ?, ?)", (str(f.repo), _commit(f), "2026-01-01"))
+        project_row = dict(c.execute("SELECT * FROM project WHERE id = 'demo'").fetchone())
+        project_row["repo_path"] = str(f.repo)
+        text = built_text.for_builder(c, project_row, None)  # a test writer gets no line of a code area
+    assert "a is 1." not in text
 
 
 @pytest.mark.parametrize("how", ["refused", "did not start"])

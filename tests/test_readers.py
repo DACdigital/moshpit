@@ -59,6 +59,7 @@ class Agents:
         self.steps, self.answers = [], []  # of the join and check runs: (which, message), what the tool answered
         self.held, self.cost, self.silent, self.gate = held, cost, set(silent), asyncio.Event()
         self.held_steps = set(held_steps)
+        self.area_name = {}  # an area's name -> the folder of its one file, when they differ
         self.pages = {"join": [_page("What it is", "A demo.")], "check": []}
         self.f = f
         f.script.on["code-reader"] = self.run
@@ -79,13 +80,14 @@ class Agents:
 
     async def area(self, text, run_tools):
         name = text.split('named "')[1].split('"')[0]
+        name = self.area_name.get(name, name)  # the folder of the area
         self.messages.append(text)
         self.denied.append(run_tools.lv.spec.deny_read)
         self.working.add(name)
         self.most = max(self.most, len(self.working))
         self.spend(run_tools)
         try:
-            if self.held:
+            if self.held or name in self.held_steps:
                 await self.gate.wait()
             if name not in self.silent:
                 await run_tools.reading_write({"summary": f"Area {name}.", "lines": [
