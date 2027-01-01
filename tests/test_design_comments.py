@@ -132,6 +132,22 @@ def test_the_comment_list_filters_by_version_and_status_oldest_first_with_percen
     assert [i["uid"] for i in items(client, status="done")] == [b["uid"]]
 
 
+@pytest.mark.parametrize("version", [pytest.param(2**63, id="past-int64"),
+                                     pytest.param(99999999999999999999, id="far-past"),
+                                     pytest.param(-1, id="negative"),
+                                     pytest.param(-(2**63) - 1, id="below-int64")])
+def test_the_comment_list_refuses_a_version_sqlite_cannot_bind(client, db_path, repo, version):
+    """`version` is bound into `AND version = ?`: one past either int64 edge raises OverflowError, which no handler
+    catches, so the list answers 500. Below zero there is no such version. Both ends are a bad request instead: a 422
+    that names the field."""
+    add_version(db_path, repo, 1)
+    r = client.get(f"{URL}/design/comments", params={"version": version})
+    assert r.status_code == 422, r.text
+    err = r.json()["error"]
+    assert err["code"] == "VALIDATION_ERROR"
+    assert any(d.startswith("query.version: ") for d in err["details"]), err["details"]
+
+
 def test_the_feasibility_guards_change_nothing_and_a_note_comes_back_stripped(client, db_path, repo):
     add_version(db_path, repo, 1)
     conn = db.connect(db_path)
