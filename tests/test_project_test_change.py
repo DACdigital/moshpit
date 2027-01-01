@@ -546,6 +546,12 @@ def test_a_task_with_no_files_change_takes_its_own_test_files(p):
     f = p
     writes(f, {})
     f.script.on["backend-dev"] = builder({"add.py": NEW_CODE, NAME: NEW_TESTS})
+
+    async def approves(client, text, tools):  # the file is outside the builder's owns: it needs a line of its own
+        await tools.review_report("approve", "ok", [{"severity": "nit", "file": n, "text": "read"}
+                                                    for n in ("add.py", NAME) if n in text])
+
+    f.script.on["reviewer"] = approves
     build(f)
     merge(f)
     assert on_main(f, NAME) == NEW_TESTS.strip()
