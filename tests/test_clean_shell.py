@@ -365,6 +365,11 @@ def test_a_child_forked_while_the_copy_is_written_does_not_stop_the_shell(monkey
             os.waitpid(child, 0)
 
 
+def test_a_script_is_staged_into_a_folder_given_by_a_relative_path(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    assert claude._install(claude.SHELL_WRAPPER, Path("cli"), "bash", "clean shell")["path"] == "cli/bash"
+
+
 def test_a_good_copy_is_kept_and_not_written_again(tmp_path):
     first = Path(staged_copy(tmp_path)["path"]).stat()
     assert Path(staged_copy(tmp_path)["path"]).stat().st_ino == first.st_ino

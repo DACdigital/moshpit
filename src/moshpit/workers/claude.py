@@ -276,7 +276,7 @@ def _install(source: Path, d: Path, name: str, what: str) -> dict[str, str]:
     # a half-written or a missing copy and never fight over the name.
     tmp = d / f".{name}.{os.getpid()}.{uuid.uuid4().hex}"
     try:
-        writer = [sys.executable, "-I", "-S", "-c", _WRITE_COPY, str(source), str(tmp)]
+        writer = [sys.executable, "-I", "-S", "-c", _WRITE_COPY, str(source), tmp.name]  # it runs in `d`
         if project_sandbox.probe_shell(writer, env={}, cwd=str(d), timeout=60) != "written":
             raise OSError("the writer did not write the copy")
         os.rename(tmp, target)
