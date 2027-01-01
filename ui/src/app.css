@@ -232,7 +232,10 @@ h2.sec small { font: 700 12px/1 var(--cond); letter-spacing: .14em; text-transfo
 .qopts { display: flex; flex-direction: column; gap: 8px; margin: 0 0 8px; min-width: 0; }
 .qopt { min-width: 0; }
 .qopt-btn { max-width: 100%; border-radius: 12px; text-align: left; justify-content: flex-start; white-space: normal; overflow-wrap: anywhere; text-transform: none; }
-.qeff { margin: 3px 0 0; padding-left: 14px; overflow-wrap: anywhere; }
+/* The effect of an option sits under its button with a few pixels of air, on the same left edge as the button text
+   (2px border + 10px padding of .btn-sm). It needs two classes: `.pass .detail` out-weighs `.qeff` alone and sets
+   the margin of every detail line in a card. */
+.qopt .qeff { margin: 4px 0 0; padding-left: 12px; overflow-wrap: anywhere; }
 .qfold { margin: 0 0 8px; min-width: 0; }
 .qfold > summary { cursor: pointer; font: 700 12px/1.3 var(--cond); letter-spacing: .06em; color: var(--card-text-2); overflow-wrap: anywhere; }
 .qfold > summary::after { content: ' +'; }
