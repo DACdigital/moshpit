@@ -576,10 +576,11 @@ def next_version(conn, bus, project: dict, *, actor_id: str, actor_type: str = "
     source = cur if round_no is None else accepted_version(conn, pid)
     old: dict[str, bytes | None] = {}
     wrote: dict[str, bytes | None] = {}
+    folder = vparts(source or 0)
     try:  # plain files only, read and written below a no-follow walk: a link an agent left is never followed
-        for name in plain_files_under(repo, vparts(source)) if source else []:
+        for name in plain_files_under(repo, folder) if source else []:
             try:
-                data = read_bytes_under(repo, vparts(source), name)
+                data = read_bytes_under(repo, folder, name)
             except ReadError:  # swapped for a link or a FIFO since the listing: left out
                 continue
             rel = f".moshpit/design/v{new}/{name}"
