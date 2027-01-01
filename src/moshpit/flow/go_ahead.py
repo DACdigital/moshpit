@@ -8,7 +8,7 @@ import logging
 import sqlite3
 from typing import TYPE_CHECKING
 
-from moshpit import audit, db, stops
+from moshpit import audit, db
 from moshpit.events import EventBus
 from moshpit.flow import future, plan, rounds
 from moshpit.flow.discovery import publish
@@ -91,7 +91,7 @@ async def tell_lead(flow: "FlowService", pid: str) -> None:
         return
     with flow.conn() as c:
         p = flow.project(c, pid)
-        if flow.get_mgr().closing or stops.killed(c, pid) or p["current_phase"] != "build" or not (mid := _next(c, pid)):
+        if flow.get_mgr().closing or p["current_phase"] != "build" or not (mid := _next(c, pid)):
             return
         try:
             check(c, p, mid)
@@ -106,7 +106,7 @@ async def tell_lead(flow: "FlowService", pid: str) -> None:
 
     async def tell() -> None:
         try:
-            if await flow._ask_lead(pid, text, due=lambda: mid in _due(flow, pid)):
+            if await flow._ask_lead(pid, text):
                 return  # the lead did not take it: a later step tells it again
         except GateError as e:  # such as a lead moshpit no longer starts by itself: told once somebody has
             log.info("the lead of %s was not told of the go-ahead: %s", pid, e.message)
@@ -116,8 +116,3 @@ async def tell_lead(flow: "FlowService", pid: str) -> None:
             c.commit()
 
     flow._spawn(tell(), name=f"{STEP} {pid}")
-
-
-def _due(flow: "FlowService", pid: str) -> set[str]:
-    with flow.conn() as c:
-        return given(c, pid)

@@ -18,6 +18,7 @@ from tests.waiting import until
 
 UI = {"sec-fetch-site": "same-origin"}
 OTHER = {"name": "Numbers", "goal": "The team sees the numbers.", "features": ["Per month"]}
+TOLD = "SELECT 1 FROM audit_event WHERE action = 'told lead of go-ahead'"
 
 
 def sql(f, statement, *args):
@@ -240,6 +241,34 @@ def test_the_lead_is_told_once_when_the_work_is_done(round_, monkeypatch):  # no
     f.c.portal.call(tools[-1].start_milestone, f.mid)  # the lead's own tool
     started(f)
     assert rounds(f)[0]["milestone_id"] == f.mid
+
+
+def test_the_lead_is_not_told_outside_build(round_, monkeypatch):  # noqa: F811
+    f = round_
+    all_built(f)
+    autonomous(f)
+    monkeypatch.setattr("moshpit.flow.autopilot.AUTOPILOT", False)
+    f.ok(tick(f))
+    sql(f, "UPDATE project SET current_phase = 'design' WHERE id = 'demo'")
+    advance(f, monkeypatch)
+    assert f.sql(TOLD) == []
+
+
+def test_two_steps_at_once_send_one_notice(round_, monkeypatch):  # noqa: F811
+    f = round_
+    all_built(f)
+    autonomous(f)
+    monkeypatch.setattr("moshpit.flow.autopilot.AUTOPILOT", False)
+    f.ok(tick(f))
+    monkeypatch.setattr("moshpit.flow.autopilot.AUTOPILOT", True)
+
+    async def twice():
+        for _ in range(2):  # the second step comes before the first one's notice has run
+            await autopilot.advance(f.service, "demo")
+
+    f.c.portal.call(twice)
+    advance(f, monkeypatch)
+    assert len(f.sql(TOLD)) == 1
 
 
 def test_only_the_lead_has_the_tool(ready):
