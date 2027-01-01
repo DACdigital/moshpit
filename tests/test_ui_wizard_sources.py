@@ -142,8 +142,12 @@ def test_create_does_not_drop_typed_material_silently(browser, app):
         page.get_by_role("button", name="Remove source").wait_for()
         assert form.get_by_label("Links", exact=True).input_value() == "", "a worked add clears the Links field"
         assert page.get_by_role("alert").count() == 0, "the alert stays after Add took the draft"
+
+        # a link already added is not waiting material: type it again, and Create creates instead of asking
+        form.get_by_label("Links", exact=True).fill(LINK)
         page.get_by_role("button", name="Create project").click()
-        page.wait_for_url(lambda url: "/p/" in url)
+        # the create POST answers in well under a second locally; 5 s is the safety net
+        page.wait_for_url(lambda url: "/p/" in url, timeout=5000)
         assert posts and any(s.get("kind") == "link" and s.get("ref") == LINK for s in posts[-1].get("sources", [])), \
             f"the create did not carry the added source: {posts}"
     finally:
