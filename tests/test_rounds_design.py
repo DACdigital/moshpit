@@ -5,9 +5,11 @@ import pytest
 from moshpit.gates import approvals
 from moshpit.gates.autonomy import set_autonomy
 from moshpit.gates.errors import GateError
+from moshpit.flow import rounds
 from tests.test_flow import build_flow  # noqa: F401
+from tests.test_plan_kept_now import milestone
 from tests.test_rounds import round_, started  # noqa: F401
-from tests.test_rounds_plan import sign, signing  # noqa: F401
+from tests.test_rounds_plan import plan_write, sign, signing  # noqa: F401
 from tests.test_rounds_sign import status
 from tests.waiting import until
 
@@ -155,6 +157,91 @@ def test_a_reversed_approval_puts_the_round_back_to_design(designing):
     until(lambda: status(f) == "plan", "approved")
     f.ok(f.post(f"/approvals/{a['id']}/reverse", {"note": "not this"}))
     assert status(f) == "design" and design(f)["open"]
+
+
+def lead_approves(f, aid):
+    f.c.portal.call(lambda: f.c.app.state.gate_client.decide(aid, "approve", "ok", "A-01", project_id="demo"))
+
+
+def planned_and_reversed(f):
+    """The lead approved the design, the planner was told, and a person reversed the approval."""
+    autonomous(f)
+    write(f, start_designer(f), "Export")
+    until(lambda: f.approvals("phase"), "design gate")
+    [a] = f.approvals("phase")
+    lead_approves(f, a["id"])
+    until(lambda: f.planner, "planner told")
+    f.ok(f.post(f"/approvals/{a['id']}/reverse", {"note": "not this"}))
+
+
+def test_after_a_reversal_a_new_approval_starts_the_planner_again(designing):
+    f = designing
+    planned_and_reversed(f)
+    b = approval(f)
+    lead_approves(f, b["id"])
+    until(lambda: len(f.planner) == 2, "planner again")
+    assert status(f) == "plan"
+
+
+def test_the_stopped_planner_keeps_to_its_milestone_while_the_design_is_open_again(designing):
+    f = designing
+    planned_and_reversed(f)
+    run = f.sql("SELECT planner_run FROM milestone_round")[0]["planner_run"]
+    with f.service.conn() as c:
+        assert rounds.planner_scope(c, "demo", run)["id"] == f.mid
+
+
+def test_a_reversal_after_the_plan_was_written_leaves_the_round_closed(designing):
+    f = designing
+    autonomous(f)
+    write(f, start_designer(f), "Export")
+    until(lambda: f.approvals("phase"), "design gate")
+    [a] = f.approvals("phase")
+    lead_approves(f, a["id"])
+    until(lambda: f.tools, "planner told")
+    plan_write(f, f.tools[-1], milestone(f.mid, name="Export"))
+    assert status(f) == "closed"
+    f.ok(f.post(f"/approvals/{a['id']}/reverse", {"note": "not this"}))
+    assert status(f) == "closed"
+
+
+def test_an_approval_of_a_round_that_left_its_design_step_accepts_nothing(designing):
+    f = designing
+    write(f, start_designer(f), "Export")
+    a = approval(f)
+    with f.service.conn() as c:
+        c.execute("UPDATE milestone_round SET status = 'dropped'")
+        c.commit()
+    f.ok(f.decide(a["id"]))
+    assert status(f) == "dropped"
+    assert not versions(f)[2]["accepted"]
+
+
+def test_a_second_approve_is_refused_while_the_card_is_open(designing):
+    f = designing
+    write(f, start_designer(f), "Export")
+    approval(f)
+    r = f.post("/design/approve")
+    assert (r.status_code, code(r)) == (409, "PHASE_NOT_ACTIVE")
+    assert len(f.approvals("phase")) == 1
+
+
+def test_design_is_open_only_while_the_project_is_in_build(designing):
+    f = designing
+    with f.service.conn() as c:  # a person reopened Discovery
+        c.execute("UPDATE project SET current_phase = 'discovery'")
+        c.commit()
+    assert not design(f)["open"]
+    assert code(f.post("/design/start")) == "WRONG_PHASE"
+
+
+def test_the_home_card_points_to_the_design_that_waits(designing):
+    f = designing
+    with f.service.conn() as c:  # no other work, so that the card is about the round
+        c.execute("UPDATE task SET status = 'done'")
+        c.commit()
+    act = f.ok(f.get("/next"))["action"]
+    assert (act["title"], act["screen"]) == (f"Design the screens of {f.mid}", "design")
 
 
 def autonomous(f):
