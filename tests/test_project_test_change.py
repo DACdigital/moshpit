@@ -538,8 +538,22 @@ def test_a_stuck_code_task_whose_run_still_lives_is_left_to_it(p):
     f.ok(f.post("/tasks/T-2/assign"), 201)
     review_of_tests(f)
     f.c.portal.call(asyncio.sleep, 1)
-    assert f.task("T-1")["status"] == "stuck"
+    assert_left_alone(f)
     release.set()
+
+
+def assert_left_alone(f):
+    assert f.task("T-1")["status"] == "stuck"
+    assert not f.sql("SELECT 1 FROM audit_event WHERE object_id = 'T-1' AND action IN ('task restarted', 'review retried')")
+
+
+def test_a_code_task_that_is_stuck_no_longer_is_left_alone(p):
+    f = p
+    stuck_builder(f, "review", {})
+    with f.c.app.state.flow.conn() as c:
+        c.execute("UPDATE task SET status = 'review' WHERE id = 'T-1'")
+        c.commit()
+    f.c.portal.call(f.c.app.state.flow._wake_for_tests, "demo", "T-1")  # no refusal either
 
 
 def test_a_task_with_no_files_change_takes_its_own_test_files(p):
@@ -595,4 +609,4 @@ def test_a_stuck_code_task_that_something_else_holds_stays_stuck(p, kind, holds)
     f.ok(f.post("/tasks/T-2/assign"), 201)
     review_of_tests(f)
     f.c.portal.call(asyncio.sleep, 1)
-    assert f.task("T-1")["status"] == "stuck"
+    assert_left_alone(f)
