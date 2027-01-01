@@ -849,7 +849,7 @@ CREATE TABLE IF NOT EXISTS reading_run (
   PRIMARY KEY (project_id, run_id)
 );
 
--- Red tests a person accepted (schema 56, flow/known_red.py): a check passes with them. The list only gets shorter.
+-- Red tests a person accepted (schema 58, flow/known_red.py): a check passes with them. The list only gets shorter.
 CREATE TABLE IF NOT EXISTS red_accept (
   project_id TEXT PRIMARY KEY REFERENCES project(id),
   command TEXT NOT NULL,  -- the test and setup command of the run the list came from: it holds for these only
