@@ -9,6 +9,7 @@ import json
 import re
 import shlex
 import sqlite3
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -75,10 +76,13 @@ def left_out(accepted: list[str], cmd: list[str], returncode: int | None, output
 
 def _texts(conn: sqlite3.Connection, pid: str, cmd: list[str]) -> tuple[str, str | None]:
     setup = checks.runnable(conn, pid, "setup")
-    return shlex.join(cmd), setup and shlex.join(setup)
+    return shlex.join(cmd), shlex.join(setup) if setup else None
 
 
-def excuser(conn: sqlite3.Connection, pid: str, cmd: list[str]):
+Excuse = Callable[[int | None, str, Path | str], list[str] | None]
+
+
+def excuser(conn: sqlite3.Connection, pid: str, cmd: list[str]) -> Excuse | None:
     """For a check about to run the project's test command `cmd`: (returncode, output, checkout) -> the red tests it
     may leave out, or None. None itself when no list is accepted for this command and setup command."""
     row = conn.execute("SELECT * FROM red_accept WHERE project_id = ?", (pid,)).fetchone()
@@ -138,7 +142,7 @@ def view(conn: sqlite3.Connection, pid: str) -> dict[str, Any]:
             current = None
         if current == (run["command"], run["setup"]):
             offered = [n for n in json.loads(run["red_tests"]) if accepted is None or n in accepted]
-            if held and (held["command"], held["setup"]) == current and set(offered) == set(accepted):
+            if held and (held["command"], held["setup"]) == current and offered and set(offered) == set(json.loads(held["names"])):
                 offered = []  # nothing would change
     return {"offered": offered, "accepted": accepted}
 
