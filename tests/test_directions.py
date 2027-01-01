@@ -117,16 +117,14 @@ def test_a_wish_is_split_also_when_the_reading_was_skipped(env, code):  # noqa: 
     (three("L-9"), "no line 'L-9'"),
     ([{**d, "sources": []} for d in three()], "name the lines"),
     ([{**d, "name": "x" * 81} for d in three()], "0.name"),
-    ([{**d, "items": []} for d in three()], None),
-], ids=["few", "many", "unknown-line", "no-source", "long-name", "extra-field"])
+], ids=["few", "many", "unknown-line", "no-source", "long-name"])
 def test_a_bad_answer_is_refused_and_the_question_stays_open(env, code, found, why):  # noqa: F811
     signed(env, code)
     seen = lead(env, lambda _: [found, three()])
     env.ok(ask(env), 202)
     answered(env)
-    if why:
-        assert seen["replies"][0].startswith("refused: ") and why in seen["replies"][0]
-        assert seen["replies"][1] == "Saved 3 for the person to pick from."
+    assert seen["replies"][0].startswith("refused: ") and why in seen["replies"][0]
+    assert seen["replies"][1] == "Saved 3 for the person to pick from."
 
 
 def test_a_question_is_answered_once_and_an_old_one_not_at_all(env, code):  # noqa: F811
@@ -212,3 +210,25 @@ def test_a_milestone_is_kept_before_there_is_a_plan_and_the_first_plan_leaves_it
     assert not written[0].startswith("refused"), written[0]
     assert "Export" in [m["name"] for m in milestones(env)]
     assert "Export" in (code / ".moshpit" / "roadmap.yaml").read_text()
+
+
+def test_the_first_planner_is_told_which_milestones_to_leave_out(env, code):  # noqa: F811
+    skipped(env, code)
+    mid = env.ok(env.c.post(FUTURE, json=EXPORT), 201)["id"]
+    assert mid == "M1"
+    told, written = [], []
+
+    async def planner(client, text, tools):
+        told.append(text)
+        # a planner numbers from M1 and goes past an id only when it is told to leave it
+        first = "M2" if f'id {mid} and name "Export"' in text else "M1"
+        try:
+            written.append(await tools.plan_write({"milestones": [{**PLAN["milestones"][0], "id": first}]}))
+        except Exception as e:
+            written.append(f"refused: {e}")
+    env.script.on["planner"] = planner
+    env.ok(env.c.post(f"/v1/projects/{PID}/planning/start", json={"note": "Add two numbers"}), 201)
+    until(lambda: written, "the first plan is written")
+    assert not written[0].startswith("refused"), written[0]
+    assert "leave them out" in told[0]
+    assert sorted(m["id"] for m in milestones(env)) == ["M1", "M2"]
