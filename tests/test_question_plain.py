@@ -478,6 +478,25 @@ def test_an_answer_that_arrives_after_the_ask_timed_out_quotes_the_agents_own_qu
     assert sent == [(f"{DEV}.1", f'Answer to your question "{AGENT_Q}": {PLAIN_REC}')]
 
 
+EFFECTS_ROWS = [
+    ("no options", PLAIN_WHY, None, [], True, ""),
+    ("options that are not a list", PLAIN_WHY, None, "btree", True, ""),
+    ("options and no effects", PLAIN_WHY, None, PLAIN_OPTS, True, "option_effects is missing"),
+    ("a seat decides", PLAIN_WHY, None, PLAIN_OPTS, False, ""),
+    ("effects a seat does not need", PLAIN_WHY, PLAIN_EFFECTS, PLAIN_OPTS, False, ""),
+    ("effects of a question with no options", PLAIN_WHY, PLAIN_EFFECTS, [], True, "option_effects does not match options"),
+]
+
+
+@pytest.mark.parametrize("name, why, effects, options, to_person, expected", EFFECTS_ROWS,
+                         ids=[row[0] for row in EFFECTS_ROWS])
+def test_effects_are_required_only_when_a_person_reads_a_list_of_options(name, why, effects, options, to_person,
+                                                                        expected):
+    """The rule behind `and listed` in check_ask: an effect describes an option, so a question with no options has
+    nothing to describe and is not refused for missing effects. A question a person decides is refused with them."""
+    assert questions.check_ask(why, effects, options, to_person=to_person) == expected
+
+
 BAD_ASK = [
     ("ask", {}, "why is missing"),
     ("ask", {"why": PLAIN_WHY}, "option_effects is missing"),
@@ -513,6 +532,54 @@ def test_a_question_that_goes_to_the_lead_seat_keeps_the_fields_optional(env):
     assert agent_call(env, "ask", kind="how") == PLAIN_REC
 
 
+# a batch of questions ---------------------------------------------------------------------------------
+
+BATCH_PERSONAL = {"question": "Which index should the search use?", "why": "It decides the speed.",
+                  "suggested_answer": "btree", "kind": "legal", "options": ["btree", "hash"]}
+BATCH_COMPLETE = {"question": "Which search word does the help list?", "why": "The help still names the old one.",
+                  "suggested_answer": PLAIN_REC, "kind": "legal", "options": PLAIN_OPTS,
+                  "option_effects": PLAIN_EFFECTS}
+
+
+def agent_batch(env, items):
+    """Run a crew session whose model calls moshpit_ask_batch with `items`; return the reply the tool gives."""
+    out: list = []
+
+    async def behavior(client, text):
+        yield init_msg()
+        out.append(await tools_of(client).ask_batch(items))
+        yield result_msg()
+
+    env.sdk.behavior = behavior
+
+    async def go():
+        await env.mgr.start_run("demo", DEV, env.task())
+        await env.until(lambda: out, what="the agent asked in a batch")
+        return out[0]
+
+    return asyncio.run(go())
+
+
+def test_a_batch_item_that_goes_to_a_person_is_handed_back_without_its_effects(env):
+    """The rule of a direct ask in a batch: an item a person decides with options but without effects is not filed.
+    It goes back by number, as a missing kind does, and the reply names the field to add."""
+    reply = agent_batch(env, [BATCH_PERSONAL, BATCH_COMPLETE])
+    assert "question 1" in reply, "the item is not handed back by number"
+    assert "option_effects" in reply, "the reply does not name the field the item is missing"
+    assert BATCH_PERSONAL["question"] not in reply
+    filed = approvals.list_approvals(env.conn, "demo", "open")
+    assert [a["payload"]["question"] for a in filed] == [BATCH_COMPLETE["question"]]
+    assert filed[0]["payload"]["option_effects"] == PLAIN_EFFECTS
+
+
+def test_a_batch_item_that_an_agent_seat_decides_keeps_its_effects_optional(env):
+    """The rule follows the route: a seat decides this item, so its effects stay optional there too."""
+    set_rules(env.conn, "demo", ("stuck", "lead", None, None), ("question", "lead", None, None),
+              autonomy="autonomous")
+    reply = agent_batch(env, [dict(BATCH_PERSONAL)])
+    assert "Not filed" not in reply and "Q-1" in reply, reply
+
+
 # the PO question -------------------------------------------------------------------------------------
 
 @pytest.fixture
@@ -523,8 +590,8 @@ def flow_app(build_api):
         yield f
 
 
-def po_ask(f, **fields):
-    return f.c.app.state.flow.ask_po("demo", "A-06", "x", None, "frontend-dev", AGENT_Q, "", PLAIN_OPTS, PLAIN_REC,
+def po_ask(f, options=PLAIN_OPTS, **fields):
+    return f.c.app.state.flow.ask_po("demo", "A-06", "x", None, "frontend-dev", AGENT_Q, "", options, PLAIN_REC,
                                      False, "how", **fields)
 
 
@@ -536,6 +603,16 @@ def test_a_direct_po_question_stores_why_and_the_effects(flow_app):
 
 def test_a_po_question_without_the_fields_is_still_accepted(flow_app):
     assert "why" not in po_ask(flow_app)["approval"]["payload"]
+
+
+def test_a_blank_option_is_dropped_with_the_effect_that_described_it(flow_app):
+    """An effect stays with the option it describes. A blank option is dropped, and its effect goes with it: the
+    effects do not move to the option that follows."""
+    p = po_ask(flow_app, options=[PLAIN_OPTS[0], "", PLAIN_OPTS[1]],
+               option_effects=["The help changes.", "nothing to describe", "Search works, but the help does not."])
+    p = p["approval"]["payload"]
+    assert p["options"] == PLAIN_OPTS
+    assert p["option_effects"] == ["The help changes.", "Search works, but the help does not."]
 
 
 def test_the_same_question_asked_again_folds_into_the_open_one_and_keeps_the_plain_fields(flow_app):

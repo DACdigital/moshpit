@@ -23,6 +23,7 @@ from moshpit import db
 from moshpit.events import EventBus
 from moshpit.gates import approvals, questions
 from tests import ui_server
+from tests.test_approvals import LEAD
 from tests.ui_demo import DEMO_ID, seed_demo
 from tests.ui_routes import close_page
 
@@ -53,8 +54,11 @@ def payload(plain=None, **extra):
 
 @pytest.fixture
 def serve(tmp_path):
-    """make(cards) -> (base_url, db path, the raised approvals). cards is a list of (gate, payload), or ("batch",
-    items) for a question batch. Every call is a new app and database."""
+    """make(cards, autonomy=None, decide=None) -> (base_url, db path, the raised approvals). cards is a list of (gate,
+    payload), or ("batch", items) for a question batch. Every call is a new app and database. `autonomy` is set before
+    the cards are raised, so it decides who they are raised for; `decide(conn, made)` decides them on the open
+    connection, before the app starts: the demo's lead is gone by then, and a gone lead gives its questions to the
+    person (lead.escalate_run_ended)."""
     if not (DIST / "index.html").exists():
         pytest.skip("ui/dist is not built (cd ui && npm run build)")
     from moshpit.api import create_app
@@ -62,12 +66,14 @@ def serve(tmp_path):
     servers: list = []
     stack = contextlib.ExitStack()
 
-    def make(cards):
+    def make(cards, autonomy=None, decide=None):
         tmp = tmp_path / f"s{len(servers)}"
         path = tmp / "m.db"
         seed_demo(path, tmp / "repo")
         conn = db.connect(path)
         conn.execute("UPDATE approval SET status = 'withdrawn' WHERE status = 'open'")  # leave only our cards
+        if autonomy:  # an autonomous project raises a question of kind `how` for an agent seat, not for a person
+            conn.execute("UPDATE project SET autonomy = ? WHERE id = ?", (autonomy, DEMO_ID))
         conn.commit()
         agent = conn.execute("SELECT id FROM agent WHERE project_id = ? AND role_id = 'backend-dev' LIMIT 1",
                              (DEMO_ID,)).fetchone()["id"]
@@ -80,6 +86,8 @@ def serve(tmp_path):
             title = f"PO: {spec.get('question', '')}" if gate == "question" else f"Question: {spec.get('question', '')}"
             made.append(approvals.raise_gate(conn, EventBus(), DEMO_ID, gate, title[:200], role="backend-dev",
                                              agent_id=agent, payload=spec).approval)
+        if decide:
+            decide(conn, made)
         conn.close()
         servers.append(stack.enter_context(ui_server.serve(create_app(path, ui_dist=DIST))))
         return servers[-1], path, made
@@ -356,6 +364,50 @@ def test_a_decided_pass_card_shows_the_answer_and_not_the_leads_recommendation(s
         assert AGENT_Q in card.inner_text()
         text = card.inner_text()
         assert f"Answer: {OPTS[1]}" in text and f"Why: {REC}" not in text
+        fits(page)
+    finally:
+        close_page(page)
+
+
+def seat_answered(serve, gate, reason):
+    """A question an agent seat decided, not a person: it carries the seat's answer and the seat's reason."""
+
+    def answer(conn, made):
+        approvals.decide(conn, EventBus(), DEMO_ID, made[0]["id"], "answer", decider_kind="lead", decider_id=LEAD,
+                         note=reason, answer=OPTS[1])
+
+    return serve([(gate, payload(plain=PLAIN))], autonomy="autonomous", decide=answer)[0]
+
+
+def test_a_decided_inbox_card_keeps_the_reason_of_an_agent_seat(serve, browser):
+    """A question a seat answered, not a person: the reason the seat left stays beside the answer, which is shown
+    alone only when a person decided."""
+    reason = "Checked both options against the tests: only the help line changes."
+    base_url = seat_answered(serve, "question", reason)
+    page = browser.new_page(viewport={"width": 1280, "height": 900})
+    try:
+        page.goto(url(base_url, "inbox"))
+        open_decided(page)
+        text = card_on(page, "inbox").inner_text()
+        assert f"Why: {reason}" in text, "the reason of a seat decision is gone from the decided card"
+        assert f"Answer: {OPTS[1]}" in text
+        fits(page)
+    finally:
+        close_page(page)
+
+
+def test_a_decided_pass_card_keeps_the_reason_of_an_agent_seat(serve, browser):
+    """The same card on the approvals screen, where Pass.tsx draws it."""
+    reason = "Checked both options against the tests: only the help line changes."
+    base_url = seat_answered(serve, "stuck", reason)
+    page = browser.new_page(viewport={"width": 1280, "height": 900})
+    try:
+        page.goto(url(base_url, "approvals"))
+        page.get_by_role("heading", name="Decided").wait_for()
+        card = page.locator("article.pass").filter(has_text=PLAIN_Q).first
+        text = card.inner_text()
+        assert f"Why: {reason}" in text, "the reason of a seat decision is gone from the decided card"
+        assert f"Answer: {OPTS[1]}" in text
         fits(page)
     finally:
         close_page(page)
