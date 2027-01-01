@@ -1,7 +1,8 @@
 """The notice about a new source is not dropped when the running role refuses it: the role that cannot take it gets
 a kept row carrying the text, and the notice rides that role's next start exactly once — the same way a send-back
 note is kept. A newer source wins over an older kept notice, however late the older one fails; a restart keeps the
-notice; a refusal that comes at once is kept with its reason.
+notice; a refusal that comes at once is kept with its reason. A source notice does not supersede a person's kept
+note: the person's note rides the role's next start first.
 
 The kept-note mechanism itself is tested in test_discovery_send_back.py and test_kept_note_order.py; the helpers
 this file needs are copied here so it runs alone.
@@ -253,8 +254,10 @@ def test_a_kept_source_notice_does_not_supersede_an_older_send_back_note(flow, m
     f.ok(f.post("/discovery/messages", {"text": "Hello again", "to": "analyst"}), 202)
     f.until(lambda: seen(f, "Cut the scope") == ["analyst"], "the person's note rides the start", 8)
     assert seen(f, "New source [S-001]") == []  # the notice does not ride: the fresh prompt carries the source
-    send_back = next(r for r in rows(f, LOST) if r["object_id"] == "analyst" and "Cut the scope" in r["detail"])
+    kept = f.sql("SELECT id FROM audit_event WHERE action = ? AND object_id = 'analyst'"
+                 " AND json_extract(detail, '$.text') LIKE ?", LOST, "%Cut the scope%")
+    assert len(kept) == 1  # the analyst's send-back note, one row
     delivered = rows(f, DELIVERED)
     assert [r["object_id"] for r in delivered] == ["analyst"]
-    assert json.loads(delivered[0]["detail"])["kept"] == send_back["id"]  # the claim named the person's note
+    assert json.loads(delivered[0]["detail"])["kept"] == kept[0]["id"]  # the claim named the person's note
     assert lost_now(f) == {"architect"}  # the analyst's marks resolved; the architect still owes both notes
