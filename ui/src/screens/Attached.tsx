@@ -3,6 +3,7 @@ import { Navigate, useNavigate, useParams } from 'react-router-dom'
 import { api } from '../api'
 import { useAsync } from '../hooks'
 import { ErrorBox, Loading, PageHead, useAction } from '../ui'
+import AttachReading from './AttachReading'
 
 /** A reason of the cut in plain words: the countable ones take an article, the rest read as they are. */
 const PHRASE: Record<string, string> = {
@@ -19,18 +20,22 @@ export default function Attached() {
   const { aid } = useParams()
   const navigate = useNavigate()
   const q = useAsync(() => api.attach(aid!), [aid])
+  const rq = useAsync(() => api.reading(aid!), [aid])
   const noteRun = useAction()
   const skipRun = useAction()
   const [note, setNote] = useState<string | null>(null)  // null until the person types: the box then shows the saved note
   const [saved, setSaved] = useState(false)
   const d = q.data
 
-  if (q.loading && !d) return <><PageHead title="Your project" /><Loading /></>
+  if ((q.loading && !d) || (rq.loading && !rq.data)) return <><PageHead title="Your project" /><Loading /></>
   if (q.error || !d) return <><PageHead title="Your project" /><ErrorBox error={q.error} /></>
   // A started project has its own home page: whoever opens the old address of the folder lands there too.
   if (d.state === 'skipped') return <Navigate to={`/p/${d.id}`} replace />
 
   const looking = d.state === 'looking'
+  const reading = rq.data?.on ? rq.data : null  // null: reading is not switched on, and this page only starts
+  const open = looking || (d.state === 'reading' && reading !== null)  // before the yes
+  const started = !!reading?.state
   const noteText = note ?? (d.note ?? '')
   const save = () => noteRun.run(async () => {
     await api.saveAttachNote(d.id, noteText)
@@ -57,13 +62,16 @@ export default function Attached() {
 
   return (
     <>
-      <PageHead title="Your project" sub={`${d.name}, an existing project`} />
-      {d.state === 'reading' && <p className="note">moshpit is working on this folder elsewhere; this page only looks.</p>}
+      <PageHead title={started ? 'Reading your project' : 'Your project'} sub={`${d.name}, an existing project`} />
+      {d.state === 'reading' && !open && <p className="note">moshpit is working on this folder elsewhere; this page only looks.</p>}
       {(d.state === 'to_sign' || d.state === 'signed') && <p className="note">This folder is signed in.</p>}
+      {rq.error && <ErrorBox error={rq.error} />}
 
       <div className="attach">
         <div className="attach-col">
-          {looking && (
+          {open && reading && <AttachReading aid={d.id} view={reading} listing={d.areas} poll={rq.reload}
+            reload={() => { rq.reload(); if (looking) q.reload() }} />}
+          {looking && !reading && (
             <section className="panel attach-areas-panel" aria-label="Areas of your project">
               <h2>Areas of your project</h2>
               {d.areas.length === 0 && <p>No source files found.</p>}
@@ -82,7 +90,7 @@ export default function Attached() {
               </ul>
             </section>
           )}
-          {looking && d.left_out.length > 0 && (
+          {open && !started && d.left_out.length > 0 && (
             <section className="panel attach-left-panel" aria-label="Left out">
               <h2>Left out</h2>
               {d.left_out.length > 5 ? (
@@ -110,10 +118,10 @@ export default function Attached() {
           </section>
         </div>
 
-        {looking && (
+        {open && (
           <div className="attach-col">
             <section className="panel attach-note">
-              <h2>What do you want next?</h2>
+              <h2>{started ? 'While you wait' : 'What do you want next?'}</h2>
               <p>Write down what you want. It is kept in your notes.</p>
               <textarea aria-label="What do you want next?" rows={4} maxLength={2000} value={noteText} disabled={noteRun.busy}
                 onChange={(e) => { setNote(e.target.value); setSaved(false) }}
@@ -123,13 +131,14 @@ export default function Attached() {
               <button className="btn btn-go" disabled={noteRun.busy || noteText.trim() === (d.note ?? '')} onClick={save}>Save note</button>
             </section>
 
-            <section className="panel attach-start" aria-label="Start">
-              <h2>Start</h2>
+            {looking && <section className="panel attach-start" aria-label="Start">
+              <h2>{reading ? 'I know this project' : 'Start'}</h2>
               <p>moshpit starts without reading the whole project. The agents read only the part they change. This adds a
                 .moshpit folder to your project and commits it. If the project has no git name yet, moshpit sets one for it.</p>
               {skipRun.error && <p className="errbox" role="alert">{skipRun.error}</p>}
-              <button className="btn btn-go" disabled={skipRun.busy} onClick={start}>Start the project</button>
-            </section>
+              <button className={reading ? 'btn btn-line' : 'btn btn-go'} disabled={skipRun.busy} onClick={start}>
+                {reading ? 'Skip reading' : 'Start the project'}</button>
+            </section>}
           </div>
         )}
       </div>

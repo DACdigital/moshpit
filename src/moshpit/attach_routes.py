@@ -123,7 +123,8 @@ def check_folder(path: str, request: Request, conn: sqlite3.Connection = Conn) -
         _refuse_moshpit(repo)
     except GateError:
         return {"holds_code": False}  # it already is a moshpit project
-    waiting = conn.execute("SELECT id FROM attach WHERE repo_path = ? AND state = 'looking'", (str(repo),)).fetchone()
+    waiting = conn.execute("SELECT id FROM attach WHERE repo_path = ? AND state IN ('looking', 'reading')",
+                           (str(repo),)).fetchone()
     if waiting:
         return {"holds_code": True, "attach_id": waiting["id"]}  # a row waits for this folder: open its page
     return {"holds_code": True}
@@ -234,6 +235,7 @@ async def skip(aid: str, request: Request, conn: sqlite3.Connection = Conn) -> d
 
 
 MAX_NOTE = 2000
+WAITING = ("looking", "reading")  # before the yes: the note is still kept on the attach row
 
 
 class Note(BaseModel):
@@ -244,14 +246,14 @@ class Note(BaseModel):
 def save_note(aid: str, body: Note, conn: sqlite3.Connection = Conn) -> dict:
     """The note a person writes while waiting, kept on the attach row. A note over the limit is refused plainly."""
     row = _row(conn, aid)
-    if row["state"] != "looking":
+    if row["state"] not in WAITING:
         raise GateError(409, "ATTACH_STATE", "this folder has already started; its note is in the project's notes")
     note = body.note.strip()
     if len(note) > MAX_NOTE:
         raise GateError(422, "NOTE_TOO_LONG", f"the note is over {MAX_NOTE} characters; write a shorter one")
     db.begin_write(conn)
     row = _row(conn, aid)  # read the row again: a start can land while this waited for the lock
-    if row["state"] != "looking":
+    if row["state"] not in WAITING:
         raise GateError(409, "ATTACH_STATE", "this folder has already started; its note is in the project's notes")
     conn.execute("UPDATE attach SET note = ? WHERE id = ?", (note or None, aid))
     conn.commit()

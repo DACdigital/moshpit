@@ -412,7 +412,19 @@ export interface AttachView {
   folder: { upstream: string | null; ahead: number | null; behind: number | null; github: boolean; changed: string[]; untracked: string[] };
 }
 
+/** The first reading of an attached folder. `on` false: reading is not switched on, and nothing else is sent.
+ * `state` null: not started, and the areas are the ones it would have. */
+export interface ReadingView {
+  on: boolean; state?: 'running' | 'stopped' | 'done' | null; cost_usd?: number; limit_usd?: number;
+  areas?: { name: string; files: number; state: string | null; opened: number }[];
+  price_usd?: { reader: number[]; check: number[]; join: number };
+}
+
 export const api = {
+  reading: (aid: string) => get<ReadingView>(`/v1/attach/${encodeURIComponent(aid)}/reading`),
+  startReading: (aid: string, b: { areas?: string[] | null; quick?: boolean; limit_usd?: number }) =>
+    post<{ id: string }>(`/v1/attach/${encodeURIComponent(aid)}/reading`, b),
+  stopReading: (aid: string) => post<{ id: string }>(`/v1/attach/${encodeURIComponent(aid)}/reading/stop`),
   thisPhone: () => get<{ phone: Phone | null }>('/v1/phone'),
   signInPhone: (code: string, name: string) => post<{ key: string; name: string }>('/v1/phone/sign-in', { code, name }),
   signOutPhone: () => post<{ phone: null }>('/v1/phone/sign-out'),

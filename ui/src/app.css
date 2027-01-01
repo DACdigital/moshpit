@@ -747,8 +747,30 @@ details.scn[open] > summary::after { content: '−'; }
 .attach-left-fold > summary { display: flex; align-items: baseline; gap: 8px; font-size: 14px; color: var(--text-2); }
 .attach-left-fold > summary::after { margin-left: auto; }
 .attach section .attach-more { margin: 6px 0 0; font: 600 12.5px/1.4 var(--body); color: var(--text-2); }
+/* the first reading: ticks before it starts, then a bar for each area */
+.attach .read-tick { font-size: 15px; color: var(--text); }
+.attach .read-tick b { min-width: 0; overflow-wrap: anywhere; }
+.attach .read-tick span, .read-area span, .read-area small { margin-left: auto; font: 600 12px/1.2 var(--cond); letter-spacing: .1em; text-transform: uppercase; color: var(--text-2); white-space: nowrap; }
+.attach .read-which { font-size: 13px; color: var(--text-2); }
+.attach section .read-estimate { margin-top: 14px; }
+.read-limit { display: flex; align-items: center; gap: 8px; margin: 0 0 10px; font-size: 14px; color: var(--text-2); }
+.read-limit input { width: 90px; }
+.read-acts { display: flex; flex-wrap: wrap; gap: 10px; }
+.read-areas { list-style: none; margin: 0 0 14px; padding: 0; }
+.read-area { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 14px; align-items: center; padding: 10px 0; border-top: 1px solid var(--seam-soft); }
+.read-area b { font-size: 15px; overflow-wrap: anywhere; }
+.read-area span, .read-area small { justify-self: end; }
+.read-area small { grid-column: 1 / -1; }
+.read-bar { height: 7px; border-radius: 4px; background: var(--well); overflow: hidden; }
+.read-bar i { display: block; height: 100%; width: 0; background: var(--acid); }
+.read-area.read .read-bar i { width: 100%; }
+/* how far a reader is cannot be known: a part that moves */
+.read-area.reading .read-bar i { width: 40%; animation: read-move 1.6s ease-in-out infinite alternate; }
+@keyframes read-move { to { transform: translateX(150%); } }
+@media (prefers-reduced-motion: reduce) { .read-area.reading .read-bar i { animation: none; } }
 @media (max-width: 900px) {
   .attach { grid-template-columns: minmax(0, 1fr); }
+  .attach-reading { order: 0; }
   /* on a phone the sections keep their order across the columns: found, note and start come before the file lists */
   .attach-col { display: contents; }
   .attach-found { order: 1; }

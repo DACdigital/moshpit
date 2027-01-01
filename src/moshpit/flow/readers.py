@@ -117,18 +117,19 @@ class Readers:
             snapshot.remove(self.mgr.run_dir, copy.path)
 
     async def start(self, project_id: str, commit: str, names: list[str] | None = None, limit_usd: float = LIMIT_USD,
-                    actor_id: str = "local") -> None:
+                    actor_id: str = "local", whole: str | None = None) -> None:
         """A person's start: read the areas `names` of `commit`, all areas for None. A reading that ended takes more
-        of its areas the same way. GateError when one runs, when the commit or a name is not what was read, or when a
-        stop was pressed while the start was made."""
+        of its areas the same way. `whole`: a first reading is one area of that name with every file, for one reader.
+        GateError when one runs, when the commit or a name is not what was read, or when a stop was pressed while the
+        start was made."""
         self.mgr.reader_ended_hook = self.ended
         kills, asked = stops.decided(self.mgr.kills), self._stops.get(project_id, 0)
         with stops.decision(kills):  # a Kill after this refuses every run of the start
-            await self._write_reading(project_id, commit, names, limit_usd, actor_id, (kills, asked))
+            await self._write_reading(project_id, commit, names, limit_usd, actor_id, (kills, asked), whole)
             await self.advance(project_id)
 
     async def _write_reading(self, project_id: str, commit: str, names: list[str] | None, limit_usd: float,
-                             actor_id: str, seen: tuple[int, int]) -> None:
+                             actor_id: str, seen: tuple[int, int], whole: str | None) -> None:
         """Make the copy and set the reading to 'running'. `seen`: the Kills and stops when the start was asked."""
         async with self._lock(project_id):
             with self.mgr._db() as c:
@@ -150,6 +151,8 @@ class Readers:
                     found = [(safe_text(shown(a["name"]), secrets=True),
                               [f for f in a["files"] if (copy.path / f).is_file()])
                              for a in (await asyncio.to_thread(cut, files))["areas"]]
+                    if whole:
+                        found = [(whole, [f for _, inside in found for f in inside])]
                     known = {name for name, _ in found}
                 if names is not None and not set(names) <= known:
                     raise GateError(422, "UNKNOWN_AREA", "an area you named is not one of this project's")

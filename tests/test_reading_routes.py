@@ -1,0 +1,202 @@
+"""A person starts and stops the first reading of an attached folder, and follows it: the routes of the page."""
+
+import asyncio
+
+import pytest
+
+from moshpit import db
+from moshpit.flow import readers, reading_page
+from moshpit.sync import sync_project
+from moshpit.template import template_definition
+from tests.conftest import init_repo, run_git
+from tests.test_appraisal_writer import build  # noqa: F401
+from tests.test_snapshot import _checksum
+
+NAMES = ["a", "b", "c", "d"]
+AID = "old-shop"
+URL = f"/v1/attach/{AID}/reading"
+
+
+class Readers:
+    """The fake readers. Each reports its one file, after `release` when `held`."""
+
+    def __init__(self, f, held=False, cost=0.0):
+        self.f, self.held, self.cost, self.names, self.gate = f, held, cost, [], asyncio.Event()
+        f.script.on["code-reader"] = self.run
+
+    async def run(self, client, text, run_tools):
+        name = text.split('named "')[1].split('"')[0]
+        self.names.append(name)
+        if self.cost:
+            with self.f.c.app.state.flow.conn() as c:
+                c.execute("INSERT INTO usage_record (project_id, uid, run_id, ts, model, cost_estimate_usd_micro,"
+                          " created_at) VALUES (?, ?, ?, ?, 'sonnet', ?, ?)",
+                          (AID, db.new_uid(), run_tools.lv.run_id, db.now(), round(self.cost * 1e6), db.now()))
+                c.commit()
+        if self.held:
+            await self.gate.wait()
+        folder = "a" if name == reading_page.WHOLE else name
+        await run_tools.reading_write({"summary": f"Area {name}.", "lines": [
+            {"text": f"{name} is there.", "files": [f"{folder}/{folder}.py"]}]})
+
+    def release(self):
+        self.f.c.portal.call(self.gate.set)
+
+
+@pytest.fixture
+def old(build, tmp_path, monkeypatch):  # noqa: F811
+    """A running app with the reading switched on and one attached folder of four areas."""
+    f = build
+    f.c.app.state.reading_on = True
+    folder = init_repo(tmp_path.parent / f"{tmp_path.name}-old")
+    for name in NAMES:
+        (folder / name).mkdir()
+        (folder / name / f"{name}.py").write_text(f"{name} = 1\n")
+    run_git(folder, "add", "-A")
+    run_git(folder, "commit", "-qm", "files")
+
+    def cut(files):
+        return {"areas": [{"name": n, "files": [f"{n}/{n}.py"], "source": 1, "tests": 0} for n in NAMES]}
+
+    monkeypatch.setattr(readers, "cut", cut)
+    monkeypatch.setattr(reading_page, "cut", cut)
+    f.ok(f.c.post("/v1/attach", json={"name": "Old shop", "repo_path": str(folder)}), 201)
+    f.folder = folder
+    return f
+
+
+def _view(f):
+    return f.ok(f.c.get(URL), 200)
+
+
+def _over(f, state="done"):
+    f.until(lambda: _view(f)["state"] == state, f"the reading is {state}")
+    return _view(f)
+
+
+def _rows(f, sql, *args):
+    with f.c.app.state.flow.conn() as c:
+        return [tuple(r) for r in c.execute(sql, args)]
+
+
+def _refused(response, status, code):
+    assert (response.status_code, response.json()["error"]["code"]) == (status, code), response.text
+
+
+def test_switched_off_nothing_starts(old):
+    f = old
+    f.c.app.state.reading_on = False
+    assert _view(f) == {"on": False}
+    _refused(f.c.post(URL, json={}), 409, "READING_OFF")
+    assert not _rows(f, "SELECT id FROM project WHERE id = ?", AID)
+
+
+def test_a_new_app_has_the_reading_switched_off(build):  # noqa: F811
+    assert build.c.app.state.reading_on is False
+
+
+def test_before_the_start_the_page_gets_the_areas_and_the_prices(old):
+    view = _view(old)
+    assert (view["state"], view["cost_usd"], view["limit_usd"]) == (None, 0, readers.LIMIT_USD)
+    assert [(a["name"], a["files"], a["state"]) for a in view["areas"]] == [(n, 1, None) for n in NAMES]
+    assert view["price_usd"] == {"reader": [0.52, 0.71], "check": [0.67, 0.89], "join": 0.3}
+
+
+def test_a_whole_reading_leaves_the_folder_as_it_was(old):
+    f = old
+    Readers(f, cost=0.25)
+    before = _checksum(f.folder)
+    f.ok(f.c.post(URL, json={}), 201)
+    view = _over(f)
+    assert [(a["name"], a["state"]) for a in view["areas"]] == [(n, "read") for n in NAMES]
+    [(spent,)] = _rows(f, "SELECT SUM(cost_estimate_usd_micro) FROM usage_record WHERE project_id = ?", AID)
+    assert view["cost_usd"] == pytest.approx(spent / 1e6) and view["cost_usd"] >= 1.0
+    assert _checksum(f.folder) == before
+    assert _rows(f, "SELECT current_phase FROM project WHERE id = ?", AID) == [("build",)]
+    assert _rows(f, "SELECT id FROM phase WHERE project_id = ? AND status = 'done' ORDER BY id", AID) == [
+        ("design",), ("discovery",)]
+    assert _rows(f, "SELECT state FROM attach WHERE id = ?", AID) == [("reading",)]
+
+
+def test_only_the_ticked_areas_are_read(old):
+    f = old
+    fake = Readers(f)
+    f.ok(f.c.post(URL, json={"areas": ["b", "d"], "limit_usd": 3}), 201)
+    view = _over(f)
+    assert sorted(fake.names) == ["b", "d"] and view["limit_usd"] == 3
+    assert [a["state"] for a in view["areas"]] == ["not_read", "read", "not_read", "read"]
+
+
+def test_a_quick_look_is_one_reader_for_everything(old):
+    f = old
+    fake = Readers(f)
+    f.ok(f.c.post(URL, json={"quick": True}), 201)
+    view = _over(f)
+    assert fake.names == [reading_page.WHOLE]
+    assert [(a["name"], a["files"], a["state"]) for a in view["areas"]] == [(reading_page.WHOLE, 4, "read")]
+
+
+@pytest.mark.parametrize("body, code", [({"areas": ["a", "zz"]}, "UNKNOWN_AREA"), ({"areas": []}, "NO_AREA")])
+def test_a_wrong_choice_makes_nothing(old, body, code):
+    f = old
+    _refused(f.c.post(URL, json=body), 422, code)
+    assert not _rows(f, "SELECT id FROM project WHERE id = ?", AID)
+    assert _rows(f, "SELECT state FROM attach WHERE id = ?", AID) == [("looking",)]
+
+
+def test_a_folder_that_started_is_not_read(old):
+    f = old
+    f.ok(f.c.post(f"/v1/attach/{AID}/skip"), 201)
+    _refused(f.c.post(URL, json={}), 409, "ATTACH_STATE")
+
+
+def test_a_folder_that_got_moshpit_files_is_not_read(old):
+    f = old
+    (f.folder / ".moshpit").mkdir()
+    _refused(f.c.post(URL, json={}), 409, "ALREADY_HAS_MOSHPIT")
+    assert not _rows(f, "SELECT id FROM project WHERE id = ?", AID)
+
+
+def test_another_project_with_the_same_name_is_not_taken_over(old, tmp_path):
+    f = old
+    other = init_repo(tmp_path.parent / f"{tmp_path.name}-other")
+    with f.c.app.state.flow.conn() as c:
+        sync_project(c, other, definition=template_definition("Other", AID, "main"))
+    _refused(f.c.post(URL, json={}), 409, "PROJECT_EXISTS")
+    assert not _rows(f, "SELECT state FROM reading WHERE project_id = ?", AID)
+
+
+def test_stop_keeps_what_was_read_and_the_rest_can_be_read_later(old):
+    f = old
+    fake = Readers(f, held=True, cost=0.25)
+    f.ok(f.c.post(URL, json={}), 201)
+    f.until(lambda: len(fake.names) == 3, "three readers work")
+    assert [a["state"] for a in _view(f)["areas"]] == ["reading", "reading", "reading", "waiting"]
+    _refused(f.c.post(URL, json={}), 409, "READING_RUNNING")
+    f.ok(f.c.post(f"{URL}/stop"), 200)
+    view = _over(f, "stopped")
+    assert {a["state"] for a in view["areas"]} == {"not_read"} and view["cost_usd"] == pytest.approx(0.75)
+    _refused(f.c.post(f"{URL}/stop"), 409, "READING_NOT_RUNNING")
+
+    fake.held = False
+    f.ok(f.c.post(URL, json={}), 201)
+    view = _over(f)
+    assert {a["state"] for a in view["areas"]} == {"read"}
+    # the limit of "Read the rest" is on top of what was already spent
+    assert view["limit_usd"] == pytest.approx(0.75 + readers.LIMIT_USD)
+
+
+def test_the_note_can_be_written_while_the_project_is_read(old):
+    f = old
+    fake = Readers(f, held=True)
+    f.ok(f.c.post(URL, json={"areas": ["a"]}), 201)
+    f.ok(f.c.post(f"/v1/attach/{AID}/note", json={"note": "cards"}), 200)
+    folder = f.ok(f.c.get(f"/v1/check-folder?path={f.folder}"), 200)
+    assert folder == {"holds_code": True, "attach_id": AID}
+    fake.release()
+    _over(f)
+
+
+def test_a_reading_of_an_unknown_folder_is_not_found(old):
+    _refused(old.c.get("/v1/attach/nothing/reading"), 404, "ATTACH_NOT_FOUND")
+    _refused(old.c.post("/v1/attach/nothing/reading/stop"), 404, "ATTACH_NOT_FOUND")
