@@ -301,16 +301,30 @@ def prompt_block(repo: Path | str, limit: int = MAX_PROMPT) -> str:
             "with moshpit_ask_po and say which decision it conflicts with.\n" + "\n".join(lines))
 
 
-def check_question(question: str, context: str, options: list[str]) -> tuple[str, str, list[str]]:
+def check_question(question: str, context: str, options: list[str],
+                   option_effects: list[str] | None = None) -> tuple[str, str, list[str], list[str] | None]:
+    """The question, its context, its options and the effects of those options, cleaned.
+
+    A blank option is dropped together with the effect that described it, so an effect never moves to the option
+    that follows it. Effects are kept in the order of the options they describe; a shorter list leaves the later
+    options without one."""
     q = (question or "").strip()
     if not q:
         raise ValueError("the question is empty")
     if len(q) > MAX_QUESTION:
         raise ValueError(f"the question is limited to {MAX_QUESTION} characters; put details in context")
-    opts = [_one_line(o, 300) for o in options or [] if str(o).strip()]
+    effects = option_effects if isinstance(option_effects, list) else []
+    opts: list[str] = []
+    eff: list[str] = []
+    for i, o in enumerate(options or []):
+        if not str(o).strip():
+            continue  # nothing to read on this option, and its effect goes with it
+        opts.append(_one_line(o, 300))
+        if i < len(effects):
+            eff.append(effects[i])
     if len(opts) > MAX_OPTIONS:
         raise ValueError(f"at most {MAX_OPTIONS} options")
-    return q, (context or "").strip()[:MAX_CONTEXT], opts
+    return q, (context or "").strip()[:MAX_CONTEXT], opts, eff or None
 
 
 def answer_text(answer) -> str:
