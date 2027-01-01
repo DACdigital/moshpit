@@ -556,6 +556,47 @@ def test_a_persons_stop_of_a_run_that_still_starts_leaves_the_others_to_be_read(
     assert _states(f) == {**dict.fromkeys(NAMES, "read"), "a": "not_read"}
 
 
+def test_a_stop_made_before_a_start_does_not_count_for_its_refusal(project, monkeypatch):
+    f = project
+    Agents(f)
+    _start(f, names=["a"])
+    _over(f)
+    with _conn(f) as c:
+        for row in c.execute("SELECT id FROM agent WHERE project_id = 'demo' AND role_id = 'reader'").fetchall():
+            stops.stop_work(c, "demo", row["id"])  # each reader was stopped once and not started since
+        c.commit()
+    commit = _commit(f)
+
+    async def refuse(*args, **kw):
+        raise RunError(409, "HELD", "held")
+
+    async def start():
+        with stops.by_person():  # which passes the earlier stop
+            await _readers(f).start("demo", commit, names=["b"])
+
+    monkeypatch.setattr(_mgr(f), "start_phase_run", refuse)
+    f.c.portal.call(start)
+    _over(f, "stopped")
+
+
+def test_the_next_area_does_not_wait_for_the_queue_of_a_finished_run(project, monkeypatch):
+    f = project
+    monkeypatch.setattr(readers, "AT_ONCE", 1)
+    agents = Agents(f)
+    mgr, gate = _mgr(f), asyncio.Event()
+    real = mgr._drain
+
+    async def slow_drain():  # as when the queued runs that start here take long
+        await gate.wait()
+        await real()
+
+    monkeypatch.setattr(mgr, "_drain", slow_drain)
+    _start(f, names=["a", "b"])
+    f.until(lambda: len(agents.messages) == 2, "the second area is read while the queue is still drained")
+    f.c.portal.call(gate.set)
+    _over(f)
+
+
 def test_a_persons_stop_of_a_queued_run_that_starts_is_told_to_the_reading(project, monkeypatch):
     f = project
     Agents(f)
