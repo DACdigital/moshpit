@@ -135,7 +135,7 @@ export default function Attached() {
               <button className="btn btn-go" disabled={noteRun.busy || noteText.trim() === (d.note ?? '')} onClick={save}>Save note</button>
             </section>
 
-            {looking && <section className="panel attach-start" aria-label="Start">
+            {!started && <section className="panel attach-start" aria-label="Start">
               <h2>{reading ? 'I know this project' : 'Start'}</h2>
               <p>moshpit starts without reading the whole project. The agents read only the part they change. This adds a
                 .moshpit folder to your project and commits it. If the project has no git name yet, moshpit sets one for it.</p>

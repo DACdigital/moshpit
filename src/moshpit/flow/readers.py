@@ -97,6 +97,10 @@ class Readers:
     def _lock(self, project_id: str) -> asyncio.Lock:
         return self._locks.setdefault(project_id, asyncio.Lock())
 
+    def busy(self, project_id: str) -> bool:
+        """True while a start or a step of the project's reading is under way, also before a reading is stored."""
+        return self._lock(project_id).locked()
+
     def _later(self, work: Coroutine[Any, Any, None]) -> None:
         # a context of its own: a run that moshpit starts by itself must not count as a person's start, which would
         # lift a stop

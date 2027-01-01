@@ -24,7 +24,8 @@ export default function AttachReading({ aid, view, listing, poll, reload }: {
 }) {
   const run = useAction()
   const [unticked, setUnticked] = useState<string[]>([])
-  const [limit, setLimit] = useState('10')
+  // what a start may spend: the person's figure stays for "Read the rest", also after the page is opened again
+  const [limit, setLimit] = useState(String(view.limit_usd ?? 10))
   const areas = view.areas ?? []
   const price = view.price_usd!
   const running = view.state === 'running'
@@ -42,6 +43,9 @@ export default function AttachReading({ aid, view, listing, poll, reload }: {
   const limitOk = limitUsd > 0 && limitUsd <= 1000
   const seat = 'On a Claude seat nothing is billed, but it uses the plan’s limit.'
   const readOnly = 'The readers only read: nothing of your project is run or changed.'
+  const limitField = (label: string) => <label className="read-limit">{label}
+    <input type="number" min="1" max="1000" value={limit} disabled={run.busy} onChange={(e) => setLimit(e.target.value)} />
+  </label>
 
   if (view.state === null) {
     const ticked = areas.filter((a) => !unticked.includes(a.name)).map((a) => a.name)
@@ -69,9 +73,7 @@ export default function AttachReading({ aid, view, listing, poll, reload }: {
           {ticked.length > 0 && <p className="read-estimate">Reading {ticked.length === 1 ? '1 area' : `${ticked.length} areas`} costs
             about <b>{estimate(price, ticked.length)}</b> at API prices. A quick look by one reader
             costs about <b>{estimate(price, 1)}</b>. {seat}</p>}
-          <label className="read-limit">Start no new reader after $
-            <input type="number" min="1" max="1000" value={limit} disabled={run.busy} onChange={(e) => setLimit(e.target.value)} />
-          </label>
+          {limitField('Start no new reader after $')}
           <p>{readOnly}</p>
           {run.error && <p className="errbox" role="alert">{run.error}</p>}
           <div className="read-acts">
@@ -108,7 +110,9 @@ export default function AttachReading({ aid, view, listing, poll, reload }: {
         Stop and use what is read</button>}
       {!running && rest > 0 && <>
         <p>What was read is kept. Reading the rest costs about {estimate(price, rest)}.</p>
-        <button className="btn btn-go" disabled={run.busy} onClick={() => act(() => api.startReading(aid, {}))}>Read the rest</button>
+        {limitField('Start no new reader after another $')}
+        <button className="btn btn-go" disabled={run.busy || !limitOk}
+          onClick={() => act(() => api.startReading(aid, { limit_usd: limitUsd }))}>Read the rest</button>
       </>}
     </section>
   )

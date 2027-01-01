@@ -208,7 +208,10 @@ def _write(request: Request, row: sqlite3.Row, repo: Path) -> None:
 async def skip(aid: str, request: Request, conn: sqlite3.Connection = Conn) -> dict:
     """The person's "Skip reading". `async` with no await: two requests cannot both write."""
     row = _row(conn, aid)
-    if row["state"] != "looking":
+    # 'reading' with nothing stored and nothing under way: a first start that failed
+    unread = (row["state"] == "reading" and not request.app.state.readers.busy(aid)
+              and not conn.execute("SELECT 1 FROM reading WHERE project_id = ?", (aid,)).fetchone())
+    if row["state"] != "looking" and not unread:
         raise GateError(409, "ATTACH_STATE", f"this folder is '{row['state']}'; there is no reading to skip")
     repo = _folder(request, row["repo_path"])
     _refuse_moshpit(repo)
@@ -219,7 +222,9 @@ async def skip(aid: str, request: Request, conn: sqlite3.Connection = Conn) -> d
         raise GateError(409, "ATTACH_REFUSED", str(e)) from None
     if switched:
         raise GateError(409, "ATTACH_REFUSED", f"check out {row['branch']}, the branch that was looked at, and try again")
-    if conn.execute("SELECT 1 FROM project WHERE id = ? OR repo_path = ?", (aid, str(repo))).fetchone():
+    taken = [(p["id"], p["repo_path"]) for p in
+             conn.execute("SELECT id, repo_path FROM project WHERE id = ? OR repo_path = ?", (aid, str(repo)))]
+    if taken and not (unread and taken == [(aid, str(repo))]):  # the failed start's own rows
         raise GateError(409, "PROJECT_EXISTS", "a project with this name or folder is already there")
     if why := check_worktree_dir(repo, DEFAULT_WORKTREE_DIR):  # the load would refuse it, after the commit
         raise GateError(409, "ATTACH_REFUSED", why)
