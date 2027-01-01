@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useState } from 'react'
-import { Navigate } from 'react-router-dom'
+import { Navigate, useNavigate } from 'react-router-dom'
 import { api, type ReorderBody, type RoadmapDraft, type RoadmapPhase } from '../api'
 import { useAsync } from '../hooks'
 import { Icon } from '../lib/avatar'
@@ -9,7 +9,7 @@ import { FutureCard, FutureForm, PlanBox } from './FutureMilestone'
 import { RoadmapViews } from './OrderView'
 import StructuredDraft from './RoadmapDraft'
 import TaskTimeline from './TaskTimeline'
-import { Empty, ErrorBox, Guard, PageHead } from '../ui'
+import { Empty, ErrorBox, Guard, PageHead, screenPath } from '../ui'
 
 type Move = ReorderBody & { label: string }
 
@@ -26,7 +26,10 @@ export default function Roadmap() {
   const [planning, setPlanning] = useState<RoadmapPhase | null>(null)
   const closePlan = useCallback(() => setPlanning(null), [])
   const nextQ = useAsync(() => (pid ? api.next(pid) : Promise.resolve(null)), [pid, rev], tick)
-  const planMore = nextQ.data?.action.do === 'plan_more'
+  const planMore = ['plan_more', 'start_milestone'].includes(nextQ.data?.action.do ?? '')
+  const roundQ = useAsync(() => (pid ? api.round(pid) : Promise.resolve({ round: null })), [pid, rev], tick)
+  const nav = useNavigate()
+  const [startFailed, setStartFailed] = useState<unknown>(null)
   const [move, setMove] = useState<Move | null>(null)
   const [reason, setReason] = useState('')
   const [busy, setBusy] = useState(false)
@@ -41,6 +44,7 @@ export default function Roadmap() {
   const draft = q.data?.draft ?? null
   const structured = q.data?.draft_structured ?? null
   const planned = phases.filter((p) => !p.future)
+  const open = roundQ.data?.round && roundQ.data.round.status !== 'closed' ? roundQ.data.round : null
   const kept = phases.filter((p) => p.future)
   const canKeep = detail?.current_phase === 'build' && planned.some((p) => p.items.length > 0)
 
@@ -89,9 +93,12 @@ export default function Roadmap() {
             <div className="stack roadmap">
             {kept.length > 0 && <section className="later" aria-labelledby="later-h">
               <h2 id="later-h">Not planned yet</h2>
+              {startFailed ? <ErrorBox error={startFailed} what="Not started." /> : null}
               <div className="later-grid">{kept.map((m, i) => (
                 <FutureCard key={m.id} m={m} next={i === 0 && !planned.some((p) => p.lane === 'next')} onEdit={() => setForm({ m })}
                   onPlan={planMore ? () => { setDone(null); setPlanning(m) } : undefined}
+                  onStart={roundQ.data && !open ? () => { setStartFailed(null); api.startRound(pid, m.id).then(() => nav(screenPath(pid, 'round')), setStartFailed) } : undefined}
+                  round={open?.mid === m.id ? screenPath(pid, 'round') : undefined}
                   onDrop={(e) => onDrop(m.id, m.position, e)}
                   movers={kept.length > 1 && <Mover label={m.name} first={i === 0} last={i === kept.length - 1}
                     up={() => ask({ kind: 'milestone', id: m.id, position: kept[i - 1].position, reason: '', label: m.name })}
