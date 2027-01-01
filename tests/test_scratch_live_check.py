@@ -25,15 +25,16 @@ class FakeRunner:
     prove no printed line carries it. `head_out` and `compare_out` are the stdout a failing call still prints, which
     is why the exit code is checked beside the text. `hang` is a fragment of the argv a call never answers: the child
     exceeds its timeout instead, which is a different failure from a non-zero exit. `commits` is how many commits the
-    folder already holds; `ready_code` is the answer of the `gh pr ready` call that takes the pull request out of
-    draft."""
+    folder already holds and `commits_code` a count that cannot be read; `ready_code` is the answer of the `gh pr
+    ready` call that takes the pull request out of draft."""
 
     def __init__(self, *, clone=True, origin=URL, empty=True, dirty=False, status_code=0, lsremote_code=0,
-                 commits=0, push_fails=(), head=HEAD, head_code=0, head_out="", pr_code=0, pr_answer=None,
-                 ready_code=0, checks_after=1, check_runs_code=0, read_body=None, reads_fail=False, merge_code=0,
-                 compare_code=0, compare_out="", compare_status="ahead", hang=None):
+                 commits=0, commits_code=0, push_fails=(), head=HEAD, head_code=0, head_out="", pr_code=0,
+                 pr_answer=None, ready_code=0, checks_after=1, check_runs_code=0, read_body=None, reads_fail=False,
+                 merge_code=0, compare_code=0, compare_out="", compare_status="ahead", hang=None):
         self.clone, self.origin, self.empty, self.dirty = clone, origin, empty, dirty
-        self.status_code, self.lsremote_code, self.commits = status_code, lsremote_code, commits
+        self.status_code, self.lsremote_code = status_code, lsremote_code
+        self.commits, self.commits_code = commits, commits_code
         self.push_fails = push_fails
         self.head, self.head_code, self.head_out = head, head_code, head_out
         self.pr_code, self.pr_answer, self.ready_code = pr_code, pr_answer, ready_code
@@ -63,7 +64,7 @@ class FakeRunner:
         if args[:2] == ["rev-parse", "--git-dir"]:
             return (0, ".git\n", "") if self.clone else (128, "", "fatal: not a git repository")
         if args[:2] == ["rev-list", "--all"]:
-            return (0, f"{self.commits}\n", "")
+            return (1, "", "fatal: bad revision") if self.commits_code else (0, f"{self.commits}\n", "")
         if args[:2] == ["remote", "get-url"]:
             return (0, self.origin + "\n", "") if self.origin else (2, "", "fatal: no such remote")
         if args[:1] == ["status"]:
@@ -125,6 +126,7 @@ def point(lines, number):
     ({"dirty": True}, "uncommitted changes"),
     ({"commits": 1}, "the clone already has commits"),
     ({"commits": 40}, "the clone already has commits"),
+    ({"commits_code": 1}, "the commits of the clone could not be counted"),
     ({"origin": None}, "no remote named origin"),
     ({"lsremote_code": 1}, "origin could not be read"),
     ({"empty": False}, "origin is not empty"),
@@ -138,10 +140,10 @@ def point(lines, number):
     ({"pr_answer": "{}"}, "had no number"),
     ({"pr_answer": json.dumps({"number": "seven", "head": {"sha": PROBE}})}, "had no number"),
     ({"pr_answer": json.dumps({"number": 7, "head": {"sha": "nope"}})}, "had no head commit"),
-], ids=["not-a-clone", "status-fails", "dirty", "one-local-commit", "many-local-commits", "no-origin",
-        "ls-remote-fails", "not-empty", "not-github", "main-push-fails", "branch-push-fails", "head-not-a-sha",
-        "head-call-fails", "head-fails-with-a-sha", "pr-open-fails", "pr-answer-empty", "pr-number-not-an-int",
-        "pr-head-not-a-sha"])
+], ids=["not-a-clone", "status-fails", "dirty", "one-local-commit", "many-local-commits", "commits-call-fails",
+        "no-origin", "ls-remote-fails", "not-empty", "not-github", "main-push-fails", "branch-push-fails",
+        "head-not-a-sha", "head-call-fails", "head-fails-with-a-sha", "pr-open-fails", "pr-answer-empty",
+        "pr-number-not-an-int", "pr-head-not-a-sha"])
 def test_a_refusal_names_its_cause_and_exits_two(tmp_path, knobs, fault):
     code, lines = run(FakeRunner(**knobs), tmp_path)
     assert code == 2 and lines[-1].startswith("refused:"), lines
