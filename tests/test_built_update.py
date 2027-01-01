@@ -162,8 +162,7 @@ def _offered(f, text, replaces=None, value=2):
     agents = Updater(f, [{"area": "b", "text": text, "replaces": replaces}])
     sha = _change(f, {"b/b.py": f"b = {value}\n"})
     _look(f)
-    _at(f, sha)
-    assert agents.answers == ["stored"]
+    _stored(f, agents, sha)
     return sha
 
 
@@ -173,6 +172,13 @@ def _shown(f):
     assert r.status_code == 200, r.text
     [line] = next(a["lines"] for a in r.json()["areas"] if a["name"] == "b")
     return line
+
+
+def _stored(f, agents, sha):
+    """The run's report was taken. Asserted before the wait for the page, so a refused report fails at once."""
+    f.until(lambda: agents.answers and not _mgr(f).live, "the update reported")
+    assert agents.answers == ["stored"]
+    _at(f, sha)
 
 
 OWN_PAGE = {"sec-fetch-site": "same-origin"}
@@ -191,8 +197,7 @@ def test_an_update_that_disagrees_with_a_persons_line_is_only_shown_beside_it(si
                          {"area": "b", "text": "b is 2.", "replaces": b}])
     sha = _change(f, {"a/a.py": "a = 2\n", "b/b.py": "b = 2\n"})
     _look(f)
-    _at(f, sha)
-    assert agents.answers == ["stored"]
+    _stored(f, agents, sha)
     assert _texts(f)["a"] == ["a is 2."] and _texts(f)["b"] == [OWN]
     line = _shown(f)
     assert (line["text"], line["offer"]["text"], line["offer"]["commit"]) == (OWN, "b is 2.", sha)
@@ -273,8 +278,8 @@ def test_a_correction_made_while_the_update_ran_gets_the_offer(signed):
         built_store.correct(c, "demo", a, "a is mine.")
         c.commit()
     f.c.portal.call(agents.gate.set)
-    _at(f, sha)
-    assert agents.answers == ["stored"] and _texts(f)["a"] == ["a is mine."]
+    _stored(f, agents, sha)
+    assert _texts(f)["a"] == ["a is mine."]
     with _conn(f) as c:
         assert [o["text"] for o in built_store.offers(c, "demo").values()] == ["a is 2."]
 
