@@ -321,3 +321,20 @@ def test_files_that_cannot_be_loaded_leave_the_folder_unsigned(client, read, mon
     monkeypatch.setattr(built_routes, "sync_project", broken)
     refused(sign(client), "INVALID_DEFINITION", 422)
     assert page(client)["signed"] is False
+
+
+def test_signing_carries_the_note_written_while_reading_and_leaves_build_as_it_is(client, database, read):
+    """The rows of a started reading: already in Build, with Discovery and Design done."""
+    _sql(database, "UPDATE attach SET state = 'to_sign', note = 'Mind the invoices.'")
+    _sql(database, "UPDATE project SET current_phase = 'build'")
+    _sql(database, "UPDATE phase SET status = 'done' WHERE id IN ('discovery', 'design')")
+    _sql(database, "UPDATE phase SET status = 'active', started_at = '2027-01-01T00:00:00Z' WHERE id = 'build'")
+    ok(sign(client), 201)
+    assert [(n["project_id"], n["text"]) for n in ok(client.get("/v1/notes"))["items"]] == [
+        ("invoice-desk", "Mind the invoices.")]
+    conn = db.connect(database)
+    try:
+        assert tuple(conn.execute("SELECT status, started_at FROM phase WHERE id = 'build'").fetchone()) == (
+            "active", "2027-01-01T00:00:00Z")
+    finally:
+        conn.close()
