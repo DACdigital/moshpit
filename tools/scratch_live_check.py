@@ -43,8 +43,13 @@ ATTEMPTS = 12  # how often the head commit is read while the checks start
 STEP_SECONDS = 5  # between two reads: at most ATTEMPTS * STEP_SECONDS, and Actions is usually faster
 READS = {"check_runs": "check-runs", "check_suites": "check-suites", "statuses": "status"}
 STATES = {"ahead", "behind", "diverged", "identical"}
-# The host starts at the beginning of the url, a slash or an @: "mygithub.com" and "evilgithub.com" are not github.com.
-ORIGIN_RE = re.compile(r"(?:^|[/@:])github\.com[:/](\w[\w.-]*)/([\w.-]+?)(?:\.git)?/?$")
+# The whole url form, matched from its beginning: scp-like "<user>@github.com:<owner>/<repo>", or a scheme, an
+# optional user and the host github.com. A host of another kind whose path carries github.com is not one, and neither
+# is "mygithub.com" or "evilgithub.com".
+ORIGIN_RE = re.compile(
+    r"(?:^[^/@:\s]+@github\.com:|^(?:https?|ssh)://(?:[^/@:\s]+@)?github\.com/)"
+    r"(\w[\w.-]*)/([\w.-]+?)(?:\.git)?/?$"
+)
 IDENTITY = ["-c", "user.name=moshpit live check", "-c", "user.email=live-check@example.invalid"]
 
 
