@@ -290,6 +290,11 @@ def test_an_origin_whose_host_only_looks_like_github_is_refused(tmp_path, origin
     assert code == 2 and "not a github.com repository" in lines[-1], lines
 
 
+def test_an_origin_of_another_host_whose_path_carries_github_com_is_refused(tmp_path):
+    code, lines = run(FakeRunner(origin="https://gitlab.example/github.com/acme/scratch.git"), tmp_path)
+    assert code == 2 and "not a github.com repository" in lines[-1], lines
+
+
 @pytest.mark.parametrize("origin", ["git@github.com:acme/scratch.git", "https://github.com/acme/scratch.git",
                                     "ssh://git@github.com/acme/scratch.git", "https://github.com/acme/scratch"],
                          ids=["scp-like", "https-with-dot-git", "ssh-url", "https-plain"])
