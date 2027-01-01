@@ -573,10 +573,19 @@ def test_a_batch_item_that_goes_to_a_person_is_handed_back_without_its_effects(e
 
 
 def test_a_batch_item_that_an_agent_seat_decides_keeps_its_effects_optional(env):
-    """The rule follows the route: a seat decides this item, so its effects stay optional there too."""
+    """The rule follows the route: an item of kind how is decided by an agent seat, so its effects stay optional there
+    too and it is filed without them."""
     set_rules(env.conn, "demo", ("stuck", "lead", None, None), ("question", "lead", None, None),
               autonomy="autonomous")
-    reply = agent_batch(env, [dict(BATCH_PERSONAL)])
+    reply = agent_batch(env, [{**BATCH_PERSONAL, "kind": "how"}])
+    assert "Not filed" not in reply and "Q-1" in reply, reply
+
+
+def test_a_batch_item_that_goes_to_a_person_with_no_options_is_filed(env):
+    """An effect describes an option: this item goes to a person, but it lists no options, so there is nothing for
+    an effect to describe and the call is not held back."""
+    reply = agent_batch(env, [{"question": "Which index should the search use?", "why": "It decides the speed.",
+                               "suggested_answer": "btree", "kind": "legal"}])
     assert "Not filed" not in reply and "Q-1" in reply, reply
 
 

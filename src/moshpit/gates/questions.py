@@ -19,6 +19,7 @@ MIN_PLAIN_OPTIONS, MAX_PLAIN_OPTIONS = 2, 4
 FIELDS = ("question", "why", "suggested_answer", "options", "option_effects", "kind")
 TEXT_LIMITS = (("question", MAX_QUESTION), ("why", MAX_WHY), ("suggested_answer", MAX_SUGGESTED))
 KIND_ASK = f"set kind to {KINDS_TEXT}"
+EFFECTS_ASK = "add option_effects, one sentence per option, in the same order"
 MAX_KIND_ASKS = 10  # per run: rewording a question cannot keep it going round for ever
 
 
@@ -113,6 +114,15 @@ def check_plain(fields: object, recommendation: object) -> dict:
     return {"question": question, "why": why, "options": options, "option_effects": checked, "recommendation": rec}
 
 
+def needs_effects(to_person: bool, options: list[str], option_effects: object) -> bool:
+    """Whether a question must carry option_effects: it goes straight to a person, it lists options and it has none.
+
+    An effect describes an option, so a question with no options has nothing to describe and needs none. The rule is
+    here once, so a direct ask (check_ask) and one item of a batch (runs.manager.ask_batch) refuse for the same
+    reason."""
+    return to_person and bool(options) and option_effects is None
+
+
 def check_ask(why: object, option_effects: object, options: object, *, to_person: bool) -> str:
     """The fixed refusal for the `why` and `option_effects` of a direct ask, or "" when the question may go.
 
@@ -128,7 +138,7 @@ def check_ask(why: object, option_effects: object, options: object, *, to_person
             _text(why, "why", PLAIN_WHY)
         if option_effects is not None:
             _effects(option_effects, listed)
-        elif to_person and listed:
+        elif needs_effects(to_person, listed, option_effects):
             raise QuestionError("option_effects is missing")
     except QuestionError as e:
         return str(e)

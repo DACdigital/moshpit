@@ -4107,13 +4107,15 @@ class _Tools:
         lv = self.lv
         if lv.role_id == "fetcher":
             raise PermissionError("the source fetcher does not ask the human")
-        send, back, already, made = [], [], [], []
+        send, back, noeffects, already, made = [], [], [], [], []
         for n, it in enumerate(questions_mod.check_batch(questions), 1):
             key = questions_mod.question_key(it["question"])
             if key in lv.filed_batch:  # an agent often sends the whole list again
                 already.append(f"Q-{lv.filed_batch[key]}")
             elif questions_mod.needs_kind(it["kind"], it["question"], lv.kind_asked):
                 back.append(str(n))
+            elif questions_mod.needs_effects(self._person_route(it["kind"]), it["options"], it.get("option_effects")):
+                noeffects.append(str(n))  # a person reads these options without saying what each one does
             else:
                 send.append(it)
         if send:
@@ -4135,6 +4137,9 @@ class _Tools:
         if back:
             out.append(f"Not filed: question {', '.join(back)} of this call. For each, {questions_mod.KIND_ASK}, and "
                        "send only those again.")
+        if noeffects:
+            out.append(f"Not filed: question {', '.join(noeffects)} of this call. Each goes to a person, who reads "
+                       f"every option. For each, {questions_mod.EFFECTS_ASK}, and send only those again.")
         return " ".join(out)
 
     async def propose(self, kind: str, title: str, why: str, effect_goal: str, effect_cost: str, effect_risk: str,
