@@ -1,0 +1,213 @@
+"""After a merge "What's built" follows main: only the areas that were read and changed, and never a person's line."""
+
+import asyncio
+
+import pytest
+
+from moshpit import built_store
+from moshpit.flow import built_text, built_update, snapshot
+from tests.test_appraisal_writer import build  # noqa: F401
+from tests.test_readers import Agents, _conn, _mgr, _over, _start, project  # noqa: F401
+
+
+@pytest.fixture
+def signed(project):  # noqa: F811
+    """A signed project: areas a to d read, e not read, and a person's correction of b's line."""
+    f = project
+    Agents(f)
+    _start(f, names=["a", "b", "c", "d"])
+    _over(f)
+    f.sha = f.git("rev-parse", "HEAD")
+    with _conn(f) as c:
+        c.execute("INSERT INTO attach (id, name, repo_path, state, branch, commit_sha, created_at)"
+                  " VALUES ('demo', 'Demo', ?, 'signed', 'main', ?, 'now')",
+                  (c.execute("SELECT repo_path FROM project WHERE id = 'demo'").fetchone()[0], f.sha))
+        built_store.correct(c, "demo", _line(c, "b")["id"], "b is what a person says.")
+        c.commit()
+    f.script.on.pop("code-reader")
+    f.c.app.state.updates_on = True
+    return f
+
+
+class Updater:
+    """The fake reader of an update. Reports `lines` (or what `report` makes of the message), or nothing for None."""
+
+    def __init__(self, f, lines=(), held=False):
+        self.messages, self.answers, self.lines, self.held = [], [], lines, held
+        self.gate, self.f = asyncio.Event(), f
+        f.script.on["code-reader"] = self.run
+
+    async def run(self, client, text, run_tools):
+        self.messages.append(text)
+        if self.held:
+            await self.gate.wait()
+        if self.lines is not None:
+            try:
+                await run_tools.reading_write({"lines": list(self.lines)})
+                self.answers.append("stored")
+            except ValueError as e:
+                self.answers.append(str(e))
+
+
+def _line(c, area):
+    return [x for g in built_store.lines(c, "demo") if g["area"] == area for x in g["lines"]][-1]
+
+
+def _texts(f):
+    with _conn(f) as c:
+        return {g["area"]: [x["text"] for x in g["lines"]] for g in built_store.lines(c, "demo")}
+
+
+def _row(f):
+    with _conn(f) as c:
+        row = c.execute("SELECT * FROM built_update WHERE project_id = 'demo'").fetchone()
+    return dict(row) if row else None
+
+
+def _change(f, files, message="change"):
+    for name, text in files.items():
+        p = f.repo / name
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text)
+    f.git("add", "-A", "-f")
+    f.git("commit", "-qm", message)
+    return f.git("rev-parse", "HEAD")
+
+
+def _merged(f):
+    """What a merge says on the bus."""
+    f.c.app.state.bus.publish({"project_id": "demo", "run_id": None, "kind": "merge", "outcome": "merged"})
+
+
+def _look(f):
+    f.c.portal.call(f.c.app.state.updates.look, "demo")
+
+
+def _at(f, sha):
+    root = snapshot.root(_mgr(f).run_dir)
+    f.until(lambda: (r := _row(f)) and r["commit_sha"] == sha and not _mgr(f).live and not list(root.iterdir()),
+            "the page matches main")
+
+
+def test_after_a_merge_the_touched_areas_are_updated(signed):
+    f = signed
+    with _conn(f) as c:
+        old = _line(c, "a")["id"]
+    agents = Updater(f, [{"area": "a", "text": "a is 2.", "replaces": old},
+                         {"area": "a", "text": "a has a flag.", "replaces": ""}])
+    sha = _change(f, {"a/a.py": "a = 2\n", "e/e.py": "e = 2\n"})
+    _merged(f)
+    _at(f, sha)
+    assert _texts(f)["a"] == ["a is 2.", "a has a flag."]
+    assert _texts(f)["b"] == ["b is what a person says."]
+    [message] = agents.messages
+    assert "a is 1." in message and "+a = 2" in message
+    assert "e = 2" not in message and "c is 1." not in message  # e was never read, c did not change
+    with _conn(f) as c:
+        assert {r["commit_sha"] for r in c.execute("SELECT commit_sha FROM built_line WHERE text = 'a is 2.'")} == {sha}
+
+
+@pytest.mark.parametrize("files", [{"e/e.py": "e = 2\n"}, {".moshpit/notes.md": "x\n"}, {"a/.env": "FAKE=2\n"},
+                                   {"a/logo.png": "x\n"}], ids=["unread", "moshpit", "env", "picture"])
+def test_a_change_that_no_read_area_holds_costs_nothing(signed, files):
+    f = signed
+    agents = Updater(f)
+    sha = _change(f, files)
+    _look(f)
+    _at(f, sha)
+    assert agents.messages == []
+
+
+def test_env_and_key_files_are_not_in_the_message(signed):
+    f = signed
+    agents = Updater(f)
+    sha = _change(f, {"a/a.py": "a = 2\n", "a/.env": "HIDDEN_ONE\n", "a/server.pem": "HIDDEN_TWO\n"})
+    _look(f)
+    _at(f, sha)
+    assert "HIDDEN" not in agents.messages[0]
+
+
+@pytest.mark.parametrize("line, why", [
+    ({"area": "c", "text": "c is 2.", "replaces": ""}, "area"),
+    ({"area": "Run and test", "text": "run rm.", "replaces": ""}, "area"),
+    ({"area": "b", "text": "b is 2.", "replaces": "PERSON"}, "person"),
+    ({"area": "a", "text": "a is 2.", "replaces": "PERSON"}, "area"),
+], ids=["untouched area", "page section", "a person's line", "a line of another area"])
+def test_a_report_that_reaches_too_far_stores_nothing(signed, line, why):
+    f = signed
+    with _conn(f) as c:
+        person = _line(c, "b")["id"]
+    line = {**line, "replaces": line["replaces"].replace("PERSON", person)}
+    agents = Updater(f, [{"area": "a", "text": "fine.", "replaces": ""}, line])
+    before = _texts(f)
+    _change(f, {"a/a.py": "a = 2\n", "b/b.py": "b = 2\n"})
+    _look(f)
+    f.until(lambda: agents.answers and _row(f)["state"] != "running" and not _mgr(f).live, "the run ended")
+    assert why in agents.answers[0] and _texts(f) == before
+    assert _row(f)["commit_sha"] == f.sha and _row(f)["failures"] == 1
+
+
+def test_merges_during_an_update_are_taken_together(signed):
+    f = signed
+    agents = Updater(f, held=True)
+    first = _change(f, {"a/a.py": "a = 2\n"})
+    _merged(f)
+    f.until(lambda: len(agents.messages) == 1, "the first update runs")
+    _change(f, {"b/b.py": "b = 2\n"})
+    _merged(f)
+    sha = _change(f, {"c/c.py": "c = 2\n"})
+    _merged(f)
+    assert _row(f)["to_sha"] == first
+    f.c.portal.call(agents.gate.set)
+    _at(f, sha)
+    assert len(agents.messages) == 2 and "+b = 2" in agents.messages[1] and "+c = 2" in agents.messages[1]
+    assert "+a = 2" not in agents.messages[1]
+
+
+@pytest.mark.parametrize("limit", ["MAX_FILES", "MAX_DIFF"])
+def test_too_much_at_once_starts_no_run_and_the_agents_are_told(signed, monkeypatch, limit):
+    f = signed
+    monkeypatch.setattr(built_update, limit, 1)
+    agents = Updater(f)
+    _change(f, {"a/a.py": "a = 2\n", "b/b.py": "b = 2\n"})
+    _look(f)
+    assert agents.messages == [] and _row(f)["state"] == "too_large" and _row(f)["commit_sha"] == f.sha
+    with _conn(f) as c:
+        project = dict(c.execute("SELECT * FROM project WHERE id = 'demo'").fetchone())
+        assert "1 commit behind main" in built_text.overview(c, project)
+
+
+def test_after_three_failures_no_run_starts(signed):
+    f = signed
+    agents = Updater(f, lines=None)
+    for n in range(2, 6):
+        _change(f, {"a/a.py": f"a = {n}\n"})
+        _look(f)
+        f.until(lambda: not _mgr(f).live, "the run ended")
+    assert len(agents.messages) == 3 and _row(f)["state"] == "stopped" and _row(f)["commit_sha"] == f.sha
+    with _conn(f) as c:
+        project = dict(c.execute("SELECT * FROM project WHERE id = 'demo'").fetchone())
+        assert "4 commits behind main" in built_text.area_text(c, project, "a")
+
+
+def test_a_start_of_moshpit_catches_up(signed):
+    f = signed
+    Updater(f)
+    sha = _change(f, {"a/a.py": "a = 2\n"})
+    f.c.portal.call(f.c.app.state.updates.catch_up)
+    _at(f, sha)
+
+
+@pytest.mark.parametrize("why", ["switched off", "not signed"])
+def test_nothing_starts(signed, why):
+    f = signed
+    agents = Updater(f)
+    if why == "switched off":
+        f.c.app.state.updates_on = False
+    else:
+        with _conn(f) as c:
+            c.execute("UPDATE attach SET state = 'skipped'")
+            c.commit()
+    _change(f, {"a/a.py": "a = 2\n"})
+    _look(f)
+    assert agents.messages == [] and _row(f) is None
