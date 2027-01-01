@@ -151,6 +151,20 @@ def test_a_route_stays_and_a_key_does_not(f, author, text, kept):
     assert kept in said and _key() not in said and "<secret>" in said
 
 
+@pytest.mark.parametrize("author", ["reader", "person"])
+@pytest.mark.parametrize("text, said_as", [
+    ("run https://x.example/run?key=abc123def456 once", "run https://x.example/run once"),
+    ("GET /api/orders?page=2 lists the orders", "GET /api/orders?page=2 lists the orders"),
+], ids=["full-url", "route"])
+def test_a_full_url_loses_its_query_and_a_route_does_not(f, author, text, said_as):
+    sha = sign(f)
+    with f.c.app.state.flow.conn() as c:
+        stored = built_store.add_line(c, "demo", "billing", text, author, sha)
+        said = built_text.overview(c, row(f, c))
+    assert said_as in said and "abc123def456" not in said
+    assert stored["text"] == (said_as if author == "reader" else text)  # a person's words are stored as written
+
+
 def test_a_builder_is_given_only_the_setup_and_test_commands(f):
     sign(f)
     task = {"project_id": "demo", "id": "T-1", "title": "t", "branch": "b", "owns": "[]"}
