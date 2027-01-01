@@ -177,3 +177,11 @@ def is_copy(data_dir: Path | str, path: Path | str) -> bool:
 def remove(data_dir: Path | str, path: Path | str) -> None:
     """Delete a copy. A folder that `make` did not make is left alone."""
     scratch.remove_in(scratch.beside(data_dir, "snapshots"), path, PREFIX)
+
+
+def sweep(data_dir: Path | str) -> None:
+    """Delete every copy. For the start of moshpit, when no run is alive: what is there was left by a crash or a
+    stop, and a reading that goes on makes its copy again."""
+    home = scratch.beside(data_dir, "snapshots")
+    for name in scratch.names_in(home, PREFIX):
+        remove(data_dir, home / name)

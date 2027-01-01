@@ -10,6 +10,7 @@ import pytest
 from moshpit import gitsafe
 from moshpit.flow import snapshot
 from moshpit.gates.errors import GateError
+from tests.test_appraisal_writer import build  # noqa: F401
 
 FAKE = "FAKE-value-that-must-not-be-copied"
 ODD = os.fsdecode(b"odd\xff.txt")
@@ -320,3 +321,20 @@ def test_the_copy_is_in_a_private_folder_of_moshpit_and_is_removed_on_request(tm
     assert other.is_dir() and (repo / "a.py").is_file()  # only a copy is ever removed
     snapshot.remove(data_dir, snap.path)
     assert not snap.path.exists()
+
+
+def test_a_sweep_removes_every_copy_and_nothing_else(tmp_path, data_dir):
+    repo = _repo(tmp_path / "r", {"a.py": b"x = 1\n"})
+    commit = _git(repo, "rev-parse", "HEAD")
+    copies = [snapshot.make(repo, commit, data_dir).path for _ in range(2)]
+    (other := snapshot.root(data_dir) / "kept").mkdir()
+    snapshot.sweep(data_dir)
+    assert not any(p.exists() for p in copies) and other.is_dir() and (repo / "a.py").is_file()
+
+
+def test_a_restart_of_moshpit_removes_the_copies_that_were_left(build):
+    f = build
+    mgr = f.c.app.state.flow.get_mgr()
+    left = snapshot.make(f.repo, f.git("rev-parse", "HEAD"), mgr.run_dir).path
+    mgr.recover()
+    assert not left.exists()
