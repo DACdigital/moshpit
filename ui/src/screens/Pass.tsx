@@ -82,13 +82,17 @@ export function answerText(v: unknown): string {
 
 /** What a decided question card appends after "by …", leading dots and all, or "" when there is nothing to show.
  *  The answer of a person is the whole story. A decision that is not a person's keeps the reason it left beside the
- *  answer, because that answer does not say why. The recommendation of whoever escalated the question is never
- *  shown here. */
+ *  answer, because that answer does not say why. The recommendation of whoever escalated the question is never shown
+ *  here. Two sentences are joined with one full stop, also when a reason already ends with one. */
 export function reasonLine(a: Approval): string {
-  const answer = a.answer ? `. Answer: ${answerText(a.answer)}` : ''
-  if (a.decider_kind === 'human' && answer) return answer
-  const parts = [a.decision_note ? `. Why: ${a.decision_note}` : '', answer]
-  return parts.filter(Boolean).join('')
+  if (a.decider_kind === 'human' && a.answer) return `. Answer: ${answerText(a.answer)}`
+  const parts = [a.decision_note ? `Why: ${a.decision_note}` : '', a.answer ? `Answer: ${answerText(a.answer)}` : '']
+  let line = ''
+  for (const part of parts) {
+    if (!part) continue
+    line = line ? `${line}${line.endsWith('.') ? '' : '.'} ${part}` : `. ${part}`
+  }
+  return line
 }
 
 export function PassCard({ a, d, pid, onDone, readOnly }: { a: Approval; d: ProjectDetail | null; pid: string; onDone: () => void; readOnly?: boolean }) {
