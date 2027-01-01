@@ -231,6 +231,8 @@ def test_an_offer_that_a_newer_one_replaced_cannot_be_taken(signed):
     assert (_shown(f)["text"], _shown(f)["offer"]["text"]) == (OWN, "b is 3.")
     _offered(f, "b is 2.", value=4)  # replaced is not declined
     assert _shown(f)["offer"]["text"] == "b is 2."
+    assert _answer(f, _shown(f)["offer"], False).status_code == 200
+    assert "offer" not in _shown(f)  # no older offer comes back
 
 
 def test_the_persons_own_words_are_no_offer(signed):
@@ -277,8 +279,9 @@ def test_a_correction_made_while_the_update_ran_gets_the_offer(signed):
         assert [o["text"] for o in built_store.offers(c, "demo").values()] == ["a is 2."]
 
 
-@pytest.mark.parametrize("headers", [{"sec-fetch-site": "cross-site"}, {"sec-fetch-site": "same-site"}],
-                         ids=["cross-site", "same-site"])
+# an agent's own call has no browser header
+@pytest.mark.parametrize("headers", [{"sec-fetch-site": "cross-site"}, {"sec-fetch-site": "same-site"}, {}],
+                         ids=["cross-site", "same-site", "no browser"])
 def test_only_moshpits_own_page_may_decide(signed, headers):
     f = signed
     _offered(f, "b is 2.")
