@@ -44,7 +44,7 @@ def _text(raw: object, name: str, limit: int, at: str = "") -> str:
     return v
 
 
-def _entries(name: str, raw: object, limit: int, at: str = "") -> list[str]:
+def _entries(name: str, raw: list[object], limit: int, at: str = "") -> list[str]:
     """The cleaned entries of a list field. Every refusal names the entry and never repeats it.
 
     The caller has checked that `raw` is a list: each public refusal for a field that is not a list is made before
@@ -89,8 +89,8 @@ def check_plain(fields: object, recommendation: object) -> dict:
     agent's words belong on the card, not in the refusal."""
     if not isinstance(fields, dict):
         raise QuestionError("the plain fields are not an object")
-    out = {"question": _text(fields.get("question"), "question", PLAIN_QUESTION),
-           "why": _text(fields.get("why"), "why", PLAIN_WHY)}
+    question = _text(fields.get("question"), "question", PLAIN_QUESTION)
+    why = _text(fields.get("why"), "why", PLAIN_WHY)
     raw = fields.get("options")
     if raw is None:
         raise QuestionError("options is missing")
@@ -100,17 +100,18 @@ def check_plain(fields: object, recommendation: object) -> dict:
         raise QuestionError(f"options has fewer than {MIN_PLAIN_OPTIONS} entries")
     if len(raw) > MAX_PLAIN_OPTIONS:
         raise QuestionError(f"options has more than {MAX_PLAIN_OPTIONS} entries")
-    out["options"] = _entries("options", raw, MAX_OPTION)
+    options = _entries("options", raw, MAX_OPTION)
     effects = fields.get("option_effects")
     if effects is None:
         raise QuestionError("option_effects is missing")
-    out["option_effects"] = _effects(effects, out["options"])
+    checked = _effects(effects, options)
     if recommendation is None:
         raise QuestionError("recommendation is missing")
-    rec = recommendation.strip() if isinstance(recommendation, str) else recommendation
-    if rec not in out["options"]:
+    # not a string: it cannot be one of the options, so the test below refuses it with the same fixed text
+    rec = recommendation.strip() if isinstance(recommendation, str) else ""
+    if rec not in options:
         raise QuestionError("recommendation is not one of the options")
-    return {**out, "recommendation": rec}
+    return {"question": question, "why": why, "options": options, "option_effects": checked, "recommendation": rec}
 
 
 def check_ask(why: object, option_effects: object, options: object, *, to_person: bool) -> str:
@@ -154,9 +155,10 @@ def check_batch(raw: object) -> list[dict]:
         texts = {name: _text(r.get(name), name, limit, at) for name, limit in TEXT_LIMITS}
         key = _norm(texts["question"])
         # kind is the asker's claim: a known value is kept, anything else is stored as None (not classified)
-        item = {**texts, "options": _options(n, r.get("options")), "kind": known_kind(r.get("kind"))}
+        options = _options(n, r.get("options"))
+        item = {**texts, "options": options, "kind": known_kind(r.get("kind"))}
         if r.get("option_effects") is not None:  # what each option does: optional in a batch, one effect per option
-            item["option_effects"] = _effects(r["option_effects"], item["options"], at)
+            item["option_effects"] = _effects(r["option_effects"], options, at)
         if key in seen:
             raise QuestionError(f"question {n}: repeats question {seen[key]}")
         seen[key] = n

@@ -2,7 +2,6 @@
 that moshpit_escalate and the direct asks carry, the person route that requires them, and the texts that name them.
 One test per row of the task's 24-case table."""
 import asyncio
-import json
 from pathlib import Path
 
 import pytest
