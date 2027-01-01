@@ -180,8 +180,8 @@ def shown(page, card):
 
 
 def test_the_open_questions_card_shows_the_leads_version(serve, browser):
-    """Row 19."""
-    base_url, path, made = serve([("stuck", payload(plain=PLAIN))])
+    """Row 19. The agent suggested a different option than the one written for the person: the mark is on the person's."""
+    base_url, path, made = serve([("stuck", payload(recommendation=OPTS[1], plain=PLAIN))])
     page = browser.new_page(viewport={"width": 1280, "height": 900})
     try:
         page.goto(url(base_url, "questions"))
@@ -195,8 +195,8 @@ def test_the_open_questions_card_shows_the_leads_version(serve, browser):
 
 
 def test_the_inbox_card_shows_the_leads_version(serve, browser):
-    """Row 18."""
-    base_url, path, made = serve([("question", payload(plain=PLAIN))])
+    """Row 18. The agent suggested a different option than the one written for the person: the mark is on the person's."""
+    base_url, path, made = serve([("question", payload(recommendation=OPTS[1], plain=PLAIN))])
     page = browser.new_page(viewport={"width": 1280, "height": 900})
     try:
         page.goto(url(base_url, "inbox"))
