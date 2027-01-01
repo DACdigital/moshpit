@@ -92,28 +92,31 @@ def correct(conn: sqlite3.Connection, project_id: str, line_id: str, text: str) 
         raise ValueError(f"no line {line_id} in this project")
     return add_line(conn, project_id, target["area"], text, "person", target["commit_sha"], corrects=line_id)
 
-def offer(conn: sqlite3.Connection, project_id: str, area: str, line_id: str, text: str, commit_sha: str) -> bool:
-    """A reader says that line `line_id` should now read `text`. True when a person wrote that line, or has corrected
-    it since: then nothing of the page changes and the text waits beside the person's line, in place of an older
-    offer. False when no person's line is meant; add_line then stores or refuses the reader's line."""
+def offer(conn: sqlite3.Connection, project_id: str, area: str, line_id: str, text: str,
+          commit_sha: str) -> bool | None:
+    """A reader says that line `line_id` should now read `text`. None when no person's line is meant; add_line then
+    stores or refuses the reader's line. Else a person wrote that line, or has corrected it since: nothing of the page
+    changes and an older open offer is closed. True when the text now waits beside the person's line; False when it is
+    the line's own text or one the person declined, and no offer is open then."""
     head = conn.execute("SELECT id, area, text, author FROM built_line WHERE project_id = ? AND id = ?",
                         (project_id, line_id)).fetchone()
     if head is None or head["area"] != clean(area):
-        return False
+        return None
     while later := conn.execute("SELECT id, area, text, author FROM built_line WHERE project_id = ? AND corrects = ?",
                                 (project_id, head["id"])).fetchone():
         head = later
     if head["author"] != "person":
-        return False
+        return None
     text = clean(text)
     declined = conn.execute("SELECT 1 FROM built_offer WHERE project_id = ? AND line_id = ? AND text = ?"
                             " AND state = 'kept'", (project_id, head["id"], text)).fetchone()
-    if text != head["text"] and not declined:
-        conn.execute("UPDATE built_offer SET state = 'replaced' WHERE project_id = ? AND line_id = ?"
-                     " AND state = 'open'", (project_id, head["id"]))
+    conn.execute("UPDATE built_offer SET state = 'replaced' WHERE project_id = ? AND line_id = ? AND state = 'open'",
+                 (project_id, head["id"]))
+    stored = text != head["text"] and not declined
+    if stored:
         conn.execute("INSERT INTO built_offer (project_id, line_id, text, commit_sha, state, created_at)"
                      " VALUES (?, ?, ?, ?, 'open', ?)", (project_id, head["id"], text, commit_sha, now()))
-    return True
+    return stored
 
 
 def offers(conn: sqlite3.Connection, project_id: str) -> dict[str, dict]:

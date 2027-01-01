@@ -147,13 +147,14 @@ def take_report(conn: sqlite3.Connection, project_id: str, run_id: str, report: 
             raise ValueError(reading.NO_READING)
         touched = {built_store.clean(n) for n in json.loads(row["areas"])}
         lines = reader.check_update(report)
-        offered = 0
+        offered = beside = 0  # lines that named a person's line, and the offers stored for them
         for line in lines:
             if line["area"] not in touched:
                 raise ValueError("area must be one of the areas in your first message")
-            if built_store.offer(conn, project_id, line["area"], line["replaces"], line["text"],
-                                                      row["to_sha"]):
+            stored = built_store.offer(conn, project_id, line["area"], line["replaces"], line["text"], row["to_sha"])
+            if stored is not None:
                 offered += 1
+                beside += stored
                 continue
             # the store refuses a person's line, a line of another area and one that is already replaced
             built_store.add_line(conn, project_id, line["area"], line["text"], "reader", row["to_sha"],
@@ -161,7 +162,7 @@ def take_report(conn: sqlite3.Connection, project_id: str, run_id: str, report: 
         conn.execute("UPDATE built_update SET state = 'idle', commit_sha = to_sha, failures = 0 WHERE project_id = ?",
                      (project_id,))
         audit.record(conn, project_id, "updated what is built", "project", project_id,
-                     {"commit": row["to_sha"], "lines": len(lines) - offered, "beside": offered}, actor_id="moshpit")
+                     {"commit": row["to_sha"], "lines": len(lines) - offered, "beside": beside}, actor_id="moshpit")
         conn.commit()
     except BaseException:
         conn.rollback()
