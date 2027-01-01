@@ -1,6 +1,7 @@
 """After a merge "What's built" follows main: only the areas that were read and changed, and never a person's line."""
 
 import asyncio
+import json
 
 import pytest
 
@@ -424,3 +425,13 @@ def test_nothing_starts(signed, why):
     _change(f, {"a/a.py": "a = 2\n"})
     _look(f)
     assert agents.messages == [] and _row(f) is None
+
+
+def test_the_audit_counts_only_the_offers_that_were_stored(signed):
+    f = signed
+    _offered(f, OWN)
+    _offered(f, "b is 2.", value=3)
+    with _conn(f) as c:
+        details = [json.loads(r[0]) for r in c.execute(
+            "SELECT detail FROM audit_event WHERE action = 'updated what is built' ORDER BY rowid")]
+    assert [(d["lines"], d["beside"]) for d in details] == [(0, 0), (0, 1)]

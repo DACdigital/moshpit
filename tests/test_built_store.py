@@ -280,3 +280,14 @@ def test_an_offer_belongs_to_its_project(tmp_path):
     assert built_store.decide(conn, "q", theirs["id"], False) == "L-1"
     assert built_store.offer(conn, "p", "Payments", "L-1", "theirs", SHA)  # only q declined it
     assert built_store.offers(conn, "p")["L-1"]["text"] == "theirs"
+
+
+@pytest.mark.parametrize("newest", ["mine", "declined"])
+def test_a_newer_word_that_is_no_offer_closes_the_open_one(tmp_path, newest):
+    conn = _conn(tmp_path)
+    built_store.add_line(conn, "p", "Payments", "mine", "person", SHA)
+    built_store.offer(conn, "p", "Payments", "L-1", "declined", SHA)
+    built_store.decide(conn, "p", built_store.offers(conn, "p")["L-1"]["id"], False)
+    built_store.offer(conn, "p", "Payments", "L-1", "theirs", SHA)
+    assert built_store.offer(conn, "p", "Payments", "L-1", newest, SHA) is False  # a person's line, nothing stored
+    assert built_store.offers(conn, "p") == {}
