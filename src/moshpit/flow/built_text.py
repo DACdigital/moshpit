@@ -8,7 +8,7 @@ import sqlite3
 from itertools import zip_longest
 from pathlib import Path
 
-from moshpit import built_store, commands
+from moshpit import built_store, commands, reader
 from moshpit.flow import codemap, discovery
 from moshpit.flow.codemap import shown
 from moshpit.flow.gitio import git
@@ -77,6 +77,16 @@ def _block(groups: list[dict], room: int) -> list[str]:
         if n < len(lines):
             out.append(f"({len(lines) - n} more lines: {TOOL})")
     return [*out, END]
+
+
+def page_file(groups: list[dict], commit: str) -> str:
+    """The page as `.moshpit/whats-built.md` keeps it, whole. `groups`: built_store.lines."""
+    order = {s: n for n, s in enumerate(reader.SECTIONS)}
+    out = ["# What's built", "", f"Signed by a person. Read at commit {commit}."]
+    for group in sorted(groups, key=lambda g: order.get(g["area"], len(order))):  # the sections, then the areas
+        out += ["", f"## {_name(group['area'])}", "",
+                *(f"- {_safe(x['text'])} ({_BY[x['author']]})" for x in group["lines"])]
+    return "\n".join(out) + "\n"
 
 
 def overview(conn: sqlite3.Connection, project: dict) -> str:

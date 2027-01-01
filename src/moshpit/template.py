@@ -287,7 +287,7 @@ node_modules/
 def write_template(repo: Path | str, name: str, project_id: str | None = None, commit: bool = True,
                    project_type: str | list[str] | None = None, share: float | None = None,
                    max_agents: int | None = None, main_branch: str = "main", brief: str | None = None,
-                   phase: str | None = None) -> str:
+                   phase: str | None = None, built: str | None = None) -> str:
     """Write the default template into <repo>/.moshpit. Returns the project id.
     `main_branch` is the repository's main branch, named in project.yaml and in the process rule. A name that is
     empty, starts with "-" or uses a character outside letters, digits, . _ - / is a TemplateError (the same
@@ -297,6 +297,7 @@ def write_template(repo: Path | str, name: str, project_id: str | None = None, c
     `project_type` is one type id or a list of them (ValueError for an unknown one).
     `brief` is the text of the project's first discovery/brief.md, committed with the rest.
     `phase` is the phase the project starts in, when not the template's first.
+    `built` is the text of whats-built.md, the signed copy of "What's built".
     """
     if not main_branch or not _BRANCH_CHARS.fullmatch(main_branch) or main_branch.startswith("-"):
         raise TemplateError("the main branch name must not be empty or start with '-' and may use only "
@@ -319,6 +320,8 @@ def write_template(repo: Path | str, name: str, project_id: str | None = None, c
         _set_options(target / "project.yaml", types, share, max_agents)
     if brief is not None:
         write_new_under(repo, (".moshpit", "discovery"), "brief.md", brief.encode())
+    if built is not None:
+        write_new_under(repo, (".moshpit",), "whats-built.md", built.encode())
     # D-30: build output never reaches a commit (an agent committed .pyc files)
     ours = [".moshpit", ".gitignore"] if _default_gitignore(repo) else [".moshpit"]
     if commit:

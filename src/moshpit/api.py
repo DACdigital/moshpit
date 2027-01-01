@@ -23,6 +23,7 @@ from moshpit import sandbox as project_sandbox
 from moshpit.command_routes import router as command_router
 from moshpit.appraisals import install as install_appraisal_routes
 from moshpit.attach_routes import close as close_attach, router as attach_router
+from moshpit.built_routes import install as install_built_routes
 from moshpit.compare import install as install_compare_routes
 from moshpit.events import EventBus, event_stream
 from moshpit.flow import discovery, next_action
@@ -419,6 +420,7 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
     app.include_router(finding_router)
     app.include_router(note_router)
     app.include_router(attach_router)
+    install_built_routes(app)
     install_compare_routes(app)
     install_time_routes(app)
     install_appraisal_routes(app)
