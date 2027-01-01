@@ -39,21 +39,23 @@ AT_ONCE = 3
 LIMIT_USD = 10.0
 MAX_LISTED = 500  # files of an area that the first message names
 MAX_NAME = 200  # characters of one name in the message
+# the page has one text for a question line, so the reason a person is shown is part of it
+_WHY = " Write a question for the person as one line: the question, then in one more sentence why you ask it."
 MAX_MESSAGE = 60_000  # characters of what was read that a join or check run is given
 STAGE_NAME = "Sound Check"
 ASKS = {
     "join": "Join what was read of this project into the page \"What's built\", for the person who owns it. Write "
             "what the product is, what works today (and for each whether it has tests or is only named in a "
             "document), its parts, how to run and test it, its weak spots (no tests, old, two ways of one thing) and "
-            "questions that only a person can answer. Add only what the page does not say yet.",
+            "questions that only a person can answer. Add only what the page does not say yet." + _WHY,
     "check": "Check the page \"What's built\" against the files in your copy. Look for three things: security "
              "problems that a person should know of, wrong or missing commands to set up, run and test, and "
              "omissions. Correct the page once: replace each wrong line and add what is missing. Report no lines "
-             "when nothing is wrong or missing.",
+             "when nothing is wrong or missing." + _WHY,
 }
 
 
-def _ensure_crew(c: sqlite3.Connection, project_id: str) -> list[str]:
+def ensure_crew(c: sqlite3.Connection, project_id: str) -> list[str]:
     """The ids of the reader agents, AT_ONCE or more, with their role. Added to the database when they are not there:
     a sync of the project's files takes them out again."""
     if not c.execute("SELECT 1 FROM role WHERE project_id = ? AND id = ?", (project_id, reader.ROLE)).fetchone():
@@ -146,6 +148,7 @@ class Readers:
         self._locks: dict[str, asyncio.Lock] = {}
         self._tasks: set[asyncio.Task] = set()
         self._stops: dict[str, int] = {}  # a person's stops of a project's reading, also of one not yet written
+        self.other_ended: Callable[[str, str, str], bool] | None = None  # the reader runs that are not of a reading
 
     @property
     def mgr(self) -> RunManager:
@@ -297,7 +300,7 @@ class Readers:
     async def _start_one(self, project_id: str, area: dict, copy: snapshot.Snapshot) -> bool:
         with self.mgr._db() as c:
             db.begin_write(c)
-            crew = _ensure_crew(c, project_id)
+            crew = ensure_crew(c, project_id)
             c.commit()
         free = [a for a in crew if a not in self.mgr.busy_agents(project_id)]
         # a person who stopped one run holds that reader only; when every free one is held and none works, all is held
@@ -389,6 +392,8 @@ class Readers:
         """The run manager's word that a reader run is over. `folder`: its copy, None when it never started."""
         if self.mgr.closing:
             return  # the next start of moshpit reads its area again
+        if self.other_ended and self.other_ended(project_id, run_id, reason):
+            return
         try:
             with self.mgr._db() as c:
                 if folder:

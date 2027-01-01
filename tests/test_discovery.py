@@ -8,8 +8,9 @@ import copy
 import threading
 
 import pytest
+import yaml
 
-from moshpit.flow import discovery
+from moshpit.flow import discovery, roadmap_view
 from moshpit.gates.errors import GateError
 from tests.flow_env import (ARCH, BRIEF, ESTIMATE, MOCKUP, _analyst_script, _architect_script, _lead_script, make_api)
 from tests.waiting import hold_open
@@ -261,6 +262,136 @@ def test_an_estimate_that_cannot_be_read_is_a_clean_error(tmp_path):
     with pytest.raises(GateError) as e:
         discovery.read_estimate(tmp_path)
     assert e.value.code == "ESTIMATE_UNREADABLE" and "IsADirectoryError" in e.value.message
+
+
+def put_hand_edited(repo, doc):
+    """What a person leaves in .moshpit/discovery/estimate.yaml after editing it by hand."""
+    d = discovery.ddir(repo)
+    d.mkdir(parents=True, exist_ok=True)
+    discovery.estimate_path(repo).write_text(yaml.safe_dump(doc, sort_keys=False))
+
+
+_TASK = {"id": "E1-T1", "title": "Add", "role": "backend-dev", "hours": 3, "priority": "should",
+         "input": "a", "output": "b"}
+_HOURS_AS_TEXT = {**_TASK, "hours": "3"}
+_HOURS_AS_WORDS = {**_TASK, "hours": "ten"}
+_NO_ROLE = {k: v for k, v in _TASK.items() if k != "role"}
+
+
+def estimate_doc(task=None, tasks=True):
+    epic = {"id": "E1", "title": "Core"}
+    if tasks:
+        epic["tasks"] = [dict(_TASK) if task is None else task]
+    return {"epics": [epic]}
+
+
+@pytest.mark.parametrize("written, hours, problems", [
+    pytest.param(estimate_doc(), 3.0, [], id="a good task with none of the optional keys"),
+    pytest.param(estimate_doc(task=_HOURS_AS_TEXT), 3.0, [], id="hours written as text"),
+    pytest.param(estimate_doc(task=_NO_ROLE), 3.0, [], id="a task with no role"),
+    pytest.param(estimate_doc(tasks=False), 0.0, [], id="an epic with no tasks"),
+    pytest.param(estimate_doc(task=_HOURS_AS_WORDS), 0.0, ["E1-T1: hours are missing"],
+                 id="hours that are no number"),
+])
+def test_a_hand_edited_estimate_that_moshpit_can_read_is_read(flow, repo, written, hours, problems):
+    f = flow
+    put_hand_edited(repo, written)
+    est = f.get("/discovery").json()["estimate"]
+    assert est["totals"]["hours"] == hours
+    assert est["problems"] == problems
+    assert f.get("/discovery/checks").status_code == 200
+
+
+@pytest.mark.parametrize("written, names", [
+    pytest.param({"epics": []}, "epics", id="no epics at all"),
+    pytest.param({"epics": [1]}, "epic", id="an epic that is not a mapping"),
+    pytest.param({"epics": [{"id": "E1", "title": "Core", "tasks": "T1"}]}, "E1", id="tasks written as text"),
+    pytest.param({"epics": [{"id": "E1", "title": "Core", "tasks": [{"title": "Add"}]}]}, "E1", id="a task with no id"),
+])
+def test_a_hand_edited_estimate_that_has_no_shape_is_a_clean_error(flow, repo, written, names):
+    """Discovery and its checks name the epic or the task. An internal error names nothing."""
+    f = flow
+    put_hand_edited(repo, written)
+    for url in ("/discovery", "/discovery/checks"):
+        r = f.get(url)
+        assert r.status_code == 422, f"{url} gave {r.status_code}: {r.text}"
+        err = r.json()["error"]
+        assert err["code"] == "BAD_ESTIMATE" and names in err["message"]
+
+
+@pytest.mark.parametrize("name", ["brief", "architecture", "challenge"])
+def test_a_document_saved_in_another_encoding_is_refused_by_name(flow, repo, name):
+    """A document a person saved as Latin-1 is refused on the page by the name of the file and by the reason, not by
+    an internal error. The refusal holds no path and no text of the file."""
+    f = flow
+    d = discovery.ddir(repo)
+    d.mkdir(parents=True, exist_ok=True)
+    (d / f"{name}.md").write_bytes("# Title\n\nUn café\n".encode("latin-1"))
+    r = f.get("/discovery")
+    assert r.status_code == 422, r.text
+    err = r.json()["error"]
+    assert err["code"] == "DISCOVERY_FILE_UNREADABLE"
+    assert err["message"] == f"{name}.md cannot be read: it is not UTF-8 text"
+    assert str(repo) not in err["message"] and "café" not in err["message"]
+
+
+def test_a_document_that_is_a_folder_is_refused_by_name(flow, repo):
+    """The same refusal for a document that is not a file at all: the reason of the read, not "not UTF-8"."""
+    f = flow
+    d = discovery.ddir(repo)
+    d.mkdir(parents=True, exist_ok=True)
+    p = d / "brief.md"
+    p.unlink(missing_ok=True)
+    p.mkdir()
+    r = f.get("/discovery")
+    assert r.status_code == 422, r.text
+    err = r.json()["error"]
+    assert err["code"] == "DISCOVERY_FILE_UNREADABLE"
+    assert "brief.md cannot be read: IsADirectoryError" in err["message"]
+    assert err["message"].count("cannot be read") == 1  # the reason names the file once, not twice
+    assert "not UTF-8" not in err["message"] and str(repo) not in err["message"]
+
+
+@pytest.mark.parametrize("doc, key", [("brief", "goal"), ("architecture", "current_state")])
+def test_editing_a_section_of_a_document_that_cannot_be_read_is_refused_by_name(flow, repo, doc, key):
+    """The edit reads the document before it writes: a Latin-1 file is refused by its name, as the page refuses it
+    (an uncaught read error there is a 500), and the file is left as it was. The same for a completeness-only
+    override."""
+    f = flow
+    d = discovery.ddir(repo)
+    d.mkdir(parents=True, exist_ok=True)
+    raw = "# Title\n\nUn café\n".encode("latin-1")
+    (d / f"{doc}.md").write_bytes(raw)
+    for body in ({"text": "A new text for this section.", "complete": True}, {"complete": False}):
+        r = f.c.put(f.p + f"/discovery/sections/{key}", json=body)
+        assert r.status_code == 422, r.text
+        err = r.json()["error"]
+        assert err["code"] == "DISCOVERY_FILE_UNREADABLE"
+        assert err["message"] == f"{doc}.md cannot be read: it is not UTF-8 text"
+        assert str(repo) not in err["message"] and "café" not in err["message"]
+    assert (d / f"{doc}.md").read_bytes() == raw  # the refusal wrote nothing
+
+
+def test_the_fingerprint_and_changed_since_refuse_a_document_that_cannot_be_read(repo):
+    """The fingerprint feeds the signatures and the digest; there an unreadable document is refused by its name
+    too, not with an internal error. changed_since reads through the fingerprint."""
+    d = discovery.ddir(repo)
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "brief.md").write_bytes("# Title\n\nUn café\n".encode("latin-1"))
+    for call in (lambda: discovery.fingerprint(repo), lambda: discovery.changed_since(repo, {})):
+        with pytest.raises(GateError) as ei:
+            call()
+        assert ei.value.status == 422 and ei.value.code == "DISCOVERY_FILE_UNREADABLE"
+        assert ei.value.message == "brief.md cannot be read: it is not UTF-8 text"
+        assert str(repo) not in ei.value.message and "café" not in ei.value.message
+
+
+def test_the_roadmap_draft_stays_none_when_the_architecture_cannot_be_read(repo):
+    """The draft reads the architecture the way it always did: a Latin-1 file gives no draft, not an error."""
+    d = discovery.ddir(repo)
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "architecture.md").write_bytes("# Title\n\nUn café\n".encode("latin-1"))
+    assert roadmap_view.draft(repo) is None
 
 
 def test_text_checks_owners_dates_existing_system_out_of_scope(flow):
@@ -737,6 +868,26 @@ def test_a_question_bank_that_cannot_be_read_is_a_clean_error(tmp_path):
     (d / "question-bank.yaml").unlink()
     (d / "question-bank.yaml").mkdir()
     assert discovery.read_bank(tmp_path) == discovery.read_bank(None)     # a directory is not the project's file: the template serves
+
+
+@pytest.mark.parametrize("bank", ["- hunter2\n", "types: [hunter2\n", "types:\n- name: hunter2\n",
+                                  "types: {hunter2: x}\n", "types:\n- id: generic\n  analyst: hunter2\n",
+                                  "types:\n- id: generic\n  analyst:\n  - group: [hunter2]\n    questions: [asked thing]\n",
+                                  "types:\n- id: generic\n  analyst:\n  - hunter2\n",
+                                  "types:\n- id: generic\n  analyst:\n  - group: goal\n    questions: hunter2\n"])
+def test_a_broken_question_bank_is_refused_by_name(flow, repo, bank):
+    """A hand-edited question-bank.yaml is refused on the route that reads it, by the name of the file and the reason,
+    not by a raw AttributeError, ParserError, KeyError or TypeError. The refusal holds no path and no text of the file."""
+    f = flow
+    d = discovery.ddir(repo)
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "question-bank.yaml").write_text(bank)
+    r = f.post("/discovery/messages", {"text": "go"})
+    assert r.status_code == 422, r.text
+    err = r.json()["error"]
+    assert err["code"] == "BANK_UNREADABLE"
+    assert "question-bank.yaml cannot be read" in err["message"]
+    assert str(repo) not in err["message"] and "hunter2" not in err["message"]
 
 
 def test_tools_refuse_the_wrong_role_and_the_wrong_stage(flow):

@@ -376,7 +376,7 @@ export interface DesignVersion {
   dead_links?: { from: string; to: string }[]  // the current version only
   feasibility?: { verdict: string; notes: string } | null
 }
-export interface Design { current: number | null; accepted: number | null; versions: DesignVersion[]; start_refused: string | null }
+export interface Design { current: number | null; accepted: number | null; versions: DesignVersion[]; start_refused: string | null; open: boolean; round: { name: string; copy_of: number | null } | null }
 export interface DesignComment { uid: string; screen: string; x: number; y: number; text: string; status: string; version: number; author?: string }
 export interface ProjectType { id: string; name: string; description: string }
 export interface CreateProjectBody {
@@ -430,9 +430,24 @@ export interface ReadingView {
   price_usd?: { reader: number[]; check: number[]; join: number };
 }
 
+/** A line of "What's built". `was`: the text it replaced; `question` and `answer` for a person's answer. */
+export interface BuiltLine { id: string; text: string; by: 'reader' | 'person'; was: string | null; question?: string; answer?: string }
+export interface BuiltPage {
+  commit: string; signed: boolean; version: number;  // a signature names the version the person saw
+  page: { section: string; lines: BuiltLine[] }[];
+  areas: { name: string; state: string; files: number; opened: number; lines: BuiltLine[] }[];
+  reading: { state: string; spent_usd: number; limit_usd: number; on: boolean };
+}
+const BUILT = (aid: string) => `/v1/attach/${encodeURIComponent(aid)}/built`
+
 export const api = {
   knownRed: (pid: string) => get<{ offered: string[]; accepted: string[] | null }>(`${P(pid)}/known-red`),
   acceptRed: (pid: string, names: string[]) => post(`${P(pid)}/known-red`, { names }),
+  built: (aid: string) => get<BuiltPage>(BUILT(aid)),
+  correctBuilt: (aid: string, line: string, text: string) => post<BuiltLine>(`${BUILT(aid)}/lines/${line}`, { text }),
+  answerBuilt: (aid: string, line: string, answer: string) => post<BuiltLine>(`${BUILT(aid)}/lines/${line}/answer`, { answer }),
+  readBuiltToo: (aid: string, areas: string[]) => post<unknown>(`${BUILT(aid)}/read`, { areas }),
+  signBuilt: (aid: string, version: number) => post<{ project_id: string }>(`${BUILT(aid)}/sign`, { version }),
   reading: (aid: string) => get<ReadingView>(`/v1/attach/${encodeURIComponent(aid)}/reading`),
   startReading: (aid: string, b: { areas?: string[] | null; quick?: boolean; limit_usd?: number }) =>
     post<{ id: string }>(`/v1/attach/${encodeURIComponent(aid)}/reading`, b),

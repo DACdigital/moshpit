@@ -525,6 +525,9 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None, *, merge_on_git
                            "It is being planned." if round_["status"] == "plan" else
                            "The crew works out what it changes; you sign that before it is planned.", "home", "Open",
                            waiting_on="agents")
+        if round_ and round_["status"] == "design" and not (mgr and mgr.role_busy(pid, "designer")):
+            return act("review_design", f"Design the screens of {round_['milestone_id']}",
+                       "The change is signed and its screens change.", "design", "Open")
         if by_itself and not busy:  # about to start, or waiting for something that ends without a person
             return act("wait", f"moshpit sends {_plural(len(by_itself), 'ready task', 'ready tasks')} to the crew",
                        by_itself[0]["reason"] or "You will see a card here when the crew needs you.", "home", "Open",

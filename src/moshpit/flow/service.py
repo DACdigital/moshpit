@@ -34,7 +34,7 @@ from moshpit.worktree import SetupFailed, review_key
 from moshpit.marks import from_person, unmark
 from moshpit.privacy import agent_text, error_block, expand_home, neutral_actor, scrub_paths, short_reason, safe_text
 from moshpit.digest import cut_words, lead_prompt, requests_text
-from moshpit.gates import approvals, tasks
+from moshpit.gates import approvals, phases, tasks
 from moshpit.gates.engine import load_policy
 from moshpit.gates.errors import GateError, StepFailed
 from moshpit.integrations import config as integrations_config, forge, review_post, task_push
@@ -380,6 +380,11 @@ class FlowService:
     def require_phase(project: dict, phase: str) -> None:
         if project["current_phase"] != phase:
             raise GateError(409, "WRONG_PHASE", f"the project is in phase '{project['current_phase']}', not '{phase}'")
+
+    def require_design(self, c, project: dict) -> None:
+        """Design is open in Design, and in Build while a milestone round is in its design step."""
+        if not design.is_open(c, project["id"]):
+            self.require_phase(project, "design")
 
     def step_on_way(self, pid: str) -> bool:
         names = {f"{what} {pid}" for what in ON_WAY}
@@ -1426,6 +1431,10 @@ class FlowService:
         if version:
             screens = ", ".join(s["id"] for s in design.read_screens(project["repo_path"], version)) or "none yet"
             parts += ["", f"You are working on version v{version}. Screens so far: {screens}."]
+        if number := phases.round_in_design(c, project["id"]):
+            row = rounds.get(c, project["id"], number)
+            parts += ["", f"This is the design for milestone {row['milestone_id']} only. It delivers, as data: "
+                      f"{json.dumps(row['delivers'])}. Change or add the screens this needs and keep the others."]
         if extra:
             parts += ["", extra]
         return "\n".join(parts)
@@ -1465,7 +1474,7 @@ class FlowService:
     async def start_design(self, pid: str) -> dict:
         with self.conn() as c:
             p = self.project(c, pid)
-            self.require_phase(p, "design")
+            self.require_design(c, p)
             v = design.current_version(c, pid)
             if v and self.get_mgr().role_ending(pid, "designer"):
                 raise GateError(409, "DESIGN_STARTED", "the designer's last run is just ending; try again in a moment")
@@ -1477,10 +1486,37 @@ class FlowService:
                 raise GateError(409, "DESIGN_STARTED", why)
             design._ensure_row(c, pid, v or 1)
             c.commit()
-            prompt = self.designer_prompt(c, p, self._asked_changes(c, pid, v or 1), version=v or 1)
+            # the first version of a round: what was asked of the version before belongs to an earlier design
+            asked = None if self._round_first(c, pid, v or 1) else self._asked_changes(c, pid, v or 1)
+            prompt = self.designer_prompt(c, p, asked, version=v or 1)
         run = await self._start(pid, "designer", prompt)
         self._note_design_start(pid)
         return run
+
+    def _round_first(self, c, pid: str, version: int) -> bool:
+        """The version is the one a round in design started with."""
+        number = phases.round_in_design(c, pid)
+        return number is not None and bool(c.execute(
+            "SELECT 1 FROM audit_event WHERE project_id = ? AND action = 'started design version' AND object_id = ?"
+            " AND json_extract(detail, '$.round') = ?", (pid, f"v{version}", number)).fetchone())
+
+    def design_of_round(self, c, pid: str) -> dict | None:
+        """What the design page says in a round: the milestone's name, and in `copy_of` the version that the current one
+        is still an unchanged copy of."""
+        number = phases.round_in_design(c, pid)
+        if number is None:
+            return None
+        v = design.current_version(c, pid) or 0  # a round in design has one
+        name = c.execute("SELECT m.name FROM milestone_round r JOIN milestone m ON m.project_id = r.project_id AND m.id ="
+                         " r.milestone_id WHERE r.project_id = ? AND r.number = ?", (pid, number)).fetchone()["name"]
+        copy_of = None
+        if self._round_first(c, pid, v) and not c.execute(
+                "SELECT 1 FROM audit_event WHERE project_id = ? AND action = 'wrote mockup' AND object_id LIKE ?",
+                (pid, f"v{v}/%")).fetchone():
+            copy_of = c.execute(
+                "SELECT json_extract(detail, '$.from') FROM audit_event WHERE project_id = ? AND action = 'started"
+                " design version' AND object_id = ?", (pid, f"v{v}")).fetchone()[0]
+        return {"name": name, "copy_of": copy_of}
 
     def _asked_changes(self, c, pid: str, version: int) -> str | None:
         """What was asked of this version, from the database, so a start after a restart says it again: the lead's
@@ -1648,7 +1684,7 @@ class FlowService:
         with self.conn() as c:
             p = self.project(c, pid)
             v = design.current_version(c, pid)
-            if p["current_phase"] != "design" or not v or not design.read_screens(p["repo_path"], v):
+            if not design.is_open(c, pid) or not v or not design.read_screens(p["repo_path"], v):
                 return
             if not self.get_mgr().role_busy(pid, "designer") or self.get_mgr().role_ending(pid, "designer"):
                 run = c.execute("SELECT r.id FROM run r JOIN agent a ON a.project_id = r.project_id AND a.id = r.agent_id"
@@ -1719,7 +1755,7 @@ class FlowService:
         """Send the architect the screens of a version. Starts an architect run when none is live."""
         with self.conn() as c:
             p = self.project(c, pid)
-            if p["current_phase"] != "design" or not design.read_screens(p["repo_path"], version):
+            if not design.is_open(c, pid) or not design.read_screens(p["repo_path"], version):
                 return None
             if not c.execute("SELECT 1 FROM agent WHERE project_id = ? AND role_id = 'architect' AND def_status = 'active'",
                              (pid,)).fetchone():
@@ -1755,7 +1791,7 @@ class FlowService:
     async def request_changes(self, pid: str, note: str | None) -> dict:
         with self.conn() as c:
             p = self.project(c, pid)
-            self.require_phase(p, "design")
+            self.require_design(c, p)
             cur = design.current_version(c, pid)
             if not cur:
                 raise GateError(409, "NO_DESIGN", "there is no design version yet")
@@ -1765,7 +1801,7 @@ class FlowService:
             if not open_c and not (note or "").strip():
                 raise GateError(422, "NO_FEEDBACK", "pin at least one open comment or give a note")
             new = await asyncio.to_thread(self._next_version, pid)
-            self.require_phase(self.project(c, pid), "design")  # a card approved during the copy stands: start nothing
+            self.require_design(c, self.project(c, pid))  # a card approved during the copy stands: start nothing
             self._withdraw_design_cards(c, pid, new)  # only now: a copy that fails leaves the person their card
             feedback = design.feedback_text(open_c, note)
             text = (f"The human asks for changes to v{cur}. Version v{new} is a copy of it; change the screens with "
@@ -1809,7 +1845,7 @@ class FlowService:
     def approve_design(self, c, pid: str, version: int | None, *, no_note: str | None = None) -> dict:
         db.begin_write(c)  # two callers cannot raise two gates, and a screen write sees this one or is seen here
         p = self.project(c, pid)
-        self.require_phase(p, "design")
+        self.require_design(c, p)
         if pid in self._saving:  # the pictures and the screen list are written outside the write lock
             raise GateError(409, "DESIGN_SAVING", "the designer is saving a screen; try again in a moment")
         version = version or design.current_version(c, pid)
@@ -2083,9 +2119,26 @@ class FlowService:
                 rounds.signed(c, pid, row)
                 c.commit()
                 publish(self.bus, pid, "plan", event="milestones")
+                self._later(self.design_round, pid, row["number"])
                 self._later(self.plan_round, pid)
                 return
         await self.round_sent_back(pid, row["number"], f"The signed texts were not written: {why}")
+
+    async def design_round(self, pid: str, number: int) -> None:
+        """A round in its design step gets its own version, once; design is open from then. Safe to call again."""
+        def work() -> bool:
+            with self.conn() as c:
+                db.begin_write(c)
+                if (rounds.get(c, pid, number)["status"] != "design" or c.execute(
+                        "SELECT 1 FROM audit_event WHERE project_id = ? AND action = 'started design version' AND"
+                        " json_extract(detail, '$.round') = ?", (pid, number)).fetchone()):
+                    return False
+                design.next_version(c, self.bus, self.project(c, pid), actor_type="moshpit", actor_id="moshpit",
+                                    round_no=number)
+                return True
+
+        if await asyncio.to_thread(work):
+            self._later(self.go_on)  # an autonomous project starts its designer
 
     async def round_sent_back(self, pid: str, number: int, why: str) -> None:
         """No signature: the round goes back to the analyst with the reason. The note is kept until the analyst has
@@ -2244,6 +2297,7 @@ class FlowService:
                 c.commit()
             publish(self.bus, pid, "plan", event="milestones")
         await self.apply_round(pid)
+        await self.design_round(pid, number)
         try:
             await self.plan_round(pid)
         except GateError as e:
@@ -6428,6 +6482,8 @@ class FlowService:
                         design.write_accepted(c, p)  # puts the file back itself when its commit fails
                 except StepFailed as e:
                     fx["accepted_error"] = e.message
+                if a["payload"].get("milestone_design"):  # the round goes on to its plan
+                    self._later(self.plan_round, pid)
             if (a["decision_note"] or "").strip():  # the PO's picks at the sign are decisions too
                 try:  # likewise: the sign stands, say the note was not saved
                     with self._step_guard(c, pid, a, "signing note", "the decision was not saved", repo=p["repo_path"],
