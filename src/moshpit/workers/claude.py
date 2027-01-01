@@ -18,6 +18,8 @@ import shlex
 import shutil
 import signal
 import stat
+import subprocess
+import sys
 import tempfile
 import uuid
 from datetime import datetime
@@ -226,10 +228,22 @@ def _stage_dir_ok(d: Path, what: str = "CLI wrapper") -> None:
         raise RuntimeError(f"{where} has mode {stat.S_IMODE(st.st_mode):04o}, not 0700: run `chmod 700` on it")
 
 
+# Run as its own process: a file is written only there, never through a descriptor of moshpit's. A child that another
+# thread starts holds our descriptors until its exec, and a file that is open for writing cannot be run.
+_WRITE_COPY = """import os, sys
+fd = os.open(sys.argv[1], os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o500)
+data = memoryview(sys.stdin.buffer.read())
+while data:
+    data = data[os.write(fd, data):]
+os.fchmod(fd, 0o500)
+"""
+
+
 def _install(source: Path, d: Path, name: str, what: str) -> dict[str, str]:
     """Copy a packaged script to d/name (mode 0500, dir d 0700, both this user's) and return its path and SHA-256.
     The source must be the real file of this package (no symlink, not elsewhere). Refuses a dir that exists with
-    another owner or mode, or that is a symlink."""
+    another owner or mode, or that is a symlink. A copy that passes the checks of `_verify` is kept; else a new one
+    is written and checked the same way."""
     try:
         src_st = source.lstat()
     except OSError:
@@ -251,25 +265,26 @@ def _install(source: Path, d: Path, name: str, what: str) -> dict[str, str]:
             raise RuntimeError(f"the {what} target is not a regular file (a directory or another kind of file)")
     except FileNotFoundError:
         pass
+    staged = {"path": str(target), "sha256": hashlib.sha256(body).hexdigest()}
+    with contextlib.suppress(RuntimeError):
+        _verify(staged, what)
+        return staged
     # Written under a unique name in the same 0700 dir, then renamed over the target: the rename is atomic and
     # replaces an older copy (or a link in its place) without following it, so two servers on one data dir never see
     # a half-written or a missing copy and never fight over the name.
     tmp = d / f".{name}.{os.getpid()}.{uuid.uuid4().hex}"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o500)
     try:
-        try:
-            os.write(fd, body)
-            os.fchmod(fd, 0o500)
-        finally:
-            os.close(fd)
+        subprocess.run([sys.executable, "-I", "-S", "-c", _WRITE_COPY, str(tmp)], input=body, env={},
+                       capture_output=True, check=True, timeout=60)
         os.rename(tmp, target)
-    except OSError:
+    except (OSError, subprocess.SubprocessError):
         tmp.unlink(missing_ok=True)
         raise RuntimeError(f"the {what} cannot be put in place") from None
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
-    return {"path": str(target), "sha256": hashlib.sha256(body).hexdigest()}
+    _verify(staged, what)
+    return staged
 
 
 def _verify(staged: dict[str, str], what: str) -> str:
@@ -356,7 +371,7 @@ def _beside_data(name: str) -> Path:
 
 
 def clean_shell(deny_read: tuple[str, ...] = ()) -> str:
-    """The shell for CLAUDE_CODE_SHELL of a read-only role: a fresh staged copy of clean_shell.sh, checked and probed,
+    """The shell for CLAUDE_CODE_SHELL of a read-only role: a staged copy of clean_shell.sh, checked and probed,
     or this raises. It lives beside the data dir (`_beside_data`)."""
     d = _beside_data("shell")
     try:

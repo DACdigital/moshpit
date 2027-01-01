@@ -5,7 +5,9 @@ The end-to-end tests run the real bundled CLI with the adapter's options, a scra
 import asyncio
 import errno
 import json
+import os
 import shutil
+import signal
 import subprocess
 import threading
 import uuid
@@ -337,6 +339,63 @@ def test_a_read_only_command_does_not_run_in_another_shell(tmp_path):
 def staged_copy(tmp_path):
     """`_install` the real packaged clean shell script the way `clean_shell()` does: the staged dict of <tmp>/cli/bash."""
     return claude._install(claude.SHELL_WRAPPER, tmp_path / "cli", "bash", "clean shell")
+
+
+def test_a_child_forked_while_the_copy_is_written_does_not_stop_the_shell(monkeypatch):
+    """Another thread starts a process while the copy is written: until its exec, that child holds every descriptor
+    of ours, and a file that is open for writing cannot be run ("Text file busy")."""
+    real_open, children = os.open, []
+
+    def open_then_fork(path, flags, *args, **kwargs):
+        fd = real_open(path, flags, *args, **kwargs)
+        if flags & (os.O_WRONLY | os.O_RDWR) and Path(path).parent.name.endswith("-shell"):
+            if (child := os.fork()) == 0:
+                signal.pause()  # holds the descriptor until it is killed
+            children.append(child)
+        return fd
+
+    try:
+        with monkeypatch.context() as m:
+            m.setattr(claude.os, "open", open_then_fork)
+            assert Path(claude.clean_shell()).name == "bash"
+    finally:
+        for child in children:
+            os.kill(child, signal.SIGKILL)
+            os.waitpid(child, 0)
+
+
+def test_a_good_copy_is_kept_and_not_written_again(tmp_path):
+    first = Path(staged_copy(tmp_path)["path"]).stat()
+    assert Path(staged_copy(tmp_path)["path"]).stat().st_ino == first.st_ino
+
+
+def _other_bytes(target):
+    target.chmod(0o700)
+    target.write_bytes(b"#!/bin/sh\necho other\n")
+    target.chmod(0o500)
+
+
+def _link_to_the_same_bytes(target):
+    target.unlink()
+    target.symlink_to(claude.SHELL_WRAPPER)
+
+
+@pytest.mark.parametrize("spoil", [_other_bytes, lambda t: t.chmod(0o700), _link_to_the_same_bytes],
+                         ids=["content", "mode", "link"])
+def test_a_copy_that_fails_a_check_is_not_kept(tmp_path, spoil):
+    target = Path(staged_copy(tmp_path)["path"])
+    spoil(target)
+    staged = staged_copy(tmp_path)
+    assert claude._verify(staged, "clean shell") == str(target) and not target.is_symlink()
+
+
+@pytest.mark.parametrize("program", ["/nonexistent/python", "/bin/false", "/bin/true"],
+                         ids=["cannot start", "fails", "writes nothing"])
+def test_a_writer_process_that_does_not_write_the_copy_refuses_the_run(tmp_path, monkeypatch, program):
+    monkeypatch.setattr(claude.sys, "executable", program)
+    with pytest.raises(RuntimeError, match="cannot be put in place"):
+        staged_copy(tmp_path)
+    assert list((tmp_path / "cli").iterdir()) == []
 
 
 def test_a_missing_packaged_script_is_named(tmp_path):
