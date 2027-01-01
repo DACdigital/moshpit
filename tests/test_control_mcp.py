@@ -900,8 +900,47 @@ def test_run_log_leaves_out_the_call_records_before_it_cuts_to_the_limit(mc):
     assert log["next_after_seq"] == log["events"][0]["seq"]
 
 
+@pytest.mark.parametrize("after_seq", [pytest.param(2**63, id="past-int64"),
+                                       pytest.param(99999999999999999999, id="far-past"),
+                                       pytest.param(-1, id="negative"),
+                                       pytest.param(-(2**63) - 1, id="below-int64")])
+def test_run_log_tool_refuses_an_after_seq_sqlite_cannot_bind(mc, after_seq):
+    """`after_seq` is a run_event seq and sqlite binds an int as int64: one past either edge raises OverflowError and the
+    call dies with an internal error. Below zero there is no such seq, and the whole log would come back to a request
+    that named one. Both ends are refused first, with the code the run route answers with and a line that names the
+    field and the range."""
+    f, m = mc
+    m.ok("discovery_post", project_id="demo", text="go", to="analyst")
+    f.until(lambda: f.get("/runs").json()["items"], "a run")
+    rid = f.get("/runs").json()["items"][0]["id"]
+    err, text = m.call("run_log", project_id="demo", run_id=rid, after_seq=after_seq)
+    assert err, "the tool answered instead of refusing"
+    assert "VALIDATION_ERROR" in text, text
+    assert "after_seq must be between 0 and 9223372036854775807" in text, text
+
+
 def test_audit_tool_reads_the_log(mc):
     f, m = mc
     m.ok("add_sources", project_id="demo", text_sources=["one"])
     items = m.ok("audit", project_id="demo", limit=5)["items"]
     assert items[0]["action"] == "mcp add_sources" and items[0]["actor_type"] == "mcp"
+
+
+@pytest.mark.parametrize("cursor", [pytest.param(2**63, id="past-int64"), pytest.param(-1, id="negative")])
+def test_audit_tool_refuses_a_cursor_sqlite_cannot_bind(mc, cursor):
+    """The cursor is an audit row id and sqlite binds an int as int64: one past that edge raises OverflowError and the
+    call dies with an internal error, a negative one is taken and silently answers with an empty page. Both are
+    refused instead, with the code the REST route uses and a line that names the field and the range."""
+    f, m = mc
+    err, text = m.call("audit", project_id="demo", cursor=cursor)
+    assert err, "the tool answered instead of refusing"
+    assert "VALIDATION_ERROR" in text, text
+    assert "cursor must be between 0 and 9223372036854775807" in text, text
+
+
+def test_audit_tool_cursor_at_the_int64_edge_still_reads(mc):
+    """The control for the bound above: the largest cursor sqlite can hold is a good request and, newest first, gives
+    the same page as no cursor at all."""
+    f, m = mc
+    m.ok("add_sources", project_id="demo", text_sources=["one"])
+    assert m.ok("audit", project_id="demo", cursor=2**63 - 1) == m.ok("audit", project_id="demo")

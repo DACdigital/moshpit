@@ -97,7 +97,8 @@ def test_a_retry_with_the_test_command_still_missing_keeps_the_task_stuck_with_t
     card = f.get("/next").json()["action"]
     r = _retry(f, tid)
     assert r.status_code == 409 and r.json()["error"]["code"] == "NO_TEST_COMMAND"
-    assert "Set test_command in project.yaml" in r.json()["error"]["message"]
+    assert ("moshpit does not know your test command yet. Accept or type it under Commands to review"
+            in r.json()["error"]["message"])
     assert f.task(tid)["status"] == "stuck" and f.get("/next").json()["action"]["detail"] == card["detail"]
     assert _count(f, "review retried", tid) == 0
 

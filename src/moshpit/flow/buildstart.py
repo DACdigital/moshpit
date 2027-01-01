@@ -1,4 +1,4 @@
-"""Build needs a test_command: the words for the card and the notices, and the role that can write the setting."""
+"""Build needs a test_command: the words for the card and the notices."""
 
 import os
 import re
@@ -8,10 +8,10 @@ import sqlite3
 from pathlib import Path
 
 from moshpit import commands
-from moshpit.flow.plan import DEFAULT_ROLE, NOT_BUILDERS
 
-FIX = "Set test_command in project.yaml"
-ACCEPT = "accept it on the project home page, then retry the review"  # a retry before that is refused
+# The words for a project with no accepted test command: they name no role and promise no retry, and they say where
+# the command is accepted or typed. The card and the notices share them; the build-start check dedups on this text.
+MISSING_WORDS = "moshpit does not know your test command yet. Accept or type it under Commands to review"
 # What the shell or python itself prints when the command cannot start; exit 127 is checked apart. Anchored to the
 # start of a line and to the program's name, so a test that prints "cannot open display" does not match.
 PROGRAM = r"(?:\S*/)?(?:(?:ba|da|z)?sh|python[\d.]*)"  # subprocess runs the shell as /bin/sh
@@ -23,25 +23,11 @@ def merge_first(main: str) -> str:
     return f"merge {main} into the task branch"
 
 
-def writer_role(c: sqlite3.Connection, pid: str) -> str | None:
-    """The role that sets test_command: devops if the project has it active in build mode, else the default build
-    role, else the first other active build role (read from the live role table). None when no role can write."""
-    ok = [r["id"] for r in c.execute("SELECT id FROM role WHERE project_id = ? AND status = 'active' AND mode = 'build'"
-                                     " ORDER BY id", (pid,)) if r["id"] not in NOT_BUILDERS]
-    for first in ("devops", DEFAULT_ROLE):
-        if first in ok:
-            return first
-    return ok[0] if ok else None
-
-
 def fix_text(c: sqlite3.Connection, pid: str) -> str:
     why = commands.waiting(c, pid, "test")
     if why:
         return why.rstrip(".")
-    role = writer_role(c, pid)
-    if role:
-        return f"{FIX} (role: {role}), {ACCEPT}"
-    return f"{FIX}. The crew has no role that can write files, so set it yourself, {ACCEPT}"
+    return MISSING_WORDS
 
 
 def setup_text(c: sqlite3.Connection, pid: str) -> str | None:

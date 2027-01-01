@@ -8,12 +8,13 @@ import time
 from datetime import datetime, UTC
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, FastAPI, Request
+from fastapi import APIRouter, Depends, FastAPI, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from moshpit import db
 from moshpit import agent_counts, seat, stops
+from moshpit.flow.readers import Readers
 from moshpit.lead import LeadAgent
 from moshpit.loader import DEFAULT_MAX_AGENTS, LoadError, load_definition
 from moshpit.runs.manager import RunError, RunManager
@@ -212,7 +213,9 @@ async def list_runs(pid: str, request: Request, status: str | None = None, limit
 
 
 @router.get("/projects/{pid}/runs/{rid}")
-async def get_run(pid: str, rid: str, request: Request, after_seq: int = 0):
+async def get_run(pid: str, rid: str, request: Request, after_seq: int = Query(0, ge=0, le=db.INT64_MAX)):
+    """after_seq is a run_event seq: sqlite binds it as an int64, so one past either edge raises OverflowError and the
+    run answers 500, and below zero there is no such seq. The Query bound turns both ends into the usual 422."""
     mgr = _mgr(request)
     run = mgr.get_run(pid, rid, after_seq)
     with mgr._db() as c:
@@ -317,6 +320,8 @@ def install(app: FastAPI, adapter=None, gate=None, data_dir: Path | None = None,
     mgr.lead_gone_hook = lead.escalate_run_ended
     mgr.lead_worked_hook = lead.lead_worked
     mgr.recover()
+    app.state.readers = readers = Readers(lambda: app.state.runs)  # no route starts a reading yet
+    app.router.on_startup.append(readers.resume)
 
     @app.exception_handler(RunError)
     async def _run_error(_: Request, e: RunError):

@@ -9,6 +9,7 @@ all read `find`, so they cannot disagree.
 import json
 import sqlite3
 
+from moshpit.flow import merge_hold
 from moshpit.flow import plan, plan_scope, reviewed
 
 
@@ -29,7 +30,7 @@ def covered(c: sqlite3.Connection, pid: str, mgr, flow) -> set[str]:
     ids |= {r["task_id"] for r in c.execute("SELECT task_id FROM start_queue WHERE project_id = ?", (pid,))}
     ids |= {r[0] for r in c.execute("SELECT task_id FROM approval WHERE project_id = ? AND status = 'open' AND task_id IS NOT NULL",
                                     (pid,))}
-    return ids
+    return ids | set(merge_hold.held(c, pid))
 
 
 def restarts_in_phase(c: sqlite3.Connection, pid: str, tid: str, status: str) -> int:

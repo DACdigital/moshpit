@@ -328,8 +328,8 @@ def install(app: FastAPI) -> MCPServer:
     @tool
     async def decide(ctx: Context, project_id: str, approval_id: str, outcome: str, reason: str,
                      note: str | None = None, answer: dict | str | list | None = None, covers: str | None = None,
-                     seen: dict[str, str] | None = None) -> dict:
-        """Decide an approval: outcome approve, reject, answer (questions and stuck gates) or withdraw (a gate raised by mistake: no replan, nothing sent to anyone). Refused unless a human
+                     seen: dict[str, str] | None = None, until: str | None = None) -> dict:
+        """Decide an approval: outcome hold (a merge waits until the task `until` has merged), approve, reject, answer (questions and stuck gates) or withdraw (a gate raised by mistake: no replan, nothing sent to anyone). Refused unless a human
         turned on mcp_can_decide for the project. A reason is required; it goes to the audit log with your name.
         `covers` (approve only) records a PO decision that answers the same narrow gates from now on, e.g.
         "risky Bash(npm install*)" or "spec T-35": one command or one spec, no wider wildcards. To approve the
@@ -360,7 +360,7 @@ def install(app: FastAPI) -> MCPServer:
 
                 a = approvals.decide(c, app.state.bus, project_id, approval_id, outcome, decider_kind="mcp",
                                      decider_id=caller_of(ctx), note=note, answer=answer, reason=reason, effects=effects,
-                                     seen=seen)
+                                     seen=seen, until=until)
             record(ctx, "decide", project_id, approval_id=approval_id, outcome=outcome, reason=reason, note=note,
                    answer=answer)
             return {**a, "effects": fx} if fx else a
@@ -398,7 +398,10 @@ def install(app: FastAPI) -> MCPServer:
 
     @tool
     async def run_log(project_id: str, run_id: str, after_seq: int = 0, limit: int = 200) -> dict:
-        """The run and its events after `after_seq`. Use `next_after_seq` to read on."""
+        """The run and its events after `after_seq`, 0 to 2**63 - 1: sqlite binds it as an int64, so anything past that
+        edge or below zero is refused, not searched. Use `next_after_seq` to read on."""
+        if not 0 <= after_seq <= db.INT64_MAX:
+            raise ApiError(422, "VALIDATION_ERROR", f"after_seq must be between 0 and {db.INT64_MAX}")
         out = mgr().get_run(project_id, run_id, after_seq)
         events = [e for e in out.get("events", [])  # the call records are numbers for the run page, not log
                   if not (e["kind"] == "system" and e["payload"].get("event") == "call_usage")]
@@ -433,7 +436,10 @@ def install(app: FastAPI) -> MCPServer:
     @mcp.tool(name="audit")
     @guarded
     async def audit_log(project_id: str, cursor: int | None = None, limit: int = 50) -> dict:
-        """The audit log of a project, newest first. Use `nextCursor` to read on."""
+        """The audit log of a project, newest first. Use `nextCursor` to read on. `cursor` is an audit row id, 0 to
+        2**63 - 1: sqlite binds it as an int64, so anything past that edge or below zero is refused, not searched."""
+        if cursor is not None and not 0 <= cursor <= audit.CURSOR_MAX:
+            raise ApiError(422, "VALIDATION_ERROR", f"cursor must be between 0 and {audit.CURSOR_MAX}")
         with conn() as c:
             need_project(c, project_id)
             items, nxt = audit.list_events(c, project_id, cursor, max(1, min(limit, 200)))
