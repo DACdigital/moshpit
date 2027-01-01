@@ -414,7 +414,7 @@ time { text-transform: none; }  /* "19 Dec 22:41", also inside the uppercase hea
 .pill.ok { color: var(--acid); } .pill.warn { color: var(--gold); } .pill.bad { color: var(--danger); } .pill.cyan { color: var(--cyan); }
 code { font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace; font-size: .92em; }
 .toast { position: fixed; right: 20px; bottom: 20px; z-index: 120; max-width: 420px; }
-.toast .errbox { background: linear-gradient(rgba(255,90,69,.10), rgba(255,90,69,.10)), var(--panel); }  /* solid: it lies over the page */
+.toast .errbox { background: linear-gradient(rgba(255,90,69,.10), rgba(255,90,69,.10)), var(--rail); }  /* --panel in the jacket theme is see-through: this box lies over the page */
 
 a.btn { text-decoration: none; }
 a.chip { text-decoration: none; }
