@@ -13,6 +13,7 @@ from typing import Annotated, Any
 from pydantic import Field, TypeAdapter, ValidationError
 
 from moshpit import audit, built_store, db
+from moshpit.events import EventBus
 from moshpit.flow import built_text, future
 from moshpit.flow.discovery import publish
 from moshpit.gates.errors import GateError
@@ -103,7 +104,7 @@ def _checked(raw: Any, wish: str, lines: set[str]) -> list[Direction]:
     return found
 
 
-def write(conn: sqlite3.Connection, bus, pid: str, request: str, raw: Any, *, agent_id: str) -> str:
+def write(conn: sqlite3.Connection, bus: EventBus, pid: str, request: str, raw: Any, *, agent_id: str) -> str:
     """The lead's answer to the newest question, accepted once."""
     db.begin_write(conn)
     asked, done = _latest(conn, pid, ASKED), _latest(conn, pid, WROTE)
