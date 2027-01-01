@@ -4,6 +4,7 @@ The copy is made from the commit's objects, never from the files on disk, and it
 beside the data folder. It holds plain files only: no `.git`, no `.env` file, no link, no submodule, no name that
 leaves the copy or is not plain text. Nothing is written to the repository and nothing of it runs."""
 
+import os
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -20,6 +21,7 @@ from moshpit.sandbox import HIDDEN_FOLDERS, KEY_FILES
 MAX_FILE = 1_000_000  # bytes; a larger file is left out
 BATCH = 32_000_000  # bytes of files that one git call hands over
 PREFIX = "snap-"
+_held: dict[Path, int] = {}  # the copies of this process -> the fd of the lock each holds until it is removed
 # Key files left out, by the file's name in lower case, in any folder. The first names are the sandbox's own list.
 KEY_NAMES = frozenset((*KEY_FILES, "credentials.json", ".credentials.json"))
 KEY_ENDINGS = (".pem", ".key", ".p12", ".pfx", ".jks")
@@ -146,7 +148,13 @@ def make(repo: Path | str, commit: str, data_dir: Path | str, limits: Limits = L
         raise _failed(type(e).__name__) from None  # also when the listing is over its time or size limit
     if sum(size for _, _, size in kept) > limits.total_bytes:
         raise _failed(f"its files are more than {limits.total_bytes} bytes")
-    folder = Path(tempfile.mkdtemp(prefix=PREFIX, dir=home))
+    # Locked under a name no sweep looks at, then given its name: a copy is never seen unlocked.
+    new = Path(tempfile.mkdtemp(prefix="new-", dir=home))
+    fd = scratch.take(new)
+    folder = home / (PREFIX + new.name.removeprefix("new-"))
+    new.rename(folder)
+    if fd is not None:
+        _held[folder] = fd
     try:
         batch: list[tuple[str, str, int]] = []
         held = 0
@@ -159,10 +167,10 @@ def make(repo: Path | str, commit: str, data_dir: Path | str, limits: Limits = L
         if batch:
             _write(repo, folder, batch, limits)
     except (ReadError, OSError, RunnerError) as e:
-        scratch.remove_in(home, folder, PREFIX)
+        remove(data_dir, folder)
         raise _failed(type(e).__name__) from None
     except BaseException:
-        scratch.remove_in(home, folder, PREFIX)
+        remove(data_dir, folder)
         raise
     return Snapshot(folder, commit, left_out)
 
@@ -175,13 +183,20 @@ def is_copy(data_dir: Path | str, path: Path | str) -> bool:
 
 
 def remove(data_dir: Path | str, path: Path | str) -> None:
-    """Delete a copy. A folder that `make` did not make is left alone."""
+    """Delete a copy and give up its lock. A folder that `make` did not make is left alone."""
     scratch.remove_in(scratch.beside(data_dir, "snapshots"), path, PREFIX)
+    if (fd := _held.pop(Path(path), None)) is not None:
+        os.close(fd)
 
 
 def sweep(data_dir: Path | str) -> None:
-    """Delete every copy. For the start of moshpit, when no run is alive: what is there was left by a crash or a
-    stop, and a reading that goes on makes its copy again."""
+    """Delete the copies that no live process holds: what a crash or a stop left. A reading that goes on makes its
+    copy again. Another moshpit of the same home keeps its copies."""
     home = scratch.beside(data_dir, "snapshots")
     for name in scratch.names_in(home, PREFIX):
-        remove(data_dir, home / name)
+        fd = scratch.take(home / name)
+        if fd is not None:
+            try:
+                remove(data_dir, home / name)
+            finally:
+                os.close(fd)
