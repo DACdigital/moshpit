@@ -153,9 +153,54 @@ def test_a_running_reading_shows_each_area_and_can_be_stopped(browser, site, vie
         expect(progress.get_by_text("Reading the rest costs about $2.01 to $2.61")).to_be_visible()
 
         _caught(page)
+        progress.get_by_role("spinbutton").fill("4")
         with page.expect_request(_is_start) as rest:
             progress.get_by_role("button", name="Read the rest").click()
-        assert rest.value.post_data_json == {}
+        assert rest.value.post_data_json == {"limit_usd": 4}
+    finally:
+        close_page(page)
+        ctx.close()
+
+
+@pytest.mark.parametrize("viewport", [PHONE, DESKTOP], ids=["phone", "desktop"])
+def test_read_the_rest_keeps_the_limit_a_person_set(browser, site, viewport):  # noqa: F811
+    from playwright.sync_api import expect
+
+    _seed(site, ["read", "not_read", "not_read"], "stopped")
+    conn = db.connect(site.path)
+    try:
+        conn.execute("UPDATE reading SET limit_usd_micro = 3000000")
+        conn.commit()
+    finally:
+        conn.close()
+    ctx, page = open_attach(browser, site.base, viewport, AID)
+    try:
+        _caught(page)
+        progress = page.get_by_role("region", name="Reading by area")
+        expect(progress.get_by_role("spinbutton")).to_have_value("3")
+        with page.expect_request(_is_start) as rest:
+            progress.get_by_role("button", name="Read the rest").click()
+        assert rest.value.post_data_json == {"limit_usd": 3}
+    finally:
+        close_page(page)
+        ctx.close()
+
+
+@pytest.mark.parametrize("viewport", [PHONE, DESKTOP], ids=["phone", "desktop"])
+def test_a_person_can_still_skip_when_the_first_start_failed(browser, site, viewport):  # noqa: F811
+    from playwright.sync_api import expect
+
+    conn = db.connect(site.path)
+    try:  # as a start that failed leaves it: the project's rows, no reading
+        row = conn.execute("SELECT * FROM attach WHERE id = ?", (AID,)).fetchone()
+        reading_page.make_project(conn, row, site.repo, None, "local")
+    finally:
+        conn.close()
+    ctx, page = open_attach(browser, site.base, viewport, AID)
+    try:
+        expect(page.get_by_role("region", name="Areas of your project")).to_be_visible()
+        page.get_by_role("button", name="Skip reading").click()
+        expect(page).to_have_url(f"{site.base}/#/p/{AID}")
     finally:
         close_page(page)
         ctx.close()

@@ -1,11 +1,13 @@
 """A person starts and stops the first reading of an attached folder, and follows it: the routes of the page."""
 
 import asyncio
+import threading
 
 import pytest
 
 from moshpit import db
-from moshpit.flow import readers, reading_page
+from moshpit.flow import readers, reading_page, snapshot
+from moshpit.gates.errors import GateError
 from moshpit.sync import sync_project
 from moshpit.template import template_definition
 from tests.conftest import init_repo, run_git
@@ -164,6 +166,78 @@ def test_another_project_with_the_same_name_is_not_taken_over(old, tmp_path):
         sync_project(c, other, definition=template_definition("Other", AID, "main"))
     _refused(f.c.post(URL, json={}), 409, "PROJECT_EXISTS")
     assert not _rows(f, "SELECT state FROM reading WHERE project_id = ?", AID)
+
+
+def _project(f, folder, pid):
+    with f.c.app.state.flow.conn() as c:
+        sync_project(c, folder, definition=template_definition("Other", pid, "main"))
+
+
+def test_a_folder_of_another_project_is_not_read(old):
+    f = old
+    _project(f, f.folder, "other")
+    _refused(f.c.post(URL, json={}), 409, "PROJECT_EXISTS")
+    assert not _rows(f, "SELECT state FROM reading")
+
+
+def test_a_half_started_folder_does_not_take_a_project_of_another_folder(old, tmp_path):
+    f = old
+    _project(f, init_repo(tmp_path.parent / f"{tmp_path.name}-other"), AID)
+    with f.c.app.state.flow.conn() as c:
+        c.execute("UPDATE attach SET state = 'reading' WHERE id = ?", (AID,))
+        c.commit()
+    _refused(f.c.post(URL, json={}), 409, "PROJECT_EXISTS")
+    _refused(f.c.post(f"/v1/attach/{AID}/skip"), 409, "PROJECT_EXISTS")
+    assert not _rows(f, "SELECT state FROM reading") and not (f.folder / ".moshpit").exists()
+
+
+def test_skip_stays_possible_when_the_first_start_failed(old, monkeypatch):
+    f = old
+
+    def no_copy(*args):
+        raise GateError(409, "SNAPSHOT_FAILED", "the copy was refused")
+
+    monkeypatch.setattr(snapshot, "make", no_copy)
+    _refused(f.c.post(URL, json={}), 409, "SNAPSHOT_FAILED")
+    assert _view(f)["state"] is None
+    f.ok(f.c.post(f"/v1/attach/{AID}/skip"), 201)
+    assert (f.folder / ".moshpit").is_dir()
+    assert _rows(f, "SELECT state FROM attach WHERE id = ?", AID) == [("skipped",)]
+    assert _rows(f, "SELECT current_phase FROM project WHERE id = ?", AID) == [("build",)]
+
+
+def test_skip_is_refused_while_a_start_is_under_way(old, monkeypatch):
+    f = old
+    Readers(f)
+    copying, go = threading.Event(), threading.Event()
+    make = snapshot.make
+
+    def slow_copy(*args):
+        copying.set()
+        assert go.wait(60)  # a safety net only: the test sets it
+        return make(*args)
+
+    monkeypatch.setattr(snapshot, "make", slow_copy)
+    started = []
+    starter = threading.Thread(target=lambda: started.append(f.c.post(URL, json={})))
+    starter.start()
+    try:
+        assert copying.wait(60)
+        _refused(f.c.post(f"/v1/attach/{AID}/skip"), 409, "ATTACH_STATE")
+        assert not (f.folder / ".moshpit").exists()
+    finally:
+        go.set()
+        starter.join(60)
+    assert started[0].status_code == 201, started[0].text
+    _over(f)
+
+
+def test_skip_is_refused_once_the_project_is_read(old):
+    f = old
+    Readers(f)
+    f.ok(f.c.post(URL, json={"areas": ["a"]}), 201)
+    _over(f)
+    _refused(f.c.post(f"/v1/attach/{AID}/skip"), 409, "ATTACH_STATE")
 
 
 def test_stop_keeps_what_was_read_and_the_rest_can_be_read_later(old):
