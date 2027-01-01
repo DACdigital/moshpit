@@ -112,10 +112,12 @@ def next_step(conn: sqlite3.Connection, project: dict, code_task: str, stuck: st
             f"otherwise a person decides. {end}")
 
 
-def hand_over(conn: sqlite3.Connection, project: dict, code_task: str) -> None:
+def hand_over(conn: sqlite3.Connection, project: dict, code_task: str) -> list[str]:
     """Keep the work of a stuck task that orders of `code_task` replace: its title, description and branch go, marked as
-    data, into the task of each test task that writes such an order. No commit."""
+    data, into the task of each test task that writes such an order. Returns the test tasks that did not have it yet.
+    No commit."""
     pid = project["id"]
+    new: list[str] = []
     for h in conn.execute("SELECT waits_for FROM merge_hold WHERE project_id = ? AND task_id = ?",
                           (pid, code_task)).fetchall():
         task = tasks.get(conn, pid, h["waits_for"])
@@ -135,6 +137,8 @@ def hand_over(conn: sqlite3.Connection, project: dict, code_task: str) -> None:
             if marker not in (tasks.get(conn, pid, writer)["description"] or ""):
                 conn.execute("UPDATE task SET description = COALESCE(description, '') || ? WHERE project_id = ? AND id = ?",
                              ("\n\n" + note, pid, writer))
+                new.append(writer)
+    return new
 
 
 def card_note(conn: sqlite3.Connection, project: dict, code_task: str, paths: list[str]) -> str:

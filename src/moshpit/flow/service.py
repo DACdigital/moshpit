@@ -4070,8 +4070,9 @@ class FlowService:
 
     def _replace_stuck(self, pid: str) -> None:
         """Cancel each stuck task that a held merge waits for and that the held task's approved orders replace. Its
-        branch is kept. Nothing happens while somebody works on it, a stop holds it or a replan rewrites its item."""
-        gone = []
+        branch is kept. Nothing happens while somebody works on it, a stop holds it or a replan rewrites its item.
+        A writer that gets the task's work only now is sent back, and its tests are reviewed again."""
+        gone, back = [], []
         with self.conn() as c:
             db.begin_write(c)
             p = self.project(c, pid)
@@ -4089,13 +4090,20 @@ class FlowService:
                         self.refuse_during_replan(c, pid, f"cancel {until}", {item})
                 except GateError:
                     continue
-                stuck_hold.hand_over(c, p, tid)  # a task that got stuck after its orders were approved
+                for writer in stuck_hold.hand_over(c, p, tid):  # stuck or held after its orders were approved
+                    # its review from before does not count: it was not asked about the replaced task's work
+                    c.execute("UPDATE scenario_change SET handed = (SELECT COALESCE(MAX(id), 0) FROM audit_event) WHERE"
+                              " project_id = ? AND code_task = ? AND test_task = ? AND status = 'approved'",
+                              (pid, tid, writer))
+                    back.append(writer)
                 gone.append(tasks.apply_transition(c, pid, until, "cancelled", actor_type="moshpit", actor_id="moshpit",
                                                    note=f"replaced by {', '.join(by)}", via="scenario change"))
                 self._move_holds(c, pid, until, tid)
             c.commit()
         for task in gone:
             tasks.publish_task(self.bus, pid, task)
+        for writer in back:
+            self._later(self._tests_for_change, pid, writer)
 
     @staticmethod
     def _move_holds(c, pid: str, gone: str, to: str) -> None:
