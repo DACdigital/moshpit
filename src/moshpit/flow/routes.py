@@ -485,11 +485,13 @@ async def start_planning(pid: str, request: Request, body: PlanNote | None = Non
         async with flow.noted(pid, note):
             run = await flow.start_planning(pid, note=note, to_open=True,
                                             kept=None if refused else milestone or ("" if typed or ids else None))
+        started = run.get("status") != "failed"  # a start that did not start took nothing: the words wait for the next try
         with flow.conn() as c:
-            if typed_id:
-                notes.add(c, pid, typed, f"/p/{pid}", flow.actor, typed_id)
-                ids.append(typed_id)
-            notes.take(c, pid, ids, run["id"], flow.actor)
+            if started:
+                if typed_id:
+                    notes.add(c, pid, typed, f"/p/{pid}", flow.actor, typed_id)
+                    ids.append(typed_id)
+                notes.take(c, pid, ids, run["id"], flow.actor)
             autopilot.clear(c, pid, "planning")  # a person took the step again
             c.commit()
         return run
