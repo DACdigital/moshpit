@@ -1,5 +1,5 @@
 import { Link, Navigate, useParams, useSearchParams } from 'react-router-dom'
-import { api, type AcceptanceItem, type ScenarioView, type TaskEvidence, type TaskPictures } from '../api'
+import { api, type AcceptanceItem, type BrowserStep, type ScenarioView, type TaskEvidence, type TaskPictures } from '../api'
 import { useAsync, type Async } from '../hooks'
 import { Icon } from '../lib/avatar'
 import { useProject } from '../Shell'
@@ -92,9 +92,44 @@ function EvidenceCard({ e, pics }: { e: TaskEvidence; pics: Async<TaskPictures |
           {s.output && <pre>{s.output}</pre>}
         </article>
       ))}
+      {e.browser_mark && <p className="note warn-note">{e.browser_mark}</p>}
+      {e.browser && <BrowserSteps steps={e.browser} left={e.browser_left_out} />}
       {/* "yet": the line stands only when no section shows pictures of its own, and not while that fetch is still running */}
       {e.no_pictures && !pics.loading && !pics.data && <p className="detail">No pictures yet.</p>}
     </section>
+  )
+}
+
+const FOLD_STEPS = 8
+
+/** The builder's browser calls as the run log holds them. What was typed into a field is not in it. */
+function BrowserSteps({ steps, left = 0 }: { steps: BrowserStep[]; left?: number }) {
+  const failed = steps.filter((s) => s.call === 'failed').length
+  const title = <span className="detail">Browser steps: {steps.length + left}</span>
+  const list = (
+    <>
+      <p className="detail">The builder's own browser, in order. These can be older than the last change.</p>
+      {left > 0 && <p className="detail">{left} earlier steps are not shown.</p>}
+      <ol className="bsteps">
+        {steps.map((s, i) => (
+          <li key={i}>
+            <span className="rl">{s.action}</span>
+            <span>
+              {[s.path, s.target, s.size].filter(Boolean).map((v, j) => <span key={j} className="mono">{v} </span>)}
+              {s.action === 'fill' && <span className="detail">text not kept </span>}
+              {s.call !== 'worked' && <span className={`verdict ${s.call === 'failed' ? 'rejected' : 'open'}`}>{s.call}</span>}
+            </span>
+          </li>
+        ))}
+      </ol>
+    </>
+  )
+  if (steps.length + left <= FOLD_STEPS) return <>{title}{list}</>
+  return (
+    <details className="scn">
+      <summary>{title}{failed > 0 && <span className="verdict rejected">{failed} failed{left > 0 && ' of those shown'}</span>}</summary>
+      {list}
+    </details>
   )
 }
 
