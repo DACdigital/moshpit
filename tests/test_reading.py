@@ -131,6 +131,39 @@ def test_opened_counts_the_files_of_the_area_that_a_read_got_back(build, calls, 
     assert _opened(build, calls) == opened
 
 
+def test_a_refused_report_leaves_no_transaction_open(build):
+    f = build
+    run_id, snap = _run(f, _silent)
+    with _conn(f) as c:
+        with pytest.raises(ValueError, match="not in your copy"):
+            reading.take_report(c, "demo", run_id, _report(files=["gone.py"]), snap.path)
+        assert not c.in_transaction
+
+
+def test_a_read_that_names_no_file_as_text_is_not_counted(build):
+    f = build
+    run_id, snap = _run(f, _silent)
+    with _conn(f) as c:
+        for i, given in enumerate([None, {}, {"file_path": 7}]):
+            append_run_event(c, None, "demo", run_id, "tool_call", {"id": f"t{i}", "name": "Read", "input": given})
+            append_run_event(c, None, "demo", run_id, "tool_result", {"id": f"t{i}", "ok": True, "summary": ""})
+        reading.count_opened(c, "demo", run_id, snap.path)
+        c.commit()
+    assert _area(f)["opened"] == 0
+
+
+def test_an_area_given_to_another_run_starts_with_nothing_opened(build):
+    f = build
+    add_reader(f)
+    _reading(f)
+    with _conn(f) as c:
+        reading.assign(c, "demo", 0, "A-18.1")
+        c.execute("UPDATE reading_area SET opened = 3")
+        reading.assign(c, "demo", 0, "A-18.2")
+        c.commit()
+    assert _area(f)["opened"] == 0
+
+
 def test_a_run_that_reads_no_area_has_nothing_counted(build):
     f = build
     run_id, snap = _run(f, _silent)
