@@ -1175,6 +1175,10 @@ class FlowService:
                 await asyncio.sleep(self.poll_s)
         return True
 
+    def ask_lead_where_next(self, pid: str, message: str) -> None:
+        """Give the person's "where next?" to the lead in the background."""
+        self._spawn(self._ask_lead(pid, message), name=f"where next {pid}")
+
     def _verdict_round(self, pid: str, fix_round: int | None = None) -> int | None:
         """The fix round a verdict is wanted in, or None when none is (or no longer the round `fix_round`)."""
         with self.conn() as c:
@@ -1984,6 +1988,14 @@ class FlowService:
                 names = "; ".join(f"id {m['id']} and name {json.dumps(m['name'])}" for m in wanted)
                 prompt += ["", "The person asked for milestones kept for later to be planned. Put their items in the "
                            f"milestone with {names}, each to be planned, and make no other new milestone."]
+            if not c.execute("SELECT 1 FROM roadmap_item WHERE project_id = ?", (pid,)).fetchone():
+                # before the first plan the planner numbers from M1, which a milestone kept for later may hold
+                ids = [r["id"] for r in c.execute("SELECT id FROM milestone WHERE project_id = ?", (pid,))]
+                asked_for = {m["id"] for m in wanted}
+                if later := [m for m in future.kept(c, pid, ids) if m["id"] not in asked_for]:
+                    names = "; ".join(f"id {m['id']} and name {json.dumps(m['name'])}" for m in later)
+                    prompt += ["", f"Kept for later by the person: {names}. Do not plan them: leave them out of the "
+                               "plan, and do not use their ids for other milestones."]
         tell = asked or ([""] if kept == "" and held else [])
 
         def told(run_id: str) -> None:  # before the planner can write
