@@ -25,7 +25,7 @@ from moshpit import audit, commands, db, notes as feedback, prompt_edit, role_ed
 from moshpit.events import append_run_event
 from moshpit.flow.dispatcher import Dispatcher
 from moshpit.flow import merge_hold
-from moshpit.flow import acceptance, advisor, attach, autopilot, buildstart, chat_apply, chat_delivery, chat_view, checks, codemap, deps, design, discovery, discovery_next, earlier, forge_flow, future, github_main, github_merge, github_wait, hygiene, lead_chat, merge, merge_guard, mobilecheck, order, picture_store, pictures, plan, plan_run, plan_scope, po, replan, retry, review_pictures, reviewed, rounds, scenario_change, sources, stall, start_queue, takeover, testline, waiver
+from moshpit.flow import acceptance, advisor, attach, autopilot, built_text, buildstart, chat_apply, chat_delivery, chat_view, checks, deps, design, discovery, discovery_next, earlier, forge_flow, future, github_main, github_merge, github_wait, hygiene, lead_chat, merge, merge_guard, mobilecheck, order, picture_store, pictures, plan, plan_run, plan_scope, po, replan, retry, review_pictures, reviewed, rounds, scenario_change, sources, stall, start_queue, takeover, testline, waiver
 from moshpit.flow import evidence as task_evidence
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import FileKept, branch_sha, clean_error, git, restore_file, snapshot
@@ -1404,7 +1404,7 @@ class FlowService:
                  "texts, as a terminal transcript (for a library or a service: the calls and the answers), as text in "
                  "a <pre> block that wraps (white-space: pre-wrap; overflow-wrap: anywhere). The pictures show the "
                  "first screen only, so put the main cases first. Write < in the text as &lt;.",
-                 "", "The signed brief and architecture:", discovery.documents_text(c, project)]
+                 "", "The signed brief and architecture:", built_text.documents(c, project)]
         if version:
             screens = ", ".join(s["id"] for s in design.read_screens(project["repo_path"], version)) or "none yet"
             parts += ["", f"You are working on version v{version}. Screens so far: {screens}."]
@@ -3799,7 +3799,8 @@ class FlowService:
             siblings = [f"{s['id']} ({s['title']}): {(s['description'] or '').split(chr(10))[0][:160]}" for s in c.execute(
                 "SELECT id, title, description FROM task WHERE project_id = ? AND item_id = ? AND id != ?"
                 " AND status != 'cancelled' ORDER BY rowid", (pid, t["item_id"], tid))] if t["item_id"] else []
-        main_map = codemap.code_map(p["repo_path"], main_sha)
+            came_signed = built_text.signed(c, p)
+        main_map = built_text.review_map(p["repo_path"], main_sha, head_sha, came_signed)
         prompt = (f"Review task {tid}: {t['title']}\nCommit {head_sha} (the task branch) against {main_sha} "
                   f"(the {p['main_branch']} branch). "
                   f"See the diff with `git diff {main_sha}...{head_sha}`.\n{spec}Checks: {summary}.\n"

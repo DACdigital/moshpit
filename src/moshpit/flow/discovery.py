@@ -392,14 +392,15 @@ def missing_required(conn: sqlite3.Connection, project: dict, doc: str) -> list[
 
 
 def documents_text(conn: sqlite3.Connection, project: dict, docs: tuple[str, ...] = ("brief", "architecture"),
-                   limit: int | None = None) -> str:
-    """Section texts for a prompt. `limit` cuts each section to that many characters."""
+                   limit: int | None = None, omit: tuple[str, ...] = ()) -> str:
+    """Section texts for a prompt. `limit` cuts each section to that many characters, `omit` names sections that
+    are left out."""
     parts = []
     for doc in docs:
         parts.append(f"# {doc.capitalize()}")
         parts += [f"## {s['title']} ({'complete' if s['complete'] else 'open'})\n"
                   f"{s['text'] if limit is None or len(s['text']) <= limit else s['text'][:limit] + ' ...'}"
-                  for s in get_doc(conn, project, doc)["sections"] if s["text"]] or ["(empty)"]
+                  for s in get_doc(conn, project, doc)["sections"] if s["text"] and s["section"] not in omit] or ["(empty)"]
     return "\n\n".join(parts)
 
 

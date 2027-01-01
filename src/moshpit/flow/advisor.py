@@ -19,7 +19,7 @@ from typing import Any
 import yaml
 
 from moshpit import db
-from moshpit.flow import discovery, po
+from moshpit.flow import built_text, discovery, po
 from moshpit.flow.gitio import snapshot
 from moshpit.safe_read import ReadError
 
@@ -209,7 +209,7 @@ def prompt(conn, project: dict, triggers: list[dict], note: str | None = None) -
     out = [f"Advisor check for project '{project['name']}'. Why now: {why}."]
     if note:
         out.append(f"The PO asks: {note}")
-    out += ["", "## Goal, brief and architecture", discovery.documents_text(conn, project)]
+    out += ["", "## Goal, brief and architecture", built_text.documents(conn, project)]
     ch = discovery.read_challenge(repo)
     out += ["", "## Challenge round"]
     out += [f"### {name} (verdict: {e['verdict']})\n{e['text']}" for k, (_, name) in discovery.CHALLENGES.items()
