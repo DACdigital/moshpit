@@ -81,7 +81,8 @@ export const draftTabs = (d: FormDraft, have: string[]): Mode[] => {
 
 /** The add form. Default: paste any number of links; each kind is guessed from the host and a link nobody
  *  claims goes to the fetcher as a plain `link`. Also: one search or id of a chosen kind, or pasted notes.
- *  `onAdd` answers false when the add did not work: the form then keeps what the operator typed.
+ *  `onAdd` answers false when the add did not work: the form then keeps what the operator typed. A worked add
+ *  clears the Note field and the added tab's own fields, so material typed on another tab survives the add.
  *  `draft`/`onDraft` let the caller own the draft (the wizard does, so typed material survives Back and Next);
  *  without them the form keeps its own, as before. */
 export function SourceForm({ kinds, onAdd, busy, have = [], draft, onDraft }: { kinds: SourceKindInfo[]; onAdd: (s: SourceDraft[]) => Promise<boolean | void> | boolean | void; busy?: boolean; have?: string[]; draft?: FormDraft; onDraft?: (d: FormDraft) => void }) {
@@ -102,7 +103,10 @@ export function SourceForm({ kinds, onAdd, busy, have = [], draft, onDraft }: { 
       ? fresh.map((u) => ({ kind: guessKind(u, list) || 'link', ref: u, note: n }))
       : d.mode === 'text' ? [{ kind: 'text', ref: n || 'notes', note: n, text: d.text }] : [{ kind: shownKind, ref: d.ref.trim(), note: n }]
     if ((await onAdd(drafts)) === false) return  // a refused add keeps the typed text: it can be pressed again
-    patch({ paste: '', ref: '', note: '', text: '' })
+    // Clear only what the add consumed: the Note field and the added tab's own fields. Material typed on another
+    // tab stays, still waiting, so Create keeps naming it instead of dropping it silently.
+    const cleared: Partial<FormDraft> = d.mode === 'links' ? { paste: '', note: '' } : d.mode === 'text' ? { text: '', note: '' } : { ref: '', note: '' }
+    patch(cleared)
   }
   const tabs = (Object.keys(modeLabel) as Mode[]).map((m): [Mode, string] => [m, modeLabel[m]])
   return (
