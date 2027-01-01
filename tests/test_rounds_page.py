@@ -3,7 +3,7 @@
 from tests.test_flow import build_flow  # noqa: F401
 from tests.test_plan_kept_now import milestone
 from tests.test_rounds import CHANGE, round_, started, write  # noqa: F401
-from tests.test_rounds_faults import QUESTION
+from tests.test_rounds_faults import QUESTION, login_expires
 from tests.test_rounds_plan import plan_write, planning, signing, stop  # noqa: F401
 from tests.test_rounds_sign import card, status
 from tests.waiting import until
@@ -110,3 +110,43 @@ def test_an_answer_held_for_a_gone_planner_is_tried_again_when_a_run_ends(signin
     assert "Only the names." in f.planner[-1]
     plan_write(f, f.tools[-1], milestone(f.mid, name="Export"))
     assert status(f) == "closed"
+
+
+def test_dropping_a_round_leaves_the_asked_questions_open(signing):
+    f = signing
+    f.ok(f.post(f"/roadmap/future/{f.mid}/start"), 201)
+    tools = started(f)
+    f.c.portal.call(tools.ask_batch, [QUESTION])
+    f.ok(f.post("/round/drop"))
+    assert [a["status"] for a in f.approvals("stuck")] == ["open"]
+
+
+def test_the_page_says_why_a_role_could_not_start(signing, monkeypatch):
+    f = signing
+    f.ok(f.post(f"/roadmap/future/{f.mid}/start"), 201)
+    started(f)
+    stop(f, "analyst")
+    assert view(f)["why"] is None  # it was stopped, it did not fail
+    login_expires(f, monkeypatch)
+    r = f.post("/round/retry")
+    said = r.json()["error"]["message"]
+    assert code(r) == "START_FAILED" and "could not start: " in said and "look at its run" not in said
+    failed = f.sql("SELECT id FROM run WHERE status = 'failed' ORDER BY rowid DESC LIMIT 1")[0]["id"]
+    with f.service.conn() as c:  # a round whose noted run is the failed one
+        c.execute("UPDATE milestone_round SET analyst_run = ?", (failed,))
+        c.commit()
+    assert view(f)["why"] and view(f)["why"] in said
+
+
+def test_the_page_names_the_milestone_the_crew_goes_on_with(signing):
+    f = signing
+    f.ok(f.post(f"/roadmap/future/{f.mid}/start"), 201)
+    started(f)
+    assert view(f)["meanwhile"] is None  # nobody works on a task
+    [lv] = working(f, "analyst")
+    task = f.sql("SELECT t.id, i.milestone_id FROM task t JOIN roadmap_item i ON i.project_id = t.project_id AND i.id ="
+                 " t.item_id LIMIT 1")[0]
+    with f.service.conn() as c:  # as if that run worked on the task
+        c.execute("UPDATE run SET task_id = ? WHERE id = ?", (task["id"], lv.run_id))
+        c.commit()
+    assert view(f)["meanwhile"] == task["milestone_id"]
