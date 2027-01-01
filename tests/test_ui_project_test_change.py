@@ -16,6 +16,14 @@ from tests.test_ui_sign_checks import DIST, browser  # noqa: F401  (fixture)
 from tests.ui_server import serve
 
 
+def shoot(page, card, path):
+    """The whole card: in a window tall enough that no bar of the page covers it."""
+    size = page.viewport_size
+    page.set_viewport_size({"width": size["width"], "height": 2400})
+    card.screenshot(path=path)
+    page.set_viewport_size(size)
+
+
 @pytest.mark.parametrize("viewport", [PHONE, DESKTOP], ids=["phone", "desktop"])
 def test_a_person_reads_a_change_of_project_tests(browser, p, viewport):  # noqa: F811
     if not (DIST / "index.html").exists():
@@ -34,7 +42,7 @@ def test_a_person_reads_a_change_of_project_tests(browser, p, viewport):  # noqa
             assert "Answered" not in text
             assert page.evaluate("document.scrollingElement.scrollWidth") <= viewport["width"]
             if shots := os.environ.get("SHOTS"):
-                page.screenshot(path=f"{shots}/order-{viewport['width']}.png", full_page=True)
+                shoot(page, card, f"{shots}/order-{viewport['width']}.png")
             f.ok(f.c.post(f"{f.p}/approvals/{out['approval_id']}/decide", json={"outcome": "approve"}, headers=UI))
             build(f)
             f.ok(request(f), 201)
@@ -47,6 +55,6 @@ def test_a_person_reads_a_change_of_project_tests(browser, p, viewport):  # noqa
             assert "new tests passed" not in text and "does not bring" not in text
             assert page.evaluate("document.scrollingElement.scrollWidth") <= viewport["width"]
             if shots:
-                page.screenshot(path=f"{shots}/merge-{viewport['width']}.png", full_page=True)
+                shoot(page, merge, f"{shots}/merge-{viewport['width']}.png")
         finally:
             ctx.close()
