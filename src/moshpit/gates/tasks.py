@@ -98,6 +98,8 @@ def apply_transition(conn, project_id: str, task_id: str, to: str, *, actor_type
     cols = ", ".join(f"{k} = ?" for k in sets)
     conn.execute(f"UPDATE task SET {cols} WHERE project_id = ? AND id = ?",
                  (*sets.values(), project_id, task_id))
+    if to in ("building", "ready", "cancelled") and via != "retry review":  # a new round: the old hold ends
+        conn.execute("DELETE FROM merge_hold WHERE project_id = ? AND task_id = ?", (project_id, task_id))
     if to in ("review", "done"):  # the builder's round is over: what it was sent back for is no longer asked
         conn.execute("DELETE FROM builder_note WHERE project_id = ? AND task_id = ?", (project_id, task_id))
     audit.record(conn, project_id, "changed task status", "task", task_id,

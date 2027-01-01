@@ -17,7 +17,8 @@ from moshpit.gates.errors import GateError, StepFailed
 
 
 class Decide(BaseModel):
-    outcome: Literal["approve", "reject", "answer", "withdraw"]
+    outcome: Literal["approve", "reject", "answer", "withdraw", "hold"]
+    until: str | None = None  # with hold: the task the merge waits for
     decider_kind: Literal["human", "lead"] = "human"  # lead is refused: the lead decides in its own session
     note: str | None = None
     answer: dict | str | list | None = None
@@ -114,7 +115,7 @@ def decide(pid: str, aid: str, body: Decide, request: Request, conn: sqlite3.Con
 
     a = approvals.decide(conn, request.app.state.bus, pid, aid, body.outcome, decider_kind="human",
                          decider_id=request.app.state.actor, note=body.note, answer=body.answer, effects=effects,
-                         seen=body.seen)
+                         seen=body.seen, until=body.until)
     mgr = getattr(request.app.state, "runs", None)
     stopped = None
     with contextlib.suppress(sqlite3.Error):  # the decision is made: a read that fails here must not say otherwise

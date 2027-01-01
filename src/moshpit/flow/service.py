@@ -24,7 +24,8 @@ import anyio
 from moshpit import audit, commands, db, notes as feedback, prompt_edit, role_edit, stops
 from moshpit.events import append_run_event
 from moshpit.flow.dispatcher import Dispatcher
-from moshpit.flow import acceptance, advisor, attach, autopilot, buildstart, chat_apply, chat_delivery, chat_view, checks, codemap, deps, design, discovery, discovery_next, earlier, forge_flow, future, github_main, github_merge, github_wait, hygiene, lead_chat, merge, merge_guard, mobilecheck, order, picture_store, pictures, plan, plan_run, plan_scope, po, replan, retry, review_pictures, reviewed, rounds, scenario_change, sources, stall, start_queue, takeover, testline, waiver
+from moshpit.flow import merge_hold
+from moshpit.flow import acceptance, advisor, attach, autopilot, built_text, buildstart, chat_apply, chat_delivery, chat_view, checks, deps, design, discovery, discovery_next, earlier, forge_flow, future, github_main, github_merge, github_wait, hygiene, lead_chat, merge, merge_guard, mobilecheck, order, picture_store, pictures, plan, plan_run, plan_scope, po, replan, retry, review_pictures, reviewed, rounds, scenario_change, sources, stall, start_queue, takeover, testline, waiver
 from moshpit.flow import evidence as task_evidence
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import FileKept, branch_sha, clean_error, git, restore_file, snapshot
@@ -1403,7 +1404,7 @@ class FlowService:
                  "texts, as a terminal transcript (for a library or a service: the calls and the answers), as text in "
                  "a <pre> block that wraps (white-space: pre-wrap; overflow-wrap: anywhere). The pictures show the "
                  "first screen only, so put the main cases first. Write < in the text as &lt;.",
-                 "", "The signed brief and architecture:", discovery.documents_text(c, project)]
+                 "", "The signed brief and architecture:", built_text.documents(c, project)]
         if version:
             screens = ", ".join(s["id"] for s in design.read_screens(project["repo_path"], version)) or "none yet"
             parts += ["", f"You are working on version v{version}. Screens so far: {screens}."]
@@ -2901,6 +2902,8 @@ class FlowService:
         if await self._run_left(pid, tid):
             await self.review_step_failed(pid, tid, "RUN_NOT_ENDED", runspace.NOT_ENDED)
             return
+        if await self._rejected_unchanged(pid, tid):
+            return
         out = await self.run_checks(pid, tid, auto=True)
         if out["passed"]:
             if self._approved(pid, tid) and self._review_stands(pid, tid):
@@ -3541,6 +3544,10 @@ class FlowService:
     async def stalled_pass(self) -> None:
         """Tasks that break the stalled invariant (stall.find): the first time one is queued for a restart through the start
         queue, the second time it is marked stuck. Runs at server start, when the last live run ends and when a stop is lifted; never on a timer."""
+        with self.conn() as c:
+            held = [r[0] for r in c.execute("SELECT DISTINCT project_id FROM merge_hold")]
+        for pid in held:
+            await self.release_holds(pid)
         async with self._stall_lock:
             self.stall_passes += 1
             mgr = self.get_mgr()
@@ -3564,7 +3571,10 @@ class FlowService:
             left = reviewed.send_back_left(c, pid, tid) or {}
             gate = approvals.get(c, pid, left["gate"]) if left.get("gate") else None
             rounds = retry.changes_in_a_row(c, pid, tid)
-        if gate:
+            rejections = retry.merge_rejections_in_a_row(c, pid, tid)
+        if gate and rejections >= retry.MERGE_REJECTIONS_CAP:
+            await self._stop_rejected_merges(pid, tid, gate)
+        elif gate:
             await self._send_back(pid, tid, self._reject_text(gate))
         elif left and rounds >= retry.ROUNDS_CAP:
             await self.review_step_failed(pid, tid, "REVIEW_ROUNDS", f"{rounds} reviews in a row asked for changes")
@@ -3744,7 +3754,10 @@ class FlowService:
             await asyncio.to_thread(work)  # not an anyio thread: a loop that closes would leave it waiting for ever
 
     async def start_review(self, pid: str, tid: str) -> dict:
-        """Start the reviewer agent on the task branch (it reads the diff and may run tests)."""
+        """Start the reviewer agent on the task branch (it reads the diff and may run tests). None is started, and {}
+        is returned, for a commit whose merge was rejected (`_rejected_unchanged`)."""
+        if await self._rejected_unchanged(pid, tid):
+            return {}
         kills = stops.decided(self.get_mgr().kills)  # before the pictures: a Kill during them refuses the reviewer
         await self._take_over_own_folder(pid, tid)
         done = _PICTURES_DONE.get()
@@ -3786,7 +3799,8 @@ class FlowService:
             siblings = [f"{s['id']} ({s['title']}): {(s['description'] or '').split(chr(10))[0][:160]}" for s in c.execute(
                 "SELECT id, title, description FROM task WHERE project_id = ? AND item_id = ? AND id != ?"
                 " AND status != 'cancelled' ORDER BY rowid", (pid, t["item_id"], tid))] if t["item_id"] else []
-        main_map = codemap.code_map(p["repo_path"], main_sha)
+            came_signed = built_text.signed(c, p)
+        main_map = built_text.review_map(p["repo_path"], main_sha, head_sha, came_signed)
         prompt = (f"Review task {tid}: {t['title']}\nCommit {head_sha} (the task branch) against {main_sha} "
                   f"(the {p['main_branch']} branch). "
                   f"See the diff with `git diff {main_sha}...{head_sha}`.\n{spec}Checks: {summary}.\n"
@@ -3945,6 +3959,77 @@ class FlowService:
         return bool(head) and not c.execute("SELECT 1 FROM test_result WHERE project_id = ? AND task_id = ? AND commit_sha = ?"
                                             " LIMIT 1", (pid, tid, head)).fetchone()
 
+    async def _rejected_unchanged(self, pid: str, tid: str) -> bool:
+        """A task in review on the approved commit whose merge was rejected gets no new review. After the lead's rejection,
+        when main moved, the merge is asked again; else the task stops and the lead is told. A person's rejection is never
+        asked again. True when this took the step."""
+        with self.conn() as c:
+            if not retry.merge_was_rejected(c, pid, tid):
+                return False  # nothing to read: what follows meets a missing project or task, and says it
+            p, t = self.project(c, pid), tasks.get(c, pid, tid)
+            if t["status"] != "review" or not t["branch"]:
+                return False
+            head = approvals.branch_commit(p["repo_path"], t["branch"])
+            gate = head and retry.rejected_unchanged(c, pid, tid, head)
+            if not gate:
+                return False
+            moved = gate["decider_kind"] == "lead" and branch_sha(p["repo_path"], p["main_branch"]) != json.loads(gate["payload"]).get("main_head")
+            if moved:
+                audit.record(c, pid, retry.ASKED_AGAIN, "approval", gate["id"], {"task": tid},
+                             actor_type="moshpit", actor_id="moshpit")
+                c.commit()
+            else:
+                built = acceptance.done_summary(c, pid, tid)
+        if moved:
+            self._spawn(self._auto_merge_request(pid, tid), ("_auto_merge_request", [pid, tid]))
+        else:
+            said = safe_text(f"\nThe reject note: {gate['decision_note'] or 'none'}\nThe builder: {built or 'no note'}",
+                             secrets=True)
+            await self.review_step_failed(
+                pid, tid, "MERGE_REJECTED_UNCHANGED", "its merge was rejected and the commit has not changed, so no new "
+                "review starts. A review retry reviews it again and then asks for the merge", notice=said[:2000])
+        return True
+
+    async def _stop_rejected_merges(self, pid: str, tid: str, gate: dict) -> None:
+        said = safe_text(f"\nThe last reject note: {gate['decision_note'] or 'none'}", secrets=True)
+        await self.review_step_failed(pid, tid, "MERGE_REJECTIONS", f"the lead rejected its merge "
+                                      f"{retry.MERGE_REJECTIONS_CAP} times in a row", notice=said[:2000])
+
+    async def release_holds(self, pid: str) -> None:
+        """End each hold whose named task has merged or is cancelled, and ask for that merge again. A named task that is
+        stuck keeps the hold; the lead is told once."""
+        ask, tell = [], []
+        with self.conn() as c:
+            db.begin_write(c)  # two calls must not both ask
+            for h in c.execute("SELECT h.*, t.status AS held, w.status AS named FROM merge_hold h JOIN task t ON"
+                               " t.project_id = h.project_id AND t.id = h.task_id JOIN task w ON w.project_id ="
+                               " h.project_id AND w.id = h.waits_for WHERE h.project_id = ?", (pid,)).fetchall():
+                tid, until = h["task_id"], h["waits_for"]
+                if h["held"] not in ("review", "stuck"):
+                    merge_hold.end(c, pid, tid)
+                elif h["held"] == "review" and h["named"] in ("done", "cancelled"):
+                    merge_hold.end(c, pid, tid)
+                    # the gate is moshpit's to replace now: `reviewed.merge_left` asks after a restart too
+                    c.execute("UPDATE approval SET decided_by = 'moshpit' WHERE project_id = ? AND id = ?",
+                              (pid, h["gate_id"]))
+                    audit.record(c, pid, "merge hold ended", "task", tid, {"until": until, "named": h["named"]},
+                                 actor_type="moshpit", actor_id="moshpit")
+                    ask.append(tid)
+                    if h["named"] == "cancelled":
+                        tell.append(f"{until} is cancelled, so the merge of {tid} no longer waits for it.")
+                elif h["named"] == "stuck" and not h["told"]:
+                    c.execute("UPDATE merge_hold SET told = 1 WHERE project_id = ? AND task_id = ?", (pid, tid))
+                    tell.append(f"The merge of {tid} waits for {until}, and {until} is stuck.")
+            c.commit()
+        if self.auto_merge_request:
+            for tid in ask:
+                self._spawn(self._auto_merge_request(pid, tid), ("_auto_merge_request", [pid, tid]))
+        for text in tell:
+            try:
+                await self._ask_lead(pid, text)
+            except Exception:  # noqa: BLE001 - the lead being away must not stop the release
+                log.warning("moshpit: the lead was not told of a merge hold in %s", pid, exc_info=True)
+
     async def _auto_merge_request(self, pid: str, tid: str) -> None:
         """With an approval that counts, ask for the merge gate without waiting for a person. The merge check and
         the human merge gate still hold: a clash with main or a hygiene blocker goes back to the builder. The checks run
@@ -3961,6 +4046,8 @@ class FlowService:
                 try:
                     return self.request_merge(c, pid, tid, auto=True)
                 except GateError as e:
+                    if e.code == "MERGE_HELD":
+                        return None  # the release asks
                     if e.code == "CHECKS_REQUIRED" and self._unchecked(c, pid, tid):
                         return "check it"
                     raise
@@ -4068,6 +4155,8 @@ class FlowService:
         p, t = self.project(c, pid), tasks.get(c, pid, tid)
         if t["status"] != "review":
             raise GateError(409, "NOT_IN_REVIEW", f"task {tid} is {t['status']}, not in review")
+        if until := merge_hold.held(c, pid).get(tid):
+            raise GateError(409, "MERGE_HELD", f"task {tid}: its merge waits for {until} to merge")
         self._take_over(c, p, tid)
         merge.require_review(c, pid, tid, auto_review=self.auto_review)
         last = acceptance.is_test_task(c, p, t)  # its test result comes from the merge check below
@@ -4889,6 +4978,9 @@ class FlowService:
             c.execute("UPDATE task SET status_before_stuck = 'building' WHERE project_id = ? AND id = ?", (pid, tid))
             c.commit()  # no caller of after_decision commits
             return {"kept_for": tid}
+        if retry.merge_rejections_in_a_row(c, pid, tid) >= retry.MERGE_REJECTIONS_CAP:
+            self._later(self._stop_rejected_merges, pid, tid, a)
+            return {"stopped": tid}
         self._later(self._send_back, pid, tid, text)
         return {"sent_back": tid}
 
@@ -5080,6 +5172,7 @@ class FlowService:
         """Merge here, or run `how` (the step of a merge on GitHub), and do what its refusal asks for."""
         try:
             r = self._merge_on_checked_main(c, pid, tid, how)
+            self._later(self.release_holds, pid)
         except merge.NewGateNeeded as moved:  # nothing was merged: a new gate shows what the branch is now
             if moved.commit != branch_sha(self.project(c, pid)["repo_path"], tasks.get(c, pid, tid)["branch"]):
                 self._later(self._auto_merge_request, pid, tid)  # checks the new commit first, if none ran on it
@@ -5705,6 +5798,8 @@ class FlowService:
                 await self._drop_kept_tips(pid, ev["task_id"])
                 if ev.get("status") == "cancelled":
                     self._later(self._withdraw_changes, pid, ev["task_id"])
+            if pid and ev.get("kind") == "task" and ev.get("status") in ("cancelled", "stuck"):
+                self._later(self.release_holds, pid)  # a hold that names this task acts now
             if pid and ev.get("kind") == "task" and ev.get("status") not in (None, *plan_scope.RUNNING):
                 self._later(self.deliver_planner_notes, pid)  # a build that ended frees the notes that wait for it
             if not pid or not self.advisor_auto:
@@ -6153,6 +6248,10 @@ class FlowService:
         return fx
 
     def _gate_effects(self, c, a: dict) -> dict:
+        if a["gate"] == "merge" and a.get("status") == "withdrawn" and c.execute(
+                "SELECT 1 FROM merge_hold WHERE project_id = ? AND gate_id = ?", (a["project_id"], a["id"])).fetchone():
+            self._later(self.release_holds, a["project_id"])  # the named task can have merged already
+            return {}
         if a["gate"] == scenario_change.GATE:
             out = scenario_change.decided(c, a)
             if test_task := out.pop("test_task", None):

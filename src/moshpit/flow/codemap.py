@@ -38,12 +38,12 @@ def _names(source: str) -> list[str]:
     return out
 
 
-def code_map(repo: str, ref: str, max_chars: int = MAX_CHARS) -> str:
-    """One line per file; Python files list their public names. Cut at max_chars."""
+def code_map(repo: str, ref: str, max_chars: int = MAX_CHARS, only: set[str] | None = None) -> str:
+    """One line per file; Python files list their public names. Cut at max_chars. `only`: these files and no other."""
     # -z: names come as they are, NUL-separated, so an accented name is not quoted and the skip prefixes match
     names_out = _git(repo, "ls-tree", "-r", "-z", "--name-only", ref).decode("utf-8", "surrogateescape")
     files = [f for f in names_out.split("\0")
-             if f and not f.startswith(SKIP_PREFIXES)]
+             if f and not f.startswith(SKIP_PREFIXES) and (only is None or f in only)]
     lines = []
     for f in files:
         line = shown(f)

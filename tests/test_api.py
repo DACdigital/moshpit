@@ -210,6 +210,25 @@ def test_audit_pagination(client, project):
     assert len(rest["items"]) == 2 and rest["nextCursor"] is None
 
 
+@pytest.mark.parametrize("cursor", ["99999999999999999999", "-1"])
+def test_audit_cursor_out_of_range_is_refused_with_a_422(client, project, cursor):
+    """The cursor goes into sqlite as an int64: one past that edge raises OverflowError and the route answers 500, a
+    negative one is taken and matches nothing. Both are bad requests: a 422 that names the field."""
+    r = client.get(f"/v1/projects/demo/audit?cursor={cursor}")
+    assert r.status_code == 422, r.text
+    err = r.json()["error"]
+    assert err["code"] == "VALIDATION_ERROR"
+    assert any(d.startswith("query.cursor: ") for d in err["details"]), err["details"]
+
+
+def test_audit_cursor_at_the_int64_edge_is_still_a_valid_request(client, project):
+    """The control for the bound above: the largest cursor sqlite can hold is still a good request, and newest first
+    it gives the same page as no cursor at all."""
+    plain = client.get("/v1/projects/demo/audit").json()
+    edge = client.get(f"/v1/projects/demo/audit?cursor={2 ** 63 - 1}").json()
+    assert edge == plain and edge["items"]
+
+
 def test_worktree_endpoint_and_audit(client, project, repo):
     client.post("/v1/projects/demo/tasks", json={"title": "x"})
     r = client.post("/v1/projects/demo/tasks/T-1/worktree")

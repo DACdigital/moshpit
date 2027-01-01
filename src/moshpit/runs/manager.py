@@ -31,7 +31,8 @@ from moshpit.marks import from_person, unmark
 from moshpit.events import EventBus, append_run_event
 from moshpit.flow import evidence as task_evidence
 from moshpit.flow import browser as browser_driver
-from moshpit.flow import chat_card, hygiene, lead_chat, mobilecheck, retry, stall, start_queue, team_findings
+from moshpit.flow import built_text, chat_card, hygiene, lead_chat, mobilecheck, retry, stall, start_queue, team_findings
+from moshpit.flow import reading as stored_reading
 from moshpit.flow import snapshot as commit_copy
 from moshpit.flow.builder_prompt import builder_prompt, kept_note
 from moshpit.gates import tasks as gate_tasks
@@ -211,6 +212,12 @@ class RunError(Exception):
 
 
 _short_reason = short_reason  # the scrubber lives in privacy.py, so the worker adapter can use it too
+
+
+def _without_report(call: dict) -> dict:
+    """A reader's report call with no input: the report as the model wrote it is not kept, only the checked and
+    scrubbed one."""
+    return {**call, "input": {}} if call.get("name") == f"mcp__moshpit__{reader.REPORT_TOOL}" else call
 
 
 def _start_failure(e: BaseException) -> str:
@@ -547,6 +554,7 @@ class _Live:
     handoff_attempts: int = 0
     note_builder: Callable[[], str] | None = None  # moshpit builds the handoff file at the switch, not before
     on_switch: Callable[[str | None, str | None], Any] | None = None  # async (new run id, error)
+    reading_told: bool = False  # the reading has heard that this reader run is over
     successor: str | None = None  # the run that already took over; this run only has to end
     shadow: bool = False  # starts next to a live predecessor: it does not write the shared agent row until it is live
     stopping: bool = False  # the switch is ending this run for the handoff: too late to abort the handoff
@@ -716,6 +724,7 @@ class RunManager:
         # (project, stopped=, dropped=): a lead ended or was dropped and no lead is left or on its way
         self.lead_gone_hook: Callable = lambda project_id, **how: None
         self.lead_worked_hook: Callable = lambda project_id: None  # the lead finished a turn in which it did something
+        self.reader_ended_hook: Callable | None = None  # (project, run, exit reason, its copy): flow/readers
         self._restarting: dict[str, str] = {}  # exit hook key -> project, while the hook may still start a new lead
         self._closing = False  # the server is stopping: the next start looks at what the lead runs left
 
@@ -1483,6 +1492,36 @@ class RunManager:
         lv = self.live.get((pid, run_id))
         return bool(lv and (lv.ending or lv.exit_reason))
 
+    def has_run(self, pid: str, run_id: str | None) -> bool:
+        """The run is queued, launching, live or still ending."""
+        return (pid, run_id) in self.live or (pid, run_id) in self._finishing or any(
+            (e.project_id, e.run_id) == (pid, run_id) for e in [*self.queue, *self._starting.values()])
+
+    def holds(self, pid: str, agent_id: str) -> bool:
+        """A start of the agent would be refused now: a stop, a pause or a seat that waits."""
+        return bool(self._blocked(pid, None, agent_id, False, stops.asked()))
+
+    @staticmethod
+    def _is_reader(run: "_Entry | _Live") -> bool:
+        """Only a run that says it has the reader's role is one: code that ends a run needs no role for the others."""
+        return getattr(run, "role_id", None) == reader.ROLE
+
+    def _reader_ended(self, run: "_Entry | _Live", reason: str, folder: str | None = None) -> None:
+        """Tell the reading that a reader run is over, nothing for another run. Never raises: ending the run matters
+        more."""
+        if self._is_reader(run) and self.reader_ended_hook:
+            try:
+                self.reader_ended_hook(run.project_id, run.run_id, reason, folder)
+            except Exception:
+                log.exception("the end of reader run %s was not recorded", run.run_id)
+
+    def _tell_reading(self, live: _Live) -> None:
+        """Once for each run, and before it stops counting as running: else the reading takes its area for one that
+        nothing told of."""
+        if self._is_reader(live) and not live.reading_told:
+            live.reading_told = True
+            self._reader_ended(live, live.exit_reason or "completed", live.entry.snapshot)
+
     def busy_agents(self, pid: str) -> set[str]:
         """The agents with a live, queued or still launching run."""
         return {v.agent_id for k, v in self.live.items() if k[0] == pid} | \
@@ -1832,6 +1871,7 @@ class RunManager:
                 if getattr(e, "code", None) == stops.STOPPED:  # cut off by a stop: as one still queued, not a failure
                     self._set_agent(nxt.project_id, nxt.agent_id, status="paused", step=None)
                     self._ready_again(nxt)
+                    self._reader_ended(nxt, "stopped")
                     if nxt.lead:
                         self._chat_given_back(nxt.project_id, nxt.run_id)
                     continue
@@ -2089,6 +2129,8 @@ class RunManager:
             Path(cast(str, seat.config_dir)).mkdir(parents=True, exist_ok=True)
             local_env, warning = models.local_env(target[0], target[1])
         tools = _Tools(self, live)
+        with self._db() as c:  # the tool that reads What's built: a signed project, and a role that gets the page
+            tools.built = role["id"] not in built_text.NO_TOOL and built_text.signed(c, project)
         budget = setup["budget"]
         self._refuse_stopped(e)  # again, after the last await: a stop may have come while this start waited
         self._claim_kept_note(e)  # the role's kept note rides this start's prompt, claimed once at the launch moment
@@ -2206,6 +2248,7 @@ class RunManager:
             self._event(e.project_id, e.run_id, "error", {"kind": kind, "message": message})
             self._set_agent(e.project_id, e.agent_id, status="paused" if kind == "auth" else "failed", step=message)
         self._count_failed_run(e.project_id, e.agent_id, e.run_id, f"the run did not start ({kind})")
+        self._reader_ended(e, "failed")
 
     def _seat(self, c, agent: dict) -> Seat:
         """The seat of a run: the agent's own, else the project owner's (never the ambient login of the server)."""
@@ -2482,6 +2525,8 @@ class RunManager:
         payload = dict(ev.data)
         if kind == "system":
             payload["event"] = ev.kind
+        if ev.kind == "tool_call":
+            payload = _without_report(payload)
         refusal = self._question_refusal(live.project_id) if ev.kind == "question" else None
         if refusal:
             payload["handed_back"] = True
@@ -3033,6 +3078,7 @@ class RunManager:
         try:
             await self._finish_steps(live)
         finally:  # every end path tells the flow, also when a step above raised. Each hook is guarded on its own.
+            self._tell_reading(live)  # when a step above raised before it was told
             self._finishing.discard((live.project_id, live.run_id))  # raised or not: the run is not finishing any more
             self._handing.pop((live.project_id, live.run_id), None)
             if live.role_id == "reviewer" and live.task_id and not live.shadow and self.flow:
@@ -3128,6 +3174,7 @@ class RunManager:
             self._lead_exited(live, live.run_id, reason)  # else the old run's end reports it, once the old lead is gone
         if live.lead:
             self._lead_gone(live.project_id, stopped=reason == "stopped")
+        self._tell_reading(live)  # before the queue: its next area does not wait for other runs to start
         self._finishing.discard((live.project_id, live.run_id))  # before other runs start: that can take a minute
         await self._drain()
 
@@ -3332,7 +3379,7 @@ class RunManager:
                     (live.project_id, sid, live.run_id)).fetchone())
         for call in [] if live.entry.done_only else t.tool_calls:  # a tool name is the model's text too
             if call["id"] not in logged:
-                self._event(live, None, "tool_call", {**call, "source": "transcript"})
+                self._event(live, None, "tool_call", {**_without_report(call), "source": "transcript"})
         if t.tokens_out > u["o"] + prev["o"]:
             d = {"tokens_in": max(0, t.tokens_in - u["i"] - prev["i"]),
                  "tokens_out": max(0, t.tokens_out - u["o"] - prev["o"]),
@@ -3635,6 +3682,7 @@ class RunManager:
                     self._set_agent(pid, q.agent_id, status="paused", step=None)
                     self._ready_again(q)
                     self._no_review(q)
+                    self._reader_ended(q, "stopped")
                     if q.lead:
                         self._chat_given_back(pid, run_id)
                         self._lead_gone(pid, stopped=True, dropped=True)
@@ -3740,6 +3788,7 @@ class RunManager:
         self.queue.clear()
         for e in queued:
             self._set_agent(e.project_id, e.agent_id, status="paused", step=None)
+            self._reader_ended(e, "stopped")
             if e.lead:
                 self._chat_given_back(e.project_id, e.run_id)
         for pid in {e.project_id for e in queued if e.lead}:  # a live lead's own end says it for its project
@@ -3822,6 +3871,7 @@ class RunManager:
     def recover(self) -> None:
         """After a restart no process is alive: mark leftover running runs interrupted."""
         scratch.sweep(self.run_dir)
+        commit_copy.sweep(self.run_dir)
         try:
             uvcache.prune(self.run_dir, keep=self._kept_caches(), tag=self.cache_tag)
         except (OSError, sqlite3.Error) as ex:
@@ -3985,6 +4035,7 @@ class _Tools:
 
     def __init__(self, mgr: RunManager, live: _Live):
         self.m, self.lv = mgr, live
+        self.built = False  # whether this run has the tool that reads What's built
         self._browsing = asyncio.Lock()  # one call of a run in a thread: the others wait without one
 
     async def status(self, text: str) -> str:
@@ -4135,6 +4186,12 @@ class _Tools:
                                             reason, dev)
         return (f"{a['id']} waits for the PO. Go on with other work; the answer comes as a message. Do not try to "
                 "install it another way.")
+
+    async def built_read(self, area: str) -> str:
+        """One area of What's built, as data. The tool is offered to a signed project only (`built`)."""
+        with self.m._db() as c:
+            project = c.execute("SELECT id, repo_path FROM project WHERE id = ?", (self.lv.project_id,)).fetchone()
+            return built_text.area_text(c, project, area)
 
     async def html_text(self, path: str) -> str:
         """Read an HTML file of the run's own workdir as text, so agents need no sed for mockups."""
@@ -4482,8 +4539,9 @@ class _Tools:
     async def reading_write(self, report: Any) -> str:
         if self.lv.role_id != reader.ROLE:
             raise PermissionError("only the code reader reports a reading")
-        reader.check_report(report)
-        raise ValueError("no reading is waiting for this report")  # nothing asks for one yet
+        with self.m._db() as c:
+            stored_reading.take_report(c, self.lv.project_id, self.lv.run_id, report, cast(str, self.lv.entry.snapshot))
+        return "The report is stored."
 
     def _fetcher_only(self) -> None:
         if self.lv.role_id != "fetcher":
@@ -4523,9 +4581,9 @@ class _Tools:
         return out
 
     async def decide(self, approval_id: str, decision: str, reason: str, inside_scope: bool | None = None,
-                     to_person: bool = False) -> str:
-        if decision not in ("approve", "reject"):
-            raise ValueError("decision must be approve or reject")
+                     to_person: bool = False, until: str | None = None) -> str:
+        if decision not in ("approve", "reject", "hold"):
+            raise ValueError("decision must be approve, reject or hold")
         self._lead_only()
         read, upto = self.lv.reading.get(approval_id, (None, 0))
         if read is not None:
@@ -4534,7 +4592,7 @@ class _Tools:
                     read = None  # not read to the end
         out = await self.m.gate.decide(approval_id, decision, reason, self.lv.agent_id,
                                        project_id=self.lv.project_id, inside_scope=inside_scope,
-                                       to_person=to_person, seen=read)
+                                       to_person=to_person, seen=read, until=until)
         return json.dumps(out)
 
     async def escalate(self, approval_id: str, recommendation: str) -> str:
