@@ -16,13 +16,18 @@ export default function FirstTests({ pid, tick }: { pid: string; tick: number })
 function Run({ ran }: { ran: FirstTestRun }) {
   const red = ran.outcome === 'red' ? ran.red : null
   const unnamed = ran.outcome === 'red' && !red
-  return (
-    <section className="card ran" aria-label="Tests on main" style={{ marginTop: 14 }}>
-      <div className="eyebrow">Tests on main</div>
-      {ran.outcome === 'green' && <p className="detail">All tests passed on main.</p>}
+  const head = <h2 className="sec">Tests before the first task</h2>
+  const label = 'Tests before the first task'
+  if (ran.outcome === 'green') {
+    return <>{head}<section className="card" aria-label={label}><p className="detail">All tests passed on main.</p></section></>
+  }
+  return (<>
+    {head}
+    <section className="card ran" aria-label={label}>
       {ran.outcome === 'not_run' && <p className="detail">The tests did not run on main, so nothing is known about them: {ran.reason}.</p>}
       {red && <>
         <p className="detail">{red.length === 1 ? '1 test is red' : `${red.length} tests are red`} on main.</p>
+        <p className="detail">{red.length === 1 ? 'It was' : 'They were'} red before moshpit changed anything.</p>
         <details open={red.length <= 5}>
           <summary>Red tests</summary>
           <ul className="attach-files">{red.slice(0, MAX_NAMES).map((n) => <li key={n}><code>{n}</code></li>)}</ul>
@@ -30,11 +35,11 @@ function Run({ ran }: { ran: FirstTestRun }) {
         </details>
       </>}
       {unnamed && <p className="detail">The tests failed on main. moshpit could not read which tests are red, so here is the end of the run.</p>}
-      {ran.log_tail && ran.outcome !== 'green' && <details open={unnamed}>
+      {ran.log_tail && <details open={unnamed}>
         <summary>End of the run</summary>
         <pre>{ran.log_tail}</pre>
       </details>}
       <p className="detail"><code>{ran.command}</code>{ran.setup && <> after <code>{ran.setup}</code></>}, version {ran.commit.slice(0, 7)}, <Time ts={ran.ran_at} /></p>
     </section>
-  )
+  </>)
 }

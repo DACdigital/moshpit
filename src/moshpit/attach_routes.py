@@ -179,6 +179,8 @@ def get(aid: str, request: Request, conn: sqlite3.Connection = Conn) -> dict:
 @router.get("/projects/{pid}/first-tests")
 def project_first_tests(pid: str, conn: sqlite3.Connection = Conn) -> dict:
     """The stored test run on main for the project's page; None when none ran. Reads only the store."""
+    if not conn.execute("SELECT 1 FROM project WHERE id = ?", (pid,)).fetchone():
+        raise GateError(404, "PROJECT_NOT_FOUND", f"project '{pid}' not found")
     return {"first_tests": first_tests.view(conn, pid)}
 
 

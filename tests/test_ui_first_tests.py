@@ -83,7 +83,7 @@ def home(request, server, browser):  # noqa: F811
         page.goto(f"{base}/#/p/{PID}")
         page.reload()  # from the same address a goto loads nothing anew
         expect(page.get_by_role("heading", name="Invoice desk").first).to_be_visible()
-        return page.get_by_role("region", name="Tests on main")
+        return page.get_by_role("region", name="Tests before the first task")
 
     yield app, commit, open_home, page
     close_page(page)
@@ -98,16 +98,49 @@ def shot(page, name):
         page.screenshot(path=f"{SHOTS}/{name}-{page.viewport_size['width']}.png", full_page=True)
 
 
+def test_the_route_answers_404_for_a_project_that_is_not_there(server, browser):  # noqa: F811
+    base, _, _ = server
+    page = browser.new_page()
+    try:
+        answer = page.request.get(f"{base}/v1/projects/no-such-project/first-tests")
+        assert answer.status == 404 and "PROJECT_NOT_FOUND" in answer.text()
+    finally:
+        close_page(page)
+
+
 def test_the_red_tests_are_named(home):
     app, commit, open_home, page = home
     store(app, commit, "red", red=[LONG, "tests/test_tax.py::test_rounds"], log="2 failed in 1.2s", announce=False)
     card = open_home()
+    expect(page.get_by_role("heading", name="Tests before the first task")).to_be_visible()
     expect(card).to_contain_text("2 tests are red on main.")
+    expect(card).to_contain_text("They were red before moshpit changed anything.")
     expect(card.get_by_role("listitem")).to_have_text([LONG, "tests/test_tax.py::test_rounds"])
     expect(card.get_by_text("2 failed in 1.2s")).to_be_hidden()  # folded: the names say it
     expect(card).to_contain_text(f"npm test after npm ci, version {commit[:7]}")
     assert sideways(page) <= 0
     shot(page, "first-tests-named")
+
+
+def test_more_than_five_names_are_folded(home):
+    app, commit, open_home, page = home
+    names = [f"tests/test_tax.py::test_rounds_{n}" for n in range(6)]
+    store(app, commit, "red", red=names, log="6 failed", announce=False)
+    card = open_home()
+    expect(card).to_contain_text("6 tests are red on main.")
+    expect(card.get_by_text(names[0])).to_be_hidden()
+    expect(card.get_by_text("6 failed")).to_be_hidden()
+    shot(page, "first-tests-folded")
+    card.get_by_text("Red tests").click()
+    expect(card.get_by_role("listitem")).to_have_text(names)
+
+
+def test_all_passed_is_one_line(home):
+    app, commit, open_home, page = home
+    store(app, commit, "green", red=[], log="12 passed", announce=False)
+    card = open_home()
+    expect(card).to_have_text("All tests passed on main.")  # the whole card: no run, command or list
+    shot(page, "first-tests-passed")
 
 
 def test_a_red_run_without_names_shows_the_run(home):
