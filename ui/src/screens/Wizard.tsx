@@ -6,7 +6,7 @@ import { Icon } from '../lib/avatar'
 import { DEFAULT_MAX_AGENTS, PRIORITIES, PRIORITY_HELP, globalLimitText } from '../lib/limits'
 import { useStore } from '../store'
 import { ErrorBox, PageHead } from '../ui'
-import { SourceForm, kindName } from './Sources'
+import { SourceForm, kindName, draftReady, emptyDraft, firstRefKind, type FormDraft } from './Sources'
 
 const FALLBACK_TYPES: ProjectType[] = [
   { id: 'generic', name: 'Generic software', description: 'A normal app or service.' },
@@ -57,6 +57,8 @@ export default function Wizard() {
   const [srcs, setSrcs] = useState<SourceDraft[]>([])
   const [creating, setCreating] = useState(false)
   const [fail, setFail] = useState<Fail | null>(null)
+  const [draft, setDraft] = useState<FormDraft | null>(null)  // the source form's draft, kept here so typed material outlives Back and Next: the form remounts every step
+  const [srcWait, setSrcWait] = useState(false)  // Create was pressed while the draft held unadded material: say to press Add instead of dropping it silently
   const [offer, setOffer] = useState<string | null>(null)  // the folder the check said holds code; null: no offer
   const [offerAttach, setOfferAttach] = useState<string | null>(null)  // the attach row the check named for that folder; null: no row waits for it
   const [offerErr, setOfferErr] = useState('')  // what a refused "Look at it first" said
@@ -72,6 +74,8 @@ export default function Wizard() {
   const toggle = (id: string) => setPicked(picked.includes(id) ? picked.filter((x) => x !== id) : [...picked, id])
   const list = types.data && types.data.length ? types.data : FALLBACK_TYPES
   const typesMissing = !!types.error && isMissing(types.error)
+  const formDraft = draft ?? emptyDraft(firstRefKind(kinds.data ?? []))  // the form's draft: the wizard owns it from the first render
+  const draftWaits = draftReady(formDraft, kinds.data ?? [], srcs.map((x) => x.ref))  // the Add button's own rule: true means material would be dropped by a create
 
   const [picking, setPicking] = useState(false)
   const [pickErr, setPickErr] = useState('')
@@ -176,6 +180,14 @@ export default function Wizard() {
       window.removeEventListener('offline', offline)
       setCreating(false)
     }
+  }
+
+  // The Create press: when the draft still holds material Add has not taken, keep the person on this step and say so.
+  // Nothing is dropped silently; clearing the fields (or pressing Add) makes the next press a plain create.
+  const press = () => {
+    if (draftWaits) { setSrcWait(true); return }
+    setSrcWait(false)
+    void submit()
   }
 
   // The answer was lost: the project may have been created before the connection dropped. Look for it once, and again
@@ -292,7 +304,7 @@ export default function Wizard() {
                 ))}
               </div>
             )}
-            <SourceForm kinds={kinds.data ?? []} have={srcs.map((x) => x.ref)} onAdd={(ds) => setSrcs([...srcs, ...ds])} />
+            <SourceForm kinds={kinds.data ?? []} have={srcs.map((x) => x.ref)} onAdd={(ds) => setSrcs([...srcs, ...ds])} draft={formDraft} onDraft={setDraft} />
           </div>
         </>)}
         {fail && (
@@ -303,12 +315,15 @@ export default function Wizard() {
             </div>
           ) : undefined} />
         )}
+        {step === 3 && srcWait && draftWaits && (
+          <span className="help" role="alert" style={{ color: 'var(--coral, inherit)' }}>What you typed is not added yet. Press Add to add it, or clear the fields to create without it.</span>
+        )}
         <div className="row" style={{ marginTop: 16 }}>
           {step > 1 ? <button className="btn btn-line" onClick={() => setStep(step - 1)}>Back</button> : <Link to="/" className="btn btn-line">Cancel</Link>}
           <span className="grow" />
           {step < 3
             ? <button className="btn btn-go" disabled={(step === 1 && (!ok1 || offer !== null)) || (step === 2 && !ok2)} onClick={next}>Next<Icon name="chevron" /></button>
-            : <button className="btn btn-go" disabled={creating || !ok1} onClick={submit}><Icon name="play" />{creating ? 'Creating' : msg.trim() ? 'Create and start Discovery' : 'Create project'}</button>}
+            : <button className="btn btn-go" disabled={creating || !ok1} onClick={press}><Icon name="play" />{creating ? 'Creating' : msg.trim() ? 'Create and start Discovery' : 'Create project'}</button>}
         </div>
       </div>
     </div>
