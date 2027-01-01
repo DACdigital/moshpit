@@ -489,7 +489,7 @@ def raise_gate(conn: sqlite3.Connection, bus, project_id: str, gate: str, title:
     audit.record(conn, project_id, "raised approval", "approval", aid,
                  {"gate": gate, "title": title, "configured_mode": decision.configured_mode,
                   "mode": decision.mode, "level": decision.level, "action": action}, **who)
-    if phase_id:
+    if phase_id and "milestone_design" not in payload:  # a round's design moves no phase
         phases.mark_at_gate(conn, project_id, phase_id, aid)
     a = get(conn, project_id, aid)
     if auto:

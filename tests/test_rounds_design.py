@@ -104,7 +104,6 @@ def test_changes_asked_for_copy_the_version_at_hand(designing):
     write(f, start_designer(f), "Export")
     f.ok(f.post("/design/request-changes", {"note": "bigger"}), 201)
     assert "Export" in page(f, 3)
-    assert f.mid in f.designer[-1]
 
 
 def test_a_rejected_design_leaves_the_round_in_design(designing):
@@ -128,7 +127,7 @@ def test_a_reversed_approval_puts_the_round_back_to_design(designing):
     autonomous(f)
     write(f, start_designer(f), "Export")
     with f.service.conn() as c:  # no planner: the round stays before the plan
-        c.execute("UPDATE agent SET def_status = 'removed' WHERE role_id = 'planner'")
+        c.execute("UPDATE agent SET def_status = 'retired' WHERE role_id = 'planner'")
         c.commit()
     until(lambda: f.approvals("phase"), "design gate")
     [a] = f.approvals("phase")

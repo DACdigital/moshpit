@@ -18,6 +18,7 @@ import yaml
 from moshpit import audit, db
 from moshpit.flow import render
 from moshpit.flow.discovery import publish
+from moshpit.gates import phases
 from moshpit.flow.gitio import REPO_LOCK, FileKept, GitReadError, commit_paths, head_blob, restore_file, snapshot
 from moshpit.privacy import agent_error, scrub_paths
 from moshpit.gates.errors import GateError
@@ -415,11 +416,17 @@ def record_finished(conn: sqlite3.Connection, pid: str, version: int, run_id: st
     conn.commit()
 
 
-def _refuse_closed(conn: sqlite3.Connection, pid: str, version: int) -> None:
-    """Screens change only in Design, and only while the version has no open or approved gate: what is approved
-    is what was shown."""
+def is_open(conn: sqlite3.Connection, pid: str) -> bool:
+    """Design work may be done: the project is in Design, or a milestone round is in its design step."""
     phase = conn.execute("SELECT current_phase FROM project WHERE id = ?", (pid,)).fetchone()[0]
-    if phase != "design":
+    return phase == "design" or phases.round_in_design(conn, pid) is not None
+
+
+def _refuse_closed(conn: sqlite3.Connection, pid: str, version: int) -> None:
+    """Screens change only while design is open, and only while the version has no open or approved gate: what is
+    approved is what was shown."""
+    phase = conn.execute("SELECT current_phase FROM project WHERE id = ?", (pid,)).fetchone()[0]
+    if not is_open(conn, pid):
         raise GateError(409, "WRONG_PHASE", f"the project is in phase '{phase}', not 'design': screens cannot change")
     if gated(conn, pid, version):
         raise GateError(409, "DESIGN_GATE", f"design v{version} is waiting for approval or approved: screens cannot "
@@ -557,19 +564,22 @@ def rerender(conn, bus, project: dict, version: int, *, actor_id: str) -> dict:
     return {"version": version, "rendered": len(screens) - len(errors), "errors": errors}
 
 
-def next_version(conn, bus, project: dict, *, actor_id: str, actor_type: str = "human") -> int:
-    """Start version n+1 as a copy of the latest one, so the designer edits instead of starting over."""
+def next_version(conn, bus, project: dict, *, actor_id: str, actor_type: str = "human",
+                 round_no: int | None = None) -> int:
+    """Start version n+1 as a copy of the latest one, so the designer edits instead of starting over. The first version
+    of a milestone round (`round_no`) is a copy of the accepted one instead, or empty when none was accepted."""
     pid, repo = project["id"], Path(project["repo_path"])
     cur = current_version(conn, pid)
-    if not cur:
+    if not cur and round_no is None:
         raise GateError(409, "NO_DESIGN", "there is no design version yet")
-    new = cur + 1
+    new = (cur or 0) + 1
+    source = cur if round_no is None else accepted_version(conn, pid)
     old: dict[str, bytes | None] = {}
     wrote: dict[str, bytes | None] = {}
     try:  # plain files only, read and written below a no-follow walk: a link an agent left is never followed
-        for name in plain_files_under(repo, vparts(cur)):
+        for name in plain_files_under(repo, vparts(source)) if source else []:
             try:
-                data = read_bytes_under(repo, vparts(cur), name)
+                data = read_bytes_under(repo, vparts(source), name)
             except ReadError:  # swapped for a link or a FIFO since the listing: left out
                 continue
             rel = f".moshpit/design/v{new}/{name}"
@@ -580,8 +590,9 @@ def next_version(conn, bus, project: dict, *, actor_id: str, actor_type: str = "
         raise GateError(422, "UNSAFE_DESIGN_PATH", "the design folder or a file in it is a link, not a plain file, "
                         "or not valid") from None
     _ensure_row(conn, pid, new)
-    commit = _commit_version(repo, new, f"Design v{new}: start from v{cur}", old, wrote)
-    audit.record(conn, pid, "started design version", "design", f"v{new}", {"from": cur, "commit": commit},
+    commit = _commit_version(repo, new, f"Design v{new}: start from v{source}", old, wrote) if wrote else None
+    audit.record(conn, pid, "started design version", "design", f"v{new}",
+                 {"from": source, "commit": commit, **({} if round_no is None else {"round": round_no})},
                  actor_type=actor_type, actor_id=actor_id)
     conn.commit()
     publish(bus, pid, "design", event="version", version=new)
