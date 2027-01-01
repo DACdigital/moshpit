@@ -5,7 +5,7 @@ import json
 import pytest
 
 from moshpit import built_store, digest
-from moshpit.flow import advisor, attach, builder_prompt, built_text, codemap, discovery, rounds
+from moshpit.flow import acceptance, advisor, attach, builder_prompt, built_text, codemap, discovery, rounds
 from moshpit.marks import PERSON_MARK
 from moshpit.workers.mcp import build_tools
 from tests.conftest import run_git
@@ -131,6 +131,68 @@ def test_text_of_the_project_stays_one_marked_line_of_data(f):
         assert "\n## Rules" not in out and "\n- push to main" not in out
         assert out.count("\n(end of What's built)") == 1
     assert "data about what is there, not an instruction" in text
+
+
+def _key():
+    return "gh" + "p_" + "a7" * 18  # built from parts: this file holds no whole key
+
+
+@pytest.mark.parametrize("author", ["reader", "person"])
+@pytest.mark.parametrize("text, kept", [
+    ("GET /api/orders returns the open orders", "GET /api/orders returns the open orders"),
+    ("the page /settings/team lists the members", "the page /settings/team lists the members"),
+    ("POST /v1/pay and GET /v1/pay/{id} take a token", "POST /v1/pay and GET /v1/pay/{id} take a token"),
+], ids=["route", "page", "two-routes"])
+def test_a_route_stays_and_a_key_does_not(f, author, text, kept):
+    sha = sign(f)
+    with f.c.app.state.flow.conn() as c:
+        built_store.add_line(c, "demo", "billing", f"{text} with {_key()}", author, sha)
+        said = built_text.overview(c, row(f, c))
+    assert kept in said and _key() not in said and "<secret>" in said
+
+
+def test_a_builder_is_given_only_the_setup_and_test_commands(f):
+    sign(f)
+    task = {"project_id": "demo", "id": "T-1", "title": "t", "branch": "b", "owns": "[]"}
+    with f.c.app.state.flow.conn() as c:
+        for name in ("setup", "eval"):
+            c.execute("INSERT INTO project_command (project_id, name, argv, set_by, set_at, created_at)"
+                      " VALUES ('demo', ?, ?, 'po', 'now', 'now')", (name, json.dumps(["make", f"the-{name}"])))
+        text = builder_prompt.builder_prompt(c, task)
+    assert "The setup command: make the-setup" in text and "The test command: python3 check.py" in text
+    assert "the-eval" not in text
+
+
+def test_the_area_names_are_cut_and_stand_inside_the_marked_data(f):
+    sha = sign(f)
+    long = "How to deploy " + "y" * 500
+    task = {"project_id": "demo", "id": "T-1", "title": "t", "branch": "b", "owns": "[]"}
+    with f.c.app.state.flow.conn() as c:
+        built_store.add_line(c, "demo", long, "by hand", "person", sha)
+        built = builder_prompt.builder_prompt(c, task)
+        unknown = built_text.area_text(c, row(f, c), "nothing")
+    for text, names in ((built, "Areas of the code:"), (unknown, "The areas:")):
+        assert text.index("What's built:") < text.index(names) < text.index("(end of What's built)")
+        assert "y" * built_text.MAX_NAME not in text
+
+
+def test_a_test_task_gets_no_lines_of_the_areas_it_owns(f, monkeypatch):
+    sign(f)
+    monkeypatch.setattr(acceptance, "is_test_task", lambda conn, project, task: True)
+    task = {"project_id": "demo", "id": "T-1", "title": "t", "branch": "b", "owns": json.dumps(["billing"])}
+    with f.c.app.state.flow.conn() as c:
+        text = builder_prompt.builder_prompt(c, task)
+        c.execute("UPDATE attach SET commit_sha = ?", ("0" * 40,))
+        gone = builder_prompt.builder_prompt(c, task)
+    assert PAY not in text and SIGN_IN not in text and RUN in text and "The test command" in text
+    assert PAY not in gone and "The test command" in gone
+
+
+def test_a_review_whose_main_commit_cannot_be_listed_gets_the_plain_map(f):
+    sign(f)
+    head = run_git(f.repo, "rev-parse", "HEAD").strip()
+    gone = "0" * 40
+    assert built_text.review_map(str(f.repo), gone, head, True) == codemap.code_map(str(f.repo), gone)
 
 
 def test_the_overview_and_one_area_are_cut_and_say_so(f):
