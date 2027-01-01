@@ -16,8 +16,10 @@
 .built-box details + details { border-top: 1px solid var(--seam-soft); }
 .built-acts { display: flex; flex-wrap: wrap; gap: 8px; }
 .built-acts [aria-pressed="true"] { border-color: var(--gold); color: var(--gold); }
-.built-own { display: flex; gap: 8px; align-items: center; }
-.built-own input { flex: 1; min-width: 0; }
+.built-own { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.built-own input { flex: 1 1 200px; min-width: 0; }
+.built-why { font-size: 14px; color: var(--text-2); }
+.built-box summary small.built-unsaved { margin-left: auto; color: var(--gold); }
 .built-box .errbox { margin: 10px 0; }
 .built-box .built-hold { color: var(--text); font-weight: 600; }
 .built-running { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 16px; }

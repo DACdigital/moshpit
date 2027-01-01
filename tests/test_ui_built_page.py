@@ -378,3 +378,21 @@ def test_leaving_the_page_is_warned_only_with_unsaved_text(opened):
     page.wait_for_function(warns)
     box(page, "Parts").get_by_role("button", name="Discard").click()
     page.wait_for_function(f"!({warns})")
+
+
+def test_a_typed_text_for_an_area_line_changed_elsewhere_stays(opened, site):
+    from playwright.sync_api import expect
+
+    page = opened(DESKTOP)
+    areas = box(page, "Areas of the code")
+    areas.get_by_role("button", name="Correct").click()
+    areas.get_by_role("textbox").fill("app.py starts the web server.")
+    conn = db.connect(site.path)
+    try:
+        built_store.correct(conn, AID, "L-9", "app.py is the entry point.")
+        conn.commit()
+    finally:
+        conn.close()
+    areas.get_by_role("button", name="Save").click()
+    page.get_by_role("button", name="Load the page again").click()
+    expect(areas.get_by_role("textbox", name="Text you have not saved")).to_have_value("app.py starts the web server.")
