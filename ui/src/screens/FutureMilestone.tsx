@@ -1,5 +1,5 @@
 import { useCallback, useRef, useState, type DragEvent, type ReactNode } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { api, ApiError, startFailText, type FutureBody, type RoadmapPhase } from '../api'
 import { Confirm, ErrorBox, Modal, screenPath } from '../ui'
 
@@ -18,8 +18,8 @@ function useBusyClose(onClose: () => void) {
 }
 
 /** A milestone kept for later: a name, a goal and rough features. `movers` and `children` are the page's reorder controls. */
-export function FutureCard({ m, next, onEdit, onPlan, movers, children, onDrop }: {
-  m: RoadmapPhase; next: boolean; onEdit: () => void; onPlan?: () => void; movers?: ReactNode; children?: ReactNode; onDrop: (e: DragEvent) => void
+export function FutureCard({ m, next, onEdit, onPlan, onStart, round, movers, children, onDrop }: {
+  m: RoadmapPhase; next: boolean; onEdit: () => void; onPlan?: () => void; onStart?: () => void; round?: string; movers?: ReactNode; children?: ReactNode; onDrop: (e: DragEvent) => void
 }) {
   return (
     <article className="card future" aria-label={`${m.id} ${m.name}`} onDragOver={(e) => e.preventDefault()} onDrop={onDrop}>
@@ -33,7 +33,9 @@ export function FutureCard({ m, next, onEdit, onPlan, movers, children, onDrop }
       <p>{m.goal}</p>
       {m.features && m.features.length > 0 && <ul>{m.features.map((f, i) => <li key={i}>{f}</li>)}</ul>}
       {children}
+      {round && <p><Link to={round}>It is being prepared: see the step it is in</Link></p>}
       <div className="row wrap">
+        {onStart && <button type="button" className="btn btn-go btn-sm" onClick={onStart}>Start {m.id}</button>}
         <button type="button" className="btn btn-line btn-sm" onClick={onEdit}>Edit</button>
         {onPlan && <button type="button" className="btn btn-line btn-sm" onClick={onPlan}>Plan this now</button>}
       </div>
@@ -78,6 +80,8 @@ export function PlanBox({ pid, m, onClose, onStarted }: { pid: string; m: Roadma
 /** Keeps a new milestone for later, or changes or removes a kept one (`m`). `onClose` must not change between renders:
  * the dialog would take the focus again. */
 export function FutureForm({ pid, m, onClose, onSaved }: { pid: string; m: RoadmapPhase | null; onClose: () => void; onSaved: () => void }) {
+  const nav = useNavigate()
+  const [keptAs, setKeptAs] = useState('')  // "Start now" kept it and the start was refused: never keep it twice
   const [name, setName] = useState(m?.name ?? '')
   const [goal, setGoal] = useState(m?.goal ?? '')
   const [features, setFeatures] = useState((m?.features ?? []).join('\n'))
@@ -86,7 +90,7 @@ export function FutureForm({ pid, m, onClose, onSaved }: { pid: string; m: Roadm
   const [err, setErr] = useState<{ error: unknown; what: string } | null>(null)
   const lines = features.split('\n').map((l) => l.trim()).filter(Boolean)
   const tooMany = lines.length > MAX_FEATURES || lines.some((l) => l.length > MAX_FEATURE)
-  const ready = !busy && !tooMany && !!name.trim() && !!goal.trim()
+  const ready = !busy && !keptAs && !tooMany && !!name.trim() && !!goal.trim()
 
   const send = async (call: () => Promise<unknown>, what = 'Not saved.') => {
     setBusy(true); setErr(null); setRemoving(false)
@@ -95,6 +99,18 @@ export function FutureForm({ pid, m, onClose, onSaved }: { pid: string; m: Roadm
   const save = () => {
     const body: FutureBody = { name: name.trim(), goal: goal.trim(), features: lines }
     void send(() => (m ? api.editFuture(pid, m.id, body) : api.addFuture(pid, body)))
+  }
+
+  const startNow = async () => {
+    setBusy(true); setErr(null)
+    let mid = ''
+    try {
+      mid = (await api.addFuture(pid, { name: name.trim(), goal: goal.trim(), features: lines })).id
+      await api.startRound(pid, mid)
+      nav(screenPath(pid, 'round'))
+    } catch (error) {
+      setKeptAs(mid); setErr({ error, what: mid ? `Kept as ${mid}, but not started.` : 'Not saved.' }); setBusy(false)
+    }
   }
 
   if (m && removing) {
@@ -119,11 +135,12 @@ export function FutureForm({ pid, m, onClose, onSaved }: { pid: string; m: Roadm
         </div>
         {tooMany && <ErrorBox error={new Error(`At most ${MAX_FEATURES} features, ${MAX_FEATURE} characters each.`)} />}
         {err ? <ErrorBox error={err.error} what={err.what} /> : null}
-        {!m && <p className="meta">For later costs nothing: no agent works on it.</p>}
+        {!m && <p className="meta">For later costs nothing: no agent works on it. Start now asks you a few questions first.</p>}
         <div className="row">
           {m && <button type="button" className="btn btn-line start" disabled={busy} onClick={() => setRemoving(true)}>Remove</button>}
-          <button type="button" className="btn btn-line" disabled={busy} onClick={close}>Cancel</button>
-          <button type="submit" className="btn btn-go" disabled={!ready}>{m ? 'Save' : 'Keep for later'}</button>
+          <button type="button" className="btn btn-line" disabled={busy} onClick={keptAs ? onSaved : close}>{keptAs ? 'Close' : 'Cancel'}</button>
+          <button type="submit" className={m ? 'btn btn-go' : 'btn btn-line'} disabled={!ready}>{m ? 'Save' : 'Keep for later'}</button>
+          {!m && <button type="button" className="btn btn-go" disabled={!ready} onClick={startNow}>Start now</button>}
         </div>
       </form>
     </Modal>

@@ -1,0 +1,165 @@
+"""The round page, the start card and "Start now" in a real browser at 390 and 1280. The server's answers about the
+round are given by the test and every action is caught: no agent starts here. The server side is in test_rounds_page.
+
+Skipped when playwright, a browser or ui/dist is missing."""
+
+from pathlib import Path
+
+import pytest
+
+from tests.test_ui_mobile import DIST, browser  # noqa: F401  (the browser fixture)
+from tests.ui_demo import DEMO_ID, seed_demo
+from tests.ui_routes import close_page
+from tests.ui_server import serve
+
+SHOTS: Path | None = None  # set by hand to keep pictures of the page
+
+ROUND = {"number": 1, "status": "questions", "mid": "M3", "name": "Find old tickets",
+         "goal": "The desk finds an old answer in under a minute.", "features": ["Search by word", "Filter by customer"],
+         "delivers": None, "screens": False, "built": ["R-1 Tickets"], "sections": 18, "changes": [], "card": None,
+         "working": None, "stopped": None}
+SIGN = {**ROUND, "status": "sign", "delivers": "A word finds tickets.", "screens": True,
+        "card": {"id": "P-1", "mode": "human"},
+        "changes": [{"section": "scope", "title": "Scope", "doc": "brief", "was": "Phase 2: answer from one page",
+                     "text": "Phase 2: answer from one page\nPhase 3: find old tickets by word and by customer"},
+                    {"section": "out_of_scope", "title": "Out of scope", "doc": "brief", "was": "Search in old tickets",
+                     "text": "Search inside attachments"}]}
+
+
+@pytest.fixture
+def base(tmp_path):
+    if not (DIST / "index.html").exists():
+        pytest.skip("ui/dist is not built (cd ui && npm run build)")
+    from moshpit.api import create_app
+
+    seed_demo(tmp_path / "m.db", tmp_path / "repo")
+    with serve(create_app(tmp_path / "m.db", ui_dist=DIST)) as url:
+        yield url
+
+
+@pytest.fixture(params=[390, 1280])
+def page(request, browser):  # noqa: F811
+    p = browser.new_page(viewport={"width": request.param, "height": 900})
+    p.width = request.param
+    yield p
+    close_page(p)
+
+
+def posts(page, pattern, status=200, body=None):
+    """Requests that would start or decide something, caught and recorded."""
+    got = []
+
+    def answer(route):
+        if route.request.method != "POST":
+            return route.fallback()
+        got.append((route.request.url.split("/v1/projects/", 1)[-1], route.request.post_data_json))
+        route.fulfill(status=status, json={} if body is None else body)
+
+    page.route(pattern, answer)
+    return got
+
+
+def shown(page, round_):
+    page.route("**/round", lambda r: r.fulfill(json={"round": round_}))
+
+
+def look(page, name):
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    if SHOTS:
+        page.screenshot(path=SHOTS / f"9-{name}-{page.width}.png", full_page=True)
+
+
+def button(page, name):
+    return page.get_by_role("button", name=name, exact=True)
+
+
+def test_the_questions_of_the_round_are_answered_on_its_page(base, page):
+    agents = page.request.get(f"{base}/v1/projects/{DEMO_ID}").json()["agents"]
+    analyst = next(a["id"] for a in agents if a["role_id"] == "analyst")
+    asked = {"id": "Q-1", "gate": "stuck", "status": "open", "mode": "human", "title": "q", "agent_id": analyst,
+             "created_at": "2027-01-01T10:00:00+00:00",
+             "payload": {"number": 41, "question": "Should search also read the answers?", "why": "It decides the index."}}
+    shown(page, ROUND)
+    page.route("**/approvals?*", lambda r: r.fulfill(json={"items": [asked]}))
+    decided = posts(page, "**/decide")
+    dropped = posts(page, "**/round/drop")
+    page.goto(f"{base}/#/p/{DEMO_ID}/round")
+    page.get_by_role("heading", name="M3 Find old tickets").wait_for()
+    page.get_by_text("Built: R-1 Tickets").wait_for()
+    page.get_by_label("Your answer to Q-41").fill("Both")
+    look(page, "questions")
+    button(page, "Answer").click()
+    page.get_by_text("Sent.").wait_for()
+    assert decided[0][1]["answer"] == "Both"
+    button(page, "Drop this round").click()
+    button(page, "Drop it").click()
+    page.wait_for_load_state("networkidle")
+    assert len(dropped) == 1
+
+
+def test_the_change_is_shown_line_by_line_and_signed(base, page):
+    shown(page, SIGN)
+    decided = posts(page, "**/decide")
+    page.goto(f"{base}/#/p/{DEMO_ID}/round")
+    page.get_by_text("2 of 18 sections. The others stay word for word.").wait_for()
+    added = page.locator("pre.diff .add")
+    assert "+ Phase 3: find old tickets by word and by customer" in added.first.inner_text()
+    assert page.locator("pre.diff .del").first.inner_text().startswith("- Search in old tickets")
+    page.get_by_text("writes these 2 sections and starts the design").wait_for()
+    look(page, "sign")
+    button(page, "Send back").click()
+    page.get_by_role("dialog").get_by_label("Note").fill("Too wide.")
+    page.get_by_role("dialog").get_by_role("button", name="Send back").click()
+    page.wait_for_load_state("networkidle")
+    button(page, "Sign it").click()
+    page.wait_for_load_state("networkidle")
+    assert [(b["outcome"], b.get("note")) for _, b in decided] == [("reject", "Too wide."), ("approve", None)]
+
+
+def test_a_refused_restart_is_said_on_the_page(base, page):
+    shown(page, {**ROUND, "stopped": "analyst"})
+    got = posts(page, "**/round/retry", 409, {"error": {"code": "START_FAILED", "message": "the analyst could not start"}})
+    page.goto(f"{base}/#/p/{DEMO_ID}/round")
+    page.get_by_role("heading", name="The analyst stopped").wait_for()
+    button(page, "Start it again").click()
+    page.get_by_role("alert").get_by_text("the analyst could not start").wait_for()
+    look(page, "stopped")
+    assert len(got) == 1
+
+
+def start_card(page):
+    def answer(route):
+        body = route.fetch().json()
+        body["action"] = {"kind": "idle", "title": "M2 is done. What is next?", "screen": None, "primary": "Start M3",
+                          "detail": "M3 Find old tickets is next on the roadmap.", "do": "start_milestone", "item": "M3"}
+        route.fulfill(json=body)
+
+    page.route("**/next", answer)
+
+
+def test_the_home_card_starts_the_next_milestone(base, page):
+    shown(page, ROUND)
+    start_card(page)
+    started = posts(page, "**/start", 201)
+    page.goto(f"{base}/#/p/{DEMO_ID}")
+    button(page, "Start M3").wait_for()
+    look(page, "home")
+    button(page, "Start M3").click()
+    page.get_by_role("heading", name="M3 Find old tickets").wait_for()
+    assert started[0][0] == f"{DEMO_ID}/roadmap/future/M3/start"
+
+
+def test_something_else_can_be_started_now(base, page):
+    shown(page, ROUND)
+    start_card(page)
+    kept = posts(page, "**/roadmap/future", 201, {"id": "M3"})
+    started = posts(page, "**/start", 201)
+    page.goto(f"{base}/#/p/{DEMO_ID}")
+    button(page, "Something else").click()
+    dialog = page.get_by_role("dialog", name="What do you want next?")
+    dialog.get_by_label("Name").fill("German customers")
+    dialog.get_by_label("What should be better then?").fill("A German ticket is understood.")
+    look(page, "start-now")
+    dialog.get_by_role("button", name="Start now").click()
+    page.get_by_role("heading", name="M3 Find old tickets").wait_for()
+    assert (len(kept), len(started)) == (1, 1)

@@ -268,8 +268,10 @@ def reset_run(conn: sqlite3.Connection, pid: str, number: int, role: str) -> Non
 
 def planner_scope(conn: sqlite3.Connection, pid: str, run_id: str | None) -> sqlite3.Row | None:
     """The round this planner run plans or has planned, with the milestone's name; None for every other run. The run
-    and those that go on from it stay with that milestone after the round is closed."""
-    rows = conn.execute("SELECT * FROM milestone_round WHERE project_id = ? AND status IN ('plan', 'closed')"
+    and those that go on from it stay with that milestone after the round is closed, and while a reversed design
+    approval has the round back in design. After a new approval the run id of the stopped planner is cleared, and that
+    run no longer has a round."""
+    rows = conn.execute("SELECT * FROM milestone_round WHERE project_id = ? AND status IN ('design', 'plan', 'closed')"
                         " AND planner_run IS NOT NULL AND planner_run != '' ORDER BY number DESC", (pid,)).fetchall()
     row = next((r for r in rows if is_run(conn, pid, r, "planner", run_id)), None) if run_id else None
     if not row:
