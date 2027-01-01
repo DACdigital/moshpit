@@ -176,6 +176,14 @@ def get(aid: str, request: Request, conn: sqlite3.Connection = Conn) -> dict:
             "left_out_total": len(cut_areas["left_out"])}
 
 
+@router.get("/projects/{pid}/first-tests")
+def project_first_tests(pid: str, conn: sqlite3.Connection = Conn) -> dict:
+    """The stored test run on main for the project's page; None when none ran. Reads only the store."""
+    if not conn.execute("SELECT 1 FROM project WHERE id = ?", (pid,)).fetchone():
+        raise GateError(404, "PROJECT_NOT_FOUND", f"project '{pid}' not found")
+    return {"first_tests": first_tests.view(conn, pid)}
+
+
 def close(conn: sqlite3.Connection, pid: str, aid: str, actor: str, state: str = "skipped",
           action: str = "skipped reading") -> None:
     """The yes, in the transaction that makes or saves project `pid`: it starts in Build, with no Discovery. A project

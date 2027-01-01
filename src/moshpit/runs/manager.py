@@ -31,7 +31,8 @@ from moshpit.marks import from_person, unmark
 from moshpit.events import EventBus, append_run_event
 from moshpit.flow import evidence as task_evidence
 from moshpit.flow import browser as browser_driver
-from moshpit.flow import built_text, chat_card, hygiene, lead_chat, mobilecheck, retry, stall, start_queue, team_findings
+from moshpit.flow import built_text, chat_card, directions, hygiene, lead_chat, mobilecheck, retry, stall, start_queue, team_findings
+from moshpit.flow import built_update
 from moshpit.flow import reading as stored_reading
 from moshpit.flow import snapshot as commit_copy
 from moshpit.flow.builder_prompt import builder_prompt, kept_note
@@ -4551,7 +4552,9 @@ class _Tools:
         if self.lv.role_id != reader.ROLE:
             raise PermissionError("only the code reader reports a reading")
         with self.m._db() as c:
-            stored_reading.take_report(c, self.lv.project_id, self.lv.run_id, report, cast(str, self.lv.entry.snapshot))
+            if not built_update.take_report(c, self.lv.project_id, self.lv.run_id, report):
+                stored_reading.take_report(c, self.lv.project_id, self.lv.run_id, report,
+                                           cast(str, self.lv.entry.snapshot))
         return "The report is stored."
 
     def _fetcher_only(self) -> None:
@@ -4561,6 +4564,11 @@ class _Tools:
     async def verdict_write(self, best: bool, summary: str, tradeoffs: list[str]) -> str:
         self._lead_only()
         return await self._flow().verdict_write(self.lv.project_id, self.lv.agent_id, best, summary, tradeoffs)
+
+    async def directions_write(self, request: str, found: list) -> str:
+        self._lead_only()
+        with self.m._db() as c:
+            return directions.write(c, self.m.bus, self.lv.project_id, request, found, agent_id=self.lv.agent_id)
 
     async def feasibility_write(self, version: int, verdict: str, notes: str) -> str:
         self._architect_only()

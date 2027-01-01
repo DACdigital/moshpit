@@ -49,7 +49,11 @@ export default function DesignReview() {
     if (await act.run(() => api.designAddComment(pid, { ...draft, text: dtext.trim(), version: v.version }))) { setDraft(null); cm.reload(); q.reload() }
   }
   const feas = v?.feasibility
-  const phaseIsDesign = detail?.current_phase === 'design'
+  const designOpen = !!q.data?.open  // the Design phase, or a milestone's round in Build
+  const start = () => act.run(() => api.designStart(pid)).then(q.reload)
+  const round = q.data?.round
+  const copyOf = round?.copy_of  // the current version is still that one: starting the designer is the next move
+  const offerStart = !!round && v?.version === q.data?.current && v.screens.length > 0 && !q.data.start_refused
   const askChanges = (note?: string) => { setDlg(null); act.run(() => api.designRequestChanges(pid, note)).then(() => { q.reload(); cm.reload() }) }
   const dead = v?.dead_links ?? []
 
@@ -57,17 +61,19 @@ export default function DesignReview() {
     <>
       <PageHead title="Design review" sub="Album art: look at the mockups">
         {v && <>
+          {offerStart && <button className={`btn ${copyOf ? 'btn-go' : 'btn-line'}`} disabled={act.busy} onClick={start} title="The designer changes these screens for the new milestone"><Icon name="play" />Start the design</button>}
           <button className="btn btn-line" disabled={act.busy || open.length === 0} onClick={() => setDlg('changes')} title="Send the open pins to the designer for the next version"><Icon name="rework" />Request changes{open.length ? ` (${open.length})` : ''}</button>
-          <button className="btn btn-line" disabled={act.busy || !phaseIsDesign || v.version !== q.data?.current || v.screens.length === 0} onClick={() => setDlg('clickable')} title="Ask the designer to link the screens in the next version"><Icon name="play" />Make it clickable</button>
-          <button className="btn btn-go" disabled={act.busy || v.screens.length === 0} onClick={() => setDlg('approve')} title={v.screens.length === 0 ? 'Nothing to approve: this version has no screens' : undefined}><Icon name="check" />Approve v{v.version}</button>
+          <button className="btn btn-line" disabled={act.busy || !designOpen || v.version !== q.data?.current || v.screens.length === 0} onClick={() => setDlg('clickable')} title="Ask the designer to link the screens in the next version"><Icon name="play" />Make it clickable</button>
+          <button className={`btn ${copyOf ? 'btn-line' : 'btn-go'}`} disabled={act.busy || v.screens.length === 0} onClick={() => setDlg('approve')} title={v.screens.length === 0 ? 'Nothing to approve: this version has no screens' : undefined}><Icon name="check" />Approve v{v.version}</button>
         </>}
       </PageHead>
+      {round && <p className="muted" style={{ overflowWrap: 'anywhere' }}>For milestone {round.name}.{copyOf ? ` v${q.data?.current} is still a copy of v${copyOf}${offerStart ? ': start the design to change it' : ''}.` : ''}</p>}
       <Guard loading={q.loading && !q.data} error={q.error} what="the design">
         {versions.length === 0 ? (
           <Empty icon="image" title="No mockups yet"
-            action={<button className="btn btn-go btn-big" disabled={act.busy || !phaseIsDesign} onClick={() => act.run(() => api.designStart(pid)).then(q.reload)}><Icon name="play" />Start the design</button>}>
+            action={<button className="btn btn-go btn-big" disabled={act.busy || !designOpen} onClick={start}><Icon name="play" />Start the design</button>}>
             The designer makes clickable mockups from the signed brief, and screenshots show here as versions you can pin notes on.
-            {!phaseIsDesign && <> The project is still in {detail?.current_phase ?? 'an earlier phase'}. Sign the brief first.</>}
+            {!designOpen && <> The project is still in {detail?.current_phase ?? 'an earlier phase'}. Sign the brief first.</>}
           </Empty>
         ) : v && (
           <>
@@ -86,11 +92,11 @@ export default function DesignReview() {
                 : <div className="muted" style={{ marginTop: 6 }}>When a new version is saved, the architect checks it against the architecture and leaves a note here.</div>}
             </div>
             {v.screens.length === 0 ? <Empty icon="image" title="No screens in this version"
-              action={v.version !== q.data?.current || !phaseIsDesign ? undefined : q.data.start_refused
+              action={v.version !== q.data?.current || !designOpen ? undefined : q.data.start_refused
                 ? <Link className="btn btn-line btn-big" to={`/p/${pid}/runs`}>Open Runs</Link>
-                : <button className="btn btn-go btn-big" disabled={act.busy} onClick={() => act.run(() => api.designStart(pid)).then(q.reload)}><Icon name="play" />Start the design</button>}>
+                : <button className="btn btn-go btn-big" disabled={act.busy} onClick={start}><Icon name="play" />Start the design</button>}>
               Nothing to approve yet: screenshots appear when the designer saves screens.
-              {v.version === q.data?.current && phaseIsDesign && q.data.start_refused && <div style={{ marginTop: 6 }}>No new start now: {q.data.start_refused}.</div>}</Empty> : (
+              {v.version === q.data?.current && designOpen && q.data.start_refused && <div style={{ marginTop: 6 }}>No new start now: {q.data.start_refused}.</div>}</Empty> : (
               <>
               {dead.length > 0 && <div className="note" style={{ marginBottom: 14, overflowWrap: 'anywhere' }}>{dead.length === 1 ? '1 link leads' : `${dead.length}${dead.length >= MAX_DEAD ? ' or more' : ''} links lead`} nowhere: {dead.map((d) => `${d.from} -> ${d.to}`).join(', ')} (a link needs {'<screen-id>.html'})</div>}
               <div className="shots">

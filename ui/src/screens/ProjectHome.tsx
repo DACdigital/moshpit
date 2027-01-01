@@ -10,10 +10,12 @@ import { UncheckedNotes } from '../lib/unchecked'
 import { WaiveAcceptance, WaiveScenarios } from '../lib/waive'
 import { PHASE_FUN, useStore } from '../store'
 import { Bar, Empty, ErrorBox, Guard, Loading, PageHead, PhaseBar, Time, screenPath, useAction } from '../ui'
+import { FutureForm } from './FutureMilestone'
 import { AgentDetail } from './AgentDetail'
 import { CommandsCard, ToCommands } from './Commands'
 import { CrewCard, CrewLink, crewSorted } from './CrewCard'
 import { FindingsList } from './Findings'
+import FirstTests from './FirstTests'
 import { Finished } from './Finished'
 import { PassCard } from './Pass'
 import { isOpenQuestion } from './Questions'
@@ -212,6 +214,7 @@ export default function ProjectHome() {
         </section>
       )}
       {next?.merge_waits && next.merge_waits.length > 0 && <MergeWaits pid={pid!} waits={next.merge_waits} onDone={nextQ.reload} />}
+      <FirstTests key={`first-tests ${pid}`} pid={pid!} tick={tick} />  {/* not `pid`: Replan is keyed so */}
       {!act && !nextLate && (
         <Empty icon="disc" title="No next step yet" action={<Link to={`/p/${pid}/discovery`} className="btn btn-go">Open Discovery</Link>}>
           The next step for this project shows here as one big button once the backend can tell it. Start with Discovery.
@@ -257,6 +260,8 @@ function MoveButton({ pid, act, onDone, onSaid, folded, beside }: { pid: string;
   const [note, setNote] = useState(() => drafts.get(pid) ?? '')  // what is wanted of more work: the planner does not start without it
   const write = (text: string) => { drafts.set(pid, text); setNote(text) }
   const more = act.do === 'plan_more'
+  const [adding, setAdding] = useState(false)
+  const closeAdding = useCallback(() => setAdding(false), [])
   const plan = act.do === 'plan'
   // the first planning carries the wish; a replan card on an existing plan starts as on main
   const first = plan && (act.kind === 'plan' || act.kind === 'setup')
@@ -275,6 +280,7 @@ function MoveButton({ pid, act, onDone, onSaid, folded, beside }: { pid: string;
         const started = await api.planningStart(pid, more ? note.trim() : undefined, more ? taken : first ? wish.map((n) => n.id) : []).catch((e) => { notesChanged(); setAsks((e instanceof ApiError && { PLANNER_ASKS_PO: 'inbox', PLANNER_ASKS: 'approvals' }[e.code]) || ''); throw e })
         if (started.status === 'failed') throw new Error(startFailText(started.exit_reason))  // a failed start says so and keeps what was typed
       }
+      if (act.do === 'start_milestone') { await api.startRound(pid, act.item!); nav(screenPath(pid, 'round')) }
       if (act.do === 'sync') { await api.syncProject(pid); onSaid('The project was synced.') }
       if (act.do === 'dispatch') {
         const r = await api.dispatch(pid)
@@ -293,6 +299,13 @@ function MoveButton({ pid, act, onDone, onSaid, folded, beside }: { pid: string;
   // the gold is for the button that starts the work; Sync, shown once planning started, is outlined
   const cls = act.do === 'sync' ? 'btn btn-line btn-big' : 'btn btn-go btn-big'
   const button = <button className={cls} disabled={run.busy || (more && !note.trim() && !taken.length) || (first && (notes.loading || !!notes.error))} onClick={go}>{act.primary}<Icon name="chevron" /></button>
+  if (act.do === 'start_milestone') return (
+    <>
+      <div className="move-acts">{button}<button className="btn btn-line btn-big" onClick={() => setAdding(true)}>Something else</button>{beside}</div>
+      {run.error && <ErrorBox error={run.error} />}
+      {adding && <FutureForm pid={pid} m={null} onClose={closeAdding} onSaved={() => { closeAdding(); onDone() }} />}
+    </>
+  )
   if (more && folded && !opened) return <div className="move-acts"><button className="btn btn-go btn-big" onClick={() => setOpened(true)}>{act.primary}</button>{beside}</div>
   return (
     <>

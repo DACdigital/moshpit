@@ -429,6 +429,7 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
     # Off, and nothing in the product sets it: first a reader runs with the real CLI, and nothing but the readers
     # may work on a project that nobody signed for (flow/reading_page.py).
     app.state.reading_on = False
+    app.state.updates_on = False  # the update of What's built after a merge: off until its page is there
     install_compare_routes(app)
     install_time_routes(app)
     install_appraisal_routes(app)

@@ -501,6 +501,19 @@ def test_an_estimate_that_is_not_yaml_is_reported(ready):
     assert len(gave_up(f)) == 1 and "not valid YAML" in gave_up(f)[0]
 
 
+def test_an_estimate_of_no_shape_does_not_stop_the_gate(ready):
+    """The gate's read asks only whether an estimate is there, so a file a person edited into no shape is no reason for
+    the gate to refuse: what is missing is named as usual, and the shape is refused by name where the estimate is read."""
+    f = ready
+    flow = f.c.app.state.flow
+    with flow.conn() as c:
+        discovery.update_section(c, flow.bus, flow.project(c, "demo"), "goal", None, False,
+                                 actor_type="human", actor_id="me", doc="brief")
+    estimate_file(f).write_text("epics:\n  - 1\n")
+    step(f)
+    assert "brief" in gave_up(f)[0] and "epic" not in gave_up(f)[0] and gates(f) == []
+
+
 def test_nothing_is_reported_while_the_gate_is_open(ready):
     f = ready
     f.ok(f.post("/discovery/sign"), 201)

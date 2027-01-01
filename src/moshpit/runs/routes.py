@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 
 from moshpit import db
 from moshpit import agent_counts, seat, stops
+from moshpit.flow.built_update import Updates
 from moshpit.flow.readers import Readers
 from moshpit.lead import LeadAgent
 from moshpit.loader import DEFAULT_MAX_AGENTS, LoadError, load_definition
@@ -322,6 +323,10 @@ def install(app: FastAPI, adapter=None, gate=None, data_dir: Path | None = None,
     mgr.recover()
     app.state.readers = readers = Readers(lambda: app.state.runs)  # reading_routes.py starts and stops a reading
     app.router.on_startup.append(readers.resume)
+    app.state.updates = updates = Updates(lambda: app.state.runs, lambda: app.state.updates_on, app.state.bus)
+    readers.other_ended = updates.ended
+    app.router.on_startup.append(updates.start)
+    app.router.on_shutdown.append(updates.close)
 
     @app.exception_handler(RunError)
     async def _run_error(_: Request, e: RunError):
