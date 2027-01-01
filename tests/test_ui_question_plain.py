@@ -77,7 +77,7 @@ def serve(tmp_path):
                 made += questions.raise_batch(conn, EventBus(), DEMO_ID, questions.check_batch(spec),
                                               role="backend-dev", agent_id=agent, run_id=None, task_id=None)
                 continue
-            title = f"PO: {spec['question']}" if gate == "question" else f"Question: {spec['question']}"
+            title = f"PO: {spec.get('question', '')}" if gate == "question" else f"Question: {spec.get('question', '')}"
             made.append(approvals.raise_gate(conn, EventBus(), DEMO_ID, gate, title[:200], role="backend-dev",
                                              agent_id=agent, payload=spec).approval)
         conn.close()
@@ -349,12 +349,42 @@ def test_a_decided_pass_card_shows_the_answer_and_not_the_leads_recommendation(s
         card = page.locator("article.pass").filter(has_text=PLAIN_Q).first
         text = card.inner_text()
         assert AGENT_Q not in text and WHY in text and "Agent suggests" not in text
+        assert text.count(PLAIN_Q) == 1, "the version written for the person is shown twice: as the title and again under it"
         folded = card.locator("details")
         assert folded.count() == 1 and folded.first.locator("summary").inner_text().strip() == SUMMARY
         folded.first.locator("summary").click()
         assert AGENT_Q in card.inner_text()
         text = card.inner_text()
         assert f"Answer: {OPTS[1]}" in text and f"Why: {REC}" not in text
+        fits(page)
+    finally:
+        close_page(page)
+
+
+def test_a_question_with_no_option_list_draws_no_empty_option_box(serve, browser):
+    """A question the agent asked without an option list — and a run moshpit parked as stuck with its reason — leave
+    the person typing the answer. No empty option box is drawn above that box on the PO inbox, on Open questions or
+    on Home, where the same cards go through the pass card."""
+    base_url, path, made = serve([("question", {"question": AGENT_Q}),
+                                  ("stuck", {"question": AGENT_Q, "recommendation": REC}),
+                                  ("stuck", {"reason": "the run gave up", "last_message": "I cannot go on"})])
+    page = browser.new_page(viewport={"width": 1280, "height": 900})
+    try:
+        page.goto(url(base_url, "inbox"))
+        open_screen(page, "inbox")
+        card = card_on(page, "inbox")
+        assert AGENT_Q in card.inner_text(), "the inbox card is not this question"
+        assert card.locator("div.qopts").count() == 0, "an empty option box is drawn above the answer"
+        assert card.get_by_label("Your answer").count() == 1, "the person cannot type an answer"
+        page.goto(url(base_url, "questions"))
+        open_screen(page, "questions")
+        card = card_on(page, "questions")
+        assert AGENT_Q in card.inner_text(), "the open questions card is not this question"
+        assert card.locator("div.qopts").count() == 0, "an empty option box is drawn above the answer"
+        page.goto(f"{base_url}/#/p/{DEMO_ID}")
+        page.get_by_role("heading", name="Backstage passes waiting").wait_for()
+        page.locator("article.pass").first.wait_for()
+        assert page.locator("div.qopts").count() == 0, "an empty option box is drawn on a pass with no option list"
         fits(page)
     finally:
         close_page(page)
