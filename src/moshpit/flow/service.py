@@ -597,10 +597,11 @@ class FlowService:
             info = sources.add(p, kind, ref, note, added_by=self.actor, content=content)
             audit.record(c, pid, "added discovery source", "source", info["id"],
                          {"kind": kind, "status": info["status"]}, actor_id=self.actor)
+            made = c.execute("SELECT last_insert_rowid()").fetchone()[0]  # the notice's own creation, before later steps insert
             c.commit()
         publish(self.bus, pid, "discovery", event="source", id=info["id"], status=info["status"])
         if info["status"] == "fetched":
-            self._spawn(self._tell_discovery(pid, info))
+            self._spawn(self._tell_discovery(pid, info, made))
         return info
 
     def add_links(self, pid: str, text: str, note: str = "") -> dict:
@@ -687,9 +688,10 @@ class FlowService:
             info = sources.save_snapshot(p, sid, title, content, fetched_by=f"{agent_id} ({run_id})")
             audit.record(c, pid, "fetched discovery source", "source", sid, {"chars": info["chars"], "sha256": info["sha256"]},
                          actor_type="agent", actor_id=agent_id)
+            made = c.execute("SELECT last_insert_rowid()").fetchone()[0]  # the notice's own creation, before later steps insert
             c.commit()
         publish(self.bus, pid, "discovery", event="source", id=sid, status="fetched")
-        self._spawn(self._tell_discovery(pid, {**info, "path": discovery.rel("sources", f"{sid}.md")}))
+        self._spawn(self._tell_discovery(pid, {**info, "path": discovery.rel("sources", f"{sid}.md")}, made))
         left = sources.pending(p["repo_path"])
         return (f"saved {sid} ({info['chars']} characters). " + (f"Still pending: {', '.join(s_['id'] for s_ in left)}."
                 if left else "Nothing is pending. Call moshpit_done."), not left)
@@ -706,14 +708,28 @@ class FlowService:
         return (f"marked {sid} as failed. " + (f"Still pending: {', '.join(s_['id'] for s_ in left)}."
                 if left else "Nothing is pending. Call moshpit_done."), not left)
 
-    async def _tell_discovery(self, pid: str, info: dict) -> None:
-        """A new snapshot: tell the live analyst and architect (best effort; a fresh run reads it in its prompt)."""
+    async def _tell_discovery(self, pid: str, info: dict, made: int = 0) -> None:
+        """A new snapshot: tell the live analyst and architect. A role that cannot take it keeps the notice the
+        send-back way: the row carries the text to the role's next start, claimed once. With no live run nothing is
+        kept: a fresh run reads the sources in its prompt, so keeping would be a second delivery."""
         text = (f"New source [{info['id']}] is ready: {info.get('path')}. Read it and cite it where you use it. "
                 + sources.UNTRUSTED)
         for role in discovery.DOC_OF_ROLE:
-            if self.live_run(pid, role):
-                with contextlib.suppress(GateError, RunError):
-                    await self._deliver(pid, role, text, fresh=False)
+            if not self.live_run(pid, role):
+                continue  # nothing running for this role: its fresh run reads the sources in its prompt
+            why: dict[str, object] = {"tries": self.max_tries}
+            try:
+                run = await self._deliver(pid, role, text, fresh=False)
+            except (RunError, GateError) as e:  # refused at once: the row says why, not how often
+                run, why = None, {"reason": short_reason(e.message)}
+            if run is None:  # not delivered: the kept row carries the notice to the role's next start
+                with self.conn() as c:
+                    audit.record(c, pid, "fix note not delivered", "discovery", role,
+                                 {"text": text, "kind": "new source", "source": info["id"],
+                                  **({"made": made} if made else {}), **why},
+                                 actor_type="moshpit", actor_id="moshpit")
+                    c.commit()
+                    discovery.publish(self.bus, pid, "discovery", stage=discovery.state(c, self.project(c, pid))["stage"])
 
     def _human_event(self, c, pid: str, run_id: str, **payload) -> None:
         append_run_event(c, self.bus, pid, run_id, "system", {"event": "human_message", **payload})
@@ -760,15 +776,17 @@ class FlowService:
         return None
 
     def _kept_row(self, c, pid: str, role: str):
-        """The newest kept note of a role that no delivered or dropped row has consumed yet: newest by the notice's
-        own creation (the made rowid a kept row carries), so a notice that fails late does not outrank a newer one.
-        A row without its text is never claimed and never dropped: the mark stays, so a later round can still carry
-        it."""
+        """The newest kept note of a role that no delivered or dropped row has consumed yet: a person's note rides
+        before a source notice — a source notice is a reminder, its source is in every fresh run's prompt, a person's
+        note rides nowhere else — and within a kind, newest by the notice's own creation (the made rowid a kept row
+        carries), so a notice that fails late does not outrank a newer one. A row without its text is never claimed
+        and never dropped: the mark stays, so a later round can still carry it."""
         return c.execute("SELECT id, detail FROM audit_event WHERE project_id = ? AND action = 'fix note not"
                          " delivered' AND object_id = ? AND json_extract(detail, '$.text') IS NOT NULL AND id >"
                          " COALESCE((SELECT MAX(id) FROM audit_event WHERE project_id = ? AND object_id = ? AND"
-                         " action IN ('fix note delivered', 'fix note dropped')), 0) ORDER BY COALESCE(json_extract"
-                         "(detail, '$.made'), id) DESC, id DESC LIMIT 1",
+                         " action IN ('fix note delivered', 'fix note dropped')), 0) ORDER BY (COALESCE(json_extract"
+                         "(detail, '$.kind'), '') = 'new source') ASC, COALESCE(json_extract(detail, '$.made'), id)"
+                         " DESC, id DESC LIMIT 1",
                          (pid, role, pid, role)).fetchone()
 
     def _claim_kept(self, pid: str, role: str) -> dict | None:
