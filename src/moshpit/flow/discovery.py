@@ -210,6 +210,14 @@ def read_sections(repo: Path | str, doc: str, *, max_bytes: int | None = None) -
     return {k: "\n".join(v).strip() for k, v in out.items()}
 
 
+def _read_doc(repo: Path | str, doc: str) -> dict[str, str]:
+    """The section texts of one document; an unreadable file is refused by its name, as get_doc refuses it."""
+    try:
+        return read_sections(repo, doc)
+    except ReadError as e:
+        raise _refused(e, f"{doc}.md") from None
+
+
 def _write_doc(repo: Path, doc: str, sections: dict[str, str]) -> None:
     parts = [f"# {doc.capitalize()}\n"]
     for key, (title, _) in DOCS[doc].items():
@@ -257,10 +265,10 @@ def update_section(conn: sqlite3.Connection, bus, project: dict, section: str, t
     title = DOCS[doc][section][0]
     commit = None
     if text is None:
-        sections = read_sections(repo, doc)
+        sections = _read_doc(repo, doc)
     else:
         with REPO_LOCK:  # read, change and write as one step: a second writer must see this one's text
-            sections = read_sections(repo, doc)
+            sections = _read_doc(repo, doc)
             sections[section] = text.strip()
             with _saving(repo, f"{doc}.md"):
                 _write_doc(repo, doc, sections)
@@ -386,7 +394,7 @@ def estimate_print(repo: Path | str) -> dict[str, str]:
 
 def fingerprint(repo: Path | str) -> dict[str, str]:
     """The fingerprint of the brief, the architecture and the estimate as they are now."""
-    return print_of({k: v for doc in DOCS for k, v in read_sections(repo, doc).items()}) | estimate_print(repo)
+    return print_of({k: v for doc in DOCS for k, v in _read_doc(repo, doc).items()}) | estimate_print(repo)
 
 
 def changed_since(repo: Path | str, seen: dict[str, str], keys: list[str] | None = None) -> list[str]:
