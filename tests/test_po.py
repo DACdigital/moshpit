@@ -32,7 +32,9 @@ def asker(blocking: bool, question: str = Q, kind: str = "legal"):
     async def fn(client, text, tools):
         if text.startswith("Task"):
             client.reply = await tools.ask_po(question, "The cancel flow of the invented toy.", ["Yes", "No"],
-                                              "Yes, a free slot can be booked again.", blocking, kind)
+                                              "Yes, a free slot can be booked again.", blocking, kind,
+                                              why="The answer decides whether the slot is booked again.",
+                                              option_effects=["Yes: the slot is booked again.", "No: the slot stays free."])
             if not blocking:
                 commit_in(client.options.cwd, {"cancel.py": GOOD_ADD})
                 await tools.done("cancel done", [])

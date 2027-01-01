@@ -37,6 +37,7 @@ from moshpit.flow.builder_prompt import builder_prompt, kept_note
 from moshpit.gates import tasks as gate_tasks
 from moshpit.gates import approvals
 from moshpit.gates import questions as questions_mod
+from moshpit.gates import routing
 from moshpit.gates.engine import Decision as GateDecision
 from moshpit.gates.engine import Policy, decide_mode, load_policy, match_action
 from moshpit.gates.errors import GateError
@@ -147,6 +148,9 @@ STOPPED_NO_PROCESS = "stopped with no process behind it"  # agent step when a st
 RULES_FOOTER = (
     "\n\nYou work as a moshpit agent. Use moshpit_status for short progress notes, moshpit_ask when "
     "you need a decision (always with its kind), and call moshpit_done with a summary when the task is finished."
+    "\n\nA person who has not read the code or the plan reads this question. One question, one sentence. No ids, "
+    "file names, constants or commit numbers in the question or the options: say what the user of the product will "
+    "see. Say why a person must decide. For each option say what happens and who does the work."
     "\n\nKeep every chat message to a few lines. Never restate the brief, the task or the sources; "
     "no reminders, no sign-offs."
 )
@@ -3992,7 +3996,21 @@ class _Tools:
         self.m._event(self.lv, None, "system", {"event": "status", "text": text})
         return "ok"
 
-    async def ask(self, question: str, options: list[str], recommendation: str | None, kind: str | None = None) -> str:
+    def _person_route(self, kind: str | None) -> bool:
+        """Whether this question goes straight to a person, and must therefore say why and what each option does."""
+        lv = self.lv
+        with self.m._db() as c:
+            policy, autonomy = load_policy(c, lv.project_id)
+            return routing.goes_to_person(c, lv.project_id, kind=kind, role=lv.role_id,
+                                          lead_role=policy.lead_role, autonomy=autonomy)
+
+    def _ask_refusal(self, kind: str | None, why: str | None, option_effects: list[str] | None,
+                     options: list[str]) -> str:
+        """The fixed refusal for a direct ask that a person must read without why or without the effects, else ""."""
+        return questions_mod.check_ask(why, option_effects, options, to_person=self._person_route(kind))
+
+    async def ask(self, question: str, options: list[str], recommendation: str | None, kind: str | None = None,
+                  *, why: str | None = None, option_effects: list[str] | None = None) -> str:
         lv = self.lv
         late = getattr(self, "late_answers", {})
         if question in late:  # answered after a timeout (and sent as a message too): no second gate
@@ -4006,9 +4024,13 @@ class _Tools:
         if task is None:
             if questions_mod.needs_kind(kind, question, lv.kind_asked):
                 return f"Not asked: {questions_mod.KIND_ASK}, and send the question again."
+            refusal = self._ask_refusal(kind, why, option_effects, options)
+            if refusal:  # a person reads this question: nothing is written, so the agent may send it again
+                return f"Not asked: {refusal}. Send the question again with the field it names."
+            action = {"question": question, "options": options, "recommendation": recommendation, "kind": kind}
+            action.update({k: v for k, v in (("why", why), ("option_effects", option_effects)) if v is not None})
             self.m._event(lv, None, "question", {"via": "moshpit_ask", "question": question, "options": options})
-            task = asyncio.create_task(self.m._ask_gate(
-                lv, "stuck", {"question": question, "options": options, "recommendation": recommendation, "kind": kind}))
+            task = asyncio.create_task(self.m._ask_gate(lv, "stuck", action))
             lv.asks[question] = task
         task.waiting = getattr(task, "waiting", 0) + 1  # a caller collects the answer: no late message
         try:
@@ -4044,14 +4066,19 @@ class _Tools:
         t.add_done_callback(lv.gate_tasks.discard)
 
     async def ask_po(self, question: str, context: str, options: list[str], recommendation: str | None,
-                     blocking: bool, kind: str | None = None) -> str:
+                     blocking: bool, kind: str | None = None, *, why: str | None = None,
+                     option_effects: list[str] | None = None) -> str:
         lv = self.lv
         if lv.role_id == "fetcher":
             raise PermissionError("the source fetcher does not ask the PO")
         if questions_mod.needs_kind(kind, question, lv.kind_asked):
             return f"Not asked: {questions_mod.KIND_ASK}, and send the question again."
+        refusal = self._ask_refusal(kind, why, option_effects, options)
+        if refusal:  # the PO reads this question: nothing is written, so the agent may send it again
+            return f"Not asked: {refusal}. Send the question again with the field it names."
         out = self.m.flow.ask_po(lv.project_id, lv.agent_id, lv.run_id, lv.task_id, lv.role_id, question,
-                                 context, options, recommendation, blocking, kind) if self.m.flow else None
+                                 context, options, recommendation, blocking, kind, why=why,
+                                 option_effects=option_effects) if self.m.flow else None
         if out is None:
             raise RuntimeError("the project flow is not available")
         if "known" in out:
@@ -4537,10 +4564,31 @@ class _Tools:
                                        to_person=to_person, seen=read)
         return json.dumps(out)
 
-    async def escalate(self, approval_id: str, recommendation: str) -> str:
+    def _plain_fields(self, approval_id: str, recommendation: str, plain: dict | None) -> tuple[str, dict | None]:
+        """The fixed refusal for a question the lead escalates without its plain fields, and the fields to store.
+
+        A merge approval or a gave-up run is not a question: it keeps working with the recommendation alone and stores
+        nothing, so the card reads the agent's own text as before."""
+        lv = self.lv
+        with self.m._db() as c:
+            row = c.execute("SELECT gate, payload FROM approval WHERE id = ? AND project_id = ?",
+                            (approval_id, lv.project_id)).fetchone()
+        if row is None:  # the gate reports it
+            return "", plain
+        if not routing.asks_a_question(row["gate"], json.loads(row["payload"] or "{}")):
+            return "", None
+        try:
+            return "", questions_mod.check_plain(plain or {}, recommendation)
+        except questions_mod.QuestionError as err:
+            return str(err), None
+
+    async def escalate(self, approval_id: str, recommendation: str, *, plain: dict | None = None) -> str:
         self._lead_only()
+        refusal, checked = self._plain_fields(approval_id, recommendation, plain)
+        if refusal:  # a question a person reads: nothing is written, so the lead may send it again
+            return f"Not escalated: {refusal}. Send the question again with the field it names."
         out = await self.m.gate.escalate(approval_id, recommendation, self.lv.agent_id,
-                                         project_id=self.lv.project_id)
+                                         project_id=self.lv.project_id, plain=checked)
         return json.dumps(out)
 
     @property

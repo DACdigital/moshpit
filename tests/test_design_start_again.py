@@ -105,9 +105,12 @@ def test_switching_while_the_designer_works_marks_nothing(flow, busy):
         if busy == "in a turn":
             await hold_open(release)
         elif busy == "waiting for the PO":
-            await tools.ask_po("Which colour?", "c", ["red", "blue"], "red", True, "legal")
+            await tools.ask_po("Which colour?", "c", ["red", "blue"], "red", True, "legal",
+                               why="The colour decides the label.",
+                               option_effects=["red: ship the red label.", "blue: ship the blue label."])
         elif busy == "open ask":
-            await tools.ask("Which grid?", ["a", "b"], "a", "legal")
+            await tools.ask("Which grid?", ["a", "b"], "a", "legal", why="The grid decides what gets built.",
+                            option_effects=["a: build the a grid.", "b: build the b grid."])
 
     f.script.on["designer"] = works
     if busy == "rate limit pause":

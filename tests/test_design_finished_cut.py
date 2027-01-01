@@ -169,7 +169,8 @@ def test_a_turn_with_an_unanswered_question_marks_nothing(flow):
 
     async def asks(client, text, tools):
         await draws(client, text, tools)
-        await tools.ask("Which grid?", ["a", "b"], "a", "legal")
+        await tools.ask("Which grid?", ["a", "b"], "a", "legal", why="The grid decides what gets built.",
+                        option_effects=["a: build the a grid.", "b: build the b grid."])
 
     f.script.on["designer"] = asks
     run = start(f)

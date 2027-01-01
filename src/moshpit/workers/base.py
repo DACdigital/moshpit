@@ -154,8 +154,10 @@ class GateClient(Protocol):
         the documents the lead read, to approve the Discovery gate."""
         ...
 
-    async def escalate(self, approval_id: str, reason: str, decided_by: str, *, project_id: str) -> dict:
-        """Lead agent hands an open approval to the human (moshpit_escalate)."""
+    async def escalate(self, approval_id: str, reason: str, decided_by: str, *, project_id: str,
+                       plain: dict | None = None) -> dict:
+        """Lead agent hands an open approval to the human (moshpit_escalate). `plain`: the question, why, options and
+        what each option does, written again for the person who reads it."""
         ...
 
     async def answer(self, approval_id: str, answer: str, reason: str, decided_by: str, *,
@@ -176,7 +178,8 @@ class UnwiredGate:
                      to_person: bool = False, seen: dict[str, str] | None = None) -> dict:
         raise RuntimeError("The gate engine is not wired yet.")
 
-    async def escalate(self, approval_id: str, reason: str, decided_by: str, *, project_id: str) -> dict:
+    async def escalate(self, approval_id: str, reason: str, decided_by: str, *, project_id: str,
+                       plain: dict | None = None) -> dict:
         raise RuntimeError("The gate engine is not wired yet.")
 
     async def answer(self, approval_id: str, answer: str, reason: str, decided_by: str, *,

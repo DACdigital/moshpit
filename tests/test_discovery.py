@@ -623,8 +623,10 @@ def test_next_start_then_answer_then_sign_then_wait(flow):
     # two open analyst questions -> answer, with the count
     tasks = []  # hold the task references: an unreferenced task can be collected before it finishes (RUF006)
     async def asker(client, text, tools):
-        tasks.append(asyncio.create_task(tools.ask("Who decides?", [], None, "legal")))
-        tasks.append(asyncio.create_task(tools.ask("Which phase first?", ["A", "B"], "A", "legal")))
+        tasks.append(asyncio.create_task(tools.ask("Who decides?", [], None, "legal", why="The answer names the decider.")))
+        tasks.append(asyncio.create_task(tools.ask("Which phase first?", ["A", "B"], "A", "legal",
+                                                   why="The phase decides what is built next.",
+                                                   option_effects=["A: build phase A first.", "B: build phase B first."])))
 
     f.script.on["analyst"] = asker
     f.script.on["architect"] = lambda *a: asyncio.sleep(0)
@@ -774,7 +776,7 @@ def test_answered_question_becomes_a_decision_and_reaches_the_other_role(flow):
     async def asker(client, text, tools):
         if text.startswith("FYI"):
             return
-        await tools.ask("Who signs off releases?", [], None, "legal")
+        await tools.ask("Who signs off releases?", [], None, "legal", why="The answer names the person who signs.")
 
     release = threading.Event()
 

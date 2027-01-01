@@ -52,6 +52,14 @@ def autonomous(conn, pid):
 
 @pytest.fixture
 def env(tmp_path, repo, monkeypatch):
+    """The run manager with the fake gate: a test reads the action the tool handed to the gate."""
+    e = Env(tmp_path, repo, monkeypatch)
+    yield e
+    e.close()
+
+
+@pytest.fixture
+def engine(tmp_path, repo, monkeypatch):
     """The run manager with the real gate engine: an escalation reaches the approval rows."""
     e = Env(tmp_path, repo, monkeypatch)
     e.mgr.gate = EngineGate(e.db_path, e.bus)
@@ -89,6 +97,7 @@ def test_check_plain_accepts_texts_at_the_limits():
 
 
 BAD_PLAIN = [
+    ("the plain fields are not an object", ["question"], PLAIN_REC, "the plain fields are not an object"),
     ("question missing", without("question"), PLAIN_REC, "question is missing"),
     ("question not a string", with_("question", 7), PLAIN_REC, "question is not a string"),
     ("question blank", with_("question", "   "), PLAIN_REC, "question is empty"),
@@ -272,8 +281,9 @@ def lead_escalates(env, aid, recommendation=PLAIN_REC, **fields):
 
     async def behavior(client, text):
         yield init_msg()
-        handler = {t.name: t for t in build_tools(tools_of(client), lead=True)}["moshpit_escalate"]
-        out.append(await handler({"approval_id": aid, "recommendation": recommendation, **fields}))
+        tools = {t.name: t for t in build_tools(tools_of(client), lead=True)}
+        out.append(await tools["moshpit_escalate"].handler(
+            {"approval_id": aid, "recommendation": recommendation, **fields}))
         yield result_msg()
 
     env.sdk.behavior = behavior
@@ -286,27 +296,27 @@ def lead_escalates(env, aid, recommendation=PLAIN_REC, **fields):
     return asyncio.run(go())
 
 
-def test_the_lead_escalates_a_crew_question_with_all_fields(env):
-    autonomous(env.conn, "demo")
-    a = crew_question(env.conn, "demo")
-    said = lead_escalates(env, a["id"], PLAIN_REC, question=PLAIN_Q, why=PLAIN_WHY, options=PLAIN_OPTS,
+def test_the_lead_escalates_a_crew_question_with_all_fields(engine):
+    autonomous(engine.conn, "demo")
+    a = crew_question(engine.conn, "demo")
+    said = lead_escalates(engine, a["id"], PLAIN_REC, question=PLAIN_Q, why=PLAIN_WHY, options=PLAIN_OPTS,
                           option_effects=PLAIN_EFFECTS)
     assert "is_error" not in said
-    row = approvals.get(env.conn, "demo", a["id"])
+    row = approvals.get(engine.conn, "demo", a["id"])
     assert row["mode"] == "human" and row["escalated"] == 1
     assert row["payload"]["plain"] == PLAIN
     assert row["payload"]["question"] == AGENT_Q
 
 
-def test_the_lead_escalates_a_po_question_with_all_fields(env):
-    autonomous(env.conn, "demo")
-    a = crew_question(env.conn, "demo", gate="question",
+def test_the_lead_escalates_a_po_question_with_all_fields(engine):
+    autonomous(engine.conn, "demo")
+    a = crew_question(engine.conn, "demo", gate="question",
                       payload={"question": AGENT_Q, "context": "", "options": ASK_PAYLOAD["options"],
                                "recommendation": PLAIN_REC, "blocking": True, "kind": "how"})
-    said = lead_escalates(env, a["id"], PLAIN_REC, question=PLAIN_Q, why=PLAIN_WHY, options=PLAIN_OPTS,
+    said = lead_escalates(engine, a["id"], PLAIN_REC, question=PLAIN_Q, why=PLAIN_WHY, options=PLAIN_OPTS,
                           option_effects=PLAIN_EFFECTS)
     assert "is_error" not in said
-    row = approvals.get(env.conn, "demo", a["id"])
+    row = approvals.get(engine.conn, "demo", a["id"])
     assert row["mode"] == "human" and row["escalated"] == 1
     assert row["payload"]["plain"] == PLAIN
 
@@ -326,31 +336,41 @@ BAD_ESCALATE = [
 
 
 @pytest.mark.parametrize("name, fields, expected", BAD_ESCALATE, ids=[row[0] for row in BAD_ESCALATE])
-def test_a_question_the_lead_escalates_badly_is_refused_and_stays_with_the_lead(env, name, fields, expected):
-    autonomous(env.conn, "demo")
-    a = crew_question(env.conn, "demo")
+def test_a_question_the_lead_escalates_badly_is_refused_and_stays_with_the_lead(engine, name, fields, expected):
+    autonomous(engine.conn, "demo")
+    a = crew_question(engine.conn, "demo")
     if name == "the recommendation is not an option":
-        said = lead_escalates(env, a["id"], "something else", **fields)
+        said = lead_escalates(engine, a["id"], "something else", **fields)
     else:
-        said = lead_escalates(env, a["id"], PLAIN_REC, **fields)
-    text = json.loads(said["content"][0]["text"])
+        said = lead_escalates(engine, a["id"], PLAIN_REC, **fields)
+    text = said["content"][0]["text"]
     assert expected in text
-    row = approvals.get(env.conn, "demo", a["id"])
+    assert "is_error" not in said  # a plain message saying what is missing, not a crashed session
+    row = approvals.get(engine.conn, "demo", a["id"])
     assert row["mode"] == "lead" and row["escalated"] == 0 and "plain" not in row["payload"]
 
 
-def test_an_approval_that_is_not_a_question_escalates_with_the_recommendation_alone(env):
+def test_an_approval_that_is_not_a_question_escalates_with_the_recommendation_alone(engine):
     """Row 7: a gave-up run. The plain fields are dropped, the escalation works as today."""
-    set_rules(env.conn, "demo", ("stuck", "lead", None, None), ("question", "lead", None, None),
+    set_rules(engine.conn, "demo", ("stuck", "lead", None, None), ("question", "lead", None, None),
               autonomy="autonomous")
-    a = crew_question(env.conn, "demo", payload={"reason": "ended without done", "last_message": "I cannot."})
-    said = lead_escalates(env, a["id"], PLAIN_REC, question=PLAIN_Q, why=PLAIN_WHY, options=PLAIN_OPTS,
+    a = crew_question(engine.conn, "demo", payload={"reason": "ended without done", "last_message": "I cannot."})
+    said = lead_escalates(engine, a["id"], PLAIN_REC, question=PLAIN_Q, why=PLAIN_WHY, options=PLAIN_OPTS,
                           option_effects=PLAIN_EFFECTS)
     assert "is_error" not in said
-    row = approvals.get(env.conn, "demo", a["id"])
+    row = approvals.get(engine.conn, "demo", a["id"])
     assert row["mode"] == "human" and row["escalated"] == 1
     assert "plain" not in row["payload"]
     assert row["decision_note"] == PLAIN_REC
+
+
+def test_an_unknown_approval_is_reported_by_the_gate_and_stores_nothing(engine):
+    """The plain-field check must not crash on a row that does not exist: the gate reports the unknown id."""
+    said = lead_escalates(engine, "A-99", PLAIN_REC, question=PLAIN_Q, why=PLAIN_WHY, options=PLAIN_OPTS,
+                          option_effects=PLAIN_EFFECTS)
+    assert "is_error" in said
+    assert "not found" in said["content"][0]["text"]
+    assert engine.conn.execute("SELECT COUNT(*) FROM approval WHERE project_id = 'demo'").fetchone()[0] == 0
 
 
 # the texts ------------------------------------------------------------------------------------------
@@ -360,9 +380,11 @@ def test_the_tool_schemas_and_descriptions_name_the_fields_and_the_rule():
     crew = {t.name: t for t in build_tools(None, False, "backend-dev")}
     for name in ("moshpit_ask", "moshpit_ask_po", "moshpit_ask_batch"):
         assert RULE_TEXT in crew[name].description
-        assert "option_effects" in crew[name].input_schema["properties"]
-    for name in ("moshpit_ask", "moshpit_ask_po"):
+    for name in ("moshpit_ask", "moshpit_ask_po"):  # the two single asks carry why and the effects themselves
         assert "why" in crew[name].input_schema["properties"]
+        assert "option_effects" in crew[name].input_schema["properties"]
+    item = crew["moshpit_ask_batch"].input_schema["properties"]["questions"]["items"]["properties"]
+    assert "option_effects" in item  # a batch item carries them per question; why is already required there
     assert RULE_TEXT in lead["moshpit_escalate"].description
     assert OWN_WORDS in lead["moshpit_escalate"].description
     for field in ("question", "why", "options", "option_effects"):
