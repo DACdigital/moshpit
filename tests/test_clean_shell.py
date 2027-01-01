@@ -258,6 +258,7 @@ def test_a_clean_shell_that_cannot_be_staged_or_run_stops_the_run(monkeypatch):
     def disk_full(*args, **kw):
         raise PermissionError("/secret/path")
 
+    claude.clean_shell()  # staged: the copy is kept, so only the probe is asked below
     with monkeypatch.context() as m:
         m.setattr(claude.project_sandbox, "probe_shell", lambda *a, **kw: None)
         with pytest.raises(RuntimeError, match="does not run"):

@@ -18,7 +18,6 @@ import shlex
 import shutil
 import signal
 import stat
-import subprocess
 import sys
 import tempfile
 import uuid
@@ -228,14 +227,17 @@ def _stage_dir_ok(d: Path, what: str = "CLI wrapper") -> None:
         raise RuntimeError(f"{where} has mode {stat.S_IMODE(st.st_mode):04o}, not 0700: run `chmod 700` on it")
 
 
-# Run as its own process: a file is written only there, never through a descriptor of moshpit's. A child that another
-# thread starts holds our descriptors until its exec, and a file that is open for writing cannot be run.
+# Run as its own process: a staged file is written only there, never through a descriptor of moshpit's. A child that
+# another thread starts holds our descriptors until its exec, and a file that is open for writing cannot be run.
 _WRITE_COPY = """import os, sys
-fd = os.open(sys.argv[1], os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o500)
-data = memoryview(sys.stdin.buffer.read())
+with open(sys.argv[1], "rb") as f:
+    data = memoryview(f.read())
+fd = os.open(sys.argv[2], os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o500)
 while data:
     data = data[os.write(fd, data):]
 os.fchmod(fd, 0o500)
+os.close(fd)
+print("written", end="")
 """
 
 
@@ -274,10 +276,11 @@ def _install(source: Path, d: Path, name: str, what: str) -> dict[str, str]:
     # a half-written or a missing copy and never fight over the name.
     tmp = d / f".{name}.{os.getpid()}.{uuid.uuid4().hex}"
     try:
-        subprocess.run([sys.executable, "-I", "-S", "-c", _WRITE_COPY, str(tmp)], input=body, env={},
-                       capture_output=True, check=True, timeout=60)
+        writer = [sys.executable, "-I", "-S", "-c", _WRITE_COPY, str(source), str(tmp)]
+        if project_sandbox.probe_shell(writer, env={}, cwd=str(d), timeout=60) != "written":
+            raise OSError("the writer did not write the copy")
         os.rename(tmp, target)
-    except (OSError, subprocess.SubprocessError):
+    except OSError:
         tmp.unlink(missing_ok=True)
         raise RuntimeError(f"the {what} cannot be put in place") from None
     except BaseException:
