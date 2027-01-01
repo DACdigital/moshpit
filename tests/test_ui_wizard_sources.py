@@ -1,6 +1,7 @@
 """The new-project wizard's source form on the last step: material typed but not added with Add survives Back and
-Next, and Create does not drop it silently — it keeps the person on the step and says to press Add. The form itself
-works as before: Add adds the draft, a worked add clears the fields, and Create then carries the added source.
+Next, and Create does not drop it silently — it keeps the person on the step and says to press Add, naming the tab
+the material waits on even when it sits on a hidden one. The form itself works as before: Add adds the draft, a
+worked add clears the fields, and Create then carries the added source.
 
 Skipped when playwright, a browser or ui/dist is missing (CI builds the UI and installs chromium)."""
 
@@ -16,6 +17,7 @@ from tests.ui_server import serve
 NAME = "Typed material"
 LINK = "https://wiki.example.com/invoice-plan"  # a fake link: the fetcher never runs, Create only stores the draft
 NOTE_TEXT = "The call said the reconciler must read the mail folder twice a day."
+REF_TEXT = "The invoice plan wiki page"  # a search or id typed on the Search or id tab
 SIZES = {"phone": {"width": 390, "height": 844}, "desktop": {"width": 1280, "height": 800}}
 
 
@@ -150,6 +152,51 @@ def test_create_does_not_drop_typed_material_silently(browser, app):
         page.wait_for_url(lambda url: "/p/" in url, timeout=5000)
         assert posts and any(s.get("kind") == "link" and s.get("ref") == LINK for s in posts[-1].get("sources", [])), \
             f"the create did not carry the added source: {posts}"
+    finally:
+        close_page(page)
+        ctx.close()
+
+
+@pytest.mark.parametrize(
+    ("tab", "field", "typed", "switch_to", "named"),
+    [
+        ("Links", "Links", LINK, "Notes", "Links"),
+        ("Notes", "Text", NOTE_TEXT, "Links", "Notes"),
+        ("Search or id", "Search or id", REF_TEXT, "Links", "Search or id"),
+    ],
+    ids=["hidden-link", "hidden-notes", "hidden-search-or-id"],
+)
+def test_create_names_the_hidden_tab_that_holds_typed_material(browser, app, tab, field, typed, switch_to, named):
+    """Review round 1: Create still drops typed material without a word when it sits on another tab of the source
+    form — draftReady looked only at the selected tab. Type under one tab, switch to another, press Create: the
+    check must ask all three fields (new links, notes, search or id) and name the waiting tab. No project is
+    created while the material waits."""
+    base, repo = app
+    ctx = browser.new_context(viewport=SIZES["desktop"])
+    page = ctx.new_page()
+    posts = []
+
+    def record(route):
+        if route.request.method == "POST":
+            posts.append(json.loads(route.request.post_data or "{}"))
+        route.continue_()
+
+    try:
+        page.route("**/v1/projects", record)
+        page.goto(f"{base}/#/new")
+        form = step_three(page, repo)
+        form.get_by_role("tab", name=tab).click()
+        form.get_by_label(field, exact=True).fill(typed)
+        form.get_by_role("tab", name=switch_to).click()  # the material now sits on a hidden tab
+        page.get_by_role("button", name="Create project").click()
+        # The word comes with the press (about 0 s); 5 s is the safety net, and on the fault no word ever comes.
+        alert = page.get_by_role("alert")
+        alert.wait_for(timeout=5000)
+        text = alert.inner_text().lower()
+        assert named.lower() in text, f"the alert does not name the {named} tab: {alert.inner_text()!r}"
+        assert "press add" in text, f"the alert does not say to press Add: {alert.inner_text()!r}"
+        assert not posts, f"Create went ahead and dropped the typed material on a hidden tab: {posts}"
+        assert "/p/" not in page.url, f"Create navigated away with the material dropped: {page.url}"
     finally:
         close_page(page)
         ctx.close()
