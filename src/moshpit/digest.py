@@ -9,7 +9,7 @@ import sqlite3
 from pathlib import Path
 
 from moshpit import audit, db, notes, stops
-from moshpit.flow import autopilot, lead_chat
+from moshpit.flow import autopilot, built_text, lead_chat
 from moshpit.gates import routing
 from moshpit.marks import PERSON_MARK, unmark
 
@@ -485,6 +485,8 @@ def build_digest(conn: sqlite3.Connection, project_id: str, data_dir: Path | Non
     block = po.prompt_block(p["repo_path"]) if p["repo_path"] else ""
     if block:
         out += ["", "## Recorded decisions", *block.split("\n")]
+    if page := built_text.overview(conn, p):
+        out += ["", *page.split("\n")]
     decided, older = _decided(conn, project_id)
     out += decided
     asked, older_asked = _asked(conn, project_id)

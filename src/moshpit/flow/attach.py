@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from moshpit import safe_yaml
-from moshpit.flow import discovery
+from moshpit.flow import built_text, discovery
 from moshpit.flow.codemap import shown
 from moshpit.flow.gitio import git, git_bytes, head
 from moshpit.gates.errors import GateError
@@ -334,10 +334,12 @@ NO_BRIEF = ("This project has no brief and no architecture: it was added with it
 
 
 def planner_documents(conn: sqlite3.Connection, project: dict) -> list[str]:
-    """The prompt lines about the brief and the architecture. A project that skipped the reading has neither until
-    somebody writes one; its brief holds the decision owner only."""
-    skipped = conn.execute("SELECT 1 FROM attach WHERE repo_path = ? AND state = 'skipped'", (project["repo_path"],)).fetchone()
-    if skipped and not (set(discovery.read_sections(project["repo_path"], "brief")) - {"owner"}
-                        or discovery.read_sections(project["repo_path"], "architecture")):
-        return [NO_BRIEF]
-    return ["The approved brief and architecture:", discovery.documents_text(conn, project)]
+    """The prompt lines about the brief, the architecture and What's built. A project that came in with its code has no
+    brief or architecture until somebody writes one; its brief holds the decision owner only."""
+    came = conn.execute("SELECT 1 FROM attach WHERE repo_path = ? AND state IN ('skipped','signed')",
+                        (project["repo_path"],)).fetchone()
+    if came and not (set(discovery.read_sections(project["repo_path"], "brief")) - {"owner"}
+                     or discovery.read_sections(project["repo_path"], "architecture")):
+        page = built_text.overview(conn, project)
+        return [NO_BRIEF, page] if page else [NO_BRIEF]
+    return ["The approved brief and architecture:", built_text.documents(conn, project)]

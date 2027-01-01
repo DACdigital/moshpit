@@ -10,6 +10,7 @@ stop, gets the same text as one made at once.
 import json
 import sqlite3
 
+from moshpit.flow import built_text
 from moshpit.privacy import scrub_paths
 
 MAX_FINDINGS_CHARS = 8000
@@ -106,6 +107,10 @@ def builder_prompt(c: sqlite3.Connection, task: dict, note: str | None = None, d
     scenarios = _scenarios(c, pid, task.get("item_id"))
     if scenarios:
         parts.append(scenarios)
+    project = c.execute("SELECT * FROM project WHERE id = ?", (pid,)).fetchone()
+    owns = task.get("owns") or []
+    if built := built_text.for_builder(c, project, json.loads(owns) if isinstance(owns, str) else owns):
+        parts.append(built)
     reviewed, findings = _findings(c, pid, tid)
     if note:
         parts.append(scrub_paths(note))
@@ -119,7 +124,7 @@ def builder_prompt(c: sqlite3.Connection, task: dict, note: str | None = None, d
         parts.append(decisions)
     if handoff:
         parts.append("You continue earlier work of another session. Its handoff note:\n\n" + handoff)
-    main = c.execute("SELECT main_branch FROM project WHERE id = ?", (pid,)).fetchone()["main_branch"]
+    main = project["main_branch"]
     later = reviewed or handoff or task.get("status") != "ready"
     parts.append(merge_main(main) if later else update_hint(main))
     return "\n\n".join(parts)
