@@ -67,7 +67,7 @@ export default function DesignReview() {
           <button className={`btn ${copyOf ? 'btn-line' : 'btn-go'}`} disabled={act.busy || v.screens.length === 0} onClick={() => setDlg('approve')} title={v.screens.length === 0 ? 'Nothing to approve: this version has no screens' : undefined}><Icon name="check" />Approve v{v.version}</button>
         </>}
       </PageHead>
-      {round && <p className="muted" style={{ overflowWrap: 'anywhere' }}>For milestone {round.name}.{copyOf ? ` v${q.data?.current} is still a copy of v${copyOf}: start the design to change it.` : ''}</p>}
+      {round && <p className="muted" style={{ overflowWrap: 'anywhere' }}>For milestone {round.name}.{copyOf ? ` v${q.data?.current} is still a copy of v${copyOf}${offerStart ? ': start the design to change it' : ''}.` : ''}</p>}
       <Guard loading={q.loading && !q.data} error={q.error} what="the design">
         {versions.length === 0 ? (
           <Empty icon="image" title="No mockups yet"

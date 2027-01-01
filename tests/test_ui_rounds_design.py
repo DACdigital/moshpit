@@ -96,6 +96,10 @@ def test_a_round_says_what_is_next_before_and_after_the_first_change(app, browse
         assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
         if SHOTS:
             page.screenshot(path=SHOTS / f"8-design-round-copy-{width}.png", full_page=True)
+        page.get_by_role("button", name="v1 (accepted)").click()  # no Start button here: the line asks for none
+        expect(line).to_have_text(f"For milestone {name}. v2 is still a copy of v1.")
+        assert start.count() == 0
+        page.get_by_role("button", name="v2", exact=True).click()
         start.click()
         page.wait_for_load_state("networkidle")
         assert posted == ["POST"]
