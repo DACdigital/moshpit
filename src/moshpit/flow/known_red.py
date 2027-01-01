@@ -138,7 +138,7 @@ def view(conn: sqlite3.Connection, pid: str) -> dict[str, Any]:
             current = None
         if current == (run["command"], run["setup"]):
             offered = [n for n in json.loads(run["red_tests"]) if accepted is None or n in accepted]
-            if held and (held["command"], held["setup"]) == current and offered == accepted:
+            if held and (held["command"], held["setup"]) == current and set(offered) == set(accepted):
                 offered = []  # nothing would change
     return {"offered": offered, "accepted": accepted}
 

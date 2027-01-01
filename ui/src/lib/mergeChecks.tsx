@@ -15,7 +15,7 @@ export function MergeChecks({ pid, p }: { pid: string; p?: { merged_with_main?: 
       {p?.merged_with_main === 'tests pass' && red.length > 0 && (
         <li>
           Project tests: passed, but {red.length === 1 ? '1 test is' : `${red.length} tests are`} still red, as before
-          <details><summary>Show the names</summary><ul>{red.map((n) => <li key={n}><code>{n}</code></li>)}</ul></details>
+          <details><summary>Show the names</summary><ul>{red.map((n) => <li key={n}><code style={{ overflowWrap: 'anywhere' }}>{n}</code></li>)}</ul></details>
         </li>
       )}
       {items.map((i) => (

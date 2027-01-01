@@ -16,7 +16,7 @@ export function RedAccept({ pid }: { pid: string }) {
         other test must pass. The list only gets shorter.</p>
       <details>
         <summary>Show the names</summary>
-        <ul>{names.map((n) => <li key={n}><code>{n}</code></li>)}</ul>
+        <ul>{names.map((n) => <li key={n}><code style={{ overflowWrap: 'anywhere' }}>{n}</code></li>)}</ul>
       </details>
       {run.error && <p className="errbox" role="alert">{run.error}</p>}
       <button className="btn btn-go" disabled={run.busy} onClick={() => run.run(async () => {
