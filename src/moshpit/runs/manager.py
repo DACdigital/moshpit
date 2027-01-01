@@ -717,6 +717,7 @@ class RunManager:
         # (project, stopped=, dropped=): a lead ended or was dropped and no lead is left or on its way
         self.lead_gone_hook: Callable = lambda project_id, **how: None
         self.lead_worked_hook: Callable = lambda project_id: None  # the lead finished a turn in which it did something
+        self.reader_ended_hook: Callable | None = None  # (project, run, exit reason, its copy): flow/readers
         self._restarting: dict[str, str] = {}  # exit hook key -> project, while the hook may still start a new lead
         self._closing = False  # the server is stopping: the next start looks at what the lead runs left
 
@@ -1484,6 +1485,23 @@ class RunManager:
         lv = self.live.get((pid, run_id))
         return bool(lv and (lv.ending or lv.exit_reason))
 
+    def has_run(self, pid: str, run_id: str | None) -> bool:
+        """The run is queued, launching, live or still ending."""
+        return (pid, run_id) in self.live or (pid, run_id) in self._finishing or any(
+            (e.project_id, e.run_id) == (pid, run_id) for e in [*self.queue, *self._starting.values()])
+
+    def holds(self, pid: str, agent_id: str) -> bool:
+        """A start of the agent would be refused now: a stop, a pause or a seat that waits."""
+        return bool(self._blocked(pid, None, agent_id, False, stops.asked()))
+
+    def _reader_ended(self, pid: str, run_id: str, role_id: str | None, reason: str, folder: str | None = None) -> None:
+        """Tell the reading that a reader run is over. Never raises: ending the run matters more."""
+        if role_id == reader.ROLE and self.reader_ended_hook:
+            try:
+                self.reader_ended_hook(pid, run_id, reason, folder)
+            except Exception:
+                log.exception("the end of reader run %s was not recorded", run_id)
+
     def busy_agents(self, pid: str) -> set[str]:
         """The agents with a live, queued or still launching run."""
         return {v.agent_id for k, v in self.live.items() if k[0] == pid} | \
@@ -2207,6 +2225,7 @@ class RunManager:
             self._event(e.project_id, e.run_id, "error", {"kind": kind, "message": message})
             self._set_agent(e.project_id, e.agent_id, status="paused" if kind == "auth" else "failed", step=message)
         self._count_failed_run(e.project_id, e.agent_id, e.run_id, f"the run did not start ({kind})")
+        self._reader_ended(e.project_id, e.run_id, e.role_id, "failed")
 
     def _seat(self, c, agent: dict) -> Seat:
         """The seat of a run: the agent's own, else the project owner's (never the ambient login of the server)."""
@@ -3129,6 +3148,7 @@ class RunManager:
             self._lead_exited(live, live.run_id, reason)  # else the old run's end reports it, once the old lead is gone
         if live.lead:
             self._lead_gone(live.project_id, stopped=reason == "stopped")
+        self._reader_ended(live.project_id, live.run_id, live.role_id, reason, live.entry.snapshot)
         self._finishing.discard((live.project_id, live.run_id))  # before other runs start: that can take a minute
         await self._drain()
 
@@ -3636,6 +3656,7 @@ class RunManager:
                     self._set_agent(pid, q.agent_id, status="paused", step=None)
                     self._ready_again(q)
                     self._no_review(q)
+                    self._reader_ended(pid, run_id, q.role_id, "stopped")
                     if q.lead:
                         self._chat_given_back(pid, run_id)
                         self._lead_gone(pid, stopped=True, dropped=True)
@@ -3741,6 +3762,7 @@ class RunManager:
         self.queue.clear()
         for e in queued:
             self._set_agent(e.project_id, e.agent_id, status="paused", step=None)
+            self._reader_ended(e.project_id, e.run_id, e.role_id, "stopped")
             if e.lead:
                 self._chat_given_back(e.project_id, e.run_id)
         for pid in {e.project_id for e in queued if e.lead}:  # a live lead's own end says it for its project
