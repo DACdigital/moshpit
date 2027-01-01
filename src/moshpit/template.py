@@ -4,6 +4,7 @@ import contextlib
 import logging
 import re
 import subprocess
+import tempfile
 from importlib import resources
 from pathlib import Path
 
@@ -11,6 +12,7 @@ import yaml
 
 from moshpit import branchname
 from moshpit.gitsafe import check_add, host_env, no_programs, run_host
+from moshpit.loader import Definition, load_definition
 from moshpit.privacy import NO_PROGRAMS, git_env, git_identity_args
 from moshpit.project_types import as_list
 from moshpit.safe_read import ReadError, read_bytes_under, read_text_safe, write_new_under
@@ -284,6 +286,28 @@ node_modules/
 """
 
 
+def _fill_template(target: Path, name: str, pid: str, main_branch: str, phase: str | None,
+                   types: list[str] | None, share: float | None, max_agents: int | None) -> None:
+    """The default template in the folder `target`, filled in with the project's values."""
+    src = resources.files("moshpit").joinpath("template", "default")
+    fill = {"__PROJECT_ID__": _quoted(pid), "__PROJECT_NAME__": _quoted(name), "__MAIN_BRANCH__": main_branch}
+    if phase:
+        fill["current_phase: discovery"] = f"current_phase: {phase}"
+    _copy(src, target, fill)
+    if types or share is not None or max_agents is not None:
+        _set_options(target / "project.yaml", types, share, max_agents)
+
+
+def template_definition(name: str, project_id: str, main_branch: str, phase: str | None = None,
+                        project_type: list[str] | None = None, share: float | None = None,
+                        max_agents: int | None = None) -> Definition:
+    """What `write_template` would give a project, as loaded, with nothing written into any repository."""
+    with tempfile.TemporaryDirectory() as folder:
+        _fill_template(Path(folder) / ".moshpit", name, project_id, main_branch, phase, project_type, share,
+                       max_agents)
+        return load_definition(folder)
+
+
 def write_template(repo: Path | str, name: str, project_id: str | None = None, commit: bool = True,
                    project_type: str | list[str] | None = None, share: float | None = None,
                    max_agents: int | None = None, main_branch: str = "main", brief: str | None = None,
@@ -310,13 +334,7 @@ def write_template(repo: Path | str, name: str, project_id: str | None = None, c
         raise TemplateError(f"{target} already exists")
     check_not_removed(repo)
     pid = project_id or slugify(name)
-    src = resources.files("moshpit").joinpath("template", "default")
-    fill = {"__PROJECT_ID__": _quoted(pid), "__PROJECT_NAME__": _quoted(name), "__MAIN_BRANCH__": main_branch}
-    if phase:
-        fill["current_phase: discovery"] = f"current_phase: {phase}"
-    _copy(src, target, fill)
-    if types or share is not None or max_agents is not None:
-        _set_options(target / "project.yaml", types, share, max_agents)
+    _fill_template(target, name, pid, main_branch, phase, types, share, max_agents)
     if brief is not None:
         write_new_under(repo, (".moshpit", "discovery"), "brief.md", brief.encode())
     # D-30: build output never reaches a commit (an agent committed .pyc files)
