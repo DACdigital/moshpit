@@ -125,11 +125,15 @@ def test_only_the_version_at_hand_can_be_approved(designing):
 
 def test_a_caller_cannot_mark_another_gate_as_the_rounds_design(designing):
     f = designing
-    with f.service.conn() as c:
-        got = approvals.raise_gate(c, f.service.bus, "demo", "phase", "Close Build",
-                                   payload={"phase_id": "build", "version": 1, "milestone_design": 1})
+    with f.service.conn() as c:  # a reopened Discovery can raise its gate while the round is in design
+        c.execute("UPDATE phase SET status = 'reopened' WHERE id = 'discovery'")
+        c.execute("UPDATE project SET current_phase = 'discovery'")
+        c.commit()
+        got = approvals.raise_gate(c, f.service.bus, "demo", "phase", "Sign again",
+                                   payload={"phase_id": "discovery", "version": 1, "milestone_design": 1})
     assert "milestone_design" not in got.approval["payload"]
-    assert status(f) == "design" and versions(f)[1]["accepted"]
+    assert f.phase()["discovery"] == "at_gate"
+    assert status(f) == "design"
 
 
 def test_a_reversed_approval_puts_the_round_back_to_design(designing):
