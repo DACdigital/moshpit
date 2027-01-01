@@ -2,6 +2,7 @@
 project: every git and gh call goes to one fake runner, and the folder is a temporary one."""
 
 import json
+import subprocess
 
 import pytest
 
@@ -22,12 +23,13 @@ class FakeRunner:
     `checks_after`, `check_runs_code`, `read_body` and `reads_fail` to the fourth and fifth, `merge_code`,
     `compare_code` and `compare_status` to the last. A failing call puts TOKEN_SHAPED in its stderr, so a test can
     prove no printed line carries it. `head_out` and `compare_out` are the stdout a failing call still prints, which
-    is why the exit code is checked beside the text."""
+    is why the exit code is checked beside the text. `hang` is a fragment of the argv a call never answers: the child
+    exceeds its timeout instead, which is a different failure from a non-zero exit."""
 
     def __init__(self, *, clone=True, origin=URL, empty=True, dirty=False, status_code=0, lsremote_code=0,
                  push_fails=(), head=HEAD, head_code=0, head_out="", pr_code=0, pr_answer=None, ready_code=0,
                  checks_after=1, check_runs_code=0, read_body=None, reads_fail=False, merge_code=0, compare_code=0,
-                 compare_out="", compare_status="ahead"):
+                 compare_out="", compare_status="ahead", hang=None):
         self.clone, self.origin, self.empty, self.dirty = clone, origin, empty, dirty
         self.status_code, self.lsremote_code, self.push_fails = status_code, lsremote_code, push_fails
         self.head, self.head_code, self.head_out = head, head_code, head_out
@@ -36,12 +38,15 @@ class FakeRunner:
         self.read_body, self.reads_fail = read_body, reads_fail
         self.merge_code, self.compare_code = merge_code, compare_code
         self.compare_out, self.compare_status = compare_out, compare_status
+        self.hang = hang
         self.calls = []
         self.reads = 0
         self.pushes = 0
 
     def __call__(self, argv):
         self.calls.append(list(argv))
+        if self.hang and self.hang in " ".join(argv):
+            raise subprocess.TimeoutExpired(argv, 120)
         if argv[0] == "git":
             return self._git(argv)
         if argv[:2] == ["gh", "api"]:
@@ -219,6 +224,19 @@ def test_a_pull_request_that_cannot_be_marked_ready_is_reported(tmp_path):
 def test_a_merge_that_is_refused_is_reported_not_raised(tmp_path):
     code, lines = run(FakeRunner(merge_code=1), tmp_path)
     assert code == 1 and "fail" in point(lines, 6)
+
+
+def test_a_call_that_does_not_finish_stops_the_run_with_one_fixed_line(tmp_path):
+    code, lines = run(FakeRunner(hang="rev-parse"), tmp_path)
+    assert code == 2 and len(lines) == 1, lines
+    assert "did not finish" in lines[0] and str(tmp_path) not in lines[0]
+
+
+def test_a_call_that_does_not_finish_at_the_end_keeps_the_points_already_printed(tmp_path):
+    code, lines = run(FakeRunner(hang="merge"), tmp_path)
+    assert code == 2 and len(lines) == 6, lines
+    assert all("pass" in line for line in lines[:5]), lines[:5]
+    assert "did not finish" in lines[5] and str(tmp_path) not in lines[5]
 
 
 @pytest.mark.parametrize("knobs", [{"compare_code": 1}, {"compare_code": 1, "compare_out": "ahead"},
