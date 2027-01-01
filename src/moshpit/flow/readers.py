@@ -10,7 +10,8 @@ The readers are agents of the project's database only: nothing is written to the
 import asyncio
 import contextvars
 import logging
-from collections.abc import Coroutine
+import sqlite3
+from collections.abc import Callable, Coroutine
 from contextlib import suppress
 from importlib import resources
 from pathlib import Path
@@ -37,7 +38,7 @@ MAX_NAME = 200  # characters of one name in the message
 STAGE_NAME = "Sound Check"
 
 
-def _ensure_crew(c, project_id: str) -> list[str]:
+def _ensure_crew(c: sqlite3.Connection, project_id: str) -> list[str]:
     """The ids of the reader agents, AT_ONCE or more, with their role. Added to the database when they are not there:
     a sync of the project's files takes them out again."""
     if not c.execute("SELECT 1 FROM role WHERE project_id = ? AND id = ?", (project_id, reader.ROLE)).fetchone():
@@ -81,11 +82,15 @@ def first_message(name: str, files: list[str], note: str) -> str:
 
 
 class Readers:
-    def __init__(self, mgr: RunManager):
-        self.mgr = mgr
+    def __init__(self, get_mgr: Callable[[], RunManager]):
+        self._get_mgr = get_mgr
         self._copies: dict[str, snapshot.Snapshot] = {}
         self._locks: dict[str, asyncio.Lock] = {}
         self._tasks: set[asyncio.Task] = set()
+
+    @property
+    def mgr(self) -> RunManager:
+        return self._get_mgr()
 
     def _lock(self, project_id: str) -> asyncio.Lock:
         return self._locks.setdefault(project_id, asyncio.Lock())
@@ -112,9 +117,10 @@ class Readers:
                     actor_id: str = "local") -> None:
         """A person's start: read the areas `names` of `commit`, all areas for None. A reading that ended takes more
         of its areas the same way. GateError when one runs, or when the commit or a name is not what was read."""
+        self.mgr.reader_ended_hook = self.ended
         async with self._lock(project_id):
             with self.mgr._db() as c:
-                project = c.execute("SELECT repo_path FROM project WHERE id = ?", (project_id,)).fetchone()
+                project =c.execute("SELECT repo_path FROM project WHERE id = ?", (project_id,)).fetchone()
                 row = c.execute("SELECT * FROM reading WHERE project_id = ?", (project_id,)).fetchone()
             if project is None:
                 raise GateError(404, "PROJECT_NOT_FOUND", f"project '{project_id}' not found")
@@ -224,7 +230,7 @@ class Readers:
         return True
 
     @staticmethod
-    def _set_area(c, project_id: str, n: int, state: str) -> None:
+    def _set_area(c: sqlite3.Connection, project_id: str, n: int, state: str) -> None:
         c.execute("UPDATE reading_area SET state = ? WHERE project_id = ? AND n = ?", (state, project_id, n))
 
     def _halt(self, project_id: str) -> None:
@@ -267,6 +273,7 @@ class Readers:
 
     async def resume(self) -> None:
         """At the start of moshpit: the runs are gone and so are the copies. A running reading goes on."""
+        self.mgr.reader_ended_hook = self.ended
         with self.mgr._db() as c:
             db.begin_write(c)
             c.execute("UPDATE reading_area SET state = CASE WHEN (SELECT state FROM reading WHERE project_id ="

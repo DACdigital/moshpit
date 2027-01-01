@@ -99,7 +99,7 @@ def test_a_report_that_names_what_is_no_file_of_the_copy_stores_nothing(build, n
 
     _run(f, script)
     assert len(said) == 1 and "not in your copy" in said[0] and name.split("/")[-1] not in said[0]
-    assert _lines(f) == [] and _area(f)["state"] == "reading"
+    assert _lines(f) == [] and _area(f)["state"] == "failed"  # the run ended with no report stored
 
 
 def _opened(f, calls):

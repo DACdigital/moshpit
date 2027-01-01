@@ -2502,6 +2502,8 @@ class RunManager:
         payload = dict(ev.data)
         if kind == "system":
             payload["event"] = ev.kind
+        if ev.kind == "tool_call" and payload.get("name") == f"mcp__moshpit__{reader.REPORT_TOOL}":
+            payload["input"] = {}  # the report as the model wrote it: only the checked and scrubbed one is kept
         refusal = self._question_refusal(live.project_id) if ev.kind == "question" else None
         if refusal:
             payload["handed_back"] = True
