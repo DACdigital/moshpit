@@ -1,5 +1,5 @@
 """"What's built" of an attached project, before and after its signature: the page, a person's corrections and
-answers, "Read this too" and "Sign it".
+answers, "Read this too", "Sign it" and, for a text that an update offers, "Take the new text" or "Keep mine".
 
 The project rows must be there already: a reading makes them, and nothing here does. Every write takes moshpit's own
 page or a signed-in phone, and no agent tool or MCP tool offers one. "Read this too" starts runs only while
@@ -89,7 +89,9 @@ def page(aid: str, request: Request, conn: sqlite3.Connection = Conn) -> dict:
     """The page: its sections, the areas of the code with their lines and how far each was read, and the reading."""
     row, read = _rows(conn, aid)
     texts = _texts(conn, aid)
-    lines = {g["area"]: [_line(x, texts) for x in g["lines"]] for g in built_store.lines(conn, aid)}
+    offers = built_store.offers(conn, aid)  # what an update after a merge would say in place of a person's line
+    lines = {g["area"]: [_line(x, texts) | ({"offer": offers[x["id"]]} if x["id"] in offers else {})
+                         for x in g["lines"]] for g in built_store.lines(conn, aid)}
     areas = []
     for a in reading.areas(conn, aid):
         name = built_store.clean(a["name"])  # as the store keeps a reader's area
@@ -160,6 +162,24 @@ def answer(aid: str, line_id: str, body: Answer, request: Request, conn: sqlite3
     answered = _answered(line["text"], line["author"])
     question = answered[0] if answered else line["text"]
     return _correct(request, conn, aid, line_id, f"{_ANSWER}{text}{_ASKED}{question})")
+
+
+class Decision(BaseModel):
+    take: bool  # "Take the new text", else "Keep mine"
+
+
+@router.post("/offers/{offer_id}", dependencies=[Person])
+def decide(aid: str, offer_id: int, body: Decision, request: Request, conn: sqlite3.Connection = Conn) -> dict:
+    """A person's choice between their line and what an update after a merge would say in its place."""
+    _rows(conn, aid)
+    db.begin_write(conn)
+    line_id = built_store.decide(conn, aid, offer_id, body.take)
+    if line_id is None:
+        raise GateError(409, "PAGE_CHANGED", "this line or the offered text was changed meanwhile; load the page again")
+    audit.record(conn, aid, "took the new text" if body.take else "kept their line", "project", aid,
+                 {"line": line_id}, actor_id=request.app.state.actor)
+    conn.commit()
+    return {"line": line_id, "taken": body.take}
 
 
 class ReadMore(BaseModel):

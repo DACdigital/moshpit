@@ -1,6 +1,7 @@
 """After a merge "What's built" follows main: only the areas that were read and changed, and never a person's line."""
 
 import asyncio
+import json
 
 import pytest
 
@@ -134,9 +135,9 @@ def test_env_and_key_files_are_not_in_the_message(signed):
 @pytest.mark.parametrize("line, why", [
     ({"area": "c", "text": "c is 2.", "replaces": ""}, "area"),
     ({"area": "Run and test", "text": "run rm.", "replaces": ""}, "area"),
-    ({"area": "b", "text": "b is 2.", "replaces": "PERSON"}, "person"),
     ({"area": "a", "text": "a is 2.", "replaces": "PERSON"}, "area"),
-], ids=["untouched area", "page section", "a person's line", "a line of another area"])
+    ({"area": "a", "text": "a is 2.", "replaces": "L-999"}, "no line"),
+], ids=["untouched area", "page section", "a person's line of another area", "a line that is not there"])
 def test_a_report_that_reaches_too_far_stores_nothing(signed, line, why):
     f = signed
     with _conn(f) as c:
@@ -149,6 +150,151 @@ def test_a_report_that_reaches_too_far_stores_nothing(signed, line, why):
     f.until(lambda: agents.answers and _row(f)["state"] != "running" and not _mgr(f).live, "the run ended")
     assert why in agents.answers[0] and _texts(f) == before
     assert _row(f)["commit_sha"] == f.sha and _row(f)["failures"] == 1
+
+
+OWN = "b is what a person says."
+BUILT = "/v1/attach/demo/built"
+
+
+def _offered(f, text, replaces=None, value=2):
+    """One update of area b that says `replaces` (the person's line, if none is named) is now `text`."""
+    with _conn(f) as c:
+        replaces = replaces or _line(c, "b")["id"]
+    agents = Updater(f, [{"area": "b", "text": text, "replaces": replaces}])
+    sha = _change(f, {"b/b.py": f"b = {value}\n"})
+    _look(f)
+    _stored(f, agents, sha)
+    return sha
+
+
+def _shown(f):
+    """The one line of area b as the page gives it."""
+    r = f.c.get(BUILT)
+    assert r.status_code == 200, r.text
+    [line] = next(a["lines"] for a in r.json()["areas"] if a["name"] == "b")
+    return line
+
+
+def _stored(f, agents, sha):
+    """The run's report was taken. Asserted before the wait for the page, so a refused report fails at once."""
+    f.until(lambda: agents.answers and not _mgr(f).live, "the update reported")
+    assert agents.answers == ["stored"]
+    _at(f, sha)
+
+
+OWN_PAGE = {"sec-fetch-site": "same-origin"}
+
+
+def _answer(f, offer, take, headers=OWN_PAGE):
+    return f.c.post(f"{BUILT}/offers/{offer['id']}", json={"take": take}, headers=headers)
+
+
+def test_an_update_that_disagrees_with_a_persons_line_is_only_shown_beside_it(signed):
+    f = signed
+    with _conn(f) as c:
+        a = _line(c, "a")["id"]
+        b = _line(c, "b")["id"]
+    agents = Updater(f, [{"area": "a", "text": "a is 2.", "replaces": a},
+                         {"area": "b", "text": "b is 2.", "replaces": b}])
+    sha = _change(f, {"a/a.py": "a = 2\n", "b/b.py": "b = 2\n"})
+    _look(f)
+    _stored(f, agents, sha)
+    assert _texts(f)["a"] == ["a is 2."] and _texts(f)["b"] == [OWN]
+    line = _shown(f)
+    assert (line["text"], line["offer"]["text"], line["offer"]["commit"]) == (OWN, "b is 2.", sha)
+    with _conn(f) as c:
+        project = dict(c.execute("SELECT * FROM project WHERE id = 'demo'").fetchone())
+        assert "b is 2." not in built_text.overview(c, project)
+
+
+@pytest.mark.parametrize("take, text", [(True, "b is 2."), (False, OWN)], ids=["take the new text", "keep mine"])
+def test_a_person_decides_which_text_stays(signed, take, text):
+    f = signed
+    _offered(f, "b is 2.")
+    r = _answer(f, _shown(f)["offer"], take)
+    assert r.status_code == 200, r.text
+    line = _shown(f)
+    assert (line["text"], line["by"], line.get("offer")) == (text, "person", None)
+
+
+def test_a_text_the_person_declined_is_not_offered_again(signed):
+    f = signed
+    _offered(f, "b is 2.")
+    _answer(f, _shown(f)["offer"], False)
+    _offered(f, "b is 2.", value=3)
+    assert "offer" not in _shown(f)
+    _offered(f, "b is 4.", value=4)
+    assert _shown(f)["offer"]["text"] == "b is 4."
+
+
+def test_an_offer_that_a_newer_one_replaced_cannot_be_taken(signed):
+    f = signed
+    _offered(f, "b is 2.")
+    old = _shown(f)["offer"]
+    _offered(f, "b is 3.", value=3)
+    r = _answer(f, old, True)
+    assert (r.status_code, r.json()["error"]["code"]) == (409, "PAGE_CHANGED"), r.text
+    assert (_shown(f)["text"], _shown(f)["offer"]["text"]) == (OWN, "b is 3.")
+    _offered(f, "b is 2.", value=4)  # replaced is not declined
+    assert _shown(f)["offer"]["text"] == "b is 2."
+    assert _answer(f, _shown(f)["offer"], False).status_code == 200
+    assert "offer" not in _shown(f)  # no older offer comes back
+
+
+def test_the_persons_own_words_are_no_offer(signed):
+    f = signed
+    _offered(f, OWN)
+    assert "offer" not in _shown(f)
+
+
+def test_an_offered_text_is_kept_without_keys(signed):
+    f = signed
+    key = "sk-ant-" + "api03-" + "FAKE" * 10
+    _offered(f, f"b reads {key}.")
+    offer = _shown(f)["offer"]
+    assert key not in offer["text"] and _answer(f, offer, True).status_code == 200
+    assert key not in _shown(f)["text"]
+
+
+def test_an_offer_does_not_apply_over_words_the_person_wrote_since(signed):
+    f = signed
+    _offered(f, "b is 2.")
+    line = _shown(f)
+    assert f.c.post(f"{BUILT}/lines/{line['id']}", json={"text": "b, said again."},
+                    headers=OWN_PAGE).status_code == 200
+    r = _answer(f, line["offer"], True)
+    assert (r.status_code, r.json()["error"]["code"]) == (409, "PAGE_CHANGED"), r.text
+    assert (_shown(f)["text"], _shown(f).get("offer")) == ("b, said again.", None)
+
+
+def test_a_correction_made_while_the_update_ran_gets_the_offer(signed):
+    f = signed
+    with _conn(f) as c:
+        a = _line(c, "a")["id"]
+    agents = Updater(f, [{"area": "a", "text": "a is 2.", "replaces": a}], held=True)
+    sha = _change(f, {"a/a.py": "a = 2\n"})
+    _look(f)
+    f.until(lambda: agents.messages, "the update runs")
+    with _conn(f) as c:
+        built_store.correct(c, "demo", a, "a is mine.")
+        c.commit()
+    f.c.portal.call(agents.gate.set)
+    _stored(f, agents, sha)
+    assert _texts(f)["a"] == ["a is mine."]
+    with _conn(f) as c:
+        assert [o["text"] for o in built_store.offers(c, "demo").values()] == ["a is 2."]
+
+
+# an agent's own call has no browser header
+@pytest.mark.parametrize("headers", [{"sec-fetch-site": "cross-site"}, {"sec-fetch-site": "same-site"}, {}],
+                         ids=["cross-site", "same-site", "no browser"])
+def test_only_moshpits_own_page_may_decide(signed, headers):
+    f = signed
+    _offered(f, "b is 2.")
+    offer = _shown(f)["offer"]
+    r = _answer(f, offer, True, headers)
+    assert (r.status_code, r.json()["error"]["code"]) == (403, "FOREIGN_ORIGIN"), r.text
+    assert _shown(f)["text"] == OWN
 
 
 def test_merges_during_an_update_are_taken_together(signed):
@@ -279,3 +425,13 @@ def test_nothing_starts(signed, why):
     _change(f, {"a/a.py": "a = 2\n"})
     _look(f)
     assert agents.messages == [] and _row(f) is None
+
+
+def test_the_audit_counts_only_the_offers_that_were_stored(signed):
+    f = signed
+    _offered(f, OWN)
+    _offered(f, "b is 2.", value=3)
+    with _conn(f) as c:
+        details = [json.loads(r[0]) for r in c.execute(
+            "SELECT detail FROM audit_event WHERE action = 'updated what is built' ORDER BY rowid")]
+    assert [(d["lines"], d["beside"]) for d in details] == [(0, 0), (0, 1)]
