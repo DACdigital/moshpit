@@ -28,10 +28,14 @@ QUESTION_RULE = ("A person who has not read the code or the plan reads this ques
 OWN_WORDS = ("When you pass a question to the person, write it again in your own words: question, why, options, "
              "option_effects, recommendation (one of the options). Do not copy the agent's text. The chosen option "
              "goes back to the agent as its answer, so each option must be clear to that agent too.")
-PLAIN_ARGS = {"why": {"type": "string", "description": "Why a person must decide this."},
+# The two fields a question that goes to a person must carry (gates.questions.check_ask, needs_effects). The rule is
+# in the descriptions too: an agent reads it in the schema instead of learning it from the refusal it gets back.
+PLAIN_ARGS = {"why": {"type": "string", "description": "Why a person must decide this. Required for a question a "
+                                                        "person decides."},
               "option_effects": {"type": "array", "items": {"type": "string"},
                                  "description": "What each option does and who does the work: one entry per option, "
-                                                "in the same order."}}
+                                                "in the same order. Required for a question a person decides that "
+                                                "lists options."}}
 # not an enum and not required in the schema: the server would refuse with its own text, again and again, and the
 # question would reach nobody. The handler asks for the kind (gates.questions.needs_kind).
 KIND = {"description": "One of the kinds in the tool text."}
@@ -308,10 +312,9 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None,
               {"type": "object", "properties": {
                   "approval_id": {"type": "string"}, "recommendation": {"type": "string"},
                   "question": {"type": "string", "description": "The question, written again for the person."},
-                  "why": {"type": "string", "description": "Why a person must decide this."},
                   "options": {"type": "array", "items": {"type": "string"},
                               "description": "2 to 4 options, the recommendation being one of them."},
-                  **PLAIN_ARGS},
+                  **PLAIN_ARGS},  # why and option_effects come from here, the one place that describes them
                "required": ["approval_id", "recommendation"]})
         async def escalate(args):
             plain = {k: v for k, v in (("question", args.get("question")), ("why", args.get("why")),
@@ -762,9 +765,9 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None,
               "one answer box each. Do not write the questions in the chat: say only how many you asked, "
               "their numbers and who is waited on. Each item: "
               "question (up to 500 characters), why (up to 300), suggested_answer (up to 300), options (optional, "
-              "short strings), option_effects (optional, one entry per option, up to 300 each: what it does and who "
-              "does the work), kind. Returns at once; go on with your suggested answers, each answer comes as a "
-              "message. " + QUESTION_RULE + " " + KIND_HELP,
+              "short strings), option_effects (required for a question a person decides that lists options: one "
+              "entry per option, up to 300 each, what it does and who does the work), kind. Returns at once; go on "
+              "with your suggested answers, each answer comes as a message. " + QUESTION_RULE + " " + KIND_HELP,
               {"type": "object", "properties": {"questions": {"type": "array", "minItems": 1, "maxItems": 10, "items": {
                   "type": "object", "properties": {
                       "question": {"type": "string"}, "why": {"type": "string"}, "suggested_answer": {"type": "string"},

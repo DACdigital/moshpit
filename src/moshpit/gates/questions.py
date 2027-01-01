@@ -166,7 +166,8 @@ def check_batch(raw: object) -> list[dict]:
         # kind is the asker's claim: a known value is kept, anything else is stored as None (not classified)
         options = _options(n, r.get("options"))
         item = {**texts, "options": options, "kind": known_kind(r.get("kind"))}
-        if r.get("option_effects") is not None:  # what each option does: optional in a batch, one effect per option
+        # what each option does: one effect per option, and needed when a person reads the item and it lists options
+        if r.get("option_effects") is not None:
             item["option_effects"] = _effects(r["option_effects"], options, at)
         if key in seen:
             raise QuestionError(f"question {n}: repeats question {seen[key]}")
