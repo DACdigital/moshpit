@@ -183,6 +183,14 @@ def set_state(conn: sqlite3.Connection, project: dict, bus=None, **fields) -> No
 
 # documents (brief.md, architecture.md) ---------------------------------------------------------------
 
+def _refused(e: ReadError, name: str) -> GateError:
+    """The answer to a document the page cannot read: the file, and the reason. A file that is not UTF-8 is named as
+    such, because the reason of the decode says only where the bytes stopped; a ReadError of another kind already
+    names the file, so its own text is the reason. No path, and no text of the file."""
+    why = f"{name} cannot be read: it is not UTF-8 text" if isinstance(e.__context__, UnicodeDecodeError) else str(e)
+    return GateError(422, "DISCOVERY_FILE_UNREADABLE", why)
+
+
 def read_sections(repo: Path | str, doc: str, *, max_bytes: int | None = None) -> dict[str, str]:
     """Section texts of a document. Only headings with a known title split sections, so text may use other headings.
     `max_bytes` refuses a bigger file (default: the safe-read default)."""
@@ -200,6 +208,14 @@ def read_sections(repo: Path | str, doc: str, *, max_bytes: int | None = None) -
         elif cur is not None:
             out[cur].append(line)
     return {k: "\n".join(v).strip() for k, v in out.items()}
+
+
+def _read_doc(repo: Path | str, doc: str) -> dict[str, str]:
+    """The section texts of one document; an unreadable file is refused by its name, as get_doc refuses it."""
+    try:
+        return read_sections(repo, doc)
+    except ReadError as e:
+        raise _refused(e, f"{doc}.md") from None
 
 
 def _write_doc(repo: Path, doc: str, sections: dict[str, str]) -> None:
@@ -249,10 +265,10 @@ def update_section(conn: sqlite3.Connection, bus, project: dict, section: str, t
     title = DOCS[doc][section][0]
     commit = None
     if text is None:
-        sections = read_sections(repo, doc)
+        sections = _read_doc(repo, doc)
     else:
         with REPO_LOCK:  # read, change and write as one step: a second writer must see this one's text
-            sections = read_sections(repo, doc)
+            sections = _read_doc(repo, doc)
             sections[section] = text.strip()
             with _saving(repo, f"{doc}.md"):
                 _write_doc(repo, doc, sections)
@@ -352,7 +368,10 @@ def apply_brief_changes(conn: sqlite3.Connection, bus, project: dict, changes: d
 
 
 def get_doc(conn: sqlite3.Connection, project: dict, doc: str) -> dict:
-    texts = read_sections(project["repo_path"], doc)
+    try:
+        texts = read_sections(project["repo_path"], doc)
+    except ReadError as e:  # a document saved in another encoding, a link or a folder: the page names the file
+        raise _refused(e, f"{doc}.md") from None
     flags = {r["section"]: r for r in conn.execute("SELECT * FROM brief_section WHERE project_id = ?", (project["id"],))}
     items = [{"section": k, "title": t, "text": texts.get(k, ""),
               "complete": bool(flags[k]["complete"]) if k in flags else False, "required": req,
@@ -375,7 +394,7 @@ def estimate_print(repo: Path | str) -> dict[str, str]:
 
 def fingerprint(repo: Path | str) -> dict[str, str]:
     """The fingerprint of the brief, the architecture and the estimate as they are now."""
-    return print_of({k: v for doc in DOCS for k, v in read_sections(repo, doc).items()}) | estimate_print(repo)
+    return print_of({k: v for doc in DOCS for k, v in _read_doc(repo, doc).items()}) | estimate_print(repo)
 
 
 def changed_since(repo: Path | str, seen: dict[str, str], keys: list[str] | None = None) -> list[str]:
@@ -526,6 +545,9 @@ def estimate_view(conn: sqlite3.Connection, project: dict) -> dict | None:
     est = read_estimate(project["repo_path"])
     if est is None:
         return None
+    # A file a person edited by hand is shaped here and in run_checks, not in read_estimate: the gate and signed_text
+    # only ask whether an estimate is there, so a refusal in the read could break pages that show no estimate.
+    est = normalize_estimate(est)
     s = settings(project["repo_path"])
     roles = {r["id"] for r in conn.execute("SELECT id FROM role WHERE project_id = ? AND status = 'active'", (project["id"],))}
     return {"epics": est["epics"], "totals": estimate_totals(est, s.overhead.model_dump()),
@@ -578,7 +600,11 @@ def read_challenge(repo: Path | str) -> dict[str, dict | None]:
         return out
     cur: str | None = None
     buf: dict[str, list[str]] = {}
-    for line in read_text_safe(f).splitlines():
+    try:
+        lines = read_text_safe(f).splitlines()
+    except ReadError as e:
+        raise _refused(e, "challenge.md") from None
+    for line in lines:
         m = re.match(r"^## (\S+)\s*$", line)
         if m and m.group(1) in CHALLENGES:
             cur = m.group(1)
@@ -745,6 +771,8 @@ def run_checks(conn: sqlite3.Connection, project: dict) -> dict:
     st = state(conn, project)
     s = settings(repo)
     est = read_estimate(repo)
+    if est is not None:
+        est = normalize_estimate(est)  # as in estimate_view: the checks name the epic or the task, not an internal error
     out: list[dict] = []
 
     def add(cid, ok, detail, warning=False):
@@ -856,6 +884,25 @@ def save_material(project: dict, filename: str, data: bytes) -> dict:
 
 # question bank --------------------------------------------------------------------------------------
 
+def _bank_refused(why: str) -> GateError:
+    """The answer to a bank file the prompt code cannot use: the file, and what is wrong with it. Fixed words only,
+    never a value of the file: a YAML parser puts the file's own line in its error."""
+    return GateError(422, "BANK_UNREADABLE", f"question-bank.yaml cannot be read: {why}")
+
+
+def _bank_types(text: str) -> list[dict]:
+    """The types a bank file holds, in the shape the prompt code reads them: a mapping whose `types` is a list of
+    mappings, each with an id. The file is hand-edited, so a shape it does not have is refused by name."""
+    try:
+        data = yaml.safe_load(text) or {}  # an empty file is an empty bank, as before
+    except yaml.YAMLError:
+        raise _bank_refused("it is not valid YAML") from None
+    types = data.get("types", []) if isinstance(data, dict) else None
+    if not isinstance(types, list) or any(not isinstance(t, dict) or not t.get("id") for t in types):
+        raise _bank_refused("it must be a mapping whose types is a list of types, each with an id")
+    return types
+
+
 def read_bank(repo: Path | str | None = None) -> list[dict]:
     """The question bank: the project's own file, else the one in the template."""
     f = ddir(repo) / "question-bank.yaml" if repo else None
@@ -868,7 +915,7 @@ def read_bank(repo: Path | str | None = None) -> list[dict]:
             text = read_text_safe(f)
     except ReadError as e:
         raise GateError(422, "BANK_UNREADABLE", str(e)) from None
-    return (yaml.safe_load(text) or {}).get("types", [])
+    return _bank_types(text)
 
 
 def _role_groups(repo: Path | str | None, ptypes: list[str] | str, role: str) -> tuple[list[dict], dict[str, list[str]]]:
@@ -881,7 +928,11 @@ def _role_groups(repo: Path | str | None, ptypes: list[str] | str, role: str) ->
         found = [t for t in bank if t["id"] == "generic"][:1]
     groups: dict[str, list[str]] = {}
     for t in found:
-        for g in t.get(role, []):
+        gs = t.get(role, [])
+        if not isinstance(gs, list) or any(not isinstance(g, dict) or not isinstance(g.get("group"), str)
+                                           or not isinstance(g.get("questions"), list) for g in gs):
+            raise _bank_refused("the groups of a type must be a list, each with a text name and its questions a list")
+        for g in gs:
             seen = groups.setdefault(g["group"], [])
             seen.extend(q for q in g["questions"] if q not in seen)
     return found, groups
