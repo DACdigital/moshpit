@@ -360,3 +360,27 @@ def test_a_start_that_breaks_after_the_copy_leaves_no_copy(project, monkeypatch)
     with pytest.raises(RuntimeError):
         _start(f)
     assert not list(snapshot.root(_mgr(f).run_dir).iterdir())
+
+
+def test_a_stop_of_a_project_that_was_never_read_does_nothing(project):
+    f = project
+    f.c.portal.call(lambda: _readers(f).stop("demo"))
+    with _conn(f) as c:
+        assert not c.execute("SELECT 1 FROM reading").fetchone()
+
+
+def test_a_fourth_reader_agent_does_not_make_a_fourth_run(project):
+    f = project
+    agents = Agents(f, held=True)
+    _start(f, names=["a"])
+    f.until(lambda: agents.working, "a reader works")
+    with _conn(f) as c:
+        c.execute("INSERT INTO agent (project_id, id, uid, role_id, stage_name, def_status, created_by, created_at)"
+                  " VALUES ('demo', 'A-90', 'u90', 'reader', 'Extra', 'active', 'test', '2026-01-01')")
+        c.execute("UPDATE reading_area SET state = 'waiting' WHERE name != 'a'")
+        c.commit()
+    f.c.portal.call(lambda: _readers(f).advance("demo"))
+    assert list(_states(f).values()).count("reading") == readers.AT_ONCE
+    agents.release()
+    _over(f)
+    assert agents.most == readers.AT_ONCE
