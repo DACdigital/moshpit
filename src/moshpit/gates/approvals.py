@@ -6,6 +6,7 @@ the bus (after commit), so the UI and waiting workers can react.
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import logging
 import os
@@ -552,7 +553,7 @@ def _side_effects_approved(conn, bus, a: dict, actor_type: str, actor_id: str) -
                 out = tasks.apply_transition(conn, a["project_id"], tid, "ready", actor_type=actor_type,
                                              actor_id=actor_id, note=f"changed spec approved in {a['id']}", via="gate")
                 tasks.publish_task(bus, a["project_id"], out)
-        _approve_spec(conn, a["project_id"], p["item_id"])
+        _approve_spec(conn, a, p["item_id"])
     elif a["gate"] == "spec" and a["task_id"]:
         t = tasks.get(conn, a["project_id"], a["task_id"])
         if t["status"] == "spec":
@@ -560,7 +561,7 @@ def _side_effects_approved(conn, bus, a: dict, actor_type: str, actor_id: str) -
                                          actor_id=actor_id, note=f"spec approved in {a['id']}", via="gate")
             tasks.publish_task(bus, a["project_id"], out)
             if t["item_id"]:  # the spec of the item is approved at the current commit
-                _approve_spec(conn, a["project_id"], t["item_id"])
+                _approve_spec(conn, a, t["item_id"])
 
 
 def is_prompt_change(a: dict) -> bool:
@@ -581,10 +582,20 @@ def _payload(a: dict) -> dict:
     return json.loads(p) if isinstance(p, str) else (p or {})
 
 
-def _approve_spec(conn, pid: str, item: str) -> None:
+def spec_sha(body: str) -> str:
+    return hashlib.sha256(body.encode()).hexdigest()
+
+
+def _approve_spec(conn, a: dict, item: str) -> None:
+    pid = a["project_id"]
     repo = conn.execute("SELECT repo_path FROM project WHERE id = ?", (pid,)).fetchone()[0]
     conn.execute("UPDATE spec SET status = 'approved', approved_commit = ? WHERE project_id = ? AND item_id = ?",
                  (_head(repo), pid, item))
+    if row := conn.execute("SELECT body FROM spec WHERE project_id = ? AND item_id = ?", (pid, item)).fetchone():
+        # who approved which text: a change of project tests can rest on a spec only a person approved
+        audit.record(conn, pid, "approved spec", "spec", item,
+                     {"approval": a["id"], "by": a.get("decider_kind"), "sha": spec_sha(row["body"])},
+                     actor_type="moshpit", actor_id="moshpit")
 
 
 def _head(repo: str) -> str | None:

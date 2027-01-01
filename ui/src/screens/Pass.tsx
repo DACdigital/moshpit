@@ -134,7 +134,8 @@ export function PassCard({ a, d, pid, onDone, readOnly }: { a: Approval; d: Proj
         {a.gate === 'scenario_change' && <ScenarioChange item={a.payload?.earlier_item} {...a.payload} />}
         {a.gate === 'merge' && Array.isArray(a.payload?.scenario_changes) && (
           <>
-            <p className="detail">Changes scenarios of earlier items. Their new tests passed on the merged code and go to main with it.</p>
+            {a.payload.scenario_changes.some((c: any) => c.item) && <p className="detail">Changes scenarios of earlier items. Their new tests passed on the merged code and go to main with it.</p>}
+            {a.payload.scenario_changes.some((c: any) => !c.item) && <p className="detail">Changes test files of the project. The project's test command passed on the merged code; a file that command does not collect did not run. The files go to main with the code.</p>}
             {a.payload.scenario_changes.map((c: any) => <ScenarioChange key={c.id} {...c} />)}
           </>
         )}
@@ -233,7 +234,9 @@ function PromptChange({ a, d }: { a: Approval; d: ProjectDetail | null }) {
 const gwt = (s: any) => <>Given {s.given}; when {s.when}; then {s.then}</>
 
 /** A wanted change of scenarios of an earlier item: old and new text, why, and the person's words it rests on. */
-function ScenarioChange({ item, changes, reason, quote, question, said, source_problem, files, others }: any) {
+function ScenarioChange({ item, changes, reason, source, quote, question, said, source_problem, files, others }: any) {
+  // a spec, a recorded note and a planning wish are a person's words, but no answer to a question
+  const answered = /^AP-/.test(source || '') || question !== source && /^D-/.test(source || '') || source === 'brief'
   return (
     <div className="stack" style={{ gap: 6, marginBottom: 8, overflowWrap: 'anywhere' }}>
       {(Array.isArray(changes) ? changes : []).map((c: any) => (
@@ -247,10 +250,10 @@ function ScenarioChange({ item, changes, reason, quote, question, said, source_p
       ))}
       <p className="detail">Why: {String(reason || '')}</p>
       {quote && <p className="detail">Quoted words: "{String(quote)}"</p>}
-      {said && <p className="detail">{question ? `Asked: ${question}. ` : ''}Answered: {String(said)}</p>}
+      {said && <p className="detail">{answered ? `${question ? `Asked: ${question}. ` : ''}Answered: ` : `From ${question}: `}{String(said)}</p>}
       {source_problem && <div className="note warn-note">Not checked against a person's words: {String(source_problem)}.</div>}
       {Array.isArray(others) && others.length > 0 && (
-        <div className="note warn-note">Also changes tests that no changed scenario names: {others.join('; ')}.</div>
+        <div className="note warn-note">{item ? 'Also changes tests that no changed scenario names' : 'Tests it changes'}: {others.join('; ')}.</div>
       )}
       {Array.isArray(files) && <p className="detail">Test files: {files.join('; ')}</p>}
     </div>
