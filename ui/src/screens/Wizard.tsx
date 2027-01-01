@@ -6,7 +6,7 @@ import { Icon } from '../lib/avatar'
 import { DEFAULT_MAX_AGENTS, PRIORITIES, PRIORITY_HELP, globalLimitText } from '../lib/limits'
 import { useStore } from '../store'
 import { ErrorBox, PageHead } from '../ui'
-import { SourceForm, kindName, draftReady, emptyDraft, firstRefKind, type FormDraft } from './Sources'
+import { SourceForm, kindName, draftTabs, modeLabel, emptyDraft, firstRefKind, type FormDraft } from './Sources'
 
 const FALLBACK_TYPES: ProjectType[] = [
   { id: 'generic', name: 'Generic software', description: 'A normal app or service.' },
@@ -75,7 +75,11 @@ export default function Wizard() {
   const list = types.data && types.data.length ? types.data : FALLBACK_TYPES
   const typesMissing = !!types.error && isMissing(types.error)
   const formDraft = draft ?? emptyDraft(firstRefKind(kinds.data ?? []))  // the form's draft: the wizard owns it from the first render
-  const draftWaits = draftReady(formDraft, kinds.data ?? [], srcs.map((x) => x.ref))  // the Add button's own rule: true means material would be dropped by a create
+  const waitingTabs = draftTabs(formDraft, srcs.map((x) => x.ref))  // the tabs holding material Add has not taken — on any tab, not just the selected one: a create must not drop it
+  const draftWaits = waitingTabs.length > 0
+  // The Create word names those tabs: one, "Links"; several, "Links and Notes".
+  const tabNames = waitingTabs.map((m) => modeLabel[m])
+  const tabWord = tabNames.length > 1 ? `${tabNames.slice(0, -1).join(', ')} and ${tabNames[tabNames.length - 1]}` : tabNames.join('')
 
   const [picking, setPicking] = useState(false)
   const [pickErr, setPickErr] = useState('')
@@ -316,7 +320,7 @@ export default function Wizard() {
           ) : undefined} />
         )}
         {step === 3 && srcWait && draftWaits && (
-          <span className="help" role="alert" style={{ color: 'var(--coral, inherit)' }}>What you typed is not added yet. Press Add to add it, or clear the fields to create without it.</span>
+          <span className="help" role="alert" style={{ color: 'var(--coral, inherit)' }}>What you typed on the {tabWord} {waitingTabs.length > 1 ? 'tabs' : 'tab'} is not added yet. Press Add to add it, or clear the fields to create without it.</span>
         )}
         <div className="row" style={{ marginTop: 16 }}>
           {step > 1 ? <button className="btn btn-line" onClick={() => setStep(step - 1)}>Back</button> : <Link to="/" className="btn btn-line">Cancel</Link>}

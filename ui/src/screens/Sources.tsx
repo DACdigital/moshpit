@@ -46,6 +46,10 @@ export const kindName = (kinds: SourceKindInfo[], id: string) => kinds.find((k) 
 
 type Mode = 'links' | 'ref' | 'text'
 
+/** The form's tabs, in the order they show: a mode and the label a person sees. The wizard's Create word names
+ *  the tabs a draft waits on from the same map. */
+export const modeLabel: Record<Mode, string> = { links: 'Links', ref: 'Search or id', text: 'Notes' }
+
 /** What the form holds while it is open: the tab, the chosen kind and the four fields. The wizard keeps its draft
  *  between the steps, so typed material outlives Back and Next; the Sources page keeps its own copy inside the
  *  form, as it always did. */
@@ -62,6 +66,17 @@ export const emptyDraft = (kind?: string): FormDraft => ({ mode: 'links', kind: 
 export const draftReady = (d: FormDraft, kinds: SourceKindInfo[], have: string[]): boolean => {
   if (d.mode === 'links') return parseLinks(d.paste).some((u) => !have.includes(u))
   return d.mode === 'text' ? d.text.trim().length > 0 : d.ref.trim().length > 0
+}
+
+/** The tabs holding material Add has not taken — a fresh link, a typed search or id, typed notes — on any tab, not
+ *  just the selected one: the Create check asks this, so typed material on a hidden tab is not dropped silently.
+ *  draftReady above stays the Add button's own rule. The Note field alone adds nothing, so it never waits. */
+export const draftTabs = (d: FormDraft, have: string[]): Mode[] => {
+  const out: Mode[] = []
+  if (parseLinks(d.paste).some((u) => !have.includes(u))) out.push('links')
+  if (d.ref.trim()) out.push('ref')
+  if (d.text.trim()) out.push('text')
+  return out
 }
 
 /** The add form. Default: paste any number of links; each kind is guessed from the host and a link nobody
@@ -89,7 +104,7 @@ export function SourceForm({ kinds, onAdd, busy, have = [], draft, onDraft }: { 
     if ((await onAdd(drafts)) === false) return  // a refused add keeps the typed text: it can be pressed again
     patch({ paste: '', ref: '', note: '', text: '' })
   }
-  const tabs: [Mode, string][] = [['links', 'Links'], ['ref', 'Search or id'], ['text', 'Notes']]
+  const tabs = (Object.keys(modeLabel) as Mode[]).map((m): [Mode, string] => [m, modeLabel[m]])
   return (
     <div className="src-form">
       <div className="tabs mini" role="tablist" aria-label="How to add">
