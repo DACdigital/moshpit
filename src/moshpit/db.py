@@ -194,7 +194,7 @@ def _add_columns(conn: sqlite3.Connection) -> None:
     v50 adds attach (a new table only). v51 adds milestone_round (a new table only).
     v52 adds first_test_run (a new table only). v53 adds built_line (a new table only).
     v55 adds reading, reading_area and reading_run (new tables only). v56 adds built_update (a new table only).
-    v58 adds red_accept and red_seen (new tables only)."""
+    v57 adds built_offer (a new table only). v58 adds red_accept and red_seen (new tables only)."""
     cols = lambda t: {r["name"] for r in conn.execute(f"PRAGMA table_info({t})")}  # noqa: E731
     for table, column, decl in (("project", "test_command", "TEXT"), ("role", "eval_command", "TEXT"),
                                 ("task", "role_id", "TEXT"), ("project", "share", "REAL NOT NULL DEFAULT 1"),

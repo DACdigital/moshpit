@@ -103,6 +103,7 @@ class RunTools(Protocol):
     async def discovery_ready(self, note: str) -> str: ...
     async def challenge_write(self, text: str, verdict: str) -> str: ...
     async def verdict_write(self, best: bool, summary: str, tradeoffs: list[str]) -> str: ...
+    async def directions_write(self, request: str, found: list) -> str: ...
     async def feasibility_write(self, version: int, verdict: str, notes: str) -> str: ...
     async def design_write(self, screen: str, html: str, title: str | None) -> str: ...
     async def plan_write(self, plan: dict) -> str: ...
@@ -137,7 +138,7 @@ ROLE_TOOLS = {"analyst": ["brief_update", "discovery_ready", "challenge_write", 
               **{r: ["add_dependency"] for r in BUILDERS},
               "fetcher": ["source_save", "source_failed"], "advisor": ["propose", "advisor_report"]}
 LEAD_TOOLS = ["decide", "escalate", "propose_role", "verdict_write", "answer", "brief_amend", "replan", "proposal_applied", "retry_review", "send_to_builder", "task_restart", "tests_send_back", "scenario_change",
-              "findings_list", "finding_drop", "approval_read", "chat_answer", "chat_propose"]
+              "findings_list", "finding_drop", "approval_read", "chat_answer", "chat_propose", "directions_write"]
 NO_PO = ("fetcher",)  # roles that never ask the PO
 NO_PROMPT = ("fetcher",)  # reads pages anybody can write: a page must not suggest a prompt change
 ALL_NAMES = ["status", "ask", "ask_po", "handoff", "done", "html_text", "add_dependency", *LEAD_TOOLS, "brief_update", "architecture_update", "estimate_write",
@@ -310,6 +311,20 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None,
         async def verdict_write(args):
             return await guarded(tools.verdict_write, bool(args["best"]), args["summary"], args.get("tradeoffs") or [])
 
+        @tool("moshpit_directions_write",
+              "Lead only: answer the person's \"where next?\", once. request is the id from the message. Each direction "
+              "has name, goal, features (rough, a list) and sources (ids of lines of What's built, such as L-3). It "
+              "only proposes: the person picks on moshpit's page.",
+              {"type": "object", "properties": {
+                  "request": {"type": "string"},
+                  "directions": {"type": "array", "items": {"type": "object", "properties": {
+                      "name": {"type": "string"}, "goal": {"type": "string"},
+                      "features": {"type": "array", "items": {"type": "string"}},
+                      "sources": {"type": "array", "items": {"type": "string"}}}, "required": ["name", "goal"]}}},
+               "required": ["request", "directions"]})
+        async def directions_write(args):
+            return await guarded(tools.directions_write, args["request"], args["directions"])
+
         @tool("moshpit_answer",
               "Lead only: answer a crew question that is set to you (a PO question, or a stuck agent's question). "
               "Give the answer and your reason; it is logged as answered by the lead and the PO can override it.",
@@ -399,7 +414,7 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None,
             return await guarded(tools.chat_propose, args["message_id"], args["title"], args["why"], args["cost"],
                                  args["risk"], args.get("changes") or [], args.get("brief") or {})
 
-        all_tools += [chat_answer, chat_propose, approval_read, decide, escalate, propose_role, verdict_write, answer, brief_amend, replan, proposal_applied,
+        all_tools += [chat_answer, chat_propose, approval_read, decide, escalate, propose_role, verdict_write, directions_write, answer, brief_amend, replan, proposal_applied,
                       retry_review, send_to_builder, task_restart, tests_send_back]
 
     if lead and getattr(tools, "scenario_changes", False):
