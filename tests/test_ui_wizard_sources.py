@@ -1,0 +1,139 @@
+"""The new-project wizard's source form on the last step: material typed but not added with Add survives Back and
+Next, and Create does not drop it silently — it keeps the person on the step and says to press Add. The form itself
+works as before: Add adds the draft, a worked add clears the fields, and Create then carries the added source.
+
+Skipped when playwright, a browser or ui/dist is missing (CI builds the UI and installs chromium)."""
+
+import json
+
+import pytest
+
+from moshpit.api import create_app
+from tests.test_ui_compare import DIST, browser  # noqa: F401 - the browser fixture
+from tests.ui_routes import close_page
+from tests.ui_server import serve
+
+NAME = "Typed material"
+LINK = "https://wiki.example.com/invoice-plan"  # a fake link: the fetcher never runs, Create only stores the draft
+NOTE_TEXT = "The call said the reconciler must read the mail folder twice a day."
+SIZES = {"phone": {"width": 390, "height": 844}, "desktop": {"width": 1280, "height": 800}}
+
+
+@pytest.fixture
+def app(tmp_path):
+    """A served app with an empty database. The repo folder is a sibling of the database folder: the database's
+    folder is denied for new projects, and the sibling survives the autouse cleanup of `tmp_path`'s neighbours."""
+    if not (DIST / "index.html").exists():
+        pytest.skip("ui/dist is not built (cd ui && npm run build)")
+    repo = str((tmp_path.parent / f"{tmp_path.name}-src-repo").resolve())
+    with serve(create_app(tmp_path / "m.db", ui_dist=DIST)) as base:
+        yield base, repo
+
+
+def step_three(page, repo):
+    """The wizard's step 3, where the source form lives: name and repo filled on step 1, type and limits left at
+    their defaults on step 2 (step 1's Next asks the folder check first, so the wait for the agents field covers
+    the answer). Returns the source form."""
+    page.locator("#w-name").fill(NAME)
+    page.locator("#w-repo").fill(repo)
+    page.get_by_role("button", name="Next", exact=True).click()
+    page.locator("#w-agents").wait_for()  # step 2 has rendered
+    page.get_by_role("button", name="Next", exact=True).click()
+    form = page.locator(".src-form")
+    form.wait_for()
+    return form
+
+
+def back_and_next(page):
+    """Back to step 2 and Next again: the source form is unmounted and mounted again between the two presses."""
+    page.get_by_role("button", name="Back").click()
+    page.locator("#w-agents").wait_for()  # step 2 has rendered, step 3 is gone
+    page.get_by_role("button", name="Next", exact=True).click()
+    form = page.locator(".src-form")
+    form.wait_for()
+    return form
+
+
+@pytest.mark.parametrize("size", list(SIZES))
+def test_typed_links_survive_back_and_next(browser, app, size):
+    """A link typed but not added with Add stays in the Links field across Back and Next, still offered as a fresh
+    link with its Add button on."""
+    base, repo = app
+    ctx = browser.new_context(viewport=SIZES[size])
+    page = ctx.new_page()
+    try:
+        page.goto(f"{base}/#/new")
+        form = step_three(page, repo)
+        form.get_by_label("Links", exact=True).fill(LINK)
+        form = back_and_next(page)
+        assert form.get_by_label("Links", exact=True).input_value() == LINK, \
+            "the typed link did not survive Back and Next"
+        assert form.get_by_role("button", name="Add link").is_enabled(), \
+            "the typed link is no longer offered as fresh"
+    finally:
+        close_page(page)
+        ctx.close()
+
+
+@pytest.mark.parametrize("size", list(SIZES))
+def test_typed_notes_survive_back_and_next(browser, app, size):
+    """Notes typed but not added with Add stay across Back and Next: the Notes tab is still the tab, the text and
+    the title are still there."""
+    base, repo = app
+    ctx = browser.new_context(viewport=SIZES[size])
+    page = ctx.new_page()
+    try:
+        page.goto(f"{base}/#/new")
+        form = step_three(page, repo)
+        form.get_by_role("tab", name="Notes").click()
+        form.get_by_label("Text", exact=True).fill(NOTE_TEXT)
+        form.get_by_label("Note", exact=True).fill("The call")
+        form = back_and_next(page)
+        assert form.get_by_role("tab", name="Notes").get_attribute("aria-selected") == "true", \
+            "the Notes tab did not survive Back and Next"
+        assert form.get_by_label("Text", exact=True).input_value() == NOTE_TEXT, \
+            "the typed notes did not survive Back and Next"
+        assert form.get_by_label("Note", exact=True).input_value() == "The call", \
+            "the typed title did not survive Back and Next"
+    finally:
+        close_page(page)
+        ctx.close()
+
+
+def test_create_does_not_drop_typed_material_silently(browser, app):
+    """Create with a draft that waits does not drop it: no request goes out, the wizard keeps the person on the
+    step and says to press Add. Pressing Add adds the source, and Create then carries it and lands on the project."""
+    base, repo = app
+    ctx = browser.new_context(viewport=SIZES["desktop"])
+    page = ctx.new_page()
+    posts = []
+
+    def record(route):
+        if route.request.method == "POST":
+            posts.append(json.loads(route.request.post_data or "{}"))
+        route.continue_()
+
+    try:
+        page.route("**/v1/projects", record)
+        page.goto(f"{base}/#/new")
+        form = step_three(page, repo)
+        form.get_by_label("Links", exact=True).fill(LINK)
+
+        page.get_by_role("button", name="Create project").click()
+        # The word comes with the press (about 0 s); 5 s is the safety net, and on the fault no word ever comes.
+        alert = page.get_by_role("alert")
+        alert.wait_for(timeout=5000)
+        assert "press add" in alert.inner_text().lower(), f"the alert does not say to press Add: {alert.inner_text()!r}"
+        assert not posts, f"Create went ahead and dropped the typed material: {posts}"
+        assert "/p/" not in page.url, f"Create navigated away with the material dropped: {page.url}"
+
+        form.get_by_role("button", name="Add link").click()  # the draft is added: the chip lists it, the fields clear
+        page.get_by_role("button", name="Remove source").wait_for()
+        assert form.get_by_label("Links", exact=True).input_value() == "", "a worked add clears the Links field"
+        page.get_by_role("button", name="Create project").click()
+        page.wait_for_url(lambda url: "/p/" in url)
+        assert posts and any(s.get("kind") == "link" and s.get("ref") == LINK for s in posts[-1].get("sources", [])), \
+            f"the create did not carry the added source: {posts}"
+    finally:
+        close_page(page)
+        ctx.close()
