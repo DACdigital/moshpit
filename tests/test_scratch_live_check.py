@@ -21,19 +21,21 @@ class FakeRunner:
     `push_fails` and `head` belong to the first two points, `pr_code`, `pr_answer` and `ready_code` to the third,
     `checks_after`, `check_runs_code`, `read_body` and `reads_fail` to the fourth and fifth, `merge_code`,
     `compare_code` and `compare_status` to the last. A failing call puts TOKEN_SHAPED in its stderr, so a test can
-    prove no printed line carries it."""
+    prove no printed line carries it. `head_out` and `compare_out` are the stdout a failing call still prints, which
+    is why the exit code is checked beside the text."""
 
     def __init__(self, *, clone=True, origin=URL, empty=True, dirty=False, status_code=0, lsremote_code=0,
-                 push_fails=(), head=HEAD, head_code=0, pr_code=0, pr_answer=None, ready_code=0, checks_after=1,
-                 check_runs_code=0, read_body=None, reads_fail=False, merge_code=0, compare_code=0,
-                 compare_status="ahead"):
+                 push_fails=(), head=HEAD, head_code=0, head_out="", pr_code=0, pr_answer=None, ready_code=0,
+                 checks_after=1, check_runs_code=0, read_body=None, reads_fail=False, merge_code=0, compare_code=0,
+                 compare_out="", compare_status="ahead"):
         self.clone, self.origin, self.empty, self.dirty = clone, origin, empty, dirty
         self.status_code, self.lsremote_code, self.push_fails = status_code, lsremote_code, push_fails
-        self.head, self.head_code = head, head_code
+        self.head, self.head_code, self.head_out = head, head_code, head_out
         self.pr_code, self.pr_answer, self.ready_code = pr_code, pr_answer, ready_code
         self.checks_after, self.check_runs_code = checks_after, check_runs_code
         self.read_body, self.reads_fail = read_body, reads_fail
-        self.merge_code, self.compare_code, self.compare_status = merge_code, compare_code, compare_status
+        self.merge_code, self.compare_code = merge_code, compare_code
+        self.compare_out, self.compare_status = compare_out, compare_status
         self.calls = []
         self.reads = 0
         self.pushes = 0
@@ -61,7 +63,7 @@ class FakeRunner:
                 return 1, "", "fatal: could not read from remote repository"
             return 0, ("" if self.empty else f"{HEAD}\trefs/heads/main\n"), ""
         if args[:2] == ["rev-parse", "HEAD"]:
-            return (1, "", "fatal: bad revision") if self.head_code else (0, self.head + "\n", "")
+            return (1, self.head_out, "fatal: bad revision") if self.head_code else (0, self.head + "\n", "")
         if args[:1] == ["push"]:
             self.pushes += 1
             return (1, "", f"gh: rejected {TOKEN_SHAPED}") if self.pushes in self.push_fails else (0, "", "")
@@ -93,7 +95,7 @@ class FakeRunner:
             return (0, "{}", "") if not self.merge_code else (1, "", f"gh: Merge blocked (HTTP 405) {TOKEN_SHAPED}")
         if url.startswith(f"repos/{REPO}/compare/"):
             return ((0, self.compare_status + "\n", "") if not self.compare_code
-                    else (1, "", f"gh: Not Found {TOKEN_SHAPED}"))
+                    else (1, self.compare_out, f"gh: Not Found {TOKEN_SHAPED}"))
         raise AssertionError(f"unexpected gh call {argv}")
 
 
@@ -119,13 +121,14 @@ def point(lines, number):
     ({"push_fails": (2,)}, "the probe branch did not land"),
     ({"head": "nope"}, "the head commit could not be read"),
     ({"head_code": 1}, "the head commit could not be read"),
+    ({"head_code": 1, "head_out": HEAD}, "the head commit could not be read"),
     ({"pr_code": 1}, "the draft pull request was not opened"),
     ({"pr_answer": "{}"}, "had no number"),
     ({"pr_answer": json.dumps({"number": "seven", "head": {"sha": PROBE}})}, "had no number"),
     ({"pr_answer": json.dumps({"number": 7, "head": {"sha": "nope"}})}, "had no head commit"),
 ], ids=["not-a-clone", "status-fails", "dirty", "no-origin", "ls-remote-fails", "not-empty", "not-github",
-        "main-push-fails", "branch-push-fails", "head-not-a-sha", "head-call-fails", "pr-open-fails",
-        "pr-answer-empty", "pr-number-not-an-int", "pr-head-not-a-sha"])
+        "main-push-fails", "branch-push-fails", "head-not-a-sha", "head-call-fails", "head-fails-with-a-sha",
+        "pr-open-fails", "pr-answer-empty", "pr-number-not-an-int", "pr-head-not-a-sha"])
 def test_a_refusal_names_its_cause_and_exits_two(tmp_path, knobs, fault):
     code, lines = run(FakeRunner(**knobs), tmp_path)
     assert code == 2 and lines[-1].startswith("refused:"), lines
@@ -218,8 +221,9 @@ def test_a_merge_that_is_refused_is_reported_not_raised(tmp_path):
     assert code == 1 and "fail" in point(lines, 6)
 
 
-@pytest.mark.parametrize("knobs", [{"compare_code": 1}, {"compare_status": "nonsense"}],
-                         ids=["compare-call-fails", "not-a-compare-state"])
+@pytest.mark.parametrize("knobs", [{"compare_code": 1}, {"compare_code": 1, "compare_out": "ahead"},
+                                   {"compare_status": "nonsense"}],
+                         ids=["compare-call-fails", "compare-fails-with-a-state", "not-a-compare-state"])
 def test_main_that_cannot_be_read_back_fails_the_merge_point(tmp_path, knobs):
     code, lines = run(FakeRunner(**knobs), tmp_path)
     assert code == 1 and "read back" in point(lines, 6)
