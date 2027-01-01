@@ -107,7 +107,8 @@ def _spec(conn: sqlite3.Connection, pid: str, item: str) -> Source:
                       " json_extract(detail, '$.sha') = ? ORDER BY id DESC LIMIT 1",
                       (pid, item, approvals.spec_sha(row["body"]))).fetchone()
     if not by:
-        return f"no person approved the spec of {item} as it is now: name the person's words it goes back to", []
+        return (f"there is no record that a person approved the spec of {item} as it is now (an older approval was not "
+                "recorded): name the person's words it goes back to"), []
     return None, [(f"spec of {item}, approved by a person in {by['aid']}", part, part)
                   for part in re.split(r"\n\s*\n", row["body"])]
 
@@ -193,19 +194,29 @@ def _is_file(repo: Path | str, commit: str, path: str) -> bool:
     return name == path and meta.split()[0] in ("100644", "100755")
 
 
-def clean_files(repo: str, main: str, raw: object) -> list[str]:
+def _specified(conn: sqlite3.Connection, pid: str, path: str) -> bool:
+    """`path` is an acceptance test moshpit has a spec or scenarios for: its folder is an item's. It changes by an order
+    for that item's scenarios, never by name."""
+    if not path.startswith("tests/acceptance/") or path.count("/") < 3:
+        return False
+    item = path.split("/")[2]
+    return conn.execute("SELECT 1 FROM spec WHERE project_id = ? AND item_id = ? UNION SELECT 1 FROM scenario_set WHERE"
+                        " project_id = ? AND item_id = ?", (pid, item, pid, item)).fetchone() is not None
+
+
+def clean_files(conn: sqlite3.Connection, pid: str, repo: str, main: str, raw: object) -> list[str]:
     """The test files of the project an order may name: on main, plain, none that moshpit keeps for itself or that
-    steers a test run."""
+    steers a test run. An acceptance test with no spec is one of them."""
     if not isinstance(raw, list) or not 0 < len(raw) <= MAX_FILES:
         raise GateError(422, "BAD_CHANGE", f"name the test files to change: a list of at most {MAX_FILES} paths")
     for path in map(str, raw):
         name = path.rsplit("/", 1)[-1]
         if (len(path) > MAX_PATH or not SAFE_PATH.fullmatch(path) or not TEST_PATH.fullmatch(path)
-                or path.startswith(acceptance.PROTECTED) or acceptance.STEERS_RE.fullmatch(path)
+                or _specified(conn, pid, path) or acceptance.STEERS_RE.fullmatch(path)
                 or name in ("conftest.py", "__init__.py") or not _is_file(repo, main, path)):
             raise GateError(422, "NOT_A_TEST_FILE", f"'{path[:MAX_PATH]}' is not a test file of the project on main that "
-                            "an order may name (a plain file under tests/ or named like a test; not an acceptance test, "
-                            "not a file that steers the test run)")
+                            "an order may name (a plain file under tests/ or named like a test; not an acceptance test "
+                            "of an item with a spec, not a file that steers the test run)")
     return list(dict.fromkeys(map(str, raw)))
 
 
@@ -224,6 +235,22 @@ def kept_out(conn: sqlite3.Connection, pid: str, tid: str) -> set[str]:
     rows = conn.execute("SELECT scenarios FROM scenario_change WHERE project_id = ? AND test_task = ? AND item_id = ''",
                         (pid, tid)).fetchall()
     return {c["file"] for r in rows for c in json.loads(r["scenarios"])}
+
+
+def unnamed_tests(conn: sqlite3.Connection, pid: str, task: dict, changed: set[str]) -> set[str]:
+    """Of `changed`, the test files that a task which writes a change of project files must not take to main itself:
+    every one outside its own item's folder. A named one goes with the code (`kept_out`)."""
+    if not kept_out(conn, pid, task["id"]):
+        return set()
+    own = f"tests/acceptance/{task['item_id']}/"
+    return {p for p in changed if not p.startswith(own)
+            and (re.fullmatch(TEST_PATH.pattern, p, re.S) or p.rsplit("/", 1)[-1] == "conftest.py")}
+
+
+def code_tasks_of(conn: sqlite3.Connection, pid: str, test_task: str) -> list[str]:
+    """The code tasks whose approved changes this test task writes."""
+    return [r["code_task"] for r in conn.execute("SELECT DISTINCT code_task FROM scenario_change WHERE project_id = ? AND"
+                                                 " test_task = ? AND status = 'approved'", (pid, test_task)).fetchall()]
 
 
 def open_test_task(conn: sqlite3.Connection, pid: str, task: dict) -> str | None:
@@ -283,18 +310,18 @@ def review_question(conn: sqlite3.Connection, pid: str, tid: str) -> str:
 
 
 def test_folders(conn: sqlite3.Connection, project: dict, tid: str, own: str | None) -> str | tuple[str, ...] | None:
-    """`own` (see acceptance.own_tests), plus the folders of the changes this test task wrote."""
+    """`own` (see acceptance.own_tests), plus what the changes this test task wrote brought to main."""
     if own is None:
         return None
     pid = project["id"]
     out = [own] if own else []
-    for r in conn.execute("SELECT item_id FROM scenario_change WHERE project_id = ? AND test_task = ? AND status ="
-                          " 'merged' AND item_id != '' ORDER BY rowid", (pid, tid)).fetchall():
-        folder = f"tests/acceptance/{r['item_id']}/"
-        # only as it went to main with the code: the test task cannot take a change there on its own
-        if gitsafe.run(project["repo_path"], "diff", "--quiet", project["main_branch"],
-                       tasks.get(conn, pid, tid)["branch"], "--", folder).returncode == 0:
-            out.append(folder)
+    for r in conn.execute("SELECT item_id, scenarios FROM scenario_change WHERE project_id = ? AND test_task = ? AND status ="
+                          " 'merged' ORDER BY rowid", (pid, tid)).fetchall():
+        where = [f"tests/acceptance/{r['item_id']}/"] if r["item_id"] else paths("", json.loads(r["scenarios"]))
+        for path in where:  # only as it went to main with the code: the test task cannot take a change there on its own
+            if gitsafe.run(project["repo_path"], "diff", "--quiet", project["main_branch"],
+                           tasks.get(conn, pid, tid)["branch"], "--", path).returncode == 0:
+                out.append(path)
     return tuple(out)
 
 
@@ -331,12 +358,13 @@ def order(conn: sqlite3.Connection, project: dict, tid: str, item: str | None, s
             raise GateError(409, "NOT_AN_EARLIER_ITEM", f"{item[:40]} is not an earlier item whose tests are on main")
         changes = clean_changes(scenarios, {x["id"]: x for x in held[item]})
     else:
-        changes = [{"file": f} for f in clean_files(project["repo_path"], main, files)]
+        changes = [{"file": f} for f in clean_files(conn, pid, project["repo_path"], main, files)]
     if not (test_task := open_test_task(conn, pid, t)):
         raise GateError(409, "NO_OPEN_TEST_TASK", f"no open test task can write the new tests for {tid}: the tests of "
                         "its own item are merged, or it has none."
                         + (f" To merge {tid} all the same, a person can waive the failing scenarios of {item}."
-                           if item else ""))
+                           if item else " Next step: plan this change of behaviour as a new item with scenarios, and "
+                           "order these files for its code task."))
     for open_ in conn.execute(f"SELECT code_task, item_id, scenarios FROM scenario_change WHERE project_id = ? AND {OPEN}",
                               (pid,)).fetchall():  # two tasks changing one path would wait for each other
         if set(paths(open_["item_id"], json.loads(open_["scenarios"]))) & set(paths(item, changes)):

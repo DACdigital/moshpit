@@ -3906,7 +3906,41 @@ class FlowService:
         if t["role_id"] == "test-agent":  # the code tasks can be checked with the reviewed tests now
             with self.conn() as c:
                 self.release_waiting_builders(c, pid, t["item_id"], after_review=True)
+                for code_task in scenario_change.code_tasks_of(c, pid, tid):
+                    self._later(self._wake_for_tests, pid, code_task)
         return "ok. The task waits for the merge gate."
+
+    async def _wake_for_tests(self, pid: str, tid: str) -> None:
+        """The new tests of a wanted change of this code task are reviewed. A code task that stopped by then (it was
+        stuck when the change was ordered) goes on: through its review step again, or back to the builders. Never one
+        that waits for an answer or that a person stopped."""
+        with stops.by_moshpit():
+            with self.conn() as c:
+                db.begin_write(c)
+                if tasks.get(c, pid, tid)["status"] != "stuck":
+                    return
+                try:
+                    scenario_change.new_tests(c, self.project(c, pid), tid)
+                except GateError:  # another change of the task still waits for its tests
+                    return
+                via = retry.stuck_via(c, pid, tid)
+                review = via == retry.VIA
+                if not review and not (via in retry.LEAD_VIAS and retry.restartable(c, pid, tid)
+                                       and not stops.work_stopped_at(c, pid, tid)
+                                       and tid not in self.get_mgr().active_task_ids(pid)):
+                    return
+                self._refuse_in_hold(c, pid, tid)  # a stop or a pause keeps this step until it lifts
+                if not review:
+                    out = self._ready_again(c, pid, tid, "moshpit", "moshpit", "the new tests are reviewed")
+                c.commit()
+            if review:
+                await self.retry_review(pid, tid, by="moshpit")
+                return
+            tasks.publish_task(self.bus, pid, out)
+            try:
+                await self.assign(pid, tid)
+            except GateError:  # held, or no agent is free: the dispatcher or the person sends it later
+                self.dispatcher.wake(pid)
 
     async def _post_review(self, pid: str, tid: str, uid: str, review: dict | None) -> None:
         """Save the round to a file and post it on the task's pull request, when the repo is on a supported host. Without
@@ -4181,10 +4215,14 @@ class FlowService:
         own = merge_guard.moshpit_paths(seen.changes, p["worktree_dir"])
         if own:  # the builder can fix it now; the merge itself checks again
             found["blockers"].insert(0, merge_guard.moshpit_paths_message(own))
-        kept = scenario_change.kept_out(c, pid, tid) & {x.path.decode(errors="replace") for x in seen.changes}
+        changed = {x.path.decode(errors="replace") for x in seen.changes}
+        kept = scenario_change.kept_out(c, pid, tid) & changed
         if kept:
             found["blockers"].append(f"{', '.join(sorted(kept))}: these test files go to main only with the code of "
                                      "their wanted change, not with this task. Put them back as they are on main.")
+        if loose := scenario_change.unnamed_tests(c, pid, t, changed) - kept:
+            found["blockers"].append(f"{', '.join(hygiene.display_keys(sorted(loose)))}: test files that are not named in "
+                                     "the wanted change of this task. Put them back as they are on main.")
         if found["blockers"]:  # D-30 (attribution only when switched on): build output, home paths never reach main
             audit.record(c, pid, "merge hygiene failed", "task", tid, found, actor_type="moshpit", actor_id="moshpit")
             c.commit()
@@ -4304,7 +4342,9 @@ class FlowService:
                 payload["note"] = MOBILE_NOTE
             if acc_spec and acc_spec.get("tests"):
                 payload["tests_with"] = acc_spec["tests"]
-                if beside := acceptance.outside_tests(p["repo_path"], main_sha, acc_spec["tests"]["commit"]):
+                named = {path for x in pinned for path in x.get("named", [])}  # these this merge does bring
+                if beside := [f for f in acceptance.outside_tests(p["repo_path"], main_sha, acc_spec["tests"]["commit"])
+                              if f not in named]:
                     payload["tests_outside"] = beside
             if t["item_id"] and (lines := acceptance.unchecked(c, p, t["item_id"])):
                 payload["unchecked"] = lines
