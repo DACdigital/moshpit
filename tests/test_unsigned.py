@@ -142,6 +142,28 @@ def test_adding_the_folder_as_another_project_is_refused(read, tmp_path):
     assert _rows(f, "SELECT COUNT(*) FROM project WHERE repo_path = ?", str(f.folder)) == [(1,)]
 
 
+def test_the_repository_is_not_added_through_another_folder(read):
+    f = read
+    projects = _rows(f, "SELECT id FROM project ORDER BY id")
+    body = {"name": "Other name", "repo_path": str(f.folder / "sub"), "create_repo": True}
+    _refused(f.c.post("/v1/projects", json=body), 409, CODE)
+    assert not (f.folder / "sub").exists()  # the fixture compares the folder and its refs
+    assert _rows(f, "SELECT id FROM project ORDER BY id") == projects
+
+
+def test_init_of_another_folder_of_the_repository_writes_nothing(read, tmp_path, capsys):
+    f = read
+    other = tmp_path / "other-tree"
+    run_git(f.folder, "worktree", "add", "-q", str(other), "-b", "side")
+    f.before = _checksum(f.folder)  # with the branch and the work tree that git made here
+    before = _checksum(other)
+    projects = _rows(f, "SELECT id FROM project ORDER BY id")
+    assert cli.main(["init", str(other), "--db", str(f.c.app.state.db_path)]) == 1
+    assert "not signed yet" in capsys.readouterr().err
+    assert _checksum(other) == before
+    assert _rows(f, "SELECT id FROM project ORDER BY id") == projects
+
+
 def test_moshpit_takes_no_step_of_its_own(read, monkeypatch):
     f = read
     flow = _flow(f)

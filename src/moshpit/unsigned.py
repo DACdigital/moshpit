@@ -9,11 +9,13 @@ steps that moshpit takes by itself without a task."""
 
 import re
 import sqlite3
+from pathlib import Path
 
 from fastapi import Request
 
 from moshpit import db
 from moshpit.gates.errors import GateError
+from moshpit.safe_read import read_text_safe
 
 CODE = "PROJECT_NOT_SIGNED"
 MESSAGE = "this project is not signed yet: sign What's built or skip the reading first"
@@ -23,15 +25,38 @@ _WAITING = "('reading', 'to_sign')"
 _OPEN = re.compile(r"/notes|/runs/[^/]+/(stop|interrupt)")
 
 
-def folder_waits(conn: sqlite3.Connection, repo_path: str) -> bool:
-    return conn.execute(f"SELECT 1 FROM attach WHERE repo_path = ? AND state IN {_WAITING}",
-                        (repo_path,)).fetchone() is not None
+def folder_waits(conn: sqlite3.Connection, path: str) -> bool:
+    """True when `path`, resolved, is a folder that nobody signed for, lies inside one, or belongs to the same git
+    repository: a write there would be a write into that folder or its repository."""
+    waiting = [Path(r[0]) for r in conn.execute(f"SELECT repo_path FROM attach WHERE state IN {_WAITING}")]
+    folder = Path(path)
+    if any(folder.is_relative_to(w) for w in waiting):
+        return True
+    shared = _git_dir(folder) if waiting else None
+    return shared is not None and shared in {_git_dir(w) for w in waiting}
+
+
+def _git_dir(folder: Path) -> Path | None:
+    """The git folder that all work trees of the repository around `folder` share, read from its files: no git runs.
+    None outside a repository, or when its files cannot be read."""
+    dot = next((p / ".git" for p in (folder, *folder.parents) if (p / ".git").exists()), None)
+    if dot is None:
+        return None
+    try:
+        if not dot.is_dir():  # a linked work tree: "gitdir: <folder>"
+            named = read_text_safe(dot, follow_symlinks=True).strip().removeprefix("gitdir: ")
+            dot = dot.parent / named
+        if (dot / "commondir").is_file():
+            dot = dot / read_text_safe(dot / "commondir", follow_symlinks=True).strip()
+        return dot.resolve()
+    except (OSError, ValueError):  # ValueError: a ReadError, or a NUL byte in a named path
+        return None
 
 
 def waits(conn: sqlite3.Connection, project_id: str) -> bool:
-    """True when the project is one that nobody signed yet."""
-    row = conn.execute("SELECT repo_path FROM project WHERE id = ?", (project_id,)).fetchone()
-    return row is not None and folder_waits(conn, row[0])
+    """True when the project is one that nobody signed yet: a reading made its rows with the folder's own path."""
+    return conn.execute(f"SELECT 1 FROM project p JOIN attach a ON a.repo_path = p.repo_path WHERE p.id = ?"
+                        f" AND a.state IN {_WAITING}", (project_id,)).fetchone() is not None
 
 
 def refuse(conn: sqlite3.Connection, project_id: str) -> None:
