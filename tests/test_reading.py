@@ -131,6 +131,15 @@ def test_opened_counts_the_files_of_the_area_that_a_read_got_back(build, calls, 
     assert _opened(build, calls) == opened
 
 
+def test_a_run_that_reads_no_area_has_nothing_counted(build):
+    f = build
+    run_id, snap = _run(f, _silent)
+    with _conn(f) as c:
+        reading.count_opened(c, "demo", "A-03.1", snap.path)
+        c.commit()
+    assert _area(f)["opened"] == 0
+
+
 def test_the_cost_is_that_of_the_readings_own_runs(build):
     f = build
     add_reader(f)
