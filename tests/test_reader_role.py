@@ -260,10 +260,9 @@ def test_only_a_reader_reports_and_its_report_is_checked(build):
     seen = []
 
     async def script(client, text, run_tools):
-        with pytest.raises(ValueError, match="exactly these fields"):
-            await run_tools.reading_write({**GOOD, "commands": ["x"]})
-        with pytest.raises(ValueError, match="no reading is waiting"):
-            await run_tools.reading_write(GOOD)
+        for report in ({**GOOD, "commands": ["x"]}, GOOD):  # with nothing waiting for the run, no form is looked at
+            with pytest.raises(ValueError, match="no reading is waiting"):
+                await run_tools.reading_write(report)
         seen.append("reader")
 
     ended(f, start_reader(f, script, str(copy_of(f).path)))

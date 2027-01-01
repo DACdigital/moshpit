@@ -811,6 +811,7 @@ CREATE TABLE IF NOT EXISTS merge_hold (
 );
 
 -- The first reading of a project (schema 55, flow/reading.py): one reading, its areas, and every run that read one.
+-- An area numbered below 0 is the run that joins or checks the page.
 CREATE TABLE IF NOT EXISTS reading (
   project_id TEXT PRIMARY KEY REFERENCES project(id),
   commit_sha TEXT NOT NULL,
