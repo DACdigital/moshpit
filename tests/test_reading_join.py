@@ -132,6 +132,24 @@ def test_a_start_with_nothing_more_to_read_runs_nothing_again(project):
     assert _which(agents) == STEPS and len(agents.messages) == 5
 
 
+def test_a_stop_after_a_step_reported_leaves_the_reading_to_go_on(project):
+    f = project
+    agents = Agents(f)
+    with _conn(f) as c:
+        reading.new_reading(c, "demo", _commit(f), 10, [("a", ["a/a.py"], "read")])
+        next_step(c, "demo")
+        reading.assign(c, "demo", reading.STEPS["join"], "A-90.1")
+        c.execute("UPDATE reading_area SET state = 'read' WHERE n < 0")  # it reported and its run still works
+        c.commit()
+
+    async def stopped():
+        _readers(f).ended("demo", "A-90.1", "stopped", None)
+
+    f.c.portal.call(stopped)
+    _over(f)
+    assert _which(agents) == ["check"] and _step_states(f) == {"join": "read", "check": "read"}
+
+
 def test_a_join_whose_run_is_gone_without_a_word_fails(project):
     f = project
     agents = Agents(f)
