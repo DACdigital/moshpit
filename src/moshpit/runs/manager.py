@@ -554,6 +554,7 @@ class _Live:
     handoff_attempts: int = 0
     note_builder: Callable[[], str] | None = None  # moshpit builds the handoff file at the switch, not before
     on_switch: Callable[[str | None, str | None], Any] | None = None  # async (new run id, error)
+    reading_told: bool = False  # the reading has heard that this reader run is over
     successor: str | None = None  # the run that already took over; this run only has to end
     shadow: bool = False  # starts next to a live predecessor: it does not write the shared agent row until it is live
     stopping: bool = False  # the switch is ending this run for the handoff: too late to abort the handoff
@@ -1507,6 +1508,14 @@ class RunManager:
                 self.reader_ended_hook(pid, run_id, reason, folder)
             except Exception:
                 log.exception("the end of reader run %s was not recorded", run_id)
+
+    def _tell_reading(self, live: _Live) -> None:
+        """Once for each run, and before it stops counting as running: else the reading takes its area for one that
+        nothing told of."""
+        if not live.reading_told:
+            live.reading_told = True
+            self._reader_ended(live.project_id, live.run_id, live.role_id, live.exit_reason or "completed",
+                               live.entry.snapshot)
 
     def busy_agents(self, pid: str) -> set[str]:
         """The agents with a live, queued or still launching run."""
@@ -3062,9 +3071,7 @@ class RunManager:
         try:
             await self._finish_steps(live)
         finally:  # every end path tells the flow, also when a step above raised. Each hook is guarded on its own.
-            # before the run stops counting as running: the reading would take its area for one nothing told of
-            self._reader_ended(live.project_id, live.run_id, live.role_id, live.exit_reason or "completed",
-                               live.entry.snapshot)
+            self._tell_reading(live)  # when a step above raised before it was told
             self._finishing.discard((live.project_id, live.run_id))  # raised or not: the run is not finishing any more
             self._handing.pop((live.project_id, live.run_id), None)
             if live.role_id == "reviewer" and live.task_id and not live.shadow and self.flow:
@@ -3160,8 +3167,8 @@ class RunManager:
             self._lead_exited(live, live.run_id, reason)  # else the old run's end reports it, once the old lead is gone
         if live.lead:
             self._lead_gone(live.project_id, stopped=reason == "stopped")
-        if live.role_id != reader.ROLE:  # a reader counts until `_finish` has told the reading
-            self._finishing.discard((live.project_id, live.run_id))  # before other runs start: that can take a minute
+        self._tell_reading(live)  # before the queue: its next area does not wait for other runs to start
+        self._finishing.discard((live.project_id, live.run_id))  # before other runs start: that can take a minute
         await self._drain()
 
     async def held(self, *folders: str) -> bool:

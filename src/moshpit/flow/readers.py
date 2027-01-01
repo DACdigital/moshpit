@@ -239,13 +239,15 @@ class Readers:
                 c.commit()
 
         message = first_message(area["name"], area["files"], copy.note())
+        with self.mgr._db() as c:
+            stopped_before = stops.work_stopped_at(c, project_id, ready[0])
         try:
             run = await self.mgr.start_phase_run(project_id, ready[0], message, on_run_id=assign,
                                                  snapshot=str(copy.path))
         except RunError:
             with self.mgr._db() as c:
                 # a person's stop of this one run holds its reader: the other areas are still read
-                if not stops.work_stopped_at(c, project_id, ready[0]):
+                if stops.work_stopped_at(c, project_id, ready[0]) in (None, stopped_before):
                     raise
                 self._set_area(c, project_id, area["n"], "not_read")
                 c.commit()
