@@ -9,7 +9,7 @@ import contextlib
 import sqlite3
 from typing import Iterator, Literal
 
-from fastapi import APIRouter, Depends, FastAPI, Request
+from fastapi import APIRouter, Depends, FastAPI, Path, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
@@ -166,10 +166,11 @@ async def one(pid: str, aid: str, request: Request, c: sqlite3.Connection = Conn
 
 
 @router.post("/{aid}/proposals/{section}/{item}", response_model=None)
-def decide(pid: str, aid: str, section: Literal["problems", "great"], item: int, body: Decide, request: Request,
-           c: sqlite3.Connection = Conn) -> dict | JSONResponse:
+def decide(pid: str, aid: str, section: Literal["problems", "great"], body: Decide, request: Request,
+           item: int = Path(ge=0, le=db.INT64_MAX), c: sqlite3.Connection = Conn) -> dict | JSONResponse:
     """A person's click in the view. No MCP tool reaches it, and a request from anything but the moshpit page is
-    refused."""
+    refused. `item` is a 0-based index bound into `AND p.item = ?`, and sqlite binds an int as int64: one past either
+    edge raises OverflowError, so the Path bound turns both ends into the usual 422."""
     if refused := refuse_unless_operator_ui(request):
         return refused
     state = request.app.state

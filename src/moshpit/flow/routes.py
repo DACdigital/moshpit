@@ -6,7 +6,7 @@ import sqlite3
 from dataclasses import asdict
 from typing import BinaryIO, Iterator, Literal
 
-from fastapi import APIRouter, Depends, FastAPI, Request
+from fastapi import APIRouter, Depends, FastAPI, Query, Request
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 from starlette.types import Receive, Scope, Send
@@ -415,8 +415,10 @@ def render_design(pid: str, version: int, request: Request, c: sqlite3.Connectio
 
 
 @router.get("/design/comments")
-def list_comments(pid: str, request: Request, version: int | None = None, status: str | None = None,
-                  c: sqlite3.Connection = Conn):
+def list_comments(pid: str, request: Request, version: int | None = Query(None, ge=0, le=db.INT64_MAX),
+                  status: str | None = None, c: sqlite3.Connection = Conn):
+    """`version` is bound into `AND version = ?`, and sqlite binds an int as int64: one past either edge raises
+    OverflowError and the list answers 500. The Query bound turns it into the usual 422. 0 reads as no filter."""
     _proj(request, c, pid)
     return {"items": design.list_comments(c, pid, version, status)}
 

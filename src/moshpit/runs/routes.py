@@ -212,9 +212,9 @@ async def list_runs(pid: str, request: Request, status: str | None = None, limit
 
 
 @router.get("/projects/{pid}/runs/{rid}")
-async def get_run(pid: str, rid: str, request: Request, after_seq: int = Query(0, le=db.INT64_MAX)):
-    """after_seq is a run_event seq: sqlite binds it as an int64, so one past that edge raises OverflowError and the
-    run answers 500. The Query bound turns it into the usual 422."""
+async def get_run(pid: str, rid: str, request: Request, after_seq: int = Query(0, ge=0, le=db.INT64_MAX)):
+    """after_seq is a run_event seq: sqlite binds it as an int64, so one past either edge raises OverflowError and the
+    run answers 500, and below zero there is no such seq. The Query bound turns both ends into the usual 422."""
     mgr = _mgr(request)
     run = mgr.get_run(pid, rid, after_seq)
     with mgr._db() as c:
