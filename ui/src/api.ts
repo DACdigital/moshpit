@@ -95,7 +95,7 @@ export interface Round {
   number: number; status: 'questions' | 'sign' | 'design' | 'plan' | 'closed'; mid: string; name: string; goal: string
   features: string[]; delivers: string | null; screens: boolean; built: string[]; sections: number
   changes: { section: string; title: string; doc: string; was: string; text: string }[]
-  card: { id: string; mode: string } | null; working: string | null; stopped: string | null
+  card: { id: string; mode: string } | null; working: string | null; stopped: string | null; why: string | null; meanwhile: string | null
 }
 export interface NextAction {
   kind: string; title: string; detail?: string; screen: string | null; count?: number; primary: string | null; item?: string; retry_task?: string; restart_task?: string; replan?: boolean; waivable?: Waivable[]; retry_item?: string; waive_item?: string

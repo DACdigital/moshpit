@@ -57,51 +57,66 @@ export default function Round() {
             <ol className="steps">{STEPS.map((s, i) => <li key={s} className={i < AT[r.status] ? 'done' : i === AT[r.status] ? 'on' : ''} aria-current={i === AT[r.status] ? 'step' : undefined}>{s}</li>)}</ol>
             {act.error && <ErrorBox error={act.error} />}
             {failed && <ErrorBox error={failed} />}
-            <section className="card" aria-label="What you asked for">
-              <h2>What you asked for</h2>
-              <p>{r.goal}</p>
-              <div className="row wrap">{r.features.map((f, i) => <span key={i} className="pill">{f}</span>)}</div>
-            </section>
             {r.stopped && (
               <section className="card" aria-label="Stopped">
                 <h2>The {r.stopped} stopped</h2>
+                {r.why && <p>Reason: {r.why}.</p>}
                 <p>Nothing goes on until it starts again.</p>
                 <button className="btn btn-go" disabled={act.busy} onClick={() => run(() => api.retryRound(pid))}>Start it again</button>
               </section>
             )}
             {r.working && <p className="muted" role="status">The {r.working} is at work.</p>}
-            {r.status === 'questions' && (
-              <>
-                <section className="card" aria-label="What the analyst already knows">
-                  <h2>What the analyst already knows</h2>
-                  <ul>
-                    <li>The signed brief</li>
-                    {r.built.map((b) => <li key={b}>Built: {b}</li>)}
-                  </ul>
-                </section>
-                {questions.map((a) => (hasQuestions(a)
-                  ? <QuestionListRow key={a.id} a={a} d={detail} pid={pid} onDone={answered} />
-                  : <QuestionRow key={a.id} a={a} d={detail} pid={pid} onDone={answered} />))}
-                <div className="row"><button className="btn btn-line" disabled={act.busy} onClick={() => setDropping(true)}>Drop this round</button></div>
-              </>
+            {r.status === 'questions' && questions.length > 0 && (
+              <p className="waiting">
+                Waiting for you: {questions.length} {questions.length === 1 ? 'question' : 'questions'}. {r.meanwhile ? `The crew goes on with ${r.meanwhile} meanwhile, and the` : 'The'} signed brief stays as it is until you sign the change.
+              </p>
             )}
-            {r.status === 'sign' && <Sign pid={pid} r={r} busy={act.busy} sign={(id) => run(() => api.decide(pid, id, 'approve'))} back={() => setSendingBack(true)} />}
-            {r.status === 'design' && <p>The change is signed. <Link to={screenPath(pid, 'design')}>Its screens are designed on the Design page.</Link></p>}
-            {r.status === 'plan' && <p>The change is signed. {r.mid} is planned next.</p>}
-            {r.status === 'closed' && <p>{r.mid} is in the plan. <Link to={screenPath(pid, 'roadmap')}>Open the roadmap</Link></p>}
+            <div className={r.status === 'questions' || r.status === 'sign' ? 'cols' : 'stack'}>
+              <div className="stack">
+                <section className="card" aria-label="What you asked for">
+                  <h2>What you asked for</h2>
+                  <p>{r.goal}</p>
+                  <div className="row wrap">{r.features.map((f, i) => <span key={i} className="pill">{f}</span>)}</div>
+                </section>
+                {r.status === 'questions' && (
+                  <section className="card" aria-label="What the analyst already knows">
+                    <h2>What the analyst already knows</h2>
+                    <ul>
+                      <li>The signed brief</li>
+                      {r.built.map((b) => <li key={b}>Built: {b}</li>)}
+                    </ul>
+                  </section>
+                )}
+                {r.status === 'sign' && r.card && <Delivers r={r} />}
+              </div>
+              <div className="stack">
+                {r.status === 'questions' && (
+                  <>
+                    {questions.map((a) => (hasQuestions(a)
+                      ? <QuestionListRow key={a.id} a={a} d={detail} pid={pid} onDone={answered} />
+                      : <QuestionRow key={a.id} a={a} d={detail} pid={pid} onDone={answered} />))}
+                    <div className="row"><button className="btn btn-line" disabled={act.busy} onClick={() => setDropping(true)}>Drop this round</button></div>
+                  </>
+                )}
+                {r.status === 'sign' && (r.card
+                  ? <Sign pid={pid} r={r} card={r.card} busy={act.busy} sign={(id) => run(() => api.decide(pid, id, 'approve'))} back={() => setSendingBack(true)} />
+                  : <p role="status">The signature is being written.</p>)}
+                {r.status === 'design' && <p>The change is signed. <Link to={screenPath(pid, 'design')}>Its screens are designed on the Design page.</Link></p>}
+                {r.status === 'plan' && <p>The change is signed. {r.mid} is planned next.</p>}
+                {r.status === 'closed' && <p>{r.mid} is in the plan. <Link to={screenPath(pid, 'roadmap')}>Open the roadmap</Link></p>}
+              </div>
+            </div>
           </div>
         )}
       </Guard>
-      {dropping && <Confirm title="Drop this round?" text="The milestone stays kept for later. Nothing of the brief changed." ok="Drop it" danger onCancel={() => setDropping(false)} onOk={() => { setDropping(false); run(() => api.dropRound(pid)) }} />}
+      {dropping && <Confirm title="Drop this round?" text={`The crew stops working on ${r?.mid}, and ${r?.mid} stays on the roadmap for later. Nothing of the brief changes. Questions already asked stay open until you answer or reject them.`} ok="Drop it" danger onCancel={() => setDropping(false)} onOk={() => { setDropping(false); run(() => api.dropRound(pid)) }} />}
       {sendingBack && r?.card && <NoteDialog title="Send it back" text="The analyst gets your note and writes the change again." ok="Send back" required onCancel={() => setSendingBack(false)}
         onOk={(n) => { setSendingBack(false); run(() => api.decide(pid, r.card!.id, 'reject', n).catch((e) => { setFailed(errText(e)) })) }} />}
     </div>
   )
 }
 
-function Sign({ pid, r, busy, sign, back }: { pid: string; r: RoundData; busy: boolean; sign: (id: string) => void; back: () => void }) {
-  const n = r.changes.length
-  const sections = `${n} ${n === 1 ? 'section' : 'sections'}`
+function Delivers({ r }: { r: RoundData }) {
   return (
     <>
       <section className="card" aria-label={`What ${r.mid} delivers`}>
@@ -115,6 +130,15 @@ function Sign({ pid, r, busy, sign, back }: { pid: string; r: RoundData; busy: b
           <li><b>Then the plan of {r.mid}.</b> The rest of the plan stays as it is.</li>
         </ul>
       </section>
+    </>
+  )
+}
+
+function Sign({ pid, r, card, busy, sign, back }: { pid: string; r: RoundData; card: NonNullable<RoundData['card']>; busy: boolean; sign: (id: string) => void; back: () => void }) {
+  const n = r.changes.length
+  const sections = n === 1 ? 'this section' : `these ${n} sections`
+  return (
+    <>
       <section className="card" aria-label="What changes">
         <h2>What changes in the brief and the architecture</h2>
         <p className="muted">{n} of {r.sections} sections. The others stay word for word.</p>
@@ -125,18 +149,18 @@ function Sign({ pid, r, busy, sign, back }: { pid: string; r: RoundData; busy: b
           </div>
         ))}
       </section>
-      {r.card && (r.card.mode === 'lead'
+      {card.mode === 'lead'
         ? <p>The lead decides this one. <Link to={screenPath(pid, 'approvals')}>See Approvals</Link></p>
         : (
-          <section className="card" aria-label="Sign this change">
+          <section className="card hi sign" aria-label="Sign this change">
             <h2>Sign this change</h2>
-            <p>{n ? `Your signature writes these ${sections}` : 'Your signature changes no text'} and starts the {r.screens ? 'design' : 'plan'}. Until then nothing has changed.</p>
+            <p>{n ? `Your signature writes ${sections}` : 'Your signature changes no text'} and starts the {r.screens ? 'design' : 'plan'}. Until then nothing has changed.</p>
             <div className="row wrap">
               <button className="btn btn-line" disabled={busy} onClick={back}>Send back</button>
-              <button className="btn btn-go" disabled={busy} onClick={() => sign(r.card!.id)}>Sign it</button>
+              <button className="btn btn-go" disabled={busy} onClick={() => sign(card.id)}>Sign it</button>
             </div>
           </section>
-        ))}
+        )}
     </>
   )
 }
