@@ -28,7 +28,7 @@ def vitest_out(*names: str, failed: int, files: str = "1 failed | 1 passed (2)",
 
 A, B = "t/test_a.py::test_one", "t/test_a.py::test_two"
 ONE = pytest_out(f"FAILED {A} - assert 1 == 2", summary="1 failed, 2 passed")
-KNOWN = {"pytest": [A, B], "unittest": ["m.T.test_one"], "jest": ["src/a.test.js: s \u203a one"],
+KNOWN = {"pytest": [A, B, f"{A}[a]"], "unittest": ["m.T.test_one"], "jest": ["src/a.test.js: s \u203a one"],
          "vitest": ["src/a.test.js > s > one"]}
 PY, UT = ["pytest", "-q"], ["python3", "-m", "unittest"]
 JS = ["npm", "test"]
@@ -37,6 +37,8 @@ FAIL_ONE = "FAIL: test_one (m.T.test_one)"
 PASSES = [
     ("pytest-one", "pytest", PY, ONE, [A]),
     ("pytest-both", "pytest", PY, pytest_out(f"FAILED {A}", f"ERROR {B} - boom", summary="1 failed, 1 error"), [A, B]),
+    ("pytest-brackets-in-the-message", "pytest", PY,
+     pytest_out(f"FAILED {A}[a] - assert [1] == [2]", summary="1 failed"), [f"{A}[a]"]),
     ("pytest-quiet-line", "pytest", PY, HEADER + f"FAILED {A}\n1 failed, 2 passed in 0.12s\n", [A]),
     ("unittest", "unittest", UT, unittest_out(FAIL_ONE, counts="failures=1"), ["m.T.test_one"]),
     ("jest", "jest", JS, jest_out("s \u203a one", failed=1), ["src/a.test.js: s \u203a one"]),
@@ -78,6 +80,11 @@ REFUSED = [
      unittest_out(FAIL_ONE, counts="failures=1")),
     *[(f"jest-flag{f}", "jest", [*JS, f], 1, jest_out("s \u203a one", failed=1))
       for f in ("-b", "-ib", "--b", "--bail=1")],
+    ("unittest-quoted-flag-in-a-shell", "unittest", ["sh", "-c", "python3 -m unittest '-f'"], 1,
+     unittest_out(FAIL_ONE, counts="failures=1")),
+    ("jest-quoted-flag-in-a-shell", "jest", ["sh", "-c", 'npx jest "--bail"'], 1, jest_out("s \u203a one", failed=1)),
+    ("an-id-cut-after-a-bracket", "pytest", PY, 1,
+     pytest_out(f"FAILED {A}[a] - b] - boom", summary="1 failed")),
     ("vitest-flag-bail", "vitest", [*JS, "--bail=1"], 1, vitest_out("src/a.test.js > s > one", failed=1)),
     ("an-id-cut-between-brackets", "pytest", PY, 1,
      pytest_out(f"FAILED {A}[a] - [b] - boom", summary="1 failed")),

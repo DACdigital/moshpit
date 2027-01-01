@@ -12,7 +12,7 @@ export default function FirstTests({ pid, tick }: { pid: string; tick: number })
   const q = useAsync(() => api.firstTests(pid), [pid], tick)
   if (q.error && !q.data) return <ErrorBox error={q.error} what="Could not load the test run on main." />
   const ran = q.data?.first_tests
-  return ran ? <Run ran={ran} accept={<RedAccept pid={pid} tick={tick} />} /> : null
+  return ran ? <Run ran={ran} accept={<RedAccept pid={pid} tick={tick} listed={ran.red ?? []} max={MAX_NAMES} />} /> : null
 }
 
 function Run({ ran, accept }: { ran: FirstTestRun; accept: ReactNode }) {

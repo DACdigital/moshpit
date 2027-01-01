@@ -34,13 +34,26 @@ _FAILED = {"pytest": r"(\d+) (?:failed|errors?)\b", "unittest": r"(?:failures|er
            "jest": r"(\d+) failed", "vitest": r"(\d+) failed"}
 
 
+def _closes_more(text: str) -> bool:
+    depth = 0
+    for char in text:
+        depth += (char == "[") - (char == "]")
+        if depth < 0:
+            return True
+    return False
+
+
 def _named(runner: str, text: str) -> int | None:
     """How many red tests the output names, or None when a name may stand for more than one test."""
     if runner == "pytest":
         lines = re.split(_RUNNERS[runner][0], text, flags=re.M)[-1]
-        found = set(re.findall(r"^(FAILED|ERROR) (.+?)(?: - .*)?$", lines, re.M))
-        # no "::": a whole file did not load. Brackets that do not pair, or "] - [": the id was cut at " - ".
-        if re.search(r"^(?:FAILED|ERROR) .*\] - \[", lines, re.M) or any("::" not in n or n.count("[") != n.count("]") for _, n in found):
+        rows = re.findall(r"^(FAILED|ERROR) (.+?)(?: - (.*))?$", lines, re.M)
+        found = {(kind, n) for kind, n, _ in rows}
+        # no "::": a whole file did not load. Brackets that do not pair, "] - [", or a "]" in the message that nothing
+        # there opens: the id was cut at " - ".
+        if (re.search(r"^(?:FAILED|ERROR) .*\] - \[", lines, re.M)
+                or any("::" not in n or n.count("[") != n.count("]") for _, n in found)
+                or any(n.endswith("]") and _closes_more(message) for _, n, message in rows)):
             return None
         return len(found)
     if runner == "unittest":
@@ -54,7 +67,7 @@ def _named(runner: str, text: str) -> int | None:
 def _stops_early(runner: str, cmd: list[str]) -> bool:
     """Whether the command may tell the runner to stop at the first red test. Each word counts, also inside a shell
     argument; a word wrongly taken for the flag only means no test is left out."""
-    for word in " ".join(cmd).split():
+    for word in re.sub(r"['\"]", "", " ".join(cmd)).split():  # a shell takes the quotes off
         name = word.split("=")[0]
         letter = _STOP_LETTER.get(runner)
         if letter and word.startswith("-") and not word.startswith("--") and letter in word:

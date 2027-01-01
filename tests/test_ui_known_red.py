@@ -42,7 +42,7 @@ def test_a_person_accepts_the_list_and_the_merge_card_says_what_was_left_out(bro
     expect(card.get_by_role("listitem")).to_have_text(NAMES)
     button = card.get_by_role("button", name="Accept this list")
     expect(button).to_be_visible()
-    expect(card).to_contain_text("If your test command does more after these tests, that part does not run while they are"
+    expect(card).to_contain_text("If your test command does more after these tests, that part may not run while they are"
                                  " red, and moshpit cannot check it.")
     expect(page.get_by_role("button", name="Accept this list")).to_have_count(1)  # one card, not two
     merge = page.get_by_role("list", name="Checks of the merged code")
@@ -56,4 +56,10 @@ def test_a_person_accepts_the_list_and_the_merge_card_says_what_was_left_out(bro
     expect(card.get_by_role("button")).to_have_count(0)
     assert json.loads(e.conn.execute("SELECT names FROM red_accept").fetchone()[0]) == sorted(NAMES)
     picture(page, f"known-red-accepted-{viewport['width']}")
+    expect(card.get_by_role("listitem")).to_have_text(NAMES)  # the first run's list is the accepted one: said once
+    e.conn.execute("UPDATE red_accept SET names = ?", (json.dumps(NAMES[:1]),))  # a merge made the other one green
+    e.conn.commit()
+    page.reload()
+    expect(card).to_contain_text("You accepted this 1 test. It may stay red.")
+    expect(card.get_by_role("list", name="Accepted tests").get_by_role("listitem")).to_have_text(NAMES[:1])
     close_page(page)
