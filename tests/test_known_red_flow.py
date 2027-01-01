@@ -68,6 +68,14 @@ def test_another_command_has_no_list(env, code):
     assert merged(env, code, "same", TESTS)["reason"] == "tests_fail"
 
 
+def test_another_setup_command_has_no_list(env, code):
+    start(env, code)
+    env.ok(yes(env, [KNOWN]))
+    name(env, code, setup="python3 install.py", test="python3 -m unittest")
+    accept(env, "setup")
+    assert merged(env, code, "same", TESTS)["reason"] == "tests_fail"
+
+
 def test_only_what_is_offered_can_be_accepted_and_only_by_a_person(env, code):
     start(env, code)
     assert yes(env, [KNOWN, "test_pay.Pay.test_rounds"]).status_code == 409
