@@ -73,7 +73,7 @@ export default function DesignReview() {
           <Empty icon="image" title="No mockups yet"
             action={<button className="btn btn-go btn-big" disabled={act.busy || !designOpen} onClick={start}><Icon name="play" />Start the design</button>}>
             The designer makes clickable mockups from the signed brief, and screenshots show here as versions you can pin notes on.
-            {!designOpen &&<> The project is still in {detail?.current_phase ?? 'an earlier phase'}. Sign the brief first.</>}
+            {!designOpen && <> The project is still in {detail?.current_phase ?? 'an earlier phase'}. Sign the brief first.</>}
           </Empty>
         ) : v && (
           <>
@@ -96,7 +96,7 @@ export default function DesignReview() {
                 ? <Link className="btn btn-line btn-big" to={`/p/${pid}/runs`}>Open Runs</Link>
                 : <button className="btn btn-go btn-big" disabled={act.busy} onClick={start}><Icon name="play" />Start the design</button>}>
               Nothing to approve yet: screenshots appear when the designer saves screens.
-              {v.version === q.data?.current && designOpen &&q.data.start_refused && <div style={{ marginTop: 6 }}>No new start now: {q.data.start_refused}.</div>}</Empty> : (
+              {v.version === q.data?.current && designOpen && q.data.start_refused && <div style={{ marginTop: 6 }}>No new start now: {q.data.start_refused}.</div>}</Empty> : (
               <>
               {dead.length > 0 && <div className="note" style={{ marginBottom: 14, overflowWrap: 'anywhere' }}>{dead.length === 1 ? '1 link leads' : `${dead.length}${dead.length >= MAX_DEAD ? ' or more' : ''} links lead`} nowhere: {dead.map((d) => `${d.from} -> ${d.to}`).join(', ')} (a link needs {'<screen-id>.html'})</div>}
               <div className="shots">

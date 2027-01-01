@@ -30,6 +30,9 @@ def prepare_exit(conn: sqlite3.Connection, project_id: str, payload: dict) -> st
     payload.pop("milestone_design", None)  # only moshpit says that a gate is a round's
     if phase_id == "design" and (number := round_in_design(conn, project_id)) and payload.get("version") == conn.execute(
             "SELECT MAX(version) FROM design_version WHERE project_id = ?", (project_id,)).fetchone()[0]:
+        if conn.execute("SELECT 1 FROM approval WHERE project_id = ? AND gate = 'phase' AND status = 'open' AND"
+                        " json_extract(payload, '$.milestone_design') = ?", (project_id, number)).fetchone():
+            raise GateError(409, "PHASE_NOT_ACTIVE", "the design of this milestone is already waiting for approval")
         payload["milestone_design"] = number
         return phase_id
     if ph["status"] not in ("active", "reopened"):
@@ -55,8 +58,9 @@ def _accept(conn, pid: str, version: int) -> None:
 def _round_design_approved(conn, approval: dict, number: int, actor_type: str, actor_id: str) -> None:
     """The design of a round: the version is the accepted one and the round goes on to the plan. No phase moves."""
     pid, version = approval["project_id"], approval["payload"]["version"]
-    if not conn.execute("UPDATE milestone_round SET status = 'plan', updated_at = ? WHERE project_id = ? AND"
-                        " number = ? AND status = 'design'", (db.now(), pid, number)).rowcount:
+    # planner_run is set here only after a reversed approval: that planner was stopped, a new one is due
+    if not conn.execute("UPDATE milestone_round SET status = 'plan', planner_run = NULL, updated_at = ? WHERE"
+                        " project_id = ? AND number = ? AND status = 'design'", (db.now(), pid, number)).rowcount:
         return
     _accept(conn, pid, version)
     audit.record(conn, pid, "approved milestone design", "design", f"v{version}",
