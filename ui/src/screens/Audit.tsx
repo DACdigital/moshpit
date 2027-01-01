@@ -51,8 +51,12 @@ function AuditLog() {
   const actors = useMemo(() => Array.from(new Set(all.map((e) => e.actor_type))), [all])
   const objs = useMemo(() => Array.from(new Set(all.map((e) => e.object_type))).sort(), [all])
   if (!pid) return <Navigate to="/" replace />
+  // The search covers the name the Who column shows for an agent row — its stage name, found from the loaded detail
+  // as Actor finds it — so a person can search the name on the page. The id stays searchable as before.
+  const shownName = (e: AuditEvent) =>
+    (e.actor_type === 'agent' ? detail?.agents.find((a) => a.id === e.actor_id)?.stage_name ?? '' : '')
   const rows = all.filter((e) => (!actor || e.actor_type === actor) && (!obj || e.object_type === obj)
-    && (!text || `${e.action} ${e.object_id} ${e.actor_id} ${JSON.stringify(e.detail)}`.toLowerCase().includes(text.toLowerCase())))
+    && (!text || `${e.action} ${e.object_id} ${e.actor_id} ${shownName(e)} ${JSON.stringify(e.detail)}`.toLowerCase().includes(text.toLowerCase())))
   const loadMore = () => {
     if (!cursor) return
     void load.run(async () => {
