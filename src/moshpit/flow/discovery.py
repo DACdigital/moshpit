@@ -929,9 +929,9 @@ def _role_groups(repo: Path | str | None, ptypes: list[str] | str, role: str) ->
     groups: dict[str, list[str]] = {}
     for t in found:
         gs = t.get(role, [])
-        if not isinstance(gs, list) or any(not isinstance(g, dict) or "group" not in g
+        if not isinstance(gs, list) or any(not isinstance(g, dict) or not isinstance(g.get("group"), str)
                                            or not isinstance(g.get("questions"), list) for g in gs):
-            raise _bank_refused("the groups of a type must be a list, each with a group and its questions")
+            raise _bank_refused("the groups of a type must be a list, each with a text name and its questions a list")
         for g in gs:
             seen = groups.setdefault(g["group"], [])
             seen.extend(q for q in g["questions"] if q not in seen)
