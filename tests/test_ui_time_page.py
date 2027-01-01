@@ -139,3 +139,83 @@ def test_on_a_phone_the_rows_of_the_summary_tables_end_at_the_same_place(browser
         assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
     finally:
         ctx.close()
+
+# --- A failed background reload keeps the figures (queue row R44) ---
+
+VIEW = "**/time?*"
+SERVER_MSG = "The database is locked."
+FAILED = {"error": {"code": "HTTP_500", "message": SERVER_MSG}}
+KEPT = "The time figures could not be loaded again."
+FIRST_LOAD = "Could not load the time statistics."
+
+
+@pytest.fixture(scope="module")
+def live(tmp_path_factory):
+    """The seeded server again, but the test also gets the app: a live event makes the page load again itself."""
+    if not (DIST / "index.html").exists():
+        pytest.skip("ui/dist is not built (cd ui && npm run build)")
+    from moshpit.api import create_app
+
+    tmp = tmp_path_factory.mktemp("time-reload")
+    seed_demo(tmp / "m.db", tmp / "repo")
+    seed_runs(tmp / "m.db")
+    app = create_app(tmp / "m.db", ui_dist=DIST)
+    with serve(app) as base:
+        yield base, app
+
+
+def fail_reload(page, app):
+    """A live event makes the page load again; this load fails on the way (the route answers every later request)."""
+    page.route(VIEW, lambda route: route.fulfill(status=500, json=FAILED))
+    with page.expect_response(VIEW) as failed:
+        app.state.bus.publish({"kind": "roadmap", "project_id": DEMO_ID})
+    failed.value.finished()
+
+
+@pytest.mark.parametrize("size", list(SIZES))
+def test_a_failed_reload_keeps_the_figures_and_the_agent_table(browser, live, size):  # noqa: F811
+    """One failed background reload must not take the figures away: both tables stay on screen and the error says so
+    above; a later good load clears the error."""
+    base, app = live
+    ctx = browser.new_context(viewport=SIZES[size])
+    page = ctx.new_page()
+    try:
+        page.goto(f"{base}#/p/{DEMO_ID}/time")
+        page.wait_for_selector("table[aria-label='Agents'] tbody tr")
+        assert page.locator("table[aria-label='Agents'] tbody tr").count() == 2
+        fail_reload(page, app)
+        alert = page.get_by_role("alert")
+        alert.first.wait_for()
+        assert page.locator("table[aria-label='By activity']").count() == 1, \
+            "the failed reload took away the figures"
+        assert page.locator("table[aria-label='Agents'] tbody tr").count() == 2, \
+            "the failed reload took away the agent table"
+        assert KEPT in alert.first.inner_text(), f"the error does not say the page is kept: {alert.first.inner_text()!r}"
+        # A later good load clears the error.
+        page.unroute(VIEW)
+        with page.expect_response(VIEW):
+            app.state.bus.publish({"kind": "roadmap", "project_id": DEMO_ID})
+        page.get_by_role("alert").wait_for(state="detached")
+    finally:
+        close_page(page)
+        ctx.close()
+
+
+def test_a_first_load_that_fails_shows_the_error(browser, live):  # noqa: F811
+    """With no data yet there is nothing to keep: a first load that fails shows the error as it does today
+    (passes on main — it pins the behaviour the row says stays; the fix must not change it)."""
+    base, _ = live
+    ctx = browser.new_context(viewport=SIZES["desktop"])
+    page = ctx.new_page()
+    try:
+        page.route(VIEW, lambda route: route.fulfill(status=500, json=FAILED))
+        page.goto(f"{base}#/p/{DEMO_ID}/time")
+        alert = page.get_by_role("alert")
+        alert.first.wait_for()
+        text = alert.first.inner_text()
+        assert FIRST_LOAD in text, f"the first-load error does not say what failed: {text!r}"
+        assert SERVER_MSG in text, f"the server's message is not shown: {text!r}"
+        assert page.locator("table[aria-label='By activity']").count() == 0, "a failed first load shows the figures"
+    finally:
+        close_page(page)
+        ctx.close()

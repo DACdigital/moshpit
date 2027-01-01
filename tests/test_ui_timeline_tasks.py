@@ -16,6 +16,7 @@ from moshpit import db  # noqa: E402
 from tests.tasks_seed import seed, stress  # noqa: E402
 from tests.test_ui_time import browser  # noqa: E402,F401  (the browser fixture)
 from tests.ui_demo import DEMO_ID, seed_demo  # noqa: E402
+from tests.ui_routes import close_page  # noqa: E402
 from tests.ui_server import serve  # noqa: E402
 
 # What a picture must not have: a box name cut off, a line behind a box or over a row name, a page that scrolls sideways.
@@ -294,3 +295,92 @@ def test_the_layout_buttons_are_tall_enough_to_tap_on_a_phone(open_at):
     buttons = page.get_by_role("group", name="Layout").get_by_role("button")
     heights = buttons.evaluate_all("(es) => es.map((e) => e.getBoundingClientRect().height)")
     assert len(heights) == 2 and min(heights) >= 44
+
+
+# --- A failed background reload keeps the page (queue row R42) ---
+
+VIEW = "**/roadmap/view"
+SERVER_MSG = "The database is locked."
+FAILED = {"error": {"code": "HTTP_500", "message": SERVER_MSG}}
+KEPT = "The roadmap could not be loaded again."
+FIRST_LOAD = "Could not load the roadmap."
+
+
+@pytest.fixture(scope="module")
+def live(tmp_path_factory):
+    """The roadmap page served once with its app, so a test publishes a live event and the page loads again
+    itself. The seed is the default roadmap the other tests in this file see."""
+    from moshpit.api import create_app
+
+    tmp = tmp_path_factory.mktemp("roadmap-reload")
+    path = tmp / "db.sqlite"
+    seed_demo(path, tmp / "repo")
+    app = create_app(path, ui_dist=DIST)
+    with serve(app) as base:
+        seed(path, Path(app.state.runs.data_dir), None)
+        yield base, app
+
+
+def test_a_failed_reload_keeps_the_roadmap_the_chosen_view_and_the_selected_task(browser, live, open_at):
+    """One failed background reload must not take the page away: the timeline stays, the chosen view stays
+    chosen, the selected task stays selected, and the error says so above. A later good load clears the error."""
+    base, app = live
+    page = open_at(1280, to=f"{base}/#/p/{DEMO_ID}/roadmap")
+    box(page, "Summary page").click()
+    page.locator(".tl-selected").get_by_text("Summary page").first.wait_for()
+    page.get_by_role("button", name="List", exact=True).click()
+    page.get_by_role("button", name="List", pressed=True, exact=True).wait_for()
+    # A live event makes the page load again; this load fails on the way (the route answers every later request).
+    page.route(VIEW, lambda route: route.fulfill(status=500, json=FAILED))
+    with page.expect_response(VIEW) as failed:
+        app.state.bus.publish({"kind": "roadmap", "project_id": DEMO_ID})
+    failed.value.finished()
+    alert = page.get_by_role("alert")
+    alert.first.wait_for()
+    assert page.get_by_role("heading", name="Answer a ticket").count() > 0, \
+        "the failed reload took away the timeline"
+    assert page.get_by_role("button", name="List", pressed=True, exact=True).count() == 1, \
+        "the failed reload took away the chosen view"
+    assert KEPT in alert.first.inner_text(), f"the error does not say the page is kept: {alert.first.inner_text()!r}"
+    # The selection is still there: back to rows, the selected task shows its waits again.
+    page.get_by_role("button", name="Rows", exact=True).click()
+    page.locator(".tl-selected").get_by_text("Summary page").first.wait_for()
+    # A later good load clears the error.
+    page.unroute(VIEW)
+    with page.expect_response(VIEW):
+        app.state.bus.publish({"kind": "roadmap", "project_id": DEMO_ID})
+    page.get_by_role("alert").wait_for(state="detached")
+
+
+def test_a_failed_reload_keeps_the_roadmap_on_a_phone(browser, live, open_at):
+    """The phone list view is kept through a failed reload too, with the error above it."""
+    base, app = live
+    page = open_at(390, to=f"{base}/#/p/{DEMO_ID}/roadmap")
+    page.get_by_role("heading", name="Answer a ticket").wait_for()
+    page.route(VIEW, lambda route: route.fulfill(status=500, json=FAILED))
+    with page.expect_response(VIEW) as failed:
+        app.state.bus.publish({"kind": "roadmap", "project_id": DEMO_ID})
+    failed.value.finished()
+    alert = page.get_by_role("alert")
+    alert.first.wait_for()
+    assert page.get_by_role("heading", name="Answer a ticket").count() > 0, \
+        "the failed reload took away the roadmap"
+    assert KEPT in alert.first.inner_text(), f"the error does not say the page is kept: {alert.first.inner_text()!r}"
+
+
+def test_a_first_load_that_fails_shows_the_error(browser, live):
+    """With no data yet there is nothing to keep: a first load that fails shows the error as it does today
+    (passes on main — it pins the behaviour the row says stays; the fix must not change it)."""
+    base, _ = live
+    page = browser.new_page(viewport={"width": 1280, "height": 800})
+    try:
+        page.route(VIEW, lambda route: route.fulfill(status=500, json=FAILED))
+        page.goto(f"{base}/#/p/{DEMO_ID}/roadmap")
+        alert = page.get_by_role("alert")
+        alert.first.wait_for()
+        text = alert.first.inner_text()
+        assert FIRST_LOAD in text, f"the first-load error does not say what failed: {text!r}"
+        assert SERVER_MSG in text, f"the server's message is not shown: {text!r}"
+        assert page.locator(".tl-task").count() == 0, "a failed first load shows a timeline"
+    finally:
+        close_page(page)
