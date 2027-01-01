@@ -91,9 +91,15 @@ export interface Waivable { item: string; reason: WaiveReason; scenarios: string
 /** Why the merge check did not pass a scenario, as a person reads it. */
 export const WAIVE_REASON: Record<WaiveReason, string> = { broke: 'broken by this change', red: 'already failing on main', not_run: 'could not run' }
 
+export interface Round {
+  number: number; status: 'questions' | 'sign' | 'design' | 'plan' | 'closed'; mid: string; name: string; goal: string
+  features: string[]; delivers: string | null; screens: boolean; built: string[]; sections: number
+  changes: { section: string; title: string; doc: string; was: string; text: string }[]
+  card: { id: string; mode: string } | null; working: string | null; stopped: string | null
+}
 export interface NextAction {
   kind: string; title: string; detail?: string; screen: string | null; count?: number; primary: string | null; item?: string; retry_task?: string; restart_task?: string; replan?: boolean; waivable?: Waivable[]; retry_item?: string; waive_item?: string
-  do?: 'plan' | 'plan_more' | 'dispatch' | 'sync' | 'spec_gate'  // what the card's button does itself
+  do?: 'plan' | 'plan_more' | 'dispatch' | 'sync' | 'spec_gate' | 'start_milestone'  // what the card's button does itself
   on_break?: boolean  // a wait while nothing runs: the home page's small line says "On a break", not "The band is playing"
 }
 export interface StalledTask { id: string; title: string; status: string; minutes: number; hint: string }
@@ -464,6 +470,10 @@ export const api = {
   restartTask: (pid: string, tid: string) => post<unknown>(`${P(pid)}/tasks/${encodeURIComponent(tid)}/restart`, {}),
   roadmapView: (pid: string) => get<RoadmapView>(`${P(pid)}/roadmap/view`),
   reorderRoadmap: (pid: string, b: ReorderBody) => put<{ decision: string; order: string[]; warnings: string[] }>(`${P(pid)}/roadmap/order`, b),
+  round: (pid: string) => get<{ round: Round | null }>(`${P(pid)}/round`),
+  startRound: (pid: string, mid: string) => post<{ id: string }>(`${P(pid)}/roadmap/future/${encodeURIComponent(mid)}/start`, {}),
+  retryRound: (pid: string) => post<object>(`${P(pid)}/round/retry`, {}),
+  dropRound: (pid: string) => post<object>(`${P(pid)}/round/drop`, {}),
   addFuture: (pid: string, b: FutureBody) => post<{ id: string }>(`${P(pid)}/roadmap/future`, b),
   editFuture: (pid: string, mid: string, b: FutureBody) => put<{ id: string }>(`${P(pid)}/roadmap/future/${encodeURIComponent(mid)}`, b),
   removeFuture: (pid: string, mid: string) => req<{ id: string }>('DELETE', `${P(pid)}/roadmap/future/${encodeURIComponent(mid)}`),

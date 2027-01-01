@@ -11,6 +11,7 @@ import Approvals from './screens/Approvals'
 import SpecReview from './screens/SpecReview'
 import Outcomes from './screens/Outcomes'
 import OrderView from './screens/OrderView'
+import Round from './screens/Round'
 import Roadmap from './screens/Roadmap'
 import Inbox from './screens/Inbox'
 import Questions from './screens/Questions'
@@ -46,6 +47,7 @@ createRoot(document.getElementById('root')!).render(
             <Route path="/p/:pid/approvals" element={<Approvals />} />
             <Route path="/p/:pid/spec-review" element={<SpecReview />} />
             <Route path="/p/:pid/roadmap" element={<Roadmap />} />
+            <Route path="/p/:pid/round" element={<Round />} />
             <Route path="/p/:pid/roadmap/order" element={<OrderView />} />
             <Route path="/p/:pid/outcomes" element={<Outcomes />} />
             <Route path="/p/:pid/outcomes/:item" element={<Outcomes />} />
