@@ -376,3 +376,31 @@ def test_signing_carries_the_note_written_while_reading_and_leaves_build_as_it_i
             "active", "2027-01-01T00:00:00Z")
     finally:
         conn.close()
+
+
+def test_a_folder_read_from_its_page_signs_and_then_takes_no_skip_and_no_reading(client, database, code, monkeypatch):
+    """The project rows are the ones a start from the attached page leaves."""
+    assert attach(client, code).status_code == 201
+    calls = _fake_start(client, monkeypatch)
+    client.app.state.reading_on = True
+    ok(client.post("/v1/attach/invoice-desk/reading", json={}), 201)
+    commit = run_git(code, "rev-parse", "HEAD")
+    conn = db.connect(database)
+    try:
+        db.begin_write(conn)
+        reading.new_reading(conn, "invoice-desk", commit, 10, [("app", ["app.py"], "read"),
+                                                               ("legacy", ["legacy/old.py"], "not_read")])
+        conn.execute("UPDATE reading SET state = 'done'")
+        built_store.add_line(conn, "invoice-desk", "app", "It prints a line.", "reader", commit)
+        conn.commit()
+    finally:
+        conn.close()
+    ok(sign(client, 1), 201)
+    before = checksum(code)
+    refused(client.post("/v1/attach/invoice-desk/skip"), "ATTACH_STATE")
+    refused(client.post("/v1/attach/invoice-desk/reading", json={}), "ATTACH_STATE")
+    refused(client.post("/v1/attach/invoice-desk/reading", json={"quick": True}), "ATTACH_STATE")
+    refused(client.post("/v1/attach/invoice-desk/reading/stop"), "READING_NOT_RUNNING")
+    refused(client.post(f"{BUILT}/read", json={"areas": ["legacy"]}), "ATTACH_STATE")
+    refused(client.post("/v1/attach/invoice-desk/note", json={"note": "late"}), "ATTACH_STATE")
+    assert (len(calls), checksum(code)) == (1, before)
