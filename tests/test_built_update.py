@@ -121,7 +121,9 @@ def test_a_change_that_no_read_area_holds_costs_nothing(signed, files):
 def test_env_and_key_files_are_not_in_the_message(signed):
     f = signed
     agents = Updater(f)
-    sha = _change(f, {"a/a.py": "a = 2\n", "a/.env": "HIDDEN_ONE\n", "a/server.pem": "HIDDEN_TWO\n"})
+    # the last name is no env file, and as a pattern it would take the env file beside it into the diff
+    sha = _change(f, {"a/a.py": "a = 2\n", "a/.env": "HIDDEN_ONE\n", "a/server.pem": "HIDDEN_TWO\n",
+                      "a/[.]env": "shown\n"})
     _look(f)
     _at(f, sha)
     assert "HIDDEN" not in agents.messages[0]
@@ -164,10 +166,12 @@ def test_merges_during_an_update_are_taken_together(signed):
     assert "+a = 2" not in agents.messages[1]
 
 
-@pytest.mark.parametrize("limit", ["MAX_FILES", "MAX_DIFF"])
-def test_too_much_at_once_starts_no_run_and_the_agents_are_told(signed, monkeypatch, limit):
+# a diff far over the limit is cut off while git writes it, one a little over is measured
+@pytest.mark.parametrize("limit, value", [("MAX_FILES", 1), ("MAX_DIFF", 1), ("MAX_DIFF", 200)],
+                         ids=["files", "far over", "just over"])
+def test_too_much_at_once_starts_no_run_and_the_agents_are_told(signed, monkeypatch, limit, value):
     f = signed
-    monkeypatch.setattr(built_update, limit, 1)
+    monkeypatch.setattr(built_update, limit, value)
     agents = Updater(f)
     _change(f, {"a/a.py": "a = 2\n", "b/b.py": "b = 2\n"})
     _look(f)
@@ -188,6 +192,54 @@ def test_after_three_failures_no_run_starts(signed):
     with _conn(f) as c:
         project = dict(c.execute("SELECT * FROM project WHERE id = 'demo'").fetchone())
         assert "4 commits behind main" in built_text.area_text(c, project, "a")
+
+
+def test_moshpits_own_files_belong_to_no_area(signed):
+    f = signed
+    sha = _change(f, {".moshpit/notes.md": "x\n"})
+    top = [{"name": "top", "files": ["README.md"], "state": "read"}]
+    assert built_update.changes(str(f.repo), f.sha, sha, top) == ([], "")
+
+
+def test_a_second_report_of_a_run_is_refused(signed):
+    f = signed
+
+    async def twice(client, text, run_tools):
+        for _ in range(2):
+            try:
+                await run_tools.reading_write({"lines": [{"area": "a", "text": "a is 2.", "replaces": ""}]})
+            except ValueError as e:
+                answers.append(str(e))
+
+    answers = []
+    f.script.on["code-reader"] = twice
+    sha = _change(f, {"a/a.py": "a = 2\n"})
+    _look(f)
+    _at(f, sha)
+    assert len(answers) == 1 and _texts(f)["a"].count("a is 2.") == 1
+
+
+def test_a_persons_stop_of_the_run_is_no_failure(signed):
+    f = signed
+    agents = Updater(f, held=True)
+    _change(f, {"a/a.py": "a = 2\n"})
+    _look(f)
+    f.until(lambda: agents.messages, "the update runs")
+    f.c.portal.call(lambda: _mgr(f).stop("demo", _row(f)["run_id"]))
+    f.until(lambda: _row(f)["state"] != "running" and not _mgr(f).live, "the run ended")
+    assert (_row(f)["state"], _row(f)["failures"]) == ("idle", 0)
+
+
+def test_a_run_that_a_restart_lost_is_started_again(signed):
+    f = signed
+    Updater(f)
+    sha = _change(f, {"a/a.py": "a = 2\n"})
+    with _conn(f) as c:
+        c.execute("INSERT INTO built_update (project_id, commit_sha, state, run_id) VALUES ('demo', ?, 'running',"
+                  " 'gone.1')", (f.sha,))
+        c.commit()
+    _look(f)
+    _at(f, sha)
 
 
 def test_a_start_of_moshpit_catches_up(signed):

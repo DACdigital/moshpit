@@ -95,7 +95,7 @@ def changes(repo: str, before: str, after: str, all_areas: list[dict]) -> tuple[
     if not mine:
         return names, ""
     try:
-        out = run_bounded(repo, "--literal-pathspecs", "diff", "--no-renames", "--no-ext-diff", "--no-textconv",
+        out = run_bounded(repo, "diff", "--no-renames", "--no-ext-diff", "--no-textconv",
                           "--no-color", before, after, "--", *mine, timeout=DIFF_SECONDS, max_output=4 * MAX_DIFF)
     except OutputTooLarge:
         return names, None
