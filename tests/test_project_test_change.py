@@ -610,3 +610,21 @@ def test_a_stuck_code_task_that_something_else_holds_stays_stuck(p, kind, holds)
     review_of_tests(f)
     f.c.portal.call(asyncio.sleep, 1)
     assert_left_alone(f)
+
+
+def test_a_card_raised_again_carries_the_test_change(p):
+    f = p
+    order(f)
+    build(f)
+    old = f.ok(request(f), 201)["approval"]
+    with f.c.app.state.flow.conn() as c:
+        c.execute("UPDATE task SET owns = '[\"other.py\"]' WHERE id = 'T-1'")  # the card shows the wrong files now
+        c.commit()
+    f.decide(old["id"])
+    new = f.until(lambda: [a for a in f.approvals("merge") if a["id"] != old["id"] and a["status"] == "open"],
+                  "the card raised again")[0]
+    assert new["payload"]["scenario_changes"] == old["payload"]["scenario_changes"]
+    assert NAME not in new["payload"].get("tests_outside", [])
+    f.ok(f.decide(new["id"]))
+    f.wait_task("T-1", "done")
+    assert on_main(f, NAME) == NEW_TESTS.strip()
