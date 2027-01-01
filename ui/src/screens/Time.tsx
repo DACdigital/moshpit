@@ -3,7 +3,7 @@ import { Navigate } from 'react-router-dom'
 import { api, type TimeFigures, type TimePeriod } from '../api'
 import { useAsync } from '../hooks'
 import { useProject } from '../Shell'
-import { Empty, Guard, PageHead } from '../ui'
+import { Empty, ErrorBox, Guard, PageHead } from '../ui'
 
 export const WORK: [string, string][] = [['tests', 'Tests and checks'], ['thinking', 'Thinking and writing'], ['commands', 'Reading and commands']]
 export const WAITING: [string, string][] = [
@@ -74,7 +74,8 @@ export default function Time() {
         {d && select('Role', role, setRole, [['', 'All roles'], ...d.roles.map((r): [string, string] => [r, roleName(r)])])}
         {select('Model', model, setModel, [['', 'All models'], ['claude', 'Claude'], ['local', 'Local']])}
       </PageHead>
-      <Guard loading={q.loading} error={q.error} what="the time statistics">
+      {d && q.error != null && <ErrorBox error={q.error} what="The time figures could not be loaded again." />}
+      <Guard loading={q.loading && !d} error={d ? null : q.error} what="the time statistics">
         {d && d.running > 0 && <div className="note" style={{ marginBottom: 14 }}>{d.running} {d.running === 1 ? 'run has not ended yet, so it is' : 'runs have not ended yet, so they are'} not counted.</div>}
         {d && d.agents.length === 0 && <Empty icon="activity" title="No time recorded">Ended runs in this period show here.</Empty>}
         {d && d.agents.length > 0 && (
