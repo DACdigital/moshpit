@@ -2,8 +2,9 @@
 
 import pytest
 
-from moshpit.gates.errors import GateError
+from moshpit.gates import approvals
 from moshpit.gates.autonomy import set_autonomy
+from moshpit.gates.errors import GateError
 from tests.test_flow import build_flow  # noqa: F401
 from tests.test_rounds import round_, started  # noqa: F401
 from tests.test_rounds_plan import sign, signing  # noqa: F401
@@ -120,6 +121,15 @@ def test_only_the_version_at_hand_can_be_approved(designing):
     f = designing
     r = f.post("/design/approve", {"version": 1})
     assert (r.status_code, code(r)) == (409, "PHASE_NOT_ACTIVE")
+
+
+def test_a_caller_cannot_mark_another_gate_as_the_rounds_design(designing):
+    f = designing
+    with f.service.conn() as c:
+        got = approvals.raise_gate(c, f.service.bus, "demo", "phase", "Close Build",
+                                   payload={"phase_id": "build", "version": 1, "milestone_design": 1})
+    assert "milestone_design" not in got.approval["payload"]
+    assert status(f) == "design" and versions(f)[1]["accepted"]
 
 
 def test_a_reversed_approval_puts_the_round_back_to_design(designing):
