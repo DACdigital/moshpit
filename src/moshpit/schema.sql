@@ -796,3 +796,29 @@ CREATE TABLE IF NOT EXISTS built_line (
   created_at TEXT NOT NULL,
   PRIMARY KEY (project_id, id)
 );
+
+-- The first reading of a project (schema 54, flow/reading.py): one reading, its areas, and every run that read one.
+CREATE TABLE IF NOT EXISTS reading (
+  project_id TEXT PRIMARY KEY REFERENCES project(id),
+  commit_sha TEXT NOT NULL,
+  limit_usd_micro INTEGER NOT NULL,  -- at this cost no new run starts
+  state TEXT NOT NULL CHECK (state IN ('running','stopped','done')),
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS reading_area (
+  project_id TEXT NOT NULL REFERENCES project(id),
+  n INTEGER NOT NULL,
+  name TEXT NOT NULL,
+  files TEXT NOT NULL,  -- a JSON list of the area's files that are in the copy
+  state TEXT NOT NULL CHECK (state IN ('waiting','reading','read','failed','not_read')),
+  run_id TEXT,  -- the run that reads or read it
+  summary TEXT,
+  opened INTEGER NOT NULL DEFAULT 0,  -- files of the area that the run read, from its tool calls
+  PRIMARY KEY (project_id, n)
+);
+CREATE TABLE IF NOT EXISTS reading_run (
+  project_id TEXT NOT NULL REFERENCES project(id),
+  run_id TEXT NOT NULL,
+  n INTEGER NOT NULL,
+  PRIMARY KEY (project_id, run_id)
+);
