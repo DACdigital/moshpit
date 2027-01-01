@@ -30,6 +30,7 @@ DIST = Path(__file__).resolve().parents[1] / "ui" / "dist"
 AGENT_Q = "Acceptance tests R-2 and R-4 assert the exact old usage line, but R-7 requires `search WORD`."
 PLAIN_Q = "May we change the app's help text? It should now also list the new search command."
 WHY = "About 20 older tests check the old text word for word, so they must change too."
+CONTEXT = "The help of the app was written for the old search command only."
 REC = "Yes, list search in the help"
 OPTS = [REC, "No, leave the help as it is"]
 EFFECTS = ["The crew changes that one line in the tests.", "Search works, but the help does not mention it."]
@@ -42,9 +43,9 @@ MARK = re.compile(r"\(recommended\)")
 
 
 def payload(plain=None, **extra):
-    """The payload of a question as the tools store it: the agent's own question and its recommendation, plus the
-    plain fields when a person's version exists."""
-    p = {"question": AGENT_Q, "options": OPTS, "recommendation": REC, "kind": "how", **extra}
+    """The payload of a question as the tools store it: the agent's own question, its context and its recommendation,
+    plus the plain fields when a person's version exists."""
+    p = {"question": AGENT_Q, "context": CONTEXT, "options": OPTS, "recommendation": REC, "kind": "how", **extra}
     if plain is not None:
         p["plain"] = plain
     return p
@@ -151,9 +152,11 @@ def mark_of(card):
 
 def lead_version(card):
     """The version written for a person: its question and why, every option with its effect and the recommended
-    mark, and the agent's own text behind one closed line that opens on a click."""
+    mark, and the agent's own text behind one closed line that opens on a click. Nothing of the agent's is outside
+    that line: not its question, not its context, not its suggestion."""
     text = card.inner_text()
     assert PLAIN_Q in text and WHY in text and AGENT_Q not in text
+    assert CONTEXT not in text and "Agent suggests" not in text and "Suggested answer" not in text
     for effect in EFFECTS:
         assert text.count(effect) == 1
     assert REC in mark_of(card)
@@ -161,7 +164,8 @@ def lead_version(card):
     assert folded.count() == 1 and folded.first.locator("summary").inner_text().strip() == SUMMARY
     assert folded.first.get_attribute("open") is None
     folded.first.locator("summary").click()
-    assert AGENT_Q in card.inner_text()
+    opened = card.inner_text()
+    assert AGENT_Q in opened and CONTEXT in opened
 
 
 def shown(page, card):
@@ -258,6 +262,7 @@ def test_a_question_without_the_new_fields_renders_as_today(serve, browser):
             card = card_on(page, screen)
             assert AGENT_Q in card.inner_text()
             assert card.locator("details").count() == 0
+            assert card.locator("p.qeff").count() == 0  # an option with no effect shows no empty line
         fits(page)
     finally:
         close_page(page)
@@ -343,7 +348,7 @@ def test_a_decided_pass_card_shows_the_answer_and_not_the_leads_recommendation(s
         assert page.get_by_text(PLAIN_Q).count() >= 1, "the pass card does not carry the version written for a person"
         card = page.locator("article.pass").filter(has_text=PLAIN_Q).first
         text = card.inner_text()
-        assert AGENT_Q not in text and WHY in text
+        assert AGENT_Q not in text and WHY in text and "Agent suggests" not in text
         folded = card.locator("details")
         assert folded.count() == 1 and folded.first.locator("summary").inner_text().strip() == SUMMARY
         folded.first.locator("summary").click()
