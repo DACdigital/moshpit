@@ -206,8 +206,9 @@ async def sign(aid: str, body: Sign, request: Request, conn: sqlite3.Connection 
     groups = built_store.lines(conn, aid)
     if not groups:
         raise GateError(409, "NOTHING_TO_SIGN", "nothing was read: read an area, or skip the reading")
-    repo = ready_to_write(request, row)
-    write_files(request, row, repo, built=built_text.page_file(groups, read["commit_sha"]), again="sign again")
+    repo = ready_to_write(request, row, advice="remove .moshpit/, commit that if it was committed, and sign again")
+    write_files(request, row, repo, built=built_text.page_file(groups, read["commit_sha"]),
+                retry="remove .moshpit/ and sign again")
     actor = request.app.state.actor
 
     def signed(c: sqlite3.Connection, pid: str) -> None:
@@ -217,7 +218,8 @@ async def sign(aid: str, body: Sign, request: Request, conn: sqlite3.Connection 
     try:
         sync_project(conn, repo, actor_id=actor, then=signed)
     except LoadError as e:
-        raise GateError(422, "INVALID_DEFINITION", "the files are committed but cannot be loaded; fix what is named",
+        raise GateError(422, "INVALID_DEFINITION", "the files are committed but cannot be loaded; fix what is named, "
+                        "remove .moshpit/, commit that and sign again",
                         e.problems) from None
     discovery.note_decision_owner(conn, aid, repo)
     return {"project_id": aid, "state": "signed"}

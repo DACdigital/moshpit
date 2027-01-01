@@ -83,10 +83,10 @@ def _row(conn: sqlite3.Connection, aid: str) -> sqlite3.Row:
     return row
 
 
-def _refuse_moshpit(repo: Path) -> None:
+def _refuse_moshpit(repo: Path, advice: str = "add it as a project instead") -> None:
     moshpit = repo / ".moshpit"
     if moshpit.exists() or moshpit.is_symlink():
-        raise GateError(409, "ALREADY_HAS_MOSHPIT", "this folder already has .moshpit/: add it as a project instead")
+        raise GateError(409, "ALREADY_HAS_MOSHPIT", f"this folder already has .moshpit/: {advice}")
 
 
 def _view(conn: sqlite3.Connection, row: sqlite3.Row, checkout: dict) -> dict:
@@ -190,10 +190,11 @@ def close(conn: sqlite3.Connection, pid: str, aid: str, actor: str, state: str =
     audit.record(conn, pid, action, "project", pid, {}, actor_id=actor)
 
 
-def ready_to_write(request: Request, row: sqlite3.Row) -> Path:
-    """The folder of an attach row, when moshpit's own files may be committed there now."""
+def ready_to_write(request: Request, row: sqlite3.Row, advice: str = "add it as a project instead") -> Path:
+    """The folder of an attach row, when moshpit's own files may be committed there now.
+    `advice`: what to say to do when the folder has `.moshpit/` already."""
     repo = _folder(request, row["repo_path"])
-    _refuse_moshpit(repo)
+    _refuse_moshpit(repo, advice)
     try:
         switched = register_branch(repo) != row["branch"]
         check_not_removed(repo)
@@ -207,9 +208,10 @@ def ready_to_write(request: Request, row: sqlite3.Row) -> Path:
 
 
 def write_files(request: Request, row: sqlite3.Row, repo: Path, built: str | None = None,
-                again: str = "skip again") -> None:
+                retry: str = "remove .moshpit/ and skip again, or commit it yourself and add the folder as a project"
+                ) -> None:
     """moshpit's own files, committed on the recorded branch, for a project that starts in Build with no brief.
-    `built` is the copy of "What's built"; `again` says what to do after a failed commit."""
+    `built` is the copy of "What's built"; `retry` says what to do after a failed commit."""
     app = request.app.state
     owner = discovery.decision_owner(app.runs.data_dir, row["id"], app.actor)
     types = None if row["project_type"] is None else json.loads(row["project_type"])
@@ -221,7 +223,7 @@ def write_files(request: Request, row: sqlite3.Row, repo: Path, built: str | Non
     except CommitFailed as e:
         what = ".moshpit/ and .gitignore were" if e.gitignore else ".moshpit/ was"
         raise GateError(409, "COMMIT_FAILED", f"{what} written but git did not commit. Fix what stops the commit, then "
-                        f"remove .moshpit/ and {again}, or commit it yourself and add the folder as a project") from None
+                        + retry) from None
     except OSError:
         raise GateError(409, "WRITE_FAILED", "the project files could not be written; check the folder, remove "
                         ".moshpit/ if it is there and try again") from None

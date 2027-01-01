@@ -214,6 +214,10 @@ class Readers:
                     raise GateError(409, stops.STOPPED, "stopped by you while it was starting")
                 with self.mgr._db() as c:
                     db.begin_write(c)
+                    # a signature or a skip may have landed while the copy was made: no line may follow it
+                    if yes := c.execute("SELECT state FROM attach WHERE repo_path = ? AND state IN"
+                                        " ('signed','skipped')", (project["repo_path"],)).fetchone():
+                        raise GateError(409, "ATTACH_STATE", f"this folder is '{yes['state']}'")
                     if row:
                         more = [a["n"] for a in reading.areas(c, project_id)
                                 if a["state"] in ("not_read", "failed") and (names is None or a["name"] in names)]
