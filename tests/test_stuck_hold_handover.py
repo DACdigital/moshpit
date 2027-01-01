@@ -201,7 +201,8 @@ def test_an_order_that_does_not_help_replace_a_task_says_and_keeps_nothing(held_
 def test_the_kept_description_is_cut(stuck):
     set_task(stuck, "T-3", description="word " * 2000)
     order_item(stuck, "R-0")
-    assert len(stuck.task("T-2")["description"]) < 6000
+    kept = stuck.task("T-2")["description"]
+    assert "Replaced task T-3" in kept and len(kept) < 6000
 
 
 @BOTH
