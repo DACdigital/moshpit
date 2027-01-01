@@ -17,8 +17,8 @@ export function RedAccept({ pid, tick }: { pid: string; tick: number }) {
     <>
       <p className="detail">Accept them and they may stay red when moshpit checks and merges work. The list only gets
         shorter.</p>
-      <p className="detail">moshpit judges only what the test run printed: anything the command runs after the tests
-        does not run while they are red.</p>
+      <p className="detail">If your test command does more after these tests, that part does not run while they are
+        red, and moshpit cannot check it.</p>
       {run.error && <p className="errbox" role="alert">{run.error}</p>}
       <button className="btn btn-go" disabled={run.busy} onClick={() => run.run(async () => {
         await api.acceptRed(pid, names)

@@ -42,6 +42,8 @@ def test_a_person_accepts_the_list_and_the_merge_card_says_what_was_left_out(bro
     expect(card.get_by_role("listitem")).to_have_text(NAMES)
     button = card.get_by_role("button", name="Accept this list")
     expect(button).to_be_visible()
+    expect(card).to_contain_text("If your test command does more after these tests, that part does not run while they are"
+                                 " red, and moshpit cannot check it.")
     expect(page.get_by_role("button", name="Accept this list")).to_have_count(1)  # one card, not two
     merge = page.get_by_role("list", name="Checks of the merged code")
     merge.get_by_text("passed, but 2 tests are still red, as before").wait_for()
