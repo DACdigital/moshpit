@@ -391,6 +391,7 @@ def test_a_decided_inbox_card_keeps_the_reason_of_an_agent_seat(serve, browser):
         text = card_on(page, "inbox").inner_text()
         assert f"Why: {reason}" in text, "the reason of a seat decision is gone from the decided card"
         assert f"Answer: {OPTS[1]}" in text
+        assert ".." not in text, "the reason and the answer put two full stops between them"
         fits(page)
     finally:
         close_page(page)
@@ -408,6 +409,7 @@ def test_a_decided_pass_card_keeps_the_reason_of_an_agent_seat(serve, browser):
         text = card.inner_text()
         assert f"Why: {reason}" in text, "the reason of a seat decision is gone from the decided card"
         assert f"Answer: {OPTS[1]}" in text
+        assert ".." not in text, "the reason and the answer put two full stops between them"
         fits(page)
     finally:
         close_page(page)
