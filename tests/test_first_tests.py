@@ -94,6 +94,14 @@ def test_nothing_runs_before_a_person_accepted_both_commands(env, code):
     assert not list((code / ".worktrees").glob("_first-*")) and not (code / "installed.txt").exists()
 
 
+def test_the_route_of_the_project_page_gives_the_stored_run(env, code):
+    route = f"/v1/projects/{AID}/first-tests"
+    assert env.ok(env.c.get(route)) == {"first_tests": None}
+    name(env, code, test="python3 -m unittest")
+    accept(env, "test")
+    assert env.ok(env.c.get(route)) == {"first_tests": shown(env)} and shown(env)["outcome"] == "red"
+
+
 def test_a_project_with_no_test_command_has_no_run(env, code):
     name(env, code, setup="python3 install.py")
     accept(env, "setup")

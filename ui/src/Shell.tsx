@@ -261,7 +261,7 @@ export default function Shell() {
             <h4>{navPid ? overview?.projects.find((p) => p.id === navPid)?.name ?? navPid : 'No project yet'}</h4>
             {links.map(([to, icon, label, fun]) => (
               <NavLink key={to} to={to ? `${base}/${to}` : base} end={!to} title={`${label} (${fun})`}
-                className={({ isActive }) => (navPid && (to ? isActive : loc.pathname === base) ? 'on' : '')}
+                className={({ isActive }) => (navPid && (to ? isActive || (to === 'roadmap' && loc.pathname === `${base}/round`) : loc.pathname === base) ? 'on' : '')}
                 onClick={(e) => { if (!navPid) { e.preventDefault(); nav(to === 'notes' ? '/notes' : '/new') } }}>
                 <Icon name={icon} />{label}
                 {to === 'notes' && !!noteCount && <span className="badge quiet">{noteCount}</span>}

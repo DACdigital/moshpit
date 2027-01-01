@@ -25,6 +25,9 @@ FORM = ('{"summary": "what this part of the code is, in a few sentences", "lines
 SECTIONS = ("What it is", "What works today", "Parts", "Run and test", "Weak spots", "Questions for you")
 PAGE_FORM = ('{"lines": [{"section": "' + SECTIONS[0] + '", "text": "one line of the page", "replaces": "the id of '
              'the page line it replaces, or an empty text"}]}')
+# an update after a merge: lines of the areas that changed
+UPDATE_FORM = ('{"lines": [{"area": "an area named in your message", "text": "one fact about the code", "replaces": '
+               '"the id of the line it replaces, or an empty text"}]}')
 
 
 def _text(value: Any, name: str, limit: int) -> str:
@@ -52,21 +55,40 @@ def area_name(name: str) -> str:
     return f"{name} (folder)" if name in SECTIONS else name
 
 
-def check_page(report: Any) -> list[dict]:
-    """The lines of a join or check run, with nothing in them but their own fields. ValueError says what is wrong,
-    never the value."""
+def _replaces(value: Any) -> str | None:
+    if not isinstance(value, str) or not re.fullmatch(r"(L-[0-9]{1,9})?", value):
+        raise ValueError("replaces must be the id of a page line, or an empty text")
+    return value or None
+
+
+def _lines(report: Any) -> list:
     lines = _only(report, "the report", ("lines",))["lines"]
     if not isinstance(lines, list) or len(lines) > MAX_LINES:
         raise ValueError(f"lines must be a list of at most {MAX_LINES}")
+    return lines
+
+
+def check_update(report: Any) -> list[dict]:
+    """The lines of an update run, with nothing in them but their own fields. ValueError as check_page."""
     out = []
-    for line in lines:
+    for line in _lines(report):
+        line = _only(line, "a line", ("area", "text", "replaces"))
+        out.append({"area": _text(line["area"], "area", MAX_PATH), "text": _text(line["text"], "text", MAX_TEXT),
+                    "replaces": _replaces(line["replaces"])})
+    return out
+
+
+def check_page(report: Any) -> list[dict]:
+    """The lines of a join or check run, with nothing in them but their own fields. ValueError says what is wrong,
+    never the value."""
+    out = []
+    for line in _lines(report):
         line = _only(line, "a line", ("section", "text", "replaces"))
-        section, replaces = line["section"], line["replaces"]
+        section = line["section"]
         if section not in SECTIONS:
             raise ValueError(f"section must be one of: {', '.join(SECTIONS)}")
-        if not isinstance(replaces, str) or not re.fullmatch(r"(L-[0-9]{1,9})?", replaces):
-            raise ValueError("replaces must be the id of a page line, or an empty text")
-        out.append({"section": section, "text": _text(line["text"], "text", MAX_TEXT), "replaces": replaces or None})
+        replaces = _replaces(line["replaces"])
+        out.append({"section": section, "text": _text(line["text"], "text", MAX_TEXT), "replaces": replaces})
     return out
 
 

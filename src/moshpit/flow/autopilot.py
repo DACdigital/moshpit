@@ -423,7 +423,7 @@ async def _design(flow: "FlowService", pid: str) -> None:
     mgr = flow.get_mgr()
     with flow.conn() as c:
         p = flow.project(c, pid)
-        if mgr.closing or p["autonomy"] != "autonomous" or p["current_phase"] != "design":
+        if mgr.closing or p["autonomy"] != "autonomous" or not design.is_open(c, pid):
             return
         version = design.current_version(c, pid)
         g = _gate(c, pid, version) if version else None

@@ -12,8 +12,8 @@ from pydantic import BaseModel, Field
 from starlette.types import Receive, Scope, Send
 
 from moshpit import audit, db, notes, stops
-from moshpit.flow import (acceptance, autopilot, chat_delivery, chat_view, design, discovery, future, github_main, lead_chat, plan,
-                          session_import, sources)
+from moshpit.flow import (acceptance, autopilot, chat_delivery, chat_view, design, directions, discovery, future, github_main,
+                          lead_chat, plan, session_import, sources)
 from moshpit.flow import evidence as task_evidence
 from moshpit.flow import picture_store
 from moshpit.flow import next_action as next_mod
@@ -345,6 +345,27 @@ def post_chat_message(pid: str, body: LeadMessage, request: Request, c: sqlite3.
     return {**message, "cards": []}  # the shape of a read; a new message has no card
 
 
+# Where next? ------------------------------------------------------------------------------------
+
+class WhereNext(BaseModel):
+    wish: str | None = Field(default=None, max_length=directions.MAX_WISH)
+
+
+@router.get("/directions")
+def get_directions(pid: str, request: Request, c: sqlite3.Connection = Conn):
+    _proj(request, c, pid)
+    return directions.view(c, pid)
+
+
+@router.post("/directions", status_code=202, dependencies=PERSON)
+async def ask_directions(pid: str, body: WhereNext, request: Request, c: sqlite3.Connection = Conn):
+    """Ask the lead "where next?", or to split `wish` into milestones. Not an MCP tool."""
+    flow = _flow(request)
+    asked, message = directions.ask(c, _proj(request, c, pid), body.wish, actor_id=request.app.state.actor)
+    flow.ask_lead_where_next(pid, message)
+    return {"request": asked}
+
+
 # Discovery checks -------------------------------------------------------------------------------
 
 @router.get("/discovery/checks")
@@ -396,7 +417,8 @@ async def start_design(pid: str, request: Request):
 @router.get("/design")
 def get_design(pid: str, request: Request, c: sqlite3.Connection = Conn):
     return {**design.get_design(c, _proj(request, c, pid)),
-            "start_refused": _flow(request).design_start_refused(c, pid)}
+            "start_refused": _flow(request).design_start_refused(c, pid),
+            "open": design.is_open(c, pid), "round": _flow(request).design_of_round(c, pid)}
 
 
 @router.get("/design/v{version}/{name}")
@@ -524,6 +546,29 @@ def edit_future(pid: str, mid: str, body: future.Future, request: Request, c: sq
 @router.delete("/roadmap/future/{mid}", dependencies=PERSON)
 def remove_future(pid: str, mid: str, request: Request, c: sqlite3.Connection = Conn):
     return future.remove(c, _flow(request).bus, _proj(request, c, pid), mid, actor_id=request.app.state.actor)
+
+
+@router.post("/roadmap/future/{mid}/start", status_code=201, dependencies=PERSON)
+async def start_future(pid: str, mid: str, request: Request):
+    """A person's go-ahead: the round of a kept milestone starts. Not an MCP tool."""
+    return await _flow(request).start_milestone(pid, mid)
+
+
+@router.get("/round")
+def get_round(pid: str, request: Request, c: sqlite3.Connection = Conn):
+    return {"round": _flow(request).round_view(c, _proj(request, c, pid))}
+
+
+@router.post("/round/retry", dependencies=PERSON)
+async def retry_round(pid: str, request: Request):
+    await _flow(request).retry_round(pid)
+    return {}
+
+
+@router.post("/round/drop", dependencies=PERSON)
+async def drop_round(pid: str, request: Request):
+    await _flow(request).drop_round(pid)
+    return {}
 
 
 @router.post("/roadmap/item/{item}/done", status_code=201)
