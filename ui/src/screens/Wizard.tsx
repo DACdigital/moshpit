@@ -77,9 +77,8 @@ export default function Wizard() {
   const formDraft = draft ?? emptyDraft(firstRefKind(kinds.data ?? []))  // the form's draft: the wizard owns it from the first render
   const waitingTabs = draftTabs(formDraft, srcs.map((x) => x.ref))  // the tabs holding material Add has not taken — on any tab, not just the selected one: a create must not drop it
   const draftWaits = waitingTabs.length > 0
-  // The Create word names those tabs: one, "Links"; several, "Links and Notes".
+  // The Create word names those tabs: "Links", or "Links and Notes" when several wait. One join, no plural branch.
   const tabNames = waitingTabs.map((m) => modeLabel[m])
-  const tabWord = tabNames.length > 1 ? `${tabNames.slice(0, -1).join(', ')} and ${tabNames[tabNames.length - 1]}` : tabNames.join('')
 
   const [picking, setPicking] = useState(false)
   const [pickErr, setPickErr] = useState('')
@@ -320,7 +319,7 @@ export default function Wizard() {
           ) : undefined} />
         )}
         {step === 3 && srcWait && draftWaits && (
-          <span className="help" role="alert" style={{ color: 'var(--coral, inherit)' }}>What you typed on the {tabWord} {waitingTabs.length > 1 ? 'tabs' : 'tab'} is not added yet. Press Add to add it, or clear the fields to create without it.</span>
+          <span className="help" role="alert" style={{ color: 'var(--coral, inherit)' }}>What you typed is not added yet: it waits on {tabNames.join(' and ')}. Press Add to add it, or clear the fields to create without it.</span>
         )}
         <div className="row" style={{ marginTop: 16 }}>
           {step > 1 ? <button className="btn btn-line" onClick={() => setStep(step - 1)}>Back</button> : <Link to="/" className="btn btn-line">Cancel</Link>}
