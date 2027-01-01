@@ -32,9 +32,9 @@ def signed(project):  # noqa: F811
 class Updater:
     """The fake reader of an update. Reports `lines` (or what `report` makes of the message), or nothing for None."""
 
-    def __init__(self, f, lines=(), held=False):
+    def __init__(self, f, lines=(), held=False, lingers=False):
         self.messages, self.answers, self.lines, self.held = [], [], lines, held
-        self.gate, self.f = asyncio.Event(), f
+        self.gate, self.f, self.lingers = asyncio.Event(), f, lingers
         f.script.on["code-reader"] = self.run
 
     async def run(self, client, text, run_tools):
@@ -47,6 +47,8 @@ class Updater:
                 self.answers.append("stored")
             except ValueError as e:
                 self.answers.append(str(e))
+        if self.lingers:
+            await self.gate.wait()
 
 
 def _line(c, area):
@@ -164,6 +166,20 @@ def test_merges_during_an_update_are_taken_together(signed):
     _at(f, sha)
     assert len(agents.messages) == 2 and "+b = 2" in agents.messages[1] and "+c = 2" in agents.messages[1]
     assert "+a = 2" not in agents.messages[1]
+
+
+def test_a_merge_after_the_report_waits_for_the_end_of_the_run(signed):
+    f = signed
+    agents = Updater(f, lingers=True)
+    first = _change(f, {"a/a.py": "a = 2\n"})
+    _look(f)
+    f.until(lambda: agents.answers, "the report is stored")
+    sha = _change(f, {"b/b.py": "b = 2\n"})
+    _look(f)
+    assert len(agents.messages) == 1 and _row(f)["commit_sha"] == first and len(_mgr(f).live) == 1
+    f.c.portal.call(agents.gate.set)
+    _at(f, sha)
+    assert len(agents.messages) == 2
 
 
 # a diff far over the limit is cut off while git writes it, one a little over is measured

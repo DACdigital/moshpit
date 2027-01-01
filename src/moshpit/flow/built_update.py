@@ -243,8 +243,8 @@ class Updates:
             all_areas = reading.areas(c, project_id)
         if not signed or not all_areas:  # a skipped folder was never read
             return
-        if row and (row["state"] == "stopped" or (row["state"] == "running"
-                                                  and self.mgr.has_run(project_id, row["run_id"]))):
+        # also after its report: a run holds its copy until it ends, and its end looks again
+        if row and (row["state"] == "stopped" or self.mgr.has_run(project_id, row["run_id"])):
             return
         before = row["commit_sha"] if row else signed["commit_sha"]
         repo = project["repo_path"]
