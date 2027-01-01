@@ -10,7 +10,7 @@ import threading
 import pytest
 import yaml
 
-from moshpit.flow import discovery
+from moshpit.flow import discovery, roadmap_view
 from moshpit.gates.errors import GateError
 from tests.flow_env import (ARCH, BRIEF, ESTIMATE, MOCKUP, _analyst_script, _architect_script, _lead_script, make_api)
 from tests.waiting import hold_open
@@ -350,6 +350,48 @@ def test_a_document_that_is_a_folder_is_refused_by_name(flow, repo):
     assert "brief.md cannot be read: IsADirectoryError" in err["message"]
     assert err["message"].count("cannot be read") == 1  # the reason names the file once, not twice
     assert "not UTF-8" not in err["message"] and str(repo) not in err["message"]
+
+
+@pytest.mark.parametrize("doc, key", [("brief", "goal"), ("architecture", "current_state")])
+def test_editing_a_section_of_a_document_that_cannot_be_read_is_refused_by_name(flow, repo, doc, key):
+    """The edit reads the document before it writes: a Latin-1 file is refused by its name, as the page refuses it
+    (an uncaught read error there is a 500), and the file is left as it was. The same for a completeness-only
+    override."""
+    f = flow
+    d = discovery.ddir(repo)
+    d.mkdir(parents=True, exist_ok=True)
+    raw = "# Title\n\nUn café\n".encode("latin-1")
+    (d / f"{doc}.md").write_bytes(raw)
+    for body in ({"text": "A new text for this section.", "complete": True}, {"complete": False}):
+        r = f.c.put(f.p + f"/discovery/sections/{key}", json=body)
+        assert r.status_code == 422, r.text
+        err = r.json()["error"]
+        assert err["code"] == "DISCOVERY_FILE_UNREADABLE"
+        assert err["message"] == f"{doc}.md cannot be read: it is not UTF-8 text"
+        assert str(repo) not in err["message"] and "café" not in err["message"]
+    assert (d / f"{doc}.md").read_bytes() == raw  # the refusal wrote nothing
+
+
+def test_the_fingerprint_and_changed_since_refuse_a_document_that_cannot_be_read(repo):
+    """The fingerprint feeds the signatures and the digest; there an unreadable document is refused by its name
+    too, not with an internal error. changed_since reads through the fingerprint."""
+    d = discovery.ddir(repo)
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "brief.md").write_bytes("# Title\n\nUn café\n".encode("latin-1"))
+    for call in (lambda: discovery.fingerprint(repo), lambda: discovery.changed_since(repo, {})):
+        with pytest.raises(GateError) as ei:
+            call()
+        assert ei.value.status == 422 and ei.value.code == "DISCOVERY_FILE_UNREADABLE"
+        assert ei.value.message == "brief.md cannot be read: it is not UTF-8 text"
+        assert str(repo) not in ei.value.message and "café" not in ei.value.message
+
+
+def test_the_roadmap_draft_stays_none_when_the_architecture_cannot_be_read(repo):
+    """The draft reads the architecture the way it always did: a Latin-1 file gives no draft, not an error."""
+    d = discovery.ddir(repo)
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "architecture.md").write_bytes("# Title\n\nUn café\n".encode("latin-1"))
+    assert roadmap_view.draft(repo) is None
 
 
 def test_text_checks_owners_dates_existing_system_out_of_scope(flow):
