@@ -4,7 +4,7 @@ import contextlib
 
 import pytest
 
-from moshpit import db
+from moshpit import db, stops
 from moshpit.flow import autopilot, plan
 from moshpit.gates.errors import GateError
 from moshpit.workers.mcp import LEAD_TOOLS, build_tools
@@ -231,9 +231,40 @@ def test_the_lead_is_told_once_when_the_work_is_done(round_, monkeypatch):  # no
 
 
 def test_only_the_lead_has_the_tool(ready):
+    f = ready
     assert "start_milestone" in LEAD_TOOLS
     names = [t.name for t in build_tools(object(), False, "builder")]
     assert "moshpit_start_milestone" not in names
+    later = f.ok(f.post("/roadmap/future", OTHER), 201)["id"]
+    f.ok(f.post(f"/roadmap/future/{later}/start"), 201)  # a person's round: its analyst is not the lead
+    tools = started(f)
+    with pytest.raises(Exception, match="only the lead"):
+        f.c.portal.call(tools.start_milestone, f.mid)
+
+
+def test_a_persons_request_around_the_lead_does_not_pass_kill(ready):
+    f = ready
+    f.c.portal.call(f.c.app.state.runs.kill_all)
+
+    async def inside_a_persons_request():
+        with stops.by_person():
+            await f.service.lead_start_milestone("demo", "A-lead", f.mid)
+
+    with pytest.raises(GateError) as e:
+        f.c.portal.call(inside_a_persons_request)
+    assert e.value.code == "START_STOPPED", e.value.message
+
+
+def test_the_lead_is_not_told_while_a_round_is_open(round_, monkeypatch):  # noqa: F811
+    f = round_
+    all_built(f)
+    autonomous(f)
+    later = f.ok(f.post("/roadmap/future", OTHER), 201)["id"]
+    f.ok(f.post(f"/roadmap/future/{later}/start"), 201)
+    started(f)
+    f.ok(tick(f))
+    advance(f, monkeypatch)
+    assert f.sql("SELECT 1 FROM audit_event WHERE action = 'told lead of go-ahead'") == []
 
 
 def test_an_older_database_gets_the_column(tmp_path):

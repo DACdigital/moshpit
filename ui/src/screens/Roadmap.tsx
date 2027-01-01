@@ -30,6 +30,7 @@ export default function Roadmap() {
   const roundQ = useAsync(() => (pid ? api.round(pid) : Promise.resolve({ round: null })), [pid, rev], tick)
   const nav = useNavigate()
   const [startFailed, setStartFailed] = useState<unknown>(null)
+  const [tickFailed, setTickFailed] = useState<unknown>(null)
   const [move, setMove] = useState<Move | null>(null)
   const [reason, setReason] = useState('')
   const [busy, setBusy] = useState(false)
@@ -47,6 +48,13 @@ export default function Roadmap() {
   const open = roundQ.data?.round && roundQ.data.round.status !== 'closed' ? roundQ.data.round : null
   const kept = phases.filter((p) => p.future)
   const canKeep = detail?.current_phase === 'build' && planned.some((p) => p.items.length > 0)
+  const running = planned.filter((p) => p.items.length > 0 && p.lane !== 'done')
+  const leadWords = (first: boolean) => !first || running.length === 0 ? 'The lead may start this one'
+    : `The lead may start this when ${running.length === 1 ? running[0].id : 'the planned work'} is done`
+  const goAhead = async (mid: string, on: boolean) => {
+    setBusy(true); setTickFailed(null)
+    try { await api.goAhead(pid, mid, on); setRev((n) => n + 1) } catch (e) { setTickFailed(e) } finally { setBusy(false) }
+  }
 
   const ask = (m: Move) => { setMove(m); setReason(''); setErr(null); setDone(null); setWarn([]) }
   const save = async () => {
@@ -94,11 +102,13 @@ export default function Roadmap() {
             {kept.length > 0 && <section className="later" aria-labelledby="later-h">
               <h2 id="later-h">Not planned yet</h2>
               {startFailed ? <ErrorBox error={startFailed} what="Not started." /> : null}
+              {tickFailed ? <ErrorBox error={tickFailed} what="Not saved." /> : null}
               <div className="later-grid">{kept.map((m, i) => (
                 <FutureCard key={m.id} m={m} next={i === 0 && !planned.some((p) => p.lane === 'next')} onEdit={() => setForm({ m })}
                   onPlan={planMore ? () => { setDone(null); setPlanning(m) } : undefined}
                   onStart={roundQ.data && !open ? () => { setStartFailed(null); api.startRound(pid, m.id).then(() => nav(screenPath(pid, 'round')), setStartFailed) } : undefined}
                   round={open?.mid === m.id ? screenPath(pid, 'round') : undefined}
+                  lead={detail?.autonomy === 'autonomous' && open?.mid !== m.id ? { label: leadWords(i === 0), busy, set: (on) => void goAhead(m.id, on) } : undefined}
                   onDrop={(e) => onDrop(m.id, m.position, e)}
                   movers={kept.length > 1 && <Mover label={m.name} first={i === 0} last={i === kept.length - 1}
                     up={() => ask({ kind: 'milestone', id: m.id, position: kept[i - 1].position, reason: '', label: m.name })}
