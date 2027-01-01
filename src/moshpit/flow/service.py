@@ -1175,6 +1175,10 @@ class FlowService:
                 await asyncio.sleep(self.poll_s)
         return True
 
+    def ask_lead_where_next(self, pid: str, message: str) -> None:
+        """Give the person's "where next?" to the lead in the background."""
+        self._spawn(self._ask_lead(pid, message), name=f"where next {pid}")
+
     def _verdict_round(self, pid: str, fix_round: int | None = None) -> int | None:
         """The fix round a verdict is wanted in, or None when none is (or no longer the round `fix_round`)."""
         with self.conn() as c:

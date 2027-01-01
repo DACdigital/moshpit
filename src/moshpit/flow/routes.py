@@ -12,8 +12,8 @@ from pydantic import BaseModel, Field
 from starlette.types import Receive, Scope, Send
 
 from moshpit import audit, db, notes, stops
-from moshpit.flow import (acceptance, autopilot, chat_delivery, chat_view, design, discovery, future, github_main, lead_chat, plan,
-                          session_import, sources)
+from moshpit.flow import (acceptance, autopilot, chat_delivery, chat_view, design, directions, discovery, future, github_main,
+                          lead_chat, plan, session_import, sources)
 from moshpit.flow import evidence as task_evidence
 from moshpit.flow import picture_store
 from moshpit.flow import next_action as next_mod
@@ -343,6 +343,27 @@ def post_chat_message(pid: str, body: LeadMessage, request: Request, c: sqlite3.
     c.commit()
     _flow(request).kick_chat(pid)
     return {**message, "cards": []}  # the shape of a read; a new message has no card
+
+
+# Where next? ------------------------------------------------------------------------------------
+
+class WhereNext(BaseModel):
+    wish: str | None = Field(default=None, max_length=directions.MAX_WISH)
+
+
+@router.get("/directions")
+def get_directions(pid: str, request: Request, c: sqlite3.Connection = Conn):
+    _proj(request, c, pid)
+    return directions.view(c, pid)
+
+
+@router.post("/directions", status_code=202, dependencies=PERSON)
+async def ask_directions(pid: str, body: WhereNext, request: Request, c: sqlite3.Connection = Conn):
+    """Ask the lead "where next?", or to split `wish` into milestones. Not an MCP tool."""
+    flow = _flow(request)
+    asked, message = directions.ask(c, _proj(request, c, pid), body.wish, actor_id=request.app.state.actor)
+    flow.ask_lead_where_next(pid, message)
+    return {"request": asked}
 
 
 # Discovery checks -------------------------------------------------------------------------------
