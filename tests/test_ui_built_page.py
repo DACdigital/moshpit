@@ -24,6 +24,7 @@ DESKTOP = {"width": 1280, "height": 900}
 VIEWPORTS = pytest.mark.parametrize("viewport", [PHONE, DESKTOP], ids=["phone", "desktop"])
 AID = "invoice-desk"
 QUESTION = "Is the monthly report still used?"
+REASON = "The README names it, but no page links to it."
 LINES = [
     ("What it is", "A web app where small companies write invoices and see who has paid."),
     ("What works today", "Write, copy and send an invoice."),
@@ -32,7 +33,7 @@ LINES = [
     ("Run and test", "uv sync, then uv run pytest."),
     ("Weak spots", "The import of payments has no tests."),
     ("Weak spots", "Dates are saved in two formats."),
-    ("Questions for you", QUESTION),
+    ("Questions for you", f"{QUESTION} {REASON}"),
     ("app", "app.py starts the server."),
 ]
 
@@ -122,6 +123,8 @@ def test_a_person_corrects_answers_and_signs(opened, site, viewport):
     expect(page.get_by_role("heading", name="What’s built", exact=True)).to_be_visible()
     for section in ("What it is", "What works today", "Parts", "Run and test", "Weak spots", "Questions for you"):
         expect(box(page, section)).to_be_visible()
+    expect(box(page, "Questions for you").get_by_text(QUESTION, exact=True)).to_be_visible()
+    expect(box(page, "Questions for you").get_by_text(REASON, exact=True)).to_be_visible()
     expect(box(page, "Areas of the code").get_by_text("Opened 1 of 1 files")).to_be_visible()
     expect(box(page, "Not read").get_by_text("legacy")).to_be_visible()
     expect(page.get_by_role("button", name=re.compile("too$"))).to_have_count(0)  # reading is off
@@ -199,7 +202,7 @@ def test_while_the_project_is_read_nothing_is_corrected_or_signed(opened, site):
     expect(page.get_by_role("button", name="Sign it")).to_be_enabled()
 
 
-def test_a_line_changed_elsewhere_keeps_the_typed_text_until_the_page_is_loaded_again(opened, site):
+def test_a_line_changed_elsewhere_keeps_the_typed_text_until_the_person_discards_it(opened, site):
     from playwright.sync_api import expect
 
     page = opened(DESKTOP)
@@ -215,8 +218,13 @@ def test_a_line_changed_elsewhere_keeps_the_typed_text_until_the_page_is_loaded_
     expect(page.get_by_role("alert")).to_contain_text("changed meanwhile")
     expect(field).to_have_value("An invoice app.")
     page.get_by_role("button", name="Load the page again").click()
-    expect(box(page, "What it is").get_by_role("textbox")).to_have_value("Somebody else's words.")
+    expect(box(page, "What it is").get_by_role("textbox", name="Line: Somebody else's words.")).to_be_visible()
     expect(page.get_by_role("alert")).to_have_count(0)
+    lost = box(page, "What it is").get_by_role("textbox", name="Text you have not saved")
+    expect(lost).to_have_value("An invoice app.")
+    expect(page.get_by_role("button", name="Sign it")).to_be_disabled()
+    box(page, "What it is").get_by_role("button", name="Discard").click()
+    expect(lost).to_have_count(0)
     expect(page.get_by_role("button", name="Sign it")).to_be_enabled()
 
 
@@ -270,10 +278,11 @@ def test_a_reading_that_starts_while_a_line_is_open_closes_it(opened, site):
     from playwright.sync_api import expect
 
     page = opened(DESKTOP)
-    change_field(page, "What it is")
+    change_field(page, "What it is").fill("An invoice app.")
     _write(site, "UPDATE reading SET state = 'running'")
     box(page, "Questions for you").get_by_role("button", name="Yes").click()  # the page looks again
     expect(box(page, "What it is").get_by_role("textbox")).to_have_count(0)
+    expect(box(page, "What it is").get_by_text("Not saved: An invoice app.")).to_be_visible()
 
 
 def test_a_folder_that_was_not_read_says_so_and_leads_back(opened, site):
@@ -308,3 +317,64 @@ def test_a_first_start_that_failed_has_nothing_to_sign(opened, site):
     page = opened(DESKTOP, f"/attach/{AID}")
     expect(page.get_by_role("region", name="Areas of your project")).to_be_visible()
     expect(page.get_by_role("link", name="Check what was read and sign")).to_have_count(0)
+
+
+@VIEWPORTS
+def test_the_answer_buttons_wait_while_an_own_answer_is_typed(opened, viewport):
+    from playwright.sync_api import expect
+
+    page = opened(viewport)
+    questions = box(page, "Questions for you")
+    own = questions.get_by_role("textbox", name=f"Your own answer to: {QUESTION}")
+    own.fill("Only in December")
+    for name in ("Yes", "No", "I do not know"):
+        expect(questions.get_by_role("button", name=name, exact=True)).to_be_disabled()
+    expect(own).to_have_value("Only in December")
+    assert sideways(page) <= 0
+    questions.get_by_role("button", name="Discard").click()
+    expect(own).to_have_value("")
+    expect(questions.get_by_role("button", name="Yes", exact=True)).to_be_enabled()
+
+
+def test_a_typed_answer_to_a_question_changed_elsewhere_stays(opened, site):
+    from playwright.sync_api import expect
+
+    page = opened(DESKTOP)
+    questions = box(page, "Questions for you")
+    questions.get_by_role("textbox").fill("Only in December")
+    conn = db.connect(site.path)
+    try:
+        built_store.correct(conn, AID, "L-8", "Is any report still used?")
+        conn.commit()
+    finally:
+        conn.close()
+    questions.get_by_role("button", name="Answer", exact=True).click()
+    page.get_by_role("button", name="Load the page again").click()
+    expect(questions.get_by_text("Is any report still used?", exact=True)).to_be_visible()
+    expect(questions.get_by_role("textbox", name="Text you have not saved")).to_have_value("Only in December")
+    expect(page.get_by_role("button", name="Sign it")).to_be_disabled()
+
+
+def test_an_area_with_unsaved_text_says_so_when_folded(opened):
+    from playwright.sync_api import expect
+
+    page = opened(DESKTOP)
+    areas = box(page, "Areas of the code")
+    areas.get_by_role("button", name="Correct").click()
+    areas.get_by_role("textbox").fill("app.py starts the web server.")
+    areas.get_by_text("app", exact=True).click()  # folds the area
+    expect(areas.get_by_role("textbox")).to_be_hidden()
+    expect(areas.get_by_text("not saved")).to_be_visible()
+
+
+def test_leaving_the_page_is_warned_only_with_unsaved_text(opened):
+    from playwright.sync_api import expect
+
+    page = opened(DESKTOP)
+    warns = "!window.dispatchEvent(new Event('beforeunload', {cancelable: true}))"
+    expect(page.get_by_role("button", name="Sign it")).to_be_enabled()
+    assert page.evaluate(warns) is False
+    change_field(page, "Parts").fill("Something else")
+    page.wait_for_function(warns)
+    box(page, "Parts").get_by_role("button", name="Discard").click()
+    page.wait_for_function(f"!({warns})")
