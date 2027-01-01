@@ -232,3 +232,29 @@ def test_a_notice_refused_at_once_is_kept_with_its_reason(flow, monkeypatch):
     detail = json.loads(rows(f, LOST)[0]["detail"])
     assert "seat is busy" in detail["reason"] and "tries" not in detail  # refused at once: why, not how often
     assert detail["kind"] == "new source" and "New source [S-001]" in detail["text"]
+
+
+def test_a_kept_source_notice_does_not_supersede_an_older_send_back_note(flow, monkeypatch):
+    """Review round 1: the seat refuses while the human sends back — that note is kept — and a source arrives, whose
+    notice is kept too. The role's next start must carry the person's note: a source notice is a reminder, the source's
+    information rides every fresh run's prompt; the send-back note rides nowhere else. It must not be swallowed by the
+    newer notice, and its "did not get the note" mark must not go away with it."""
+    f = flow
+    runs = live(f)  # both roles live
+    mgr = f.c.app.state.runs
+    send = pause(f, monkeypatch)  # the seat refuses: the send-back and the source notice are both kept
+    f.ok(f.post("/discovery/send-back", {"note": "Cut the scope"}), 201)
+    f.until(lambda: lost_rows(f) == ["analyst", "architect"], "the send-back note is kept for both roles", 8)
+    f.ok(f.post("/discovery/sources", {"kind": "text", "text": "Plain notes."}), 201)
+    f.until(lambda: len(lost_rows(f)) == 4, "the source notice is kept for both roles too", 8)
+    monkeypatch.setattr(mgr, "send_message", send)  # the seat is free again
+    f.c.portal.call(mgr.stop, PID, runs["analyst"])
+    gone(f, "analyst")
+    f.ok(f.post("/discovery/messages", {"text": "Hello again", "to": "analyst"}), 202)
+    f.until(lambda: seen(f, "Cut the scope") == ["analyst"], "the person's note rides the start", 8)
+    assert seen(f, "New source [S-001]") == []  # the notice does not ride: the fresh prompt carries the source
+    send_back = next(r for r in rows(f, LOST) if r["object_id"] == "analyst" and "Cut the scope" in r["detail"])
+    delivered = rows(f, DELIVERED)
+    assert [r["object_id"] for r in delivered] == ["analyst"]
+    assert json.loads(delivered[0]["detail"])["kept"] == send_back["id"]  # the claim named the person's note
+    assert lost_now(f) == {"architect"}  # the analyst's marks resolved; the architect still owes both notes
