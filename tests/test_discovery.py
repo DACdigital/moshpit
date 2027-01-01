@@ -871,7 +871,10 @@ def test_a_question_bank_that_cannot_be_read_is_a_clean_error(tmp_path):
 
 
 @pytest.mark.parametrize("bank", ["- hunter2\n", "types: [hunter2\n", "types:\n- name: hunter2\n",
-                                  "types: {hunter2: x}\n", "types:\n- id: generic\n  analyst: hunter2\n"])
+                                  "types: {hunter2: x}\n", "types:\n- id: generic\n  analyst: hunter2\n",
+                                  "types:\n- id: generic\n  analyst:\n  - group: [hunter2]\n    questions: [asked thing]\n",
+                                  "types:\n- id: generic\n  analyst:\n  - hunter2\n",
+                                  "types:\n- id: generic\n  analyst:\n  - group: goal\n    questions: hunter2\n"])
 def test_a_broken_question_bank_is_refused_by_name(flow, repo, bank):
     """A hand-edited question-bank.yaml is refused on the route that reads it, by the name of the file and the reason,
     not by a raw AttributeError, ParserError, KeyError or TypeError. The refusal holds no path and no text of the file."""
