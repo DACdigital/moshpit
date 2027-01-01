@@ -324,3 +324,15 @@ def test_a_call_logged_as_given_is_cleaned_when_it_is_read(planned):
     seen, everything = read(f, tid)
     assert seen["browser"] == [{"action": "fill", "target": "#key", "path": "/a?...", "call": "no result"}]
     assert "hunter2" not in everything and TOKEN not in everything
+
+
+@pytest.mark.parametrize("letter", ["a", "\U0001F600"], ids=["latin", "escaped-to-12-characters"])
+def test_the_reviewers_browser_lines_stay_short_in_total(planned, letter):
+    f, tid = planned
+    given = {name: letter * 200 for name in ("action", "path", "target", "size")}
+    browsed(f, tid, *[(given, True, "at x")] * 50)
+    seen, _ = read(f, tid)
+    lines = [line for line in evidence.for_reviewer(seen).splitlines() if line.startswith('{"browser"')]
+    assert len(lines) == 50 and sum(map(len, lines)) < 20_000
+    assert json.loads(lines[0])["target"].startswith(letter) and json.loads(lines[0])["target"].endswith("...")
+    assert seen["browser"][0]["target"] == letter * 200  # the task page keeps what the log holds

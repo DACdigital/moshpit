@@ -86,7 +86,7 @@ def test_more_than_eight_browser_steps_are_folded_and_open_in_order(site, browse
         report = page.get_by_role("region", name="What the builder ran")
         summary = report.locator("summary", has_text="Browser steps: 9")
         summary.wait_for()
-        assert summary.get_by_text("1 failed").is_visible()
+        assert summary.get_by_text("1 failed", exact=True).is_visible()
         rows = report.locator(".bsteps li")
         assert not rows.first.is_visible()
         summary.click()
