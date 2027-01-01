@@ -122,18 +122,6 @@ def started_server(tmp_path_factory):
         yield base
 
 
-def open_attach(browser, base_url, viewport, aid):
-    touch = viewport["width"] < 500
-    ctx = browser.new_context(viewport=viewport, is_mobile=touch, has_touch=touch)
-    page = ctx.new_page()
-    page.goto(f"{base_url}/#/attach/{aid}")
-    return ctx, page
-
-
-def sideways(page) -> int:
-    return page.evaluate("document.scrollingElement.scrollWidth - innerWidth")
-
-
 def _serve(route, mutate) -> None:
     """Answer the page's own GET with a changed copy of the real answer: the page is shown states the fixtures
     cannot hold (a GitHub upstream that failed its fetch, a capped listing) without faking the server."""
@@ -143,8 +131,23 @@ def _serve(route, mutate) -> None:
     route.fulfill(response=response, json=body)
 
 
-def _intercept(page, aid: str, mutate) -> None:
-    page.route(f"**/attach/{aid}", lambda route: _serve(route, mutate))
+def open_attach(browser, base_url, viewport, aid, mutate=None):
+    """Open the attached-folder page. `mutate` changes the folder's own answer on its way to the page.
+
+    The route goes in before the load, never after it: a request that is already on its way is not intercepted, and
+    the page looks at its folder exactly once (`ui/src/screens/Attached.tsx:23`, no `live`), so a route installed
+    after `goto` can miss that one look and leave the real answer on the page for the whole test."""
+    touch = viewport["width"] < 500
+    ctx = browser.new_context(viewport=viewport, is_mobile=touch, has_touch=touch)
+    page = ctx.new_page()
+    if mutate is not None:
+        page.route(f"**/attach/{aid}", lambda route: _serve(route, mutate))
+    page.goto(f"{base_url}/#/attach/{aid}")
+    return ctx, page
+
+
+def sideways(page) -> int:
+    return page.evaluate("document.scrollingElement.scrollWidth - innerWidth")
 
 
 @pytest.mark.parametrize("viewport", [PHONE, DESKTOP], ids=["phone", "desktop"])
@@ -283,6 +286,30 @@ def test_starting_lands_on_the_project_home_and_the_old_address_redirects(browse
         ctx.close()
 
 
+def test_the_pages_one_look_is_answered_by_the_test_route(browser, server):
+    """The page looks at its folder exactly once (`ui/src/screens/Attached.tsx:23`, no `live`), and that look goes
+    out about 45 ms after the load event `page.goto` waits for. A route installed after `goto` therefore has a
+    narrow window in which to catch it: miss it and the real answer stays on the page for the whole test, which is
+    how the tests below failed at random. `open_attach` puts the route in before the load, so the look is the
+    test's to answer."""
+    answered = []
+
+    def mutate(body):
+        answered.append(body["areas"][0]["name"])
+        body["areas"][0]["name"] = "the test answered this look"
+
+    ctx, page = open_attach(browser, server, DESKTOP, LOOKING, mutate=mutate)
+    try:
+        page.get_by_role("heading", name="Your project").wait_for()
+        page.get_by_label("What do you want next?").wait_for()  # the card is there only once the look arrived
+        text = page.locator("body").text_content() or ""
+        assert "the test answered this look" in text, f"the page shows the real answer, not the test's: {text!r}"
+        assert len(answered) == 1, f"the folder was looked at {len(answered)} times, not once"
+    finally:
+        close_page(page)
+        ctx.close()
+
+
 GITHUB_LINES = [
     ({"ahead": 1, "behind": 0, "github": True}, None, ["1 commit is not on GitHub yet"]),
     ({"ahead": 2, "behind": 0, "github": True}, None, ["2 commits are not on GitHub yet"]),
@@ -301,13 +328,13 @@ GITHUB_LINES = [
 def test_the_github_lines_say_only_what_is_known(browser, server, folder, first_look, lines):
     """The GitHub lines show only where they are known: the upstream's remote is on GitHub and the first fetch
     worked. Ahead and behind take the product owner's words, both lines when both are true, nothing when unknown."""
-    ctx, page = open_attach(browser, server, DESKTOP, LOOKING)
+    def mutate(body):
+        body["folder"].update(folder)
+        if first_look:
+            body["first_look"].update(first_look)
+
+    ctx, page = open_attach(browser, server, DESKTOP, LOOKING, mutate=mutate)
     try:
-        def mutate(body):
-            body["folder"].update(folder)
-            if first_look:
-                body["first_look"].update(first_look)
-        _intercept(page, LOOKING, mutate)
         page.get_by_role("heading", name="Your project").wait_for()
         found_text = page.get_by_role("region", name="What moshpit found").text_content() or ""
         for line in lines:
@@ -326,9 +353,9 @@ def test_the_github_lines_say_only_what_is_known(browser, server, folder, first_
 ])
 def test_the_state_lines_say_what_happened_without_promising_reading(browser, server, state, line):
     """The lines of the other states spoke of reading, which this page does not do: they say what happened."""
-    ctx, page = open_attach(browser, server, DESKTOP, LOOKING)
+    ctx, page = open_attach(browser, server, DESKTOP, LOOKING,
+                            mutate=lambda body: body.update(state=state))
     try:
-        _intercept(page, LOOKING, lambda body: body.update(state=state))
         page.get_by_role("heading", name="Your project").wait_for()
         assert (page.locator("p.note").first.text_content() or "").strip() == line
     finally:
@@ -338,11 +365,11 @@ def test_the_state_lines_say_what_happened_without_promising_reading(browser, se
 
 def test_no_source_files_says_so_without_promising_reading(browser, server):
     """An area-less folder said "No source files to read": the page does not read, it found none."""
-    ctx, page = open_attach(browser, server, DESKTOP, LOOKING)
+    def mutate(body):
+        body.update(areas=[], left_out=[], left_out_total=0)
+
+    ctx, page = open_attach(browser, server, DESKTOP, LOOKING, mutate=mutate)
     try:
-        def mutate(body):
-            body.update(areas=[], left_out=[], left_out_total=0)
-        _intercept(page, LOOKING, mutate)
         page.get_by_role("heading", name="Your project").wait_for()
         page.get_by_label("What do you want next?").wait_for()  # the card is there only once the look arrived
         text = page.locator("body").text_content() or ""
@@ -398,12 +425,12 @@ def test_left_out_of_five_or_fewer_is_a_plain_list(browser, server):
 def test_the_page_says_how_many_more_there_are_when_a_listing_is_capped(browser, server):
     """The server caps the listed paths and keeps the counts true: a capped area and a capped left-out list each
     say how many more there are."""
-    ctx, page = open_attach(browser, server, DESKTOP, LOOKING)
+    def mutate(body):
+        body["areas"][0]["files"] = body["areas"][0]["files"][:40]  # 55 files, 40 listed
+        body["left_out_total"] = 300  # 7 listed of 300
+
+    ctx, page = open_attach(browser, server, DESKTOP, LOOKING, mutate=mutate)
     try:
-        def mutate(body):
-            body["areas"][0]["files"] = body["areas"][0]["files"][:40]  # 55 files, 40 listed
-            body["left_out_total"] = 300  # 7 listed of 300
-        _intercept(page, LOOKING, mutate)
         page.get_by_role("heading", name="Your project").wait_for()
         areas = page.get_by_role("region", name="Areas of your project")
         areas.wait_for()

@@ -376,7 +376,7 @@ export interface DesignVersion {
   dead_links?: { from: string; to: string }[]  // the current version only
   feasibility?: { verdict: string; notes: string } | null
 }
-export interface Design { current: number | null; accepted: number | null; versions: DesignVersion[]; start_refused: string | null }
+export interface Design { current: number | null; accepted: number | null; versions: DesignVersion[]; start_refused: string | null; open: boolean; round: { name: string; copy_of: number | null } | null }
 export interface DesignComment { uid: string; screen: string; x: number; y: number; text: string; status: string; version: number; author?: string }
 export interface ProjectType { id: string; name: string; description: string }
 export interface CreateProjectBody {

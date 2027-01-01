@@ -1,5 +1,5 @@
 import { useCallback, useState } from 'react'
-import { api, type SourceDraft, type SourceInfo, type SourceKind, type SourceKindInfo } from '../api'
+import { api, type SourceDraft, type SourceInfo, type SourceKindInfo } from '../api'
 import { Icon } from '../lib/avatar'
 import { ErrorBox, Modal, Time, useAction } from '../ui'
 import { SessionImport, useSessionImport } from './SessionImport'
@@ -46,41 +46,77 @@ export const kindName = (kinds: SourceKindInfo[], id: string) => kinds.find((k) 
 
 type Mode = 'links' | 'ref' | 'text'
 
+/** The form's tabs, in the order they show: a mode and the label a person sees. The wizard's Create word names
+ *  the tabs a draft waits on from the same map. */
+export const modeLabel: Record<Mode, string> = { links: 'Links', ref: 'Search or id', text: 'Notes' }
+
+/** What the form holds while it is open: the tab, the chosen kind and the four fields. The wizard keeps its draft
+ *  between the steps, so typed material outlives Back and Next; the Sources page keeps its own copy inside the
+ *  form, as it always did. */
+export type FormDraft = { mode: Mode; kind: string; paste: string; ref: string; note: string; text: string }
+
+/** The first kind the ref select offers — the rule the form's own state starts from. */
+export const firstRefKind = (kinds: SourceKindInfo[]) =>
+  formKinds(kinds.length ? kinds : FALLBACK_KINDS).filter((k) => !k.builtin && !k.auto && !k.via)[0]?.id
+
+export const emptyDraft = (kind?: string): FormDraft => ({ mode: 'links', kind: kind || 'link', paste: '', ref: '', note: '', text: '' })
+
+/** Whether the Add button would add something right now — the button's own rule, so a caller can ask without the
+ *  form: a fresh link, typed notes, or a typed search or id. */
+export const draftReady = (d: FormDraft, kinds: SourceKindInfo[], have: string[]): boolean => {
+  if (d.mode === 'links') return parseLinks(d.paste).some((u) => !have.includes(u))
+  return d.mode === 'text' ? d.text.trim().length > 0 : d.ref.trim().length > 0
+}
+
+/** The tabs holding material Add has not taken — a fresh link, a typed search or id, typed notes — on any tab, not
+ *  just the selected one: the Create check asks this, so typed material on a hidden tab is not dropped silently.
+ *  draftReady above stays the Add button's own rule. The Note field alone adds nothing, so it never waits. */
+export const draftTabs = (d: FormDraft, have: string[]): Mode[] => {
+  const out: Mode[] = []
+  if (parseLinks(d.paste).some((u) => !have.includes(u))) out.push('links')
+  if (d.ref.trim()) out.push('ref')
+  if (d.text.trim()) out.push('text')
+  return out
+}
+
 /** The add form. Default: paste any number of links; each kind is guessed from the host and a link nobody
  *  claims goes to the fetcher as a plain `link`. Also: one search or id of a chosen kind, or pasted notes.
- *  `onAdd` answers false when the add did not work: the form then keeps what the operator typed. */
-export function SourceForm({ kinds, onAdd, busy, have = [] }: { kinds: SourceKindInfo[]; onAdd: (s: SourceDraft[]) => Promise<boolean | void> | boolean | void; busy?: boolean; have?: string[] }) {
+ *  `onAdd` answers false when the add did not work: the form then keeps what the operator typed. A worked add
+ *  clears the Note field and the added tab's own fields, so material typed on another tab survives the add.
+ *  `draft`/`onDraft` let the caller own the draft (the wizard does, so typed material survives Back and Next);
+ *  without them the form keeps its own, as before. */
+export function SourceForm({ kinds, onAdd, busy, have = [], draft, onDraft }: { kinds: SourceKindInfo[]; onAdd: (s: SourceDraft[]) => Promise<boolean | void> | boolean | void; busy?: boolean; have?: string[]; draft?: FormDraft; onDraft?: (d: FormDraft) => void }) {
   const list = formKinds(kinds.length ? kinds : FALLBACK_KINDS)
   const refKinds = list.filter((k) => !k.builtin && !k.auto && !k.via)
-  const [mode, setMode] = useState<Mode>('links')
-  const [kind, setKind] = useState<SourceKind>(refKinds[0]?.id || 'link')
-  const [paste, setPaste] = useState('')
-  const [ref, setRef] = useState('')
-  const [note, setNote] = useState('')
-  const [text, setText] = useState('')
+  const [own, setOwn] = useState<FormDraft>(() => emptyDraft(refKinds[0]?.id))
+  const d = draft ?? own
+  const patch = (p: Partial<FormDraft>) => { const next = { ...d, ...p }; if (onDraft) onDraft(next); else setOwn(next) }
   // The kinds arrive after the first paint, so the chosen one may not be in the list any more. Derive what the
   // select shows instead of trusting the state: the kind sent is always the kind the operator sees selected.
-  const shownKind = refKinds.find((k) => k.id === kind)?.id || refKinds[0]?.id || kind
-  const links = mode === 'links' ? parseLinks(paste) : []
+  const shownKind = refKinds.find((k) => k.id === d.kind)?.id || refKinds[0]?.id || d.kind
+  const links = d.mode === 'links' ? parseLinks(d.paste) : []
   const fresh = links.filter((u) => !have.includes(u))
-  const ok = mode === 'links' ? fresh.length > 0 : mode === 'text' ? text.trim().length > 0 : ref.trim().length > 0
+  const ok = draftReady(d, kinds, have)
   const add = async () => {
-    const n = note.trim()
-    const drafts: SourceDraft[] = mode === 'links'
+    const n = d.note.trim()
+    const drafts: SourceDraft[] = d.mode === 'links'
       ? fresh.map((u) => ({ kind: guessKind(u, list) || 'link', ref: u, note: n }))
-      : mode === 'text' ? [{ kind: 'text', ref: n || 'notes', note: n, text }] : [{ kind: shownKind, ref: ref.trim(), note: n }]
+      : d.mode === 'text' ? [{ kind: 'text', ref: n || 'notes', note: n, text: d.text }] : [{ kind: shownKind, ref: d.ref.trim(), note: n }]
     if ((await onAdd(drafts)) === false) return  // a refused add keeps the typed text: it can be pressed again
-    setPaste(''); setRef(''); setNote(''); setText('')
+    // Clear only what the add consumed: the Note field and the added tab's own fields. Material typed on another
+    // tab stays, still waiting, so Create keeps naming it instead of dropping it silently.
+    const cleared: Partial<FormDraft> = d.mode === 'links' ? { paste: '', note: '' } : d.mode === 'text' ? { text: '', note: '' } : { ref: '', note: '' }
+    patch(cleared)
   }
-  const tabs: [Mode, string][] = [['links', 'Links'], ['ref', 'Search or id'], ['text', 'Notes']]
+  const tabs = (Object.keys(modeLabel) as Mode[]).map((m): [Mode, string] => [m, modeLabel[m]])
   return (
     <div className="src-form">
       <div className="tabs mini" role="tablist" aria-label="How to add">
-        {tabs.map(([m, label]) => <button key={m} role="tab" aria-selected={mode === m} onClick={() => setMode(m)}>{label}</button>)}
+        {tabs.map(([m, label]) => <button key={m} role="tab" aria-selected={d.mode === m} onClick={() => patch({ mode: m })}>{label}</button>)}
       </div>
-      {mode === 'links' && (
+      {d.mode === 'links' && (
         <>
-          <textarea aria-label="Links" rows={4} value={paste} onChange={(e) => setPaste(e.target.value)}
+          <textarea aria-label="Links" rows={4} value={d.paste} onChange={(e) => patch({ paste: e.target.value })}
             placeholder="Paste one link or many: chat threads, files, sheets, mail, wiki or web pages. One per line, a list or a whole message; moshpit picks out the links." />
           {links.length > 0 && (
             <div className="row" style={{ gap: 6, flexWrap: 'wrap', margin: '8px 0 0' }} aria-label="Links found">
@@ -93,19 +129,19 @@ export function SourceForm({ kinds, onAdd, busy, have = [] }: { kinds: SourceKin
           )}
         </>
       )}
-      {mode === 'ref' && (
+      {d.mode === 'ref' && (
         <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
-          <select aria-label="Source kind" value={shownKind} onChange={(e) => setKind(e.target.value as SourceKind)} style={{ width: 'auto' }}>
+          <select aria-label="Source kind" value={shownKind} onChange={(e) => patch({ kind: e.target.value })} style={{ width: 'auto' }}>
             {refKinds.map((k) => <option key={k.id} value={k.id}>{k.name}</option>)}
           </select>
-          <input type="text" aria-label="Search or id" value={ref} placeholder={refKinds.find((k) => k.id === shownKind)?.hint || 'A search or an id'} style={{ flex: '1 1 260px' }} onChange={(e) => setRef(e.target.value)} />
+          <input type="text" aria-label="Search or id" value={d.ref} placeholder={refKinds.find((k) => k.id === shownKind)?.hint || 'A search or an id'} style={{ flex: '1 1 260px' }} onChange={(e) => patch({ ref: e.target.value })} />
         </div>
       )}
-      {mode === 'text' && <textarea aria-label="Text" rows={4} value={text} onChange={(e) => setText(e.target.value)} placeholder="Paste notes, a call transcript or an email. It is saved as a source and cited as [S-001]." />}
+      {d.mode === 'text' && <textarea aria-label="Text" rows={4} value={d.text} onChange={(e) => patch({ text: e.target.value })} placeholder="Paste notes, a call transcript or an email. It is saved as a source and cited as [S-001]." />}
       <div className="row" style={{ gap: 8, flexWrap: 'wrap', marginTop: 8 }}>
-        <input type="text" aria-label="Note" value={note} placeholder={mode === 'text' ? 'Title (optional)' : 'What to look for (optional)'} style={{ flex: '1 1 260px' }} onChange={(e) => setNote(e.target.value)} />
+        <input type="text" aria-label="Note" value={d.note} placeholder={d.mode === 'text' ? 'Title (optional)' : 'What to look for (optional)'} style={{ flex: '1 1 260px' }} onChange={(e) => patch({ note: e.target.value })} />
         <button className="btn btn-line btn-sm" disabled={!ok || busy} onClick={add}>
-          <Icon name="plus" />{mode === 'links' ? (fresh.length > 1 ? `Add ${fresh.length} links` : 'Add link') : 'Add'}
+          <Icon name="plus" />{d.mode === 'links' ? (fresh.length > 1 ? `Add ${fresh.length} links` : 'Add link') : 'Add'}
         </button>
       </div>
     </div>
