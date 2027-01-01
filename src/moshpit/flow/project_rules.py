@@ -44,8 +44,11 @@ def candidates(repo: str, branch: str) -> dict[str, dict]:
         if int(size) > MAX_FILE * 4:
             why = "too long"
         else:
+            blob = git_bytes(repo, "cat-file", "blob", sha)
+            if blob.returncode:
+                raise GateError(409, "GIT_FAILED", "a file of the main branch could not be read")
             try:
-                text = git_bytes(repo, "cat-file", "blob", sha).stdout.decode()
+                text = blob.stdout.decode()
             except UnicodeDecodeError:
                 why = "not text"
         if text is not None:

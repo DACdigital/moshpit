@@ -1,6 +1,8 @@
 """The project's own rules: a person ticks instruction files, the accepted text goes to the agents, and a changed file
 counts only after it is accepted again."""
 
+import subprocess
+
 from moshpit import db
 from moshpit.flow import project_rules
 from tests.conftest import run_git
@@ -144,3 +146,15 @@ def test_a_run_and_the_agent_page_carry_the_rules(build_flow):  # noqa: F811
     assert "Use tabs." in system and system.index("Use tabs.") < system.index("You work as a moshpit agent.")
     until(lambda: sent, "planner run")
     assert "Use tabs." in sent[0]
+
+
+def test_a_file_that_git_cannot_give_is_not_offered_as_empty(client, code, read, monkeypatch):  # noqa: F811
+    commit(code, "CLAUDE.md", "Use tabs.\n")
+    real = project_rules.git_bytes
+
+    def broken(repo, *args):
+        r = real(repo, *args)
+        return subprocess.CompletedProcess(r.args, 128, b"", b"bad object") if args[0] == "cat-file" else r
+
+    monkeypatch.setattr(project_rules, "git_bytes", broken)
+    refused(client.get(RULES), "GIT_FAILED")
