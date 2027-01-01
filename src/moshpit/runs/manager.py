@@ -31,7 +31,8 @@ from moshpit.marks import from_person, unmark
 from moshpit.events import EventBus, append_run_event
 from moshpit.flow import evidence as task_evidence
 from moshpit.flow import browser as browser_driver
-from moshpit.flow import chat_card, hygiene, lead_chat, mobilecheck, retry, stall, start_queue, team_findings
+from moshpit.flow import built_text, chat_card, hygiene, lead_chat, mobilecheck, retry, stall, start_queue, team_findings
+from moshpit.flow import reading as stored_reading
 from moshpit.flow import snapshot as commit_copy
 from moshpit.flow.builder_prompt import builder_prompt, kept_note
 from moshpit.gates import tasks as gate_tasks
@@ -2093,6 +2094,8 @@ class RunManager:
             Path(cast(str, seat.config_dir)).mkdir(parents=True, exist_ok=True)
             local_env, warning = models.local_env(target[0], target[1])
         tools = _Tools(self, live)
+        with self._db() as c:  # the tool that reads What's built: a signed project, and a role that gets the page
+            tools.built = role["id"] not in built_text.NO_TOOL and built_text.signed(c, project)
         budget = setup["budget"]
         self._refuse_stopped(e)  # again, after the last await: a stop may have come while this start waited
         self._claim_kept_note(e)  # the role's kept note rides this start's prompt, claimed once at the launch moment
@@ -3826,6 +3829,7 @@ class RunManager:
     def recover(self) -> None:
         """After a restart no process is alive: mark leftover running runs interrupted."""
         scratch.sweep(self.run_dir)
+        commit_copy.sweep(self.run_dir)
         try:
             uvcache.prune(self.run_dir, keep=self._kept_caches(), tag=self.cache_tag)
         except (OSError, sqlite3.Error) as ex:
@@ -3989,6 +3993,7 @@ class _Tools:
 
     def __init__(self, mgr: RunManager, live: _Live):
         self.m, self.lv = mgr, live
+        self.built = False  # whether this run has the tool that reads What's built
         self._browsing = asyncio.Lock()  # one call of a run in a thread: the others wait without one
 
     async def status(self, text: str) -> str:
@@ -4162,6 +4167,12 @@ class _Tools:
                                             reason, dev)
         return (f"{a['id']} waits for the PO. Go on with other work; the answer comes as a message. Do not try to "
                 "install it another way.")
+
+    async def built_read(self, area: str) -> str:
+        """One area of What's built, as data. The tool is offered to a signed project only (`built`)."""
+        with self.m._db() as c:
+            project = c.execute("SELECT id, repo_path FROM project WHERE id = ?", (self.lv.project_id,)).fetchone()
+            return built_text.area_text(c, project, area)
 
     async def html_text(self, path: str) -> str:
         """Read an HTML file of the run's own workdir as text, so agents need no sed for mockups."""
@@ -4509,8 +4520,9 @@ class _Tools:
     async def reading_write(self, report: Any) -> str:
         if self.lv.role_id != reader.ROLE:
             raise PermissionError("only the code reader reports a reading")
-        reader.check_report(report)
-        raise ValueError("no reading is waiting for this report")  # nothing asks for one yet
+        with self.m._db() as c:
+            stored_reading.take_report(c, self.lv.project_id, self.lv.run_id, report, cast(str, self.lv.entry.snapshot))
+        return "The report is stored."
 
     def _fetcher_only(self) -> None:
         if self.lv.role_id != "fetcher":
@@ -4550,9 +4562,9 @@ class _Tools:
         return out
 
     async def decide(self, approval_id: str, decision: str, reason: str, inside_scope: bool | None = None,
-                     to_person: bool = False) -> str:
-        if decision not in ("approve", "reject"):
-            raise ValueError("decision must be approve or reject")
+                     to_person: bool = False, until: str | None = None) -> str:
+        if decision not in ("approve", "reject", "hold"):
+            raise ValueError("decision must be approve, reject or hold")
         self._lead_only()
         read, upto = self.lv.reading.get(approval_id, (None, 0))
         if read is not None:
@@ -4561,7 +4573,7 @@ class _Tools:
                     read = None  # not read to the end
         out = await self.m.gate.decide(approval_id, decision, reason, self.lv.agent_id,
                                        project_id=self.lv.project_id, inside_scope=inside_scope,
-                                       to_person=to_person, seen=read)
+                                       to_person=to_person, seen=read, until=until)
         return json.dumps(out)
 
     def _plain_fields(self, approval_id: str, recommendation: str, plain: dict | None) -> tuple[str, dict | None]:

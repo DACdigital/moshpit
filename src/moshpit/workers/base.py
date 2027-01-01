@@ -148,7 +148,8 @@ class GateClient(Protocol):
 
     async def decide(self, approval_id: str, decision: str, reason: str, decided_by: str, *,
                      project_id: str, inside_scope: bool | None = None,
-                     to_person: bool = False, seen: dict[str, str] | None = None) -> dict:
+                     to_person: bool = False, seen: dict[str, str] | None = None,
+                     until: str | None = None) -> dict:
         """Lead agent decision on an open approval (moshpit_decide). `decided_by` is the lead agent id.
         Only the lead's own run calls this; the public HTTP API cannot decide as the lead. `seen`: the fingerprint of
         the documents the lead read, to approve the Discovery gate."""
@@ -175,7 +176,8 @@ class UnwiredGate:
 
     async def decide(self, approval_id: str, decision: str, reason: str, decided_by: str, *,
                      project_id: str, inside_scope: bool | None = None,
-                     to_person: bool = False, seen: dict[str, str] | None = None) -> dict:
+                     to_person: bool = False, seen: dict[str, str] | None = None,
+                     until: str | None = None) -> dict:
         raise RuntimeError("The gate engine is not wired yet.")
 
     async def escalate(self, approval_id: str, reason: str, decided_by: str, *, project_id: str,

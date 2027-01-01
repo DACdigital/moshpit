@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from datetime import datetime, UTC
 from typing import Any, Callable
 
+from moshpit.flow import merge_hold
 from moshpit import audit, db, gitsafe, prompt_edit, role_edit, stops
 from moshpit.flow import autopilot
 from moshpit.digest import cut_words
@@ -32,7 +33,7 @@ log = logging.getLogger(__name__)
 GATES = ("phase", "spec", "risky", "merge", "budget", "stuck", "role", "question", "proposal", "dependency", "scenario_change")
 ANSWERABLE = ("stuck", "question")
 UNPARKED_VIA = "answered"  # on the transition that takes a parked task back
-OUTCOMES = {"approve": "approved", "reject": "rejected", "answer": "answered", "withdraw": "withdrawn"}
+OUTCOMES = {"approve": "approved", "reject": "rejected", "answer": "answered", "withdraw": "withdrawn", "hold": "withdrawn"}
 
 
 @dataclass
@@ -750,8 +751,9 @@ def _announce_decided(conn, bus, a: dict, effects: Callable[[dict], None] | None
 def decide(conn: sqlite3.Connection, bus, project_id: str, approval_id: str, outcome: str, *,
            decider_kind: str, decider_id: str, note: str | None = None, answer=None,
            reason: str | None = None, effects: Callable[[dict], None] | None = None,
-           inside_scope: bool | None = None, to_person: bool = False, seen: dict[str, str] | None = None) -> dict:
-    """`seen` is the fingerprint of the brief, the architecture and the estimate the signer read
+           inside_scope: bool | None = None, to_person: bool = False, seen: dict[str, str] | None = None,
+           until: str | None = None) -> dict:
+    """`until`: with outcome hold, the task a merge gate waits for. `seen` is the fingerprint of the brief, the architecture and the estimate the signer read
     (discovery.fingerprint); an approval of the Discovery gate needs it.
 
     `effects(approval)` is what the caller does with the decision. It runs before "decided" is published, so who
@@ -773,6 +775,11 @@ def decide(conn: sqlite3.Connection, bus, project_id: str, approval_id: str, out
         raise GateError(403, "LEAD_CANNOT_WITHDRAW", "the lead agent rejects or escalates; only a human withdraws a gate")
     if outcome == "withdraw":
         _check_withdraw_safe(a)
+    if outcome == "hold":
+        if a["gate"] != "merge" or not a["task_id"]:
+            raise GateError(422, "HOLD_MERGE_ONLY", "only a merge is held")
+        db.begin_write(conn)  # two holds at once must not make a cycle
+        until = merge_hold.check(conn, project_id, a["task_id"], until)
     lead_in_autonomy = decider_kind == "lead" and load_policy(conn, project_id)[1] == "autonomous"
     if decider_kind in ("lead", "mcp") and outcome != "withdraw" and human_only(a["gate"], a["payload"], lead_in_autonomy):
         raise GateError(403, "HUMAN_ONLY", f"approval {approval_id} is always the human's call; "
@@ -830,6 +837,9 @@ def decide(conn: sqlite3.Connection, bus, project_id: str, approval_id: str, out
                   **({"inside_scope": inside_scope} if a["gate"] == "proposal" and inside_scope is not None else {}),
                   **({"reason": reason} if decider_kind == "mcp" else {})}, **actor)
     a = get(conn, project_id, approval_id)
+    if outcome == "hold":
+        merge_hold.store(conn, project_id, a["task_id"], str(until), gate_id=approval_id, by=decider_id, note=note)
+        audit.record(conn, project_id, "merge held", "task", a["task_id"], {"until": until, "note": note}, **actor)
     unparked = _unpark(conn, a, **actor)  # first: what the decision does expects the task where it was
     with audit.approved(decider_kind, decider_id):
         if status == "approved":

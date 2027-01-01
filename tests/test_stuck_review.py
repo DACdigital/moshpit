@@ -23,6 +23,7 @@ from tests.flow_env import BAD_ADD, GOOD_ADD, PLAN, builder, commit_in
 from tests import task_helpers as tasks
 
 OLD = "2020-01-01T00:00:00+00:00"
+MISSING = "moshpit does not know your test command yet. Accept or type it under Commands to review"
 
 
 @pytest.fixture
@@ -47,8 +48,8 @@ def test_a_review_step_that_fails_marks_the_task_and_tells_the_card_and_the_lead
     f.wait_task(tid, "stuck")
     card = f.until(lambda: (a := f.get("/next").json()["action"])["kind"] == "stuck" and a, "stuck card")
     assert tid in card["title"] and "Implement add()" in card["title"]
-    assert "Set test_command in project.yaml" in card["detail"]
-    f.until(lambda: [t for role, t in f.script.calls if role == "lead" and "Set test_command in project.yaml" in t
+    assert MISSING in card["detail"]
+    f.until(lambda: [t for role, t in f.script.calls if role == "lead" and MISSING in t
                      and tid in t], "message to the lead that names the task")
     stalled = f.get("/next").json()["stalled"]
     assert [(s["id"], s["hint"]) for s in stalled] == [(tid, card["detail"])]  # the panel and the card agree
@@ -377,7 +378,7 @@ def test_a_queued_review_with_a_known_fix_is_stuck_at_the_first_refusal(build_ap
         f.wait_task(tid, "stuck")
         f.until(lambda: len(_notices(f, tid)) == 1, "one notice")
         assert f.sql("SELECT 1 FROM start_queue") == []
-        assert "Set test_command" in f.get("/next").json()["action"]["detail"]
+        assert MISSING in f.get("/next").json()["action"]["detail"]
 
 
 def test_a_review_start_refused_for_a_reason_that_is_not_busy_after_a_build_is_stuck_at_once(build_api, monkeypatch):

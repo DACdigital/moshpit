@@ -102,7 +102,8 @@ class EngineGate:
 
     async def decide(self, approval_id: str, decision: str, reason: str, decided_by: str, *,
                      project_id: str, inside_scope: bool | None = None,
-                     to_person: bool = False, seen: dict[str, str] | None = None) -> dict:
+                     to_person: bool = False, seen: dict[str, str] | None = None,
+                     until: str | None = None) -> dict:
         """The lead agent's decision (moshpit_decide). Only the lead's own session calls this."""
         def work() -> dict:
             conn = self._connect()
@@ -111,7 +112,7 @@ class EngineGate:
                 a = approvals.decide(conn, self.bus, project_id, approval_id, decision, decider_kind="lead",
                                      decider_id=decided_by, note=reason, effects=self._effects(conn, fx),
                                      inside_scope=inside_scope,
-                                     to_person=to_person, seen=seen)
+                                     to_person=to_person, seen=seen, until=until)
                 return {**a, "effects": fx} if fx else a
             finally:
                 conn.close()
