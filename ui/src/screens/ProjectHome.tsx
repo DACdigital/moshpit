@@ -14,6 +14,7 @@ import { AgentDetail } from './AgentDetail'
 import { CommandsCard, ToCommands } from './Commands'
 import { CrewCard, CrewLink, crewSorted } from './CrewCard'
 import { FindingsList } from './Findings'
+import FirstTests from './FirstTests'
 import { Finished } from './Finished'
 import { PassCard } from './Pass'
 import { isOpenQuestion } from './Questions'
@@ -212,6 +213,7 @@ export default function ProjectHome() {
         </section>
       )}
       {next?.merge_waits && next.merge_waits.length > 0 && <MergeWaits pid={pid!} waits={next.merge_waits} onDone={nextQ.reload} />}
+      <FirstTests key={`first-tests ${pid}`} pid={pid!} tick={tick} />  {/* not `pid`: Replan is keyed so */}
       {!act && !nextLate && (
         <Empty icon="disc" title="No next step yet" action={<Link to={`/p/${pid}/discovery`} className="btn btn-go">Open Discovery</Link>}>
           The next step for this project shows here as one big button once the backend can tell it. Start with Discovery.
