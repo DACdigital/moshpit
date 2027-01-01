@@ -36,6 +36,7 @@ ASK_PAYLOAD = {"question": AGENT_Q, "options": ["rewrite the tests", "leave them
 
 RULE_TEXT = "A person who has not read the code or the plan reads this question"
 OWN_WORDS = "write it again in your own words"
+PERSON_RULE = "a question a person decides"
 
 
 @pytest.fixture
@@ -390,6 +391,22 @@ def test_the_tool_schemas_and_descriptions_name_the_fields_and_the_rule():
     for field in ("question", "why", "options", "option_effects"):
         assert field in lead["moshpit_escalate"].input_schema["properties"]
     assert RULE_TEXT in RULES_FOOTER
+
+
+def test_the_tool_texts_say_when_the_plain_fields_are_required():
+    """The schema must not present `why` or `option_effects` as optional: a question a person decides is refused
+    without them (gates.questions.check_ask, needs_effects). One row per tool whose fields carry descriptions."""
+    crew = {t.name: t for t in build_tools(None, False, "backend-dev")}
+    lead = {t.name: t for t in build_tools(None, True, "lead")}
+    rows = [("ask", crew["moshpit_ask"].input_schema["properties"]),
+            ("ask_po", crew["moshpit_ask_po"].input_schema["properties"]),
+            ("escalate", lead["moshpit_escalate"].input_schema["properties"])]
+    for name, props in rows:
+        assert f"Required for {PERSON_RULE}." in props["why"]["description"], name
+        assert f"Required for {PERSON_RULE} that lists options." in props["option_effects"]["description"], name
+    text = crew["moshpit_ask_batch"].description  # a batch item has no field descriptions: the tool text says it
+    assert f"(required for {PERSON_RULE} that lists options" in text
+    assert "option_effects (optional" not in text
 
 
 def test_the_lead_role_text_and_the_digest_carry_the_rule():
