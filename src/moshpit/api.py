@@ -18,7 +18,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from pydantic import BaseModel, Field
 
 import moshpit
-from moshpit import agent_counts, agent_view, audit, commands, db, gitsafe, models, neutral, no_ui, seat, seats, startup, stops
+from moshpit import agent_counts, agent_view, audit, commands, db, gitsafe, models, neutral, no_ui, seat, seats, startup, stops, unsigned
 from moshpit import sandbox as project_sandbox
 from moshpit.command_routes import router as command_router
 from moshpit.appraisals import install as install_appraisal_routes
@@ -250,6 +250,8 @@ async def create_project_from(app: FastAPI, conn: sqlite3.Connection, body: Crea
         except ValueError:
             raise ApiError(422, "VALIDATION_ERROR", "invalid request",
                            [f"project_type: choose at least one type, each one of {', '.join(PROJECT_TYPE_IDS)}"])
+    if unsigned.folder_waits(conn, str(repo)):  # under another name too: its project is still not signed
+        raise ApiError(409, unsigned.CODE, unsigned.MESSAGE)
     is_repo = repo.is_dir() and (repo / ".git").exists()
     if not is_repo and not body.create_repo:
         raise ApiError(400, "REPO_NOT_FOUND", f"{body.repo_path} is not a git repository")
@@ -395,7 +397,8 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
         data_dir = integrations_config.data_dir_of(conn0)  # one folder for run files and settings, as for push
     finally:
         conn0.close()
-    app = FastAPI(title="moshpit", version=moshpit.__version__)
+    # every route of the app, also one added later: no write into a project that nobody signed (unsigned.py)
+    app = FastAPI(title="moshpit", version=moshpit.__version__, dependencies=[Depends(unsigned.guard_write)])
     app.add_middleware(PhoneGate, db_path=str(path))  # behind the guard below: the last one added stands first
     app.add_middleware(HostOriginGuard)  # every route and mount, the ones added later too
     app.state.bus = EventBus()

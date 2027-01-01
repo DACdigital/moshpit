@@ -21,7 +21,7 @@ from typing import Any, Callable, cast
 
 import anyio
 
-from moshpit import audit, commands, db, notes as feedback, prompt_edit, role_edit, stops
+from moshpit import audit, commands, db, notes as feedback, prompt_edit, role_edit, stops, unsigned
 from moshpit.events import append_run_event
 from moshpit.flow.dispatcher import Dispatcher
 from moshpit.flow import merge_hold
@@ -1620,6 +1620,9 @@ class FlowService:
 
     async def _advance(self, pid: str) -> None:
         try:
+            with self.conn() as c:
+                if unsigned.waits(c, pid):
+                    return
             await autopilot.advance(self, pid)
             self.step_error.pop(pid, None)
         except Exception:  # the next call tries again; the step is read from the database, so it is not stored
@@ -2593,6 +2596,8 @@ class FlowService:
     async def _look(self, pid: str) -> dict | None:
         def work() -> tuple[dict | None, bool]:
             with self.conn() as c:
+                if unsigned.waits(c, pid):  # a look can move main: nobody signed for that
+                    return None, False
                 p = self.project(c, pid)
                 before = github_main.on_page(c, p), github_main.ahead(c, p)
                 out = github_main.take(c, p, bus=self.bus, stopping=self._stopping)
@@ -5895,6 +5900,8 @@ class FlowService:
     async def advisor_check(self, pid: str) -> dict:
         """Fire the triggers that hold now: one advisor run (or a message to the live one) for all of them."""
         with self.conn() as c:
+            if unsigned.waits(c, pid):
+                return {"fired": [], "run_id": None}
             p = self.project(c, pid)
             found = advisor.check(c, p)
             if not found:

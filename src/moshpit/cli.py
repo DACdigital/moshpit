@@ -1,13 +1,14 @@
 """Command line: `moshpit serve`, `moshpit phone`, `moshpit init <repo>` and `moshpit mirror trust-host|setup|confirm-main`."""
 
 import argparse
+import contextlib
 import sqlite3
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import moshpit
-from moshpit import db, neutral
+from moshpit import db, neutral, unsigned
 from moshpit.gates.errors import GateError
 from moshpit.loader import LoadError
 from moshpit.pathguard import FsError, check_dir
@@ -100,6 +101,8 @@ def _trust_host(pid: str, db_path: Path) -> int:
         data = config.data_dir_of(conn)
         if data is None or not conn.execute("SELECT 1 FROM project WHERE id = ?", (pid,)).fetchone():
             return _no("no such project")
+        if unsigned.waits(conn, pid):
+            return _no(unsigned.MESSAGE)
         cfg = config.section(data, pid, "push")
         remote = cfg.get("remote") if cfg else None
         if not remote:
@@ -190,6 +193,8 @@ def _mirror(pid: str, db_path: Path, confirm: str | None) -> int:
         row = conn.execute("SELECT repo_path, main_branch FROM project WHERE id = ?", (pid,)).fetchone()
         if data is None or row is None:
             return _no("no such project")
+        if unsigned.waits(conn, pid):
+            return _no(unsigned.MESSAGE)
         if confirm is not None:
             mirror_setup.confirm_main(conn, data, pid, row["main_branch"], confirm)
             print(f"main is set to {confirm}")
@@ -301,6 +306,11 @@ def main(argv: list[str] | None = None) -> int:
 
     wrote = False
     try:
+        if path.exists():
+            db.init_db(path)
+            with contextlib.closing(db.connect(path)) as c:
+                if unsigned.folder_waits(c, str(repo)):  # before anything is written into the folder
+                    return _no(unsigned.MESSAGE)
         if not (repo / ".moshpit").exists():
             branch = init_branch(repo)  # before anything is written or committed
             name = args.name or repo.name

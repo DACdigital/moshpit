@@ -18,7 +18,7 @@ import re
 import sqlite3
 from pathlib import Path
 
-from moshpit import audit, db, neutral
+from moshpit import audit, db, neutral, unsigned
 from moshpit.flow import plan
 from moshpit.integrations import config
 from moshpit.safe_read import read_text_safe
@@ -331,6 +331,9 @@ class PlaneSync:
     async def sync_project(self, pid: str) -> dict:
         """Create or update the Plane objects of the project. Idempotent. Failures are retried with backoff
         and end in an audit entry, never in an exception."""
+        with contextlib.closing(db.connect(self.db_path)) as conn:
+            if unsigned.waits(conn, pid):
+                return {"status": "off"}
         try:
             cfg = self._cfg(pid)
         except config.ConfigError as e:
