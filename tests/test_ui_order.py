@@ -316,3 +316,33 @@ def test_a_place_move_refused_when_the_server_is_down_keeps_the_typed_why(site, 
     click(page, "Move")  # the same form and the same reason, now that the server answers
     shows(page, "runbook", "page", "add", "hint", "index")
     assert "the server was down" in f.sql("SELECT detail FROM audit_event WHERE action = 'moved task'")[0]["detail"]
+
+
+def test_a_place_form_refused_again_keeps_the_typed_place_not_the_dependency_offer(site, page):
+    f, _, url = site
+    page.goto(url)
+    shows(page, "runbook", "add", "hint", "page", "index")
+    # A place move is refused because of a dependency: the form offers to move both.
+    click(page, f"Place 4 of {tid(f, 'page')}: move to another place")
+    ask = page.get_by_role("dialog", name="Move to place")
+    ask.wait_for()
+    page.get_by_role("spinbutton").fill("5")
+    click(page, "Move")
+    ask.get_by_role("button", name="Move both", exact=True).wait_for()
+    # The person changes the number: the offer becomes the plain move to the typed place again.
+    page.get_by_role("spinbutton").fill("2")
+    ask.get_by_role("button", name="Move", exact=True).wait_for()
+    ask.get_by_label("Why (optional)").fill("the typed place stays")
+    # That press is refused for another reason: the server is down (the move route aborts; the reads still work).
+    page.route("**/roadmap/order/move", lambda route: route.abort())
+    click(page, "Move")
+    page.get_by_role("alert").get_by_text("The task was not moved.").wait_for()
+    ask.wait_for(state="attached", timeout=5000)  # decided in the same render as the box; the 5 s is a safety net
+    assert ask.get_by_role("button", name="Move both", exact=True).count() == 0, (
+        "the old dependency offer came back: a press would move both to the old place, not the typed 2")
+    assert page.get_by_role("spinbutton").input_value() == "2"
+    assert ask.get_by_label("Why (optional)").input_value() == "the typed place stays"
+    page.unroute("**/roadmap/order/move")
+    click(page, "Move")  # the typed place and the reason, now that the server answers
+    shows(page, "runbook", "page", "add", "hint", "index")
+    assert "the typed place stays" in f.sql("SELECT detail FROM audit_event WHERE action = 'moved task'")[0]["detail"]
