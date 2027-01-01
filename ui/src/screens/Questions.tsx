@@ -9,7 +9,7 @@ import { Empty, ErrorBox, Guard, NoteDialog, PageHead, Stale, Time, useAction } 
 
 /** True when the approval carries a non-empty questions list (the AskUserQuestion shape): `questions` is an array
  *  of `{ text, multi, options }`. An empty array is no questions, the same as the server reads it. */
-function hasQuestions(a: Approval): boolean {
+export function hasQuestions(a: Approval): boolean {
   return Array.isArray(a.payload?.questions) && a.payload.questions.length > 0
 }
 
@@ -49,7 +49,7 @@ function Who({ a, d }: { a: Approval; d: ProjectDetail | null }) {
 
 /** `onDone` runs after every Answer or Reject, whether it worked or not, so a card decided elsewhere leaves the list.
  *  `failed` is the error text of a refused call, or why the decision was not saved. */
-function QuestionRow({ a, d, pid, onDone }: { a: Approval; d: ProjectDetail | null; pid: string; onDone: (failed?: string) => void }) {
+export function QuestionRow({ a, d, pid, onDone }: { a: Approval; d: ProjectDetail | null; pid: string; onDone: (failed?: string) => void }) {
   const p = a.payload || {}
   const suggested = String(p.suggested_answer ?? p.recommendation ?? '')
   const opts: string[] = Array.isArray(p.options) ? p.options.map(String) : []
@@ -95,7 +95,7 @@ function QuestionRow({ a, d, pid, onDone }: { a: Approval; d: ProjectDetail | nu
 /** One approval that carries a questions list: every question with its options and one answer box each. Answer
  *  sends one dict of question text to answer through the existing decide call; the server records one decision
  *  per question, so the agent gets both. A question without options is answered by typing. */
-function QuestionListRow({ a, d, pid, onDone }: { a: Approval; d: ProjectDetail | null; pid: string; onDone: (failed?: string) => void }) {
+export function QuestionListRow({ a, d, pid, onDone }: { a: Approval; d: ProjectDetail | null; pid: string; onDone: (failed?: string) => void }) {
   const p = a.payload || {}
   const qs: { text: string; multi: boolean; options: string[] }[] = (p.questions as any[]) // the list shape is decided by hasQuestions, above
     .map((q: any) => ({ text: String(q?.question || q?.text || ''), multi: !!q?.multi, options: Array.isArray(q?.options) ? q.options.map(String) : [] }))

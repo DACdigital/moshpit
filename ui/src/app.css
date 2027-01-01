@@ -784,3 +784,22 @@ details.scn[open] > summary::after { content: '−'; }
   .attach-areas-panel { order: 4; }
   .attach-left-panel { order: 5; }
 }
+
+/* the page of a milestone round */
+.round .steps { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; margin: 0; padding: 0; list-style: none; font: 700 12px/1.2 var(--cond); letter-spacing: .1em; text-transform: uppercase; color: var(--text-2); }
+.round .steps li { padding-bottom: 6px; border-bottom: 4px solid var(--seam-soft); }
+.round .steps li.done { border-color: var(--acid); color: var(--text); }
+.round .steps li.on { border-color: var(--gold); color: var(--gold); }
+.round .card { overflow-wrap: anywhere; }
+.round .card h2 { margin: 0 0 8px; font: 700 12px/1.3 var(--cond); letter-spacing: .14em; text-transform: uppercase; color: var(--text-2); }
+.round .card h3 { margin: 14px 0 6px; font: 700 13px/1.3 var(--cond); letter-spacing: .1em; text-transform: uppercase; }
+.round pre.diff { white-space: pre-wrap; }
+.round .btn { min-height: 44px; }
+.round .waiting { margin: 0; padding: 12px 14px; border: 1.5px dashed var(--seam-soft); border-radius: 6px; color: var(--text-2); }
+.round .cols { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; align-items: start; }
+.round .cols > .stack { min-width: 0; }
+@media (min-width: 901px) {
+  .round .cols { grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); }
+  /* long changes: the signature stays in view, over the end of the list */
+  .round .card.sign { position: sticky; bottom: 12px; z-index: 2; background: var(--panel-hi); backdrop-filter: blur(14px); }
+}

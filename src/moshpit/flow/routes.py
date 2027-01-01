@@ -528,6 +528,29 @@ def remove_future(pid: str, mid: str, request: Request, c: sqlite3.Connection = 
     return future.remove(c, _flow(request).bus, _proj(request, c, pid), mid, actor_id=request.app.state.actor)
 
 
+@router.post("/roadmap/future/{mid}/start", status_code=201, dependencies=PERSON)
+async def start_future(pid: str, mid: str, request: Request):
+    """A person's go-ahead: the round of a kept milestone starts. Not an MCP tool."""
+    return await _flow(request).start_milestone(pid, mid)
+
+
+@router.get("/round")
+def get_round(pid: str, request: Request, c: sqlite3.Connection = Conn):
+    return {"round": _flow(request).round_view(c, _proj(request, c, pid))}
+
+
+@router.post("/round/retry", dependencies=PERSON)
+async def retry_round(pid: str, request: Request):
+    await _flow(request).retry_round(pid)
+    return {}
+
+
+@router.post("/round/drop", dependencies=PERSON)
+async def drop_round(pid: str, request: Request):
+    await _flow(request).drop_round(pid)
+    return {}
+
+
 @router.post("/roadmap/item/{item}/done", status_code=201)
 def mark_item_done(pid: str, item: str, body: MarkDone, request: Request, c: sqlite3.Connection = Conn):
     """A human marks a human_done item done (the measured result or the written waiver). Not an MCP tool."""
