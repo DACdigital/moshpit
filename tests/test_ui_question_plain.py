@@ -2,11 +2,13 @@
 and on the Open questions list, the agent's own text behind one closed line, a card that fits a phone, and a decided
 card that shows the answer instead of the lead's recommendation.
 
-Only those two cards are tested. A PO question (gate `question`) is drawn nowhere else: the home and approvals screens
-ask for the list with `inbox=false`, which leaves gate `question` and `proposal` out (ui/src/api.ts waitingApprovals,
-ui/src/screens/Approvals.tsx, gates/approvals.py list_approvals). A pass card draws a question only while it waits for
-the lead agent, and an escalated question is the person's by then (approvals.escalate sets mode `human`), so a card
-with plain fields never reaches Pass.tsx. That is reported to the lead; Pass.tsx is wired with the same component.
+Those two cards are tested, and the pass card of a question the person answered. A PO question (gate `question`) is
+drawn nowhere else: the home and approvals screens ask for the list with `inbox=false`, which leaves gate `question`
+and `proposal` out (ui/src/api.ts waitingApprovals, ui/src/screens/Approvals.tsx, gates/approvals.py list_approvals).
+An open question with plain fields is the person's by then (approvals.escalate sets mode `human`), and the approvals
+screen shows such a question as a note that links to Open questions, so Pass.tsx draws a plain question only once a
+person answered it: that card is the last test below. Row 20 of the brief (the home card of a PO question) is
+unreachable for the first reason; it is reported to the lead. Pass.tsx is wired with the same component.
 
 Skipped when playwright, a browser or ui/dist is missing (CI builds the UI and installs chromium)."""
 
@@ -319,5 +321,35 @@ def test_a_decided_card_shows_the_answer_and_not_the_leads_recommendation_as_why
         text = card_on(page, "inbox").inner_text()
         assert f"Answer: {OPTS[1]}" in text
         assert f"Why: {REC}" not in text
+    finally:
+        close_page(page)
+
+
+def test_a_decided_pass_card_shows_the_answer_and_not_the_leads_recommendation(serve, browser):
+    """Row 23 on the approvals screen: the pass card of a question a person answered carries the version written for
+    them, keeps the agent's own words behind the one closed line, and shows the answer rather than the note written
+    when the question was escalated."""
+    base_url, path, made = serve([("stuck", payload(plain=PLAIN))])
+    conn = db.connect(path)
+    try:
+        approvals.decide(conn, EventBus(), DEMO_ID, made[0]["id"], "answer", decider_kind="human", decider_id="po",
+                         note=REC, answer=OPTS[1])
+    finally:
+        conn.close()
+    page = browser.new_page(viewport={"width": 1280, "height": 900})
+    try:
+        page.goto(url(base_url, "approvals"))
+        page.get_by_role("heading", name="Decided").wait_for()
+        assert page.get_by_text(PLAIN_Q).count() >= 1, "the pass card does not carry the version written for a person"
+        card = page.locator("article.pass").filter(has_text=PLAIN_Q).first
+        text = card.inner_text()
+        assert AGENT_Q not in text and WHY in text
+        folded = card.locator("details")
+        assert folded.count() == 1 and folded.first.locator("summary").inner_text().strip() == SUMMARY
+        folded.first.locator("summary").click()
+        assert AGENT_Q in card.inner_text()
+        text = card.inner_text()
+        assert f"Answer: {OPTS[1]}" in text and f"Why: {REC}" not in text
+        fits(page)
     finally:
         close_page(page)
