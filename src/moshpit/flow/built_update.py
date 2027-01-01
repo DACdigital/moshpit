@@ -151,7 +151,7 @@ def take_report(conn: sqlite3.Connection, project_id: str, run_id: str, report: 
         for line in lines:
             if line["area"] not in touched:
                 raise ValueError("area must be one of the areas in your first message")
-            if line["replaces"] and built_store.offer(conn, project_id, line["area"], line["replaces"], line["text"],
+            if built_store.offer(conn, project_id, line["area"], line["replaces"], line["text"],
                                                       row["to_sha"]):
                 offered += 1
                 continue

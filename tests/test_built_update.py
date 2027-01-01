@@ -135,7 +135,8 @@ def test_env_and_key_files_are_not_in_the_message(signed):
     ({"area": "c", "text": "c is 2.", "replaces": ""}, "area"),
     ({"area": "Run and test", "text": "run rm.", "replaces": ""}, "area"),
     ({"area": "a", "text": "a is 2.", "replaces": "PERSON"}, "area"),
-], ids=["untouched area", "page section", "a person's line of another area"])
+    ({"area": "a", "text": "a is 2.", "replaces": "L-999"}, "no line"),
+], ids=["untouched area", "page section", "a person's line of another area", "a line that is not there"])
 def test_a_report_that_reaches_too_far_stores_nothing(signed, line, why):
     f = signed
     with _conn(f) as c:
@@ -228,6 +229,23 @@ def test_an_offer_that_a_newer_one_replaced_cannot_be_taken(signed):
     r = _answer(f, old, True)
     assert (r.status_code, r.json()["error"]["code"]) == (409, "PAGE_CHANGED"), r.text
     assert (_shown(f)["text"], _shown(f)["offer"]["text"]) == (OWN, "b is 3.")
+    _offered(f, "b is 2.", value=4)  # replaced is not declined
+    assert _shown(f)["offer"]["text"] == "b is 2."
+
+
+def test_the_persons_own_words_are_no_offer(signed):
+    f = signed
+    _offered(f, OWN)
+    assert "offer" not in _shown(f)
+
+
+def test_an_offered_text_is_kept_without_keys(signed):
+    f = signed
+    key = "sk-ant-" + "api03-" + "FAKE" * 10
+    _offered(f, f"b reads {key}.")
+    offer = _shown(f)["offer"]
+    assert key not in offer["text"] and _answer(f, offer, True).status_code == 200
+    assert key not in _shown(f)["text"]
 
 
 def test_an_offer_does_not_apply_over_words_the_person_wrote_since(signed):
