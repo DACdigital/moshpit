@@ -57,7 +57,7 @@ def take_report(conn: sqlite3.Connection, project_id: str, run_id: str, report: 
     db.begin_write(conn)
     try:
         area = conn.execute("SELECT a.n, a.name, r.commit_sha FROM reading_area a JOIN reading r USING (project_id)"
-                            " WHERE a.project_id = ? AND a.run_id = ? AND a.state = 'reading'",
+                            " WHERE a.project_id = ? AND a.run_id = ? AND a.state = 'reading' AND r.state = 'running'",
                             (project_id, run_id)).fetchone()
         if area is None:
             raise ValueError(NO_READING)

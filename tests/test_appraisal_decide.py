@@ -256,6 +256,21 @@ def test_a_proposal_that_is_not_there_answers_404(build, section, n):  # noqa: F
     refused(decide(f, proposed(f), section=section, n=n), 404, "PROPOSAL_NOT_FOUND")
 
 
+@pytest.mark.parametrize("n", [pytest.param(2**63, id="past-int64"),
+                               pytest.param(99999999999999999999, id="far-past"),
+                               pytest.param(-1, id="negative"),
+                               pytest.param(-(2**63) - 1, id="below-int64")])
+def test_a_proposal_item_sqlite_cannot_bind_is_refused(build, n):  # noqa: F811
+    """`item` is a 0-based index bound into `AND p.item = ?`: one past either int64 edge raises OverflowError, which no
+    handler catches, so the click answers 500. Below zero there is no such item. Both ends are a bad request instead:
+    a 422 that names the field."""
+    r = decide(build, proposed(build), n=n)
+    assert r.status_code == 422, r.text
+    err = r.json()["error"]
+    assert err["code"] == "VALIDATION_ERROR"
+    assert any(d.startswith("path.item: ") for d in err["details"]), err["details"]
+
+
 @pytest.mark.parametrize("subject, who", [("crew", "the whole crew"), ("A-05", "A-05")])
 def test_a_second_start_says_that_a_review_is_running_and_about_whom(build, subject, who):  # noqa: F811
     f = build

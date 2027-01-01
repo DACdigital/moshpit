@@ -62,7 +62,8 @@ export default function OrderView() {
       const code = e instanceof ApiError ? e.code : ''
       if (code === 'WAITS_FOR') setAsk({ ...asked, before: m.before, waits: (e as ApiError).details })
       else {
-        setAsk(null)
+        // Any other refusal keeps an open form and its typed reason as they are: the note or box below says why the
+        // move was not made, and the person can correct and send it again.
         if (code === 'ORDER_CHANGED') {
           setStale((e as ApiError).message.split(' since ')[0])
           setOutdated(q.data.version)
@@ -136,15 +137,17 @@ function AskForm({ ask, ids, busy, cancel, move }: {
 }) {
   const [place, setPlace] = useState(String(ids.indexOf(ask.task) + 1))
   const [reason, setReason] = useState('')
-  const [edited, setEdited] = useState(false) // the number was changed after the refusal: ask the server again
+  const [edited, setEdited] = useState(false) // the number was changed after the last dependency answer: the plain move is the person's latest word
   const both = !!ask.waits && !edited
+  // A new dependency answer is the server's latest word: the form offers "Move both" again. Any other refusal keeps
+  // the mark and the typed number, so the next press sends the typed place and not the old offer.
+  useEffect(() => { setEdited(false) }, [ask.waits])
   const submit = (e: React.FormEvent) => {
     e.preventDefault()
     if (!ask.place || both) return move(ask.before, both, reason.trim())
     const rest = ids.filter((id) => id !== ask.task)
     const at = Math.min(Math.max(Math.round(Number(place)) || 1, 1), ids.length)
     if (at === ids.indexOf(ask.task) + 1) return cancel()
-    setEdited(false)
     move(rest[at - 1] ?? null, false, reason.trim())
   }
   return (

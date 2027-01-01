@@ -49,6 +49,7 @@ def _run(f, script):
     _reading(f)
     snap = copy_of(f)
     mgr = f.c.app.state.flow.get_mgr()
+    mgr.reader_ended_hook = None  # the store alone: flow/readers, which also moves the area at a run's end, is not here
 
     def note(run_id):
         with _conn(f) as c:

@@ -7,7 +7,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 
-from moshpit.db import dumps, new_uid, now
+from moshpit.db import INT64_MAX, dumps, new_uid, now
 
 
 _KINDS = {"human": "person", "lead": "lead", "mcp": "po_agent", "auto": "policy"}
@@ -113,8 +113,12 @@ def record(
     )
 
 
+CURSOR_MAX = INT64_MAX  # the largest audit cursor: past this edge sqlite raises OverflowError, not an empty page
+
+
 def list_events(conn: sqlite3.Connection, project_id: str, cursor: int | None = None, limit: int = 50):
-    """Newest first. Returns (items, next_cursor); cursor is the last id of the previous page."""
+    """Newest first. Returns (items, next_cursor); cursor is the last id of the previous page. Whoever takes the
+    cursor from outside bounds it to 0..CURSOR_MAX first."""
     sql = "SELECT * FROM audit_event WHERE project_id = ?"
     args: list = [project_id]
     if cursor is not None:

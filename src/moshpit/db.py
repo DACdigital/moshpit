@@ -16,6 +16,7 @@ from pathlib import Path
 from moshpit.safe_read import read_text_safe
 
 SCHEMA_VERSION = 55
+INT64_MAX = 2**63 - 1  # sqlite binds a Python int as int64: a larger one raises OverflowError, not a bad request
 _ULID_CHARS = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
 

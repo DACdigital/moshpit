@@ -524,3 +524,36 @@ def test_filters_that_match_nothing_say_so(browser, server, viewport):
     finally:
         close_page(page)
         ctx.close()
+
+
+@pytest.mark.parametrize("viewport", [PHONE, DESKTOP], ids=["phone", "desktop"])
+def test_search_finds_an_agent_by_the_stage_name_the_who_column_shows(browser, server, viewport):
+    """The "Who" column shows a known agent by its stage name ("Garage Gus" for A-05, "Riff Raff" for A-01), and the
+    search box has to find that name: a person types the name the page shows. The id still finds the rows."""
+    ctx, page = open_audit(browser, server, viewport)
+    try:
+        # The cell shows the stage name once the project detail has loaded; until then it shows the type and the id.
+        # The test waits for the names (WAIT_S, the usual limit in tests/waiting.py; they arrive well under it).
+        gus = page.locator(ROWS, has_text="Garage Gus")
+        riff = page.locator(ROWS, has_text="Riff Raff")
+        gus.first.wait_for(state="visible", timeout=WAIT_S * 1000)
+        assert gus.count() == 3, "the three rows raised by A-05 do not show its stage name"
+        riff.first.wait_for(state="visible", timeout=WAIT_S * 1000)
+        assert riff.count() == 2, "the two rows seeded for A-01 do not show its stage name"
+        # The stage name as a person types it, in lower case: those rows stay and the rest goes.
+        page.get_by_label("Search").fill("garage gus")
+        assert shown(page) == "3 of 7", "searching the stage name the Who column shows does not keep its rows"
+        assert page.locator(ROWS).count() == 3
+        page.get_by_label("Search").fill("riff raff")
+        assert shown(page) == "2 of 7", "searching the other stage name does not keep its rows"
+        assert page.locator(ROWS).count() == 2
+        # The id still finds the rows, as it did before: the same two counts, found by the id itself.
+        page.get_by_label("Search").fill("A-05")
+        assert shown(page) == "3 of 7", "searching the id no longer finds the agent's rows"
+        page.get_by_label("Search").fill("A-01")
+        assert shown(page) == "2 of 7", "searching the id no longer finds the other agent's rows"
+        page.get_by_label("Search").fill("")
+        assert shown(page) == f"{TOTAL} of {TOTAL}", "clearing the search did not bring the rows back"
+    finally:
+        close_page(page)
+        ctx.close()

@@ -76,7 +76,8 @@ export default function Roadmap() {
       {planning && <PlanBox pid={pid} m={planning} onClose={closePlan}
         onStarted={(said) => { setPlanning(null); setWarn([]); setDone(said); setRev((n) => n + 1) }} />}
       {done && <div className="note" role="status">{done}{warn.map((w, i) => <div key={i}>Note: {w}</div>)}</div>}
-      <Guard loading={q.loading} error={q.error} what="the roadmap">
+      {q.data && q.error != null && <ErrorBox error={q.error} what="The roadmap could not be loaded again." />}
+      <Guard loading={q.loading && !q.data} error={q.data ? null : q.error} what="the roadmap">
         {phases.length === 0
           ? (structured && structured.phases.length > 0
             ? <StructuredDraft draft={structured} />

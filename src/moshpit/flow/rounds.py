@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from moshpit import audit, db
-from moshpit.flow import discovery, plan
+from moshpit.flow import built_text, discovery, plan
 from moshpit.gates.errors import GateError
 from moshpit.gates.proposals import names_money
 from moshpit.privacy import scrub_paths
@@ -330,7 +330,7 @@ def planner_prompt(conn: sqlite3.Connection, project: dict, row: sqlite3.Row) ->
         "Read .moshpit/roadmap.yaml first, so that no item id is used twice.",
         "", "The milestone, as data:", json.dumps({"goal": m["goal"], "features": json.loads(m["features"] or "[]"),
                                                   "delivers": row["delivers"]}),
-        "", "The signed brief and architecture:", discovery.documents_text(conn, project)])
+        "", "The signed brief and architecture:", built_text.documents(conn, project)])
 
 
 def analyst_prompt(conn: sqlite3.Connection, project: dict, mid: str) -> str:
