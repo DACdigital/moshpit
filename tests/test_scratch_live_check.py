@@ -19,19 +19,22 @@ class FakeRunner:
     """Stands in for git and gh; every call is recorded in `calls`.
 
     The knobs are the answers and the refusals: `clone`, `origin`, `empty`, `dirty`, `status_code`, `lsremote_code`,
-    `push_fails` and `head` belong to the first two points, `pr_code`, `pr_answer` and `ready_code` to the third,
-    `checks_after`, `check_runs_code`, `read_body` and `reads_fail` to the fourth and fifth, `merge_code`,
+    `commits`, `push_fails` and `head` belong to the first two points, `pr_code`, `pr_answer` and `ready_code` to the
+    third, `checks_after`, `check_runs_code`, `read_body` and `reads_fail` to the fourth and fifth, `merge_code`,
     `compare_code` and `compare_status` to the last. A failing call puts TOKEN_SHAPED in its stderr, so a test can
     prove no printed line carries it. `head_out` and `compare_out` are the stdout a failing call still prints, which
     is why the exit code is checked beside the text. `hang` is a fragment of the argv a call never answers: the child
-    exceeds its timeout instead, which is a different failure from a non-zero exit."""
+    exceeds its timeout instead, which is a different failure from a non-zero exit. `commits` is how many commits the
+    folder already holds; `ready_code` is the answer of the `gh pr ready` call that takes the pull request out of
+    draft."""
 
     def __init__(self, *, clone=True, origin=URL, empty=True, dirty=False, status_code=0, lsremote_code=0,
-                 push_fails=(), head=HEAD, head_code=0, head_out="", pr_code=0, pr_answer=None, ready_code=0,
-                 checks_after=1, check_runs_code=0, read_body=None, reads_fail=False, merge_code=0, compare_code=0,
-                 compare_out="", compare_status="ahead", hang=None):
+                 commits=0, push_fails=(), head=HEAD, head_code=0, head_out="", pr_code=0, pr_answer=None,
+                 ready_code=0, checks_after=1, check_runs_code=0, read_body=None, reads_fail=False, merge_code=0,
+                 compare_code=0, compare_out="", compare_status="ahead", hang=None):
         self.clone, self.origin, self.empty, self.dirty = clone, origin, empty, dirty
-        self.status_code, self.lsremote_code, self.push_fails = status_code, lsremote_code, push_fails
+        self.status_code, self.lsremote_code, self.commits = status_code, lsremote_code, commits
+        self.push_fails = push_fails
         self.head, self.head_code, self.head_out = head, head_code, head_out
         self.pr_code, self.pr_answer, self.ready_code = pr_code, pr_answer, ready_code
         self.checks_after, self.check_runs_code = checks_after, check_runs_code
@@ -51,12 +54,16 @@ class FakeRunner:
             return self._git(argv)
         if argv[:2] == ["gh", "api"]:
             return self._gh(argv)
+        if argv[:2] == ["gh", "pr"] and argv[2] == "ready":
+            return (0, "", "") if not self.ready_code else (1, "", f"gh: blocked {TOKEN_SHAPED}")
         raise AssertionError(f"unexpected command {argv}")
 
     def _git(self, argv):
         args = argv[3:]  # after git -C <folder>
         if args[:2] == ["rev-parse", "--git-dir"]:
             return (0, ".git\n", "") if self.clone else (128, "", "fatal: not a git repository")
+        if args[:2] == ["rev-list", "--all"]:
+            return (0, f"{self.commits}\n", "")
         if args[:2] == ["remote", "get-url"]:
             return (0, self.origin + "\n", "") if self.origin else (2, "", "fatal: no such remote")
         if args[:1] == ["status"]:
@@ -85,7 +92,7 @@ class FakeRunner:
             if self.pr_code:
                 return 1, "", f"gh: Validation Failed {TOKEN_SHAPED}"
             return 0, self.pr_answer or json.dumps({"number": 7, "head": {"sha": PROBE}}), ""
-        if url == f"repos/{REPO}/pulls/7":
+        if url == f"repos/{REPO}/pulls/7":  # the REST update the tool sends before the fix; the fix commit drops it
             return (0, "{}", "") if not self.ready_code else (1, "", f"gh: blocked {TOKEN_SHAPED}")
         if url.endswith("/check-runs"):
             self.reads += 1
@@ -118,6 +125,8 @@ def point(lines, number):
     ({"clone": False}, "not a git clone"),
     ({"status_code": 1}, "worktree could not be read"),
     ({"dirty": True}, "uncommitted changes"),
+    ({"commits": 1}, "the clone already has commits"),
+    ({"commits": 40}, "the clone already has commits"),
     ({"origin": None}, "no remote named origin"),
     ({"lsremote_code": 1}, "origin could not be read"),
     ({"empty": False}, "origin is not empty"),
@@ -131,9 +140,10 @@ def point(lines, number):
     ({"pr_answer": "{}"}, "had no number"),
     ({"pr_answer": json.dumps({"number": "seven", "head": {"sha": PROBE}})}, "had no number"),
     ({"pr_answer": json.dumps({"number": 7, "head": {"sha": "nope"}})}, "had no head commit"),
-], ids=["not-a-clone", "status-fails", "dirty", "no-origin", "ls-remote-fails", "not-empty", "not-github",
-        "main-push-fails", "branch-push-fails", "head-not-a-sha", "head-call-fails", "head-fails-with-a-sha",
-        "pr-open-fails", "pr-answer-empty", "pr-number-not-an-int", "pr-head-not-a-sha"])
+], ids=["not-a-clone", "status-fails", "dirty", "one-local-commit", "many-local-commits", "no-origin",
+        "ls-remote-fails", "not-empty", "not-github", "main-push-fails", "branch-push-fails", "head-not-a-sha",
+        "head-call-fails", "head-fails-with-a-sha", "pr-open-fails", "pr-answer-empty", "pr-number-not-an-int",
+        "pr-head-not-a-sha"])
 def test_a_refusal_names_its_cause_and_exits_two(tmp_path, knobs, fault):
     code, lines = run(FakeRunner(**knobs), tmp_path)
     assert code == 2 and lines[-1].startswith("refused:"), lines
@@ -160,10 +170,21 @@ def test_every_point_passes_and_prints_one_line_each(tmp_path):
     assert "draft=true" in create
 
 
-def test_the_probe_commit_carries_a_trivial_workflow(tmp_path):
+def test_the_pull_request_leaves_draft_with_the_gh_command_and_never_a_rest_update(tmp_path):
+    """The REST update of a pull request has no draft field and ignores it, so the merge of a draft is refused:
+    the ready step is `gh pr ready`, the command the service uses, and no REST update is sent at all."""
+    r = FakeRunner()
+    code, lines = run(r, tmp_path)
+    assert code == 0, lines
+    assert ["gh", "pr", "ready", "7", "-R", REPO] in r.calls
+    assert not any(c[:2] == ["gh", "api"] and c[2] == f"repos/{REPO}/pulls/7" for c in r.calls)
+
+
+def test_the_probe_commit_carries_a_trivial_workflow_that_starts_when_the_draft_is_left(tmp_path):
     run(FakeRunner(), tmp_path)
     workflow = (tmp_path / ".github" / "workflows" / "live-check.yml").read_text(encoding="utf-8")
     assert "pull_request" in workflow and "echo" in workflow
+    assert "ready_for_review" in workflow  # the checks then prove the ready step, not the opening of the draft
     assert str(tmp_path) not in workflow and (tmp_path / slc.PROBE_FILE).exists()
 
 
@@ -198,6 +219,15 @@ def test_check_runs_that_are_refused_are_reported_not_readable_and_the_run_goes_
     assert code == 0
     assert "not readable" in point(lines, 5) and "403" in point(lines, 5)
     assert "pass" in point(lines, 3) and "pass" in point(lines, 4) and "pass" in point(lines, 6)
+
+
+@pytest.mark.parametrize("refusal", [404, 401, 500], ids=["not-found", "unauthenticated", "server-error"])
+def test_a_refusal_of_the_check_runs_read_that_is_not_403_fails_the_point(tmp_path, refusal):
+    """Only a refused-for-permissions read is the fine-grained token's expected answer: any other code means the
+    repository or the call is wrong, and reporting it as a pass would hide that."""
+    code, lines = run(FakeRunner(check_runs_code=refusal), tmp_path)
+    assert code == 1 and "fail" in point(lines, 5), lines
+    assert "pass" in point(lines, 6)  # the rest still runs
 
 
 def test_reads_that_cannot_be_made_at_all_fail_their_points(tmp_path):
@@ -250,6 +280,24 @@ def test_main_that_cannot_be_read_back_fails_the_merge_point(tmp_path, knobs):
 def test_main_that_does_not_hold_the_commit_fails_the_merge_point(tmp_path):
     code, lines = run(FakeRunner(compare_status="diverged"), tmp_path)
     assert code == 1 and "fail" in point(lines, 6)
+
+
+@pytest.mark.parametrize("origin", ["https://mygithub.com/acme/scratch.git", "https://evilgithub.com/acme/scratch.git",
+                                    "git@notgithub.com:acme/scratch.git"],
+                         ids=["host-ends-in-github-com", "host-carries-github-com", "scp-like-lookalike"])
+def test_an_origin_whose_host_only_looks_like_github_is_refused(tmp_path, origin):
+    code, lines = run(FakeRunner(origin=origin), tmp_path)
+    assert code == 2 and "not a github.com repository" in lines[-1], lines
+
+
+@pytest.mark.parametrize("origin", ["git@github.com:acme/scratch.git", "https://github.com/acme/scratch.git",
+                                    "ssh://git@github.com/acme/scratch.git", "https://github.com/acme/scratch"],
+                         ids=["scp-like", "https-with-dot-git", "ssh-url", "https-plain"])
+def test_a_github_origin_in_any_of_its_forms_is_taken(tmp_path, origin):
+    r = FakeRunner(origin=origin)
+    code, lines = run(r, tmp_path)
+    assert code == 0, lines
+    assert any(c[:2] == ["gh", "api"] and c[2].startswith(f"repos/{REPO}/") for c in r.calls)
 
 
 def test_no_printed_line_carries_a_token_shaped_text_or_the_folder(tmp_path):
