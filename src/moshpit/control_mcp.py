@@ -398,7 +398,10 @@ def install(app: FastAPI) -> MCPServer:
 
     @tool
     async def run_log(project_id: str, run_id: str, after_seq: int = 0, limit: int = 200) -> dict:
-        """The run and its events after `after_seq`. Use `next_after_seq` to read on."""
+        """The run and its events after `after_seq`, at most 2**63 - 1: sqlite binds it as an int64, so anything past
+        that edge is refused, not searched. Use `next_after_seq` to read on."""
+        if after_seq > db.INT64_MAX:
+            raise ApiError(422, "VALIDATION_ERROR", f"after_seq must be at most {db.INT64_MAX}")
         out = mgr().get_run(project_id, run_id, after_seq)
         events = [e for e in out.get("events", [])  # the call records are numbers for the run page, not log
                   if not (e["kind"] == "system" and e["payload"].get("event") == "call_usage")]

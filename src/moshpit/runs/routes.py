@@ -8,7 +8,7 @@ import time
 from datetime import datetime, UTC
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, FastAPI, Request
+from fastapi import APIRouter, Depends, FastAPI, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
@@ -212,7 +212,9 @@ async def list_runs(pid: str, request: Request, status: str | None = None, limit
 
 
 @router.get("/projects/{pid}/runs/{rid}")
-async def get_run(pid: str, rid: str, request: Request, after_seq: int = 0):
+async def get_run(pid: str, rid: str, request: Request, after_seq: int = Query(0, le=db.INT64_MAX)):
+    """after_seq is a run_event seq: sqlite binds it as an int64, so one past that edge raises OverflowError and the
+    run answers 500. The Query bound turns it into the usual 422."""
     mgr = _mgr(request)
     run = mgr.get_run(pid, rid, after_seq)
     with mgr._db() as c:

@@ -7,7 +7,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 
-from moshpit.db import dumps, new_uid, now
+from moshpit.db import INT64_MAX, dumps, new_uid, now
 
 
 _KINDS = {"human": "person", "lead": "lead", "mcp": "po_agent", "auto": "policy"}
@@ -113,7 +113,7 @@ def record(
     )
 
 
-CURSOR_MAX = 2**63 - 1  # sqlite binds an int as int64: a cursor past this edge raises OverflowError, not an empty page
+CURSOR_MAX = INT64_MAX  # the largest audit cursor: past this edge sqlite raises OverflowError, not an empty page
 
 
 def list_events(conn: sqlite3.Connection, project_id: str, cursor: int | None = None, limit: int = 50):
