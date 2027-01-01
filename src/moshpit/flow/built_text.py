@@ -54,12 +54,26 @@ def _line(line: dict) -> str:
     return f"- [{line['id']}, {_BY[line['author']]}] {_safe(line['text'])[:MAX_LINE]}"
 
 
-def _block(groups: list[dict], room: int) -> list[str]:
+def _behind(conn: sqlite3.Connection, project: dict) -> str:
+    """A line for the agents when the update of the page gave up (flow/built_update), else an empty text."""
+    row = conn.execute("SELECT commit_sha FROM built_update WHERE project_id = ? AND state IN ('too_large','stopped')",
+                       (project["id"],)).fetchone()
+    if row is None:
+        return ""
+    count = git(project["repo_path"], "rev-list", "--count", "--first-parent",
+                f"{row[0]}..refs/heads/{project['main_branch']}", check=False)
+    n = int(count.stdout) if count.returncode == 0 else 0
+    how_far = f"{n} commit{'' if n == 1 else 's'} " if n else ""
+    return f"The page is {how_far}behind main: what changed since is not in it."
+
+
+def _block(groups: list[dict], room: int, note: str = "") -> list[str]:
     """The areas with their lines in at most `room` characters. The areas take turns, so a long one does not push the
     others out; what does not fit is counted."""
     heads = [f"## {_name(g['area'])}" for g in groups]
     texts = [[_line(x) for x in g["lines"]] for g in groups]
-    used = len(HEAD) + len(END) + 2 + sum(len(h) + 60 for h in heads)  # 60: the line that counts what was left out
+    head_lines = [HEAD, note] if note else [HEAD]
+    used = sum(len(x) + 1 for x in head_lines) + len(END) + 1 + sum(len(h) + 60 for h in heads)  # 60: the line that counts what was left out
     kept = [0] * len(groups)
     full: set[int] = set()
     for turn in zip_longest(*texts):
@@ -71,7 +85,7 @@ def _block(groups: list[dict], room: int) -> list[str]:
                 continue
             used += len(text) + 1
             kept[n] += 1
-    out = [HEAD]
+    out = head_lines
     for head, lines, n in zip(heads, texts, kept, strict=True):
         out += [head, *lines[:n]]
         if n < len(lines):
@@ -92,7 +106,7 @@ def page_file(groups: list[dict], commit: str) -> str:
 def overview(conn: sqlite3.Connection, project: dict) -> str:
     """The whole page, cut to MAX_OVERVIEW. Empty for a project that is not signed or has no line."""
     groups = _groups(conn, project)
-    return "\n".join(_block(groups, MAX_OVERVIEW)) if groups else ""
+    return "\n".join(_block(groups, MAX_OVERVIEW, _behind(conn, project))) if groups else ""
 
 
 def documents(conn: sqlite3.Connection, project: dict) -> str:
@@ -112,7 +126,7 @@ def area_text(conn: sqlite3.Connection, project: dict, area: str) -> str:
     if not found:
         names = ", ".join(_name(g["area"]) for g in groups)[:MAX_AREA // 2]
         return "\n".join([HEAD, f"There is no area of that name. The areas: {names}", END])
-    return "\n".join(_block(found, MAX_AREA))
+    return "\n".join(_block(found, MAX_AREA, _behind(conn, project)))
 
 
 def _areas_of(repo: str, commit: str, paths: list[str]) -> tuple[list[dict], set[str]]:
@@ -154,7 +168,8 @@ def for_builder(conn: sqlite3.Connection, project: dict, owns: list[str] | None)
     # a reader's area name is stored without secrets (built_store), so the names of the cut are compared the same way
     names = {reader.area_name(built_store.clean(a["name"])): a["name"] in owned for a in code}
     mine = [g for g in groups if names.get(g["area"], True)]
-    block = _block(mine, MAX_BUILDER) if mine else [HEAD, END]
+    note = _behind(conn, project)
+    block = _block(mine, MAX_BUILDER, note) if mine else [*([HEAD, note] if note else [HEAD]), END]
     if not owned:
         block.insert(-1, "Areas of the code: " + ", ".join(_name(g["area"]) for g in groups if g["area"] in names))
     return "\n".join([*out, *block])
