@@ -1,5 +1,6 @@
 """The lead of an autonomous project starts the next kept milestone, with a person's go-ahead for it."""
 
+import asyncio
 import contextlib
 
 import pytest
@@ -83,6 +84,12 @@ def test_a_supervised_project_takes_no_go_ahead(round_):  # noqa: F811
     f = round_
     assert tick(f).json()["error"]["code"] == "NOT_AUTONOMOUS"
     f.ok(tick(f, on=False))
+
+
+@pytest.mark.parametrize("mid, code", [("M1", "MILESTONE_STARTED"), ("M99", "NOT_FOUND")], ids=["planned", "unknown"])
+def test_only_a_kept_milestone_takes_a_go_ahead(round_, mid, code):  # noqa: F811
+    autonomous(round_)
+    assert tick(round_, mid).json()["error"]["code"] == code
 
 
 def test_the_lead_starts_the_round_and_the_go_ahead_is_used_up(ready):
@@ -203,7 +210,12 @@ def test_a_plan_written_meanwhile_keeps_the_go_ahead(ready):
 def advance(f, monkeypatch):
     monkeypatch.setattr("moshpit.flow.autopilot.AUTOPILOT", True)
     f.c.portal.call(autopilot.advance, f.service, "demo")
-    until(lambda: not f.service.step_on_way("demo"), "step done")
+
+    async def noticed():  # the notice to the lead is a background task of its own
+        while waiting := [t for t in f.service.background if t.get_name() == "go-ahead notice demo"]:
+            await asyncio.wait(waiting)
+
+    f.c.portal.call(noticed)
 
 
 def test_the_lead_is_told_once_when_the_work_is_done(round_, monkeypatch):  # noqa: F811
