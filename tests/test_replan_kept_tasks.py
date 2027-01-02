@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from moshpit import audit
 from moshpit.events import EventBus
 from moshpit.flow import plan
 from moshpit.flow.service import FlowService
@@ -204,10 +205,11 @@ def test_which_older_task_gets_a_card_beside_a_new_task(plan_db, spec, cards, st
     assert [tasks_of(plan_db)[t][0] for t in ("T-1", "T-2", "T-3")] == states
 
 
-def test_a_task_with_an_open_card_gets_no_second_one(plan_db):  # noqa: F811
+@pytest.mark.parametrize("spec", [OLD, NEW], ids=["spec-unchanged", "spec-changed"])
+def test_a_task_with_an_open_card_gets_no_second_one(plan_db, spec):  # noqa: F811
     write(plan_db, FIRST)
-    write(plan_db, again(OLD, third=True))
-    assert open_cards(plan_db) == ["T-1", "T-2", "T-3"]
+    write(plan_db, again(spec, third=True))
+    assert open_cards(plan_db) == ["T-1", "T-2", "T-3"] and not changed_cards(plan_db)
 
 
 def test_a_new_task_that_needs_no_card_is_not_held_with_the_older_ones(plan_db):  # noqa: F811
@@ -411,3 +413,47 @@ def test_a_task_the_lead_took_back_is_asked_again_beside_a_new_task(plan_db):  #
     assert status(plan_db, "T-2") == "spec"
     write(plan_db, again(NEW, third=True))
     assert "T-2" in str(changed_cards(plan_db))
+
+
+def decided(db, card, action, who, previous=None):
+    conn = db[0]
+    if not conn.execute("SELECT 1 FROM approval WHERE id = ?", (card,)).fetchone():
+        conn.execute("INSERT INTO approval (project_id, id, uid, gate, title, payload, configured_mode, mode, status,"
+                     " created_at) VALUES ('demo', ?, ?, 'spec', 't', '{\"held_tasks\": [\"T-9\"]}', 'lead', 'lead',"
+                     " 'open', 'now')", (card, card))
+    audit.record(conn, "demo", f"{action} approval", "approval", card,
+                 {"decider_kind": who, **({"previous_status": previous} if previous else {})},
+                 actor_type="human", actor_id="po")
+
+
+@pytest.mark.parametrize("decisions, by_person", [  # oldest decision first; the result is newest first
+    ([("a", "rejected", "lead")], [False]),
+    ([("a", "rejected", "lead"), ("b", "approved", "lead")], []),
+    ([("a", "rejected", "human"), ("b", "approved", "lead")], [True]),
+    ([("a", "rejected", "mcp"), ("b", "approved", "auto")], [True]),
+    ([("a", "rejected", "human"), ("b", "approved", "human")], []),
+    ([("a", "rejected", "lead"), ("b", "rejected", "human"), ("c", "approved", "lead")], [True]),
+    ([("a", "rejected", "lead"), ("b", "approved", "auto"), ("b", "reversed", "auto", "approved")], [True, False]),
+    ([("a", "rejected", "mcp"), ("a", "reversed", "mcp", "rejected")], []),
+], ids=["agent-no", "agent-yes-ends-it", "lead-yes-leaves-persons", "auto-yes-leaves-persons", "persons-yes",
+        "lead-yes-ends-only-agents", "reversed-yes", "overturned-no"])
+def test_which_noes_stand(plan_db, decisions, by_person):  # noqa: F811
+    for d in decisions:
+        decided(plan_db, *d)
+    assert [person for _, person in approvals.refusals(plan_db[0], "demo", "T-9")] == by_person
+
+
+@pytest.mark.parametrize("gate", ["spec", "risky"])
+def test_only_a_spec_card_is_marked_as_holding_a_refused_task(plan_db, gate):  # noqa: F811
+    refuse(plan_db, "human")
+    res = approvals.raise_gate(plan_db[0], EventBus(), "demo", gate, "Ask", task_id="T-1", role="planner",
+                               payload={"person_refused": True} if gate == "risky" else {})
+    assert ("person_refused" in res.approval["payload"]) == (gate == "spec")
+
+
+def test_a_refused_task_that_can_no_longer_be_released_blocks_nobody(plan_db):  # noqa: F811
+    older, newer = two_cards(plan_db)
+    answer(plan_db, newer, "reject")
+    for tid in ("T-1", "T-2"):
+        set_status(plan_db, tid, "cancelled")
+    answer(plan_db, older, "approve", by="lead")
