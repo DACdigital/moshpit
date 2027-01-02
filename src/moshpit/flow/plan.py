@@ -604,7 +604,7 @@ def get_roadmap(conn: sqlite3.Connection, pid: str) -> dict:
         for it in conn.execute("SELECT * FROM roadmap_item WHERE project_id = ? AND milestone_id = ? ORDER BY position",
                                (pid, m["id"])):
             ts = tasks_by_item.get(it["id"], [])
-            states = {t["status"] for t in ts if t["status"] != "cancelled"}
+            states = set(_item_states(conn, pid, it["id"]))
             status = ("backlog" if not states else "done" if states == {"done"} else
                       "building" if states & {"building", "review", "stuck"} else "spec")
             mark = item_mark(conn, pid, it["id"])
@@ -634,14 +634,32 @@ def item_mark(conn: sqlite3.Connection, pid: str, item_id: str) -> dict | None:
     return dict(r) if r else None
 
 
+# the audit action on an item whose last open task, its test task, was closed with a replaced code task
+FINISHED_WITH_REPLACED = "finished with replaced task"
+
+
+def _item_states(conn: sqlite3.Connection, pid: str, item_id: str) -> list[str]:
+    """The states of the item's tasks that are not cancelled. An item whose work merged with a replaced task has none
+    left, and reads as done."""
+    states = [r["status"] for r in conn.execute(
+        "SELECT status FROM task WHERE project_id = ? AND item_id = ? AND status != 'cancelled'", (pid, item_id))]
+    if not states and (r := conn.execute("SELECT detail FROM audit_event WHERE project_id = ? AND object_type = 'item'"
+                                         " AND object_id = ? AND action = ? ORDER BY id DESC LIMIT 1",
+                                         (pid, item_id, FINISHED_WITH_REPLACED)).fetchone()):
+        # the mark counts for the tasks the item had then: work added later and dropped was never built
+        have = {t["id"] for t in conn.execute("SELECT id FROM task WHERE project_id = ? AND item_id = ?", (pid, item_id))}
+        if have <= set(json.loads(r["detail"])["tasks"]):
+            return ["done"]
+    return states
+
+
 def item_done(conn: sqlite3.Connection, pid: str, item_id: str) -> bool:
     """An item is done when it has tasks and every task that is not cancelled is done. An item marked human_done is
     done only when a human marked it: its tasks may be the prep, the real work is a person's (a measurement)."""
     row = conn.execute("SELECT human_done FROM roadmap_item WHERE project_id = ? AND id = ?", (pid, item_id)).fetchone()
     if row and row["human_done"]:
         return item_mark(conn, pid, item_id) is not None
-    states = [r["status"] for r in conn.execute(
-        "SELECT status FROM task WHERE project_id = ? AND item_id = ? AND status != 'cancelled'", (pid, item_id))]
+    states = _item_states(conn, pid, item_id)
     return bool(states) and all(s == "done" for s in states)
 
 
@@ -650,8 +668,7 @@ def waiting_for_human(conn: sqlite3.Connection, pid: str) -> list[dict]:
     out = []
     for it in conn.execute("SELECT id, title FROM roadmap_item WHERE project_id = ? AND human_done = 1 ORDER BY rowid",
                            (pid,)).fetchall():
-        states = [r["status"] for r in conn.execute(
-            "SELECT status FROM task WHERE project_id = ? AND item_id = ? AND status != 'cancelled'", (pid, it["id"]))]
+        states = _item_states(conn, pid, it["id"])
         if states and all(s == "done" for s in states) and not item_mark(conn, pid, it["id"]):
             out.append({"id": it["id"], "title": it["title"]})
     return out
