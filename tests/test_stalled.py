@@ -179,7 +179,7 @@ def test_a_stalled_review_is_started_through_the_queue(build_api):
     the pass at the end of the last live run finds it and starts the review through the queue. A reviewer run that
     ends without a report is not this case: that already marks the task stuck."""
     client, f = build_api()
-    reviews = []
+    reviews, release = [], threading.Event()
 
     async def reviewer(client, text, tools):
         reviews.append(text)  # the run lingers: its turn ends without a report
@@ -187,6 +187,7 @@ def test_a_stalled_review_is_started_through_the_queue(build_api):
     async def backend(client, text, tools):
         commit_in(client.options.cwd, {"add.py": GOOD_ADD})
         await tools.done("implemented", [])
+        await hold_open(release)
 
     async def process_died(pid, tid, run_id):
         return None  # the step that checks the build and starts the review never ran
@@ -199,10 +200,7 @@ def test_a_stalled_review_is_started_through_the_queue(build_api):
         f.ok(f.post("/build/dispatch"))
         f.until(lambda: f.task(tid)["status"] == "review", "in review, with no review started")
         assert not reviews
-        # the builder's and the planner's runs end: the last end is the event of the stalled pass
-        for r in f.sql("SELECT id FROM run WHERE status = 'running'"):
-            resp = f.post(f"/runs/{r['id']}/stop")
-            assert resp.status_code == 202 or resp.json()["error"]["code"] == "RUN_NOT_ACTIVE", resp.text
+        release.set()  # the builder's run ends, the last live one: its end is the event of the stalled pass
         until(lambda: len(reviews) == 1, "the review was started by the pass",
               observe=lambda: (f.task(tid)["status"], f.sql("SELECT kind, failures, last_error FROM start_queue")))
         assert f.task(tid)["status"] == "review"
