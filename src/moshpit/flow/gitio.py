@@ -181,6 +181,15 @@ def head_blob(repo: Path | str, rel: str) -> bytes | None:
     return b.stdout
 
 
+def blob_at(repo: Path | str, commit: str, rel: str) -> bytes | None:
+    """The bytes of `rel` in `commit`, or None when git cannot give them."""
+    try:
+        b = run_host(repo, "cat-file", "blob", f"{commit}:{rel}")
+    except (OSError, subprocess.SubprocessError, GateError):
+        return None
+    return b.stdout if b.returncode == 0 else None
+
+
 def restore_file(repo: Path | str, rel: str, old: bytes | None) -> bool:
     """Put a file back to the bytes `snapshot` took (or remove it when there were none) and unstage it, so a failed
     write and commit leaves `git status` clean. `old` is what the file held before the write.
