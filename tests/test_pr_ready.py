@@ -39,7 +39,7 @@ def at_gate(p):  # noqa: F811
     p.sql("UPDATE task SET status = 'review'")
     assert p.open()["ok"]
     gate(p, "open")
-    p.ready = lambda runner=p.gh: forge_flow.ready_at_gate(p.conn, p.project, "T-1", runner=runner)
+    p.ready = lambda runner=p.gh: forge_flow.ready_for_review(p.conn, p.project, "T-1", runner=runner)
     return p
 
 

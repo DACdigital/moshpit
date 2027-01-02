@@ -167,8 +167,8 @@ def open_after_push(conn: sqlite3.Connection, project: dict, task_id: str, *, ru
                      about=pr_text.part(conn, project, sha, server_main))
 
 
-def ready_at_gate(conn: sqlite3.Connection, project: dict, task_id: str, *, runner=forge.default_runner,
-                  reopened: bool = False) -> dict | None:
+def ready_for_review(conn: sqlite3.Connection, project: dict, task_id: str, *, runner=forge.default_runner,
+                     reopened: bool = False) -> dict | None:
     """Take the task's pull request out of draft once its merge gate opened and GitHub has the commit of that gate. None when
     there is nothing to do, also while the task has no pull request or its push failed: the step after the push asks again.
     A pull request that is closed there is not asked for again, except with `reopened`: then a person may have opened it

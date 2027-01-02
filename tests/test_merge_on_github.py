@@ -64,7 +64,7 @@ def test_a_pull_request_that_a_person_reopened_is_readied_again(p):  # noqa: F81
     assert p.ready()["ok"] is False
     p.gh.prs[0]["state"] = "open"
     assert p.ready() is None  # switched off: as before, moshpit does not ask again
-    out = forge_flow.ready_at_gate(p.conn, p.project, "T-1", runner=p.gh, reopened=True)
+    out = forge_flow.ready_for_review(p.conn, p.project, "T-1", runner=p.gh, reopened=True)
     assert out["ok"] and p.gh.prs[0]["draft"] is False and p.row()["forge_error"] is None
 
 

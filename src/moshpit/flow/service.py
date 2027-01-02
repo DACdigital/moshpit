@@ -2649,8 +2649,8 @@ class FlowService:
         def work() -> dict | None:
             with self.conn() as c:
                 try:
-                    out = forge_flow.ready_at_gate(c, self.project(c, pid), tid, runner=self._run_unless_stopped(pid, tid),
-                                                   reopened=self.merge_on_github)
+                    out = forge_flow.ready_for_review(c, self.project(c, pid), tid, runner=self._run_unless_stopped(pid, tid),
+                                                      reopened=self.merge_on_github)
                 except forge.Stopped:
                     self._refuse_held(True)
                 return tasks.get(c, pid, tid) if out else None
