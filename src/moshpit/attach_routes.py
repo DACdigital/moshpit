@@ -13,7 +13,7 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, Field, field_validator
 
-from moshpit import audit, db, notes
+from moshpit import audit, db, notes, unsigned
 from moshpit.db import now
 from moshpit.flow import discovery, first_tests
 from moshpit.flow.attach import commit_files, read_state, top
@@ -133,6 +133,9 @@ def check_folder(path: str, request: Request, conn: sqlite3.Connection = Conn) -
 @router.post("/attach", status_code=201)
 def create(body: NewAttach, request: Request, conn: sqlite3.Connection = Conn) -> dict:
     repo = _folder(request, body.repo_path)
+    # a folder inside a waiting one, or of its repository: an attach and a skip would write there
+    if unsigned.folder_waits(conn, str(repo)):
+        raise GateError(409, unsigned.CODE, unsigned.MESSAGE)
     _refuse_moshpit(repo)
     try:
         branch = register_branch(repo)  # what a yes will commit on; refused now, not after the reading
