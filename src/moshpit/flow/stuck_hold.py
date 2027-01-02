@@ -35,6 +35,52 @@ def _paths(rows: list[sqlite3.Row]) -> list[str]:
     return [p for r in rows for p in scenario_change.paths(r["item_id"], json.loads(r["scenarios"]))]
 
 
+def _last_change(conn: sqlite3.Connection, pid: str, tid: str) -> sqlite3.Row | None:
+    return conn.execute("SELECT actor_type, detail FROM audit_event WHERE project_id = ? AND object_type = 'task' AND"
+                        " object_id = ? AND action = 'changed task status' ORDER BY id DESC LIMIT 1",
+                        (pid, tid)).fetchone()
+
+
+def _set_aside(conn: sqlite3.Connection, pid: str, tid: str) -> bool:
+    """A person moved the task last, or a stop of theirs holds it."""
+    last = _last_change(conn, pid, tid)
+    return bool((last and last["actor_type"] == "human") or stops.work_stopped_at(conn, pid, tid))
+
+
+def _merged_with(conn: sqlite3.Connection, pid: str, tid: str) -> list[str]:
+    """The code tasks whose merged orders replaced the cancelled task `tid`, else []."""
+    last = _last_change(conn, pid, tid)
+    detail = json.loads(last["detail"] or "{}") if last else {}
+    note = detail.get("note") or ""
+    if detail.get("via") != "scenario change" or not note.startswith("replaced by "):
+        return []
+    orders = [conn.execute("SELECT code_task, status FROM scenario_change WHERE project_id = ? AND id = ?",
+                           (pid, cid)).fetchone() for cid in note.removeprefix("replaced by ").split(", ")]
+    if not all(o and o["status"] == "merged" for o in orders):
+        return []
+    return sorted({o["code_task"] for o in orders})
+
+
+def left_behind(conn: sqlite3.Connection, project: dict) -> list[tuple[str, str, str]]:
+    """(test task, item, why) for each open test task whose item has no open or merged code task left, because merged
+    orders replaced its code. Nothing else would ever end its wait."""
+    pid, out = project["id"], []
+    for s in conn.execute("SELECT s.item_id, t.id FROM scenario_set s JOIN task t ON t.project_id = s.project_id AND"
+                          " t.id = s.test_task_id WHERE s.project_id = ? AND t.status NOT IN ('done', 'cancelled')",
+                          (pid,)).fetchall():
+        item, tid = s["item_id"], s["id"]
+        code = conn.execute("SELECT id, status FROM task WHERE project_id = ? AND item_id = ? AND"
+                            " COALESCE(role_id, 'backend-dev') NOT IN ('po-agent', 'test-agent')", (pid, item)).fetchall()
+        if any(t["status"] != "cancelled" for t in code):
+            continue
+        replaced = [(t["id"], by) for t in code if (by := _merged_with(conn, pid, t["id"]))]
+        if not replaced or _set_aside(conn, pid, tid) or scenario_change.writes_new_tests(conn, pid, tid):
+            continue
+        old, by = ", ".join(t for t, _ in replaced), ", ".join(sorted({c for _, b in replaced for c in b}))
+        out.append((tid, item, f"closed with the replaced task {old}: its work merged with {by}"))
+    return out
+
+
 def _may_replace(conn: sqlite3.Connection, project: dict, task: dict) -> bool:
     """The stuck task may be cancelled for its orders: no person set it aside, and no code still to be built waits for
     the tests it writes."""
@@ -43,8 +89,7 @@ def _may_replace(conn: sqlite3.Connection, project: dict, task: dict) -> bool:
         return False
     last = conn.execute("SELECT actor_type FROM audit_event WHERE project_id = ? AND object_type = 'task' AND object_id = ?"
                         " AND action = 'changed task status' ORDER BY id DESC LIMIT 1", (pid, tid)).fetchone()
-    if retry.stuck_via(conn, pid, tid) == stops.VIA or (last and last["actor_type"] == "human") \
-            or stops.work_stopped_at(conn, pid, tid):
+    if retry.stuck_via(conn, pid, tid) == stops.VIA or _set_aside(conn, pid, tid):
         return False
     return not (acceptance.is_test_task(conn, project, task)
                 and conn.execute(acceptance.OPEN_BUILDER, (pid, task["item_id"])).fetchall())

@@ -90,6 +90,10 @@ def busy(f, monkeypatch):
     f.c.app.state.flow.checking[("demo", "T-64")] = "tests"
 
 
+def replanned(f, monkeypatch):
+    monkeypatch.setattr(f.c.app.state.flow, "replan_state", lambda c, pid: {"items": ["R-8"]})
+
+
 def other_code(status):
     def add(f, monkeypatch):
         run(f, "INSERT INTO task (project_id, id, uid, item_id, phase_id, title, role_id, status, branch, created_by,"
@@ -116,11 +120,11 @@ def writes_for_another_order(f, monkeypatch):
 
 
 @pytest.mark.parametrize("keeps", [by_a_person, stopped, busy, other_code("ready"), other_code("done"), not_merged,
-                                   cancelled_otherwise, writes_for_another_order],
+                                   cancelled_otherwise, writes_for_another_order, replanned],
                          ids=["person", "stop", "busy", "open code", "merged code", "order not merged",
-                              "not replaced", "writes tests"])
+                              "not replaced", "writes tests", "replan"])
 def test_the_test_task_stays(left, monkeypatch, keeps):
     keeps(left, monkeypatch)
     before = left.task("T-64")["status"]
-    left.c.portal.call(left.c.app.state.flow._close_replaced, "demo")
+    left.c.portal.call(left.c.app.state.flow.release_holds, "demo")
     assert left.task("T-64")["status"] == before

@@ -3690,8 +3690,11 @@ class FlowService:
         queue, the second time it is marked stuck. Runs at server start, when the last live run ends and when a stop is lifted; never on a timer."""
         with self.conn() as c:
             held = [r[0] for r in c.execute("SELECT DISTINCT project_id FROM merge_hold")]
+            replaced = [r[0] for r in c.execute("SELECT DISTINCT project_id FROM scenario_change WHERE status = 'merged'")]
         for pid in held:
             await self.release_holds(pid)
+        for pid in replaced:
+            self._close_replaced(pid)  # also what an earlier server left behind
         async with self._stall_lock:
             self.stall_passes += 1
             mgr = self.get_mgr()
@@ -4175,6 +4178,7 @@ class FlowService:
         stuck keeps the hold; the lead is told once, with what it can do. A stuck task whose files the approved orders
         of the held task cover is cancelled first (flow/stuck_hold.py)."""
         self._replace_stuck(pid)
+        self._close_replaced(pid)  # after a merge: a replaced task's test task has nothing left to wait for
         ask, tell = [], []
         with self.conn() as c:
             db.begin_write(c)  # two calls must not both ask
@@ -4220,10 +4224,7 @@ class FlowService:
                 tid, until = h["task_id"], h["waits_for"]
                 if merge_hold.held(c, pid).get(tid) != until or not (by := stuck_hold.replaced_by(c, p, tid, until)):
                     continue
-                busy = (until in self.get_mgr().active_task_ids(pid) or (pid, until) in self.checking
-                        or (pid, until) in self.inflight
-                        or c.execute("SELECT 1 FROM start_queue WHERE project_id = ? AND task_id = ?", (pid, until)).fetchone())
-                if busy or stops.blocked(c, pid, task_id=until, agent_id=until, lead=False, person=False, handoff=False):
+                if self._worked_on(c, pid, until):
                     continue
                 try:
                     if item := tasks.get(c, pid, until)["item_id"]:
@@ -4244,6 +4245,33 @@ class FlowService:
             tasks.publish_task(self.bus, pid, task)
         for writer in back:
             self._later(self._tests_for_change, pid, writer)
+
+    def _worked_on(self, c, pid: str, tid: str) -> bool:
+        """A run, a check, a step, a queued start or a stop has the task."""
+        return bool(tid in self.get_mgr().active_task_ids(pid) or (pid, tid) in self.checking or (pid, tid) in self.inflight
+                    or c.execute("SELECT 1 FROM start_queue WHERE project_id = ? AND task_id = ?", (pid, tid)).fetchone()
+                    or stops.blocked(c, pid, task_id=tid, agent_id=tid, lead=False, person=False, handoff=False))
+
+    def _close_replaced(self, pid: str) -> None:
+        """Close each test task that merged orders left with nothing to wait for (stuck_hold.left_behind); its branch is
+        kept and its item counts as finished. Read from the database, so a later look repairs what an earlier one left."""
+        gone = []
+        with self.conn() as c:
+            db.begin_write(c)
+            for tid, item, why in stuck_hold.left_behind(c, self.project(c, pid)):
+                if self._worked_on(c, pid, tid):
+                    continue
+                try:
+                    self.refuse_during_replan(c, pid, f"close {tid}", {item})
+                except GateError:
+                    continue
+                gone.append(tasks.apply_transition(c, pid, tid, "cancelled", actor_type="moshpit", actor_id="moshpit",
+                                                   note=why, via="scenario change"))
+                audit.record(c, pid, plan.FINISHED_WITH_REPLACED, "item", item, {"task": tid, "why": why},
+                             actor_type="moshpit", actor_id="moshpit")
+            c.commit()
+        for task in gone:
+            tasks.publish_task(self.bus, pid, task)
 
     @staticmethod
     def _move_holds(c, pid: str, gone: str, to: str) -> None:
