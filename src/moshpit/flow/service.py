@@ -3502,7 +3502,7 @@ class FlowService:
                 head = approvals.branch_commit(self.project(c, pid)["repo_path"], branch)
                 # Read before the status: the row and the move to building are stored together, so a second refusal of
                 # the same moment finds the task building and leaves it.
-                again = bool(head) and retry.sent_back_for(c, pid, tid, refused[0], head)
+                again = head is not None and retry.sent_back_for(c, pid, tid, refused[0], head)
             t = tasks.get(c, pid, tid)
             if t["status"] != "review":
                 return "unchanged"
