@@ -131,7 +131,7 @@ def test_a_person_has_a_project_read_and_signs(browser, folder, tmp_path, viewpo
                      AID) == [("join", "read"), ("check", "read")]
         # what else a person can open before the signature writes nothing
         page.goto(f"{base}/#/p/{AID}")
-        expect(page.get_by_role("heading").first).to_be_visible()
+        expect(page.get_by_text("This project is not signed yet.")).to_be_visible()
         refused = page.request.post(f"{base}/v1/projects/{AID}/sync", headers=OWN_PAGE)
         assert (refused.status, refused.json()["error"]["code"]) == (409, "PROJECT_NOT_SIGNED")
         assert _checksum(folder) == before
@@ -237,6 +237,13 @@ def test_a_person_finds_the_way_back_to_an_unsigned_project(browser, folder, tmp
         expect(page.get_by_role("button", name="CROWD CONTROL")).to_have_count(0)
         page.goto(f"{base}/#/p/{AID}")
         expect(back).to_be_visible()
+        if viewport == PHONE:  # a phone has no top bar: the project's name still heads the page
+            expect(page.locator(".ptitle")).to_have_text("Invoice desk")
+            page.get_by_role("button", name="Show controls").click()
+            controls = page.get_by_role("dialog", name="Controls")
+            expect(controls.get_by_role("button", name="Kill the amps")).to_be_visible()
+            expect(controls.get_by_role("group", name="Mode")).to_have_count(0)
+            controls.get_by_role("button", name="Close controls").dispatch_event("click")
         _shot(page, "project-home", viewport)
         for name in ("notes", "audit"):  # both work before the signature: the line stands above the page
             page.goto(f"{base}/#/p/{AID}/{name}")

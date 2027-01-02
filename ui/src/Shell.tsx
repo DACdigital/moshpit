@@ -196,6 +196,11 @@ export default function Shell() {
 
   const ctx = useMemo<ProjectCtx>(() => ({ pid, detail: detail.data, detailError: detail.error, reload: detail.reload, tick, addNote, notesSaved, notesChanged }), [pid, detail.data, detail.error, detail.reload, tick, addNote, notesSaved, notesChanged])
   const d = detail.data
+  // Before the signature a project takes no write, so its pages give way to one line and the way back; notes and
+  // the audit trail still work. This project's own detail decides; the overview only stands in until it arrives.
+  const unsigned = pid ? (d?.id === pid ? d.unsigned : ov?.unsigned) : null
+  const keeps = useMatch('/p/:pid/notes')
+  const audit = useMatch('/p/:pid/audit')
   const inboxQ = useAsync(() => (pid ? api.inbox(pid) : Promise.resolve(null)), [pid], tick)
   const inboxCount = pid ? inboxQ.data?.open ?? 0 : 0
   const inboxBlocking = pid ? inboxQ.data?.blocking ?? 0 : 0
@@ -306,18 +311,18 @@ export default function Shell() {
                   <span className="hc seats" role="tooltip"><b>Project seats</b>
                     {SEAT_ORDER.map((s) => <span key={s} className="seat-row" data-seat={s}><span>{SEAT_LABEL[s]}</span> {holderText(d.seats![s])}</span>)}</span></span>}
                 {d?.seats && !d.config_error && !d.seats.label.kind && <span className="chip" title={`Nobody is set as the project owner yet. Nothing is blocked. To set one, add this to integrations.yaml in the moshpit data folder, under ${pid}: seats: {label: {kind: human, name: Your name}}`}><Icon name="user" />Project owner not set</span>}
-                {d && <ModeChip pid={pid!} autonomy={d.autonomy} onChanged={changed} onError={sayError} />}
+                {d && !unsigned && <ModeChip pid={pid!} autonomy={d.autonomy} onChanged={changed} onError={sayError} />}
               </span>
             )}
             {sandbox}
           </header>}
           {/* a phone has no bar: the project's name heads its pages (its home page says it itself) */}
-          {phone && pid && !home && name && <div className="ptitle">{name}</div>}
+          {phone && pid && (!home || unsigned) && name && <div className="ptitle">{name}</div>}
           {phone && sandbox}
           {d?.stopped && (
             <div className="note" role="status" style={{ margin: '12px 16px 0', display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 12 }}>
               <span style={{ flex: '1 1 220px' }}><Icon name="power" /> {d.stopped}</span>
-              <button className="btn btn-go" onClick={startLead} disabled={starting}>Start the lead</button>
+              {!unsigned && <button className="btn btn-go" onClick={startLead} disabled={starting}>Start the lead</button>}
             </div>
           )}
           {d?.config_error && <div className="errbox" role="alert" style={{ margin: '12px 16px 0' }}><Icon name="alert" /><div>{d.config_error}</div></div>}
@@ -327,8 +332,14 @@ export default function Shell() {
           {d?.review_note && <div className="note" role="note" style={{ margin: '12px 16px 0' }}>{d.review_note}</div>}
           <main className="content">
             {held && <Loading text="Loading the project" />}
+            {unsigned && !held && (
+              <div className="note" role="note" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 12, marginBottom: 14 }}>
+                <span style={{ flex: '1 1 220px' }}>This project is not signed yet.</span>
+                <Link className="btn btn-go" to={`/attach/${unsigned}`}>Go back to what moshpit read</Link>
+              </div>
+            )}
             {/* mounted while held, so that the page's own data loads meanwhile: it has no height and cannot be hit */}
-            <div className={held ? 'page-held' : 'page'}><Outlet /></div>
+            <div className={held ? 'page-held' : 'page'}>{(!unsigned || keeps || audit) && <Outlet />}</div>
           </main>
         </div>
       </div>
@@ -336,7 +347,7 @@ export default function Shell() {
       {phone && (
         <PhoneStrip open={controls} setOpen={setControls} canKill={!!overview} onKill={() => setKillAsk(true)}
           counts={`${running} running${waiting ? `, ${waiting} ${waiting === 1 ? 'waits' : 'wait'} for you` : ''}`}
-          mode={pid && d ? { pid, autonomy: d.autonomy, onChanged: changed, onError: sayError } : undefined}>
+          mode={pid && d && !unsigned ? { pid, autonomy: d.autonomy, onChanged: changed, onError: sayError } : undefined}>
           {d && <div className="panel-row"><b>Phase</b><span>{phaseName}</span></div>}
           <div className="panel-row stack"><b>Plan usage</b><Meter seats={meter} detailed /></div>
           {(d?.seat_owner || d?.seat_waiting) && <div className="panel-row"><b>Claude seat</b><span>{d.seat_waiting ? 'not accepted yet' : d.seat_owner!.name}</span></div>}

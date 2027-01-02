@@ -27,6 +27,8 @@ export default function Home() {
       )}
       <div className="grid cards">
         {list.map((p) => {
+          // before the signature the project takes no write, so its card offers none: it opens the reading's page
+          if (p.unsigned) return <FolderCard key={p.id} aid={p.unsigned} name={p.name} state="Not signed yet" />
           const pct = p.progress.total ? Math.round((p.progress.done / p.progress.total) * 100) : 0
           const split = splitText(overview?.queue?.split, p.id)  // only while two or more projects are busy
           return (
@@ -63,16 +65,21 @@ export default function Home() {
             </article>
           )
         })}
-        {notStarted.map((f) => (
-          <article key={f.id} className="card fcard">
-            <div className="row">
-              <h3><Link to={`/attach/${f.id}`}>{f.name}</Link></h3>
-              <span className="grow" />
-              <span className="chip">Not started yet</span>
-            </div>
-          </article>
-        ))}
+        {notStarted.map((f) => <FolderCard key={f.id} aid={f.id} name={f.name} state="Not started yet" />)}
       </div>
     </>
+  )
+}
+
+// An attached folder that is not a working project yet: its name opens the folder's page.
+function FolderCard({ aid, name, state }: { aid: string; name: string; state: string }) {
+  return (
+    <article className="card fcard">
+      <div className="row">
+        <h3><Link to={`/attach/${aid}`}>{name}</Link></h3>
+        <span className="grow" />
+        <span className="chip">{state}</span>
+      </div>
+    </article>
   )
 }
