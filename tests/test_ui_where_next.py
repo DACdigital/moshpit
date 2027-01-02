@@ -960,7 +960,6 @@ def test_failed_state_screenshot(browser, where_server):
     if not SHOTS:
         pytest.skip("MOSHPIT_SHOTS is not set")
     base, e, script = where_server
-    working = script.on["lead"]
 
     async def raiser(client, text, tools):
         await asyncio.sleep(PAUSE)
