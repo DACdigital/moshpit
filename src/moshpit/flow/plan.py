@@ -612,8 +612,8 @@ def ask_for_left_specs(conn, bus, pid: str) -> None:
 def _changed_spec_gate(conn, bus, pid: str, item: str, agent_id, actor_type: str, actor_id,
                        previous: dict | None = None, defer: list | None = None, only: list[str] | None = None) -> dict:
     """A replan changed the spec of an item with tasks already planned: its ready tasks wait again, and the
-    changed spec goes to a gate like a new one. `only`: the tasks it holds, when other tasks of the item have
-    cards of their own."""
+    changed spec goes to a gate like a new one. `only`: the ready tasks it holds, when the item also has new tasks:
+    those have gates of their own."""
     title = conn.execute("SELECT title FROM roadmap_item WHERE project_id = ? AND id = ?", (pid, item)).fetchone()[0]
     held = []
     for t in conn.execute("SELECT id FROM task WHERE project_id = ? AND item_id = ? AND status = 'ready' ORDER BY rowid",
@@ -629,8 +629,6 @@ def _changed_spec_gate(conn, bus, pid: str, item: str, agent_id, actor_type: str
     # them in held_tasks, approving the resubmitted spec released nothing.
     for t in conn.execute("SELECT id FROM task WHERE project_id = ? AND item_id = ? AND status = 'spec' ORDER BY rowid",
                           (pid, item)).fetchall():
-        if only is not None and t["id"] not in only:
-            continue
         if t["id"] not in held and not conn.execute(
                 "SELECT 1 FROM approval WHERE project_id = ? AND task_id = ? AND gate = 'spec' AND status = 'open'",
                 (pid, t["id"])).fetchone():

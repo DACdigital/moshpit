@@ -105,6 +105,29 @@ def test_a_new_task_that_needs_no_card_is_not_held_with_the_older_ones(plan_db):
     assert sorted(r[0] for r in moves) == ["T-1", "T-2"] and tasks_of(plan_db)["T-3"][0] == "ready"
 
 
+def test_built_tasks_get_no_card_beside_a_new_task(plan_db):  # noqa: F811
+    write(plan_db, FIRST)
+    for tid in ("T-1", "T-2"):
+        decide(plan_db, tid, "approve")
+        set_status(plan_db, tid, "done")
+    write(plan_db, again(NEW, third=True))
+    assert open_cards(plan_db) == ["T-3"]
+
+
+def test_tasks_of_a_rejected_changed_spec_get_a_card_again(plan_db):  # noqa: F811
+    write(plan_db, FIRST)
+    for tid in ("T-1", "T-2"):
+        decide(plan_db, tid, "approve")
+    write(plan_db, again(NEW))
+    conn = plan_db[0]
+    card = conn.execute("SELECT id FROM approval WHERE status = 'open'").fetchone()
+    approvals.decide(conn, EventBus(), "demo", card["id"], "reject", decider_kind="human", decider_id="po", note="n")
+    write(plan_db, again(NEW, third=True))
+    held = conn.execute("SELECT json_extract(payload, '$.held_tasks') FROM approval WHERE status = 'open'"
+                        " AND json_extract(payload, '$.changed')").fetchone()
+    assert held and held[0] == '["T-1","T-2"]'
+
+
 def left(db):
     """T-1 sent back, then a later card of the item approved the spec and released nothing."""
     write(db, FIRST)
@@ -118,10 +141,11 @@ def left(db):
 
 @pytest.mark.parametrize("change, cards", [
     ("SELECT 1", ["T-1", "T-2"]),
+    ("DELETE FROM approval WHERE task_id = 'T-2'", ["T-1"]),              # no card was ever decided: not this case
     ("UPDATE spec SET status = 'draft'", ["T-2"]),                        # the planner has it again
     ("UPDATE approval SET status = 'rejected' WHERE title = 'Later'", ["T-2"]),
     ("UPDATE approval SET payload = '{\"item_id\": \"R-9\"}' WHERE title = 'Later'", ["T-2"]),
-], ids=["left", "spec-draft", "later-card-not-approved", "later-card-of-another-item"])
+], ids=["left", "no-card", "spec-draft", "later-card-not-approved", "later-card-of-another-item"])
 def test_a_task_left_in_spec_gets_one_card(plan_db, change, cards):  # noqa: F811
     left(plan_db)
     plan_db[0].execute(change)
