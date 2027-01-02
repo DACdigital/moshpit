@@ -322,3 +322,32 @@ def test_the_keys_only_a_project_file_holds_are_hidden_after_an_escape_too(start
 def test_words_that_end_like_the_start_of_a_key_stay():
     text = "task-force-of-nine disk-usage-report risk-assessment sk-learn"
     assert privacy.safe_text(text) == text
+
+
+@pytest.mark.parametrize("text, shown", [
+    ("Set `NODE_ENV=production`, then `DRY_RUN=1`.", "Set `NODE_ENV=<secret>`, then `DRY_RUN=<secret>`."),
+    ("(`UPTIME_KUMA_IS_CONTAINER=1`): **`RELEASE_BASE_BRANCH=master`**",
+     "(`UPTIME_KUMA_IS_CONTAINER=<secret>`): **`RELEASE_BASE_BRANCH=<secret>`**"),
+    ("`DRY_RUN=`, which reads `RELEASE_VERSION`", "`DRY_RUN=`, which reads `RELEASE_VERSION`"),
+    ("`NODE_ENV=` exposes port `3001`", "`NODE_ENV=` exposes port `3001`"),
+    ("`NODE_ENV=production node server.js`", "`NODE_ENV=<secret> node server.js`"),
+], ids=["a value", "marks around the span", "no value before a comma", "no value before a space", "a command"])
+def test_an_env_name_in_a_code_span_keeps_the_text_after_the_span(text, shown):
+    assert privacy.safe_text(text, secrets=True) == shown
+    assert privacy.hide_secrets(text) == shown
+
+
+@pytest.mark.parametrize("text, shown", [
+    ("DB_SEED=ab`cd ok", "DB_SEED=<secret> ok"),
+    ("`DB_SEED=ab`cd ok", "`DB_SEED=<secret> ok"),
+    ("`DB_SEED=`cd9` ok", "`DB_SEED=<secret> ok"),
+    ('`DB_SEED="ab` cd" ok', "`DB_SEED=<secret> ok"),
+    ("`DB_SEED='ab` cd' ok", "`DB_SEED=<secret> ok"),
+    ("`DB_SEED=ab\\` cd", "`DB_SEED=<secret> cd"),
+    ("``DB_SEED=` cd9` ok", "``DB_SEED=<secret> ok"),
+    ("DB_SEED=`ab cd` ok", "DB_SEED=<secret> ok"),
+    ("DB_SEED=ab`, ok", "DB_SEED=<secret> ok"),
+], ids=["inside-no-span", "inside-in-span", "quoted-in-span", "double-quote", "single-quote", "backslash",
+        "double-backtick", "backtick-quoted", "at-end-no-span"])
+def test_an_env_value_that_only_looks_like_the_end_of_a_code_span_stays_hidden(text, shown):
+    assert privacy.safe_text(text, secrets=True) == shown
