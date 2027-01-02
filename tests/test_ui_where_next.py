@@ -8,6 +8,7 @@ state before the answer lands."""
 import asyncio
 import os
 import re
+import time
 from pathlib import Path
 
 import httpx
@@ -426,6 +427,104 @@ def test_own_wish_screenshots(browser, where_server, viewport):
         expect(kept_names(page)).to_have_count(2, timeout=15_000)
         if out:
             page.screenshot(path=str(out / f"4-own-wish-{tag}.png"), full_page=True)
+    finally:
+        close_page(page)
+        ctx.close()
+
+
+def test_a_planned_milestone_is_not_a_kept_next_milestone(browser, where_server):
+    """A milestone the planner wrote, with its items, is not kept for later: the kept list shows only the future
+    milestones, and a planned one never leaks into it."""
+    base, e, script = where_server
+    conn = db.connect(e.db_path)
+    try:
+        db.begin_write(conn)
+        conn.execute("INSERT INTO milestone (project_id, id, name, position, goal, features)"
+                     " VALUES (?, 'M90', 'Ship the first invoice page', 0, 'The planner wrote it.', '[]')", (PID,))
+        conn.execute("INSERT INTO roadmap_item (project_id, id, milestone_id, position, title, spec_path)"
+                     " VALUES (?, 'I90', 'M90', 1, 'Write the page', '')", (PID,))
+        conn.commit()
+    finally:
+        conn.close()
+    ctx, page = open_where(browser, base, DESKTOP)
+    try:
+        where_heading(page).wait_for()
+        expect(kept_names(page)).to_have_count(0)
+        expect(page.get_by_role("region", name="Your next milestones").get_by_text("Nothing kept yet.")).to_be_visible()
+        assert "Ship the first invoice page" not in (page.locator(".main").text_content() or ""), \
+            "a planned milestone leaks into the kept list"
+    finally:
+        close_page(page)
+        ctx.close()
+
+
+def test_a_wish_already_held_opens_the_wish_side_filled(browser, where_server):
+    """A project whose wish the server already holds opens with the wish side lit and the wish in the field."""
+    base, e, script = where_server
+    with httpx.Client(base_url=base, trust_env=False, headers={"sec-fetch-site": "same-origin"}) as c:
+        assert c.post(f"/v1/projects/{PID}/directions", json={"wish": WISH_TEXT}).status_code == 202
+        for _ in range(60):  # the fake lead answers after its pause
+            if c.get(f"/v1/projects/{PID}/directions").json()["answered"]:
+                break
+            time.sleep(0.25)
+        else:
+            pytest.fail("the lead never answered the wish")
+    ctx, page = open_where(browser, base, DESKTOP)
+    try:
+        where_heading(page).wait_for()
+        bar = page.locator(".ch")
+        expect(bar.get_by_role("button", name="I know what I want")).to_have_attribute("aria-pressed", "true")
+        box = page.get_by_role("region", name="What do you want?")
+        expect(box.get_by_role("textbox")).to_have_value(WISH_TEXT)
+        expect(page.get_by_role("heading", name="The lead understood 2 milestones")).to_be_visible(timeout=15_000)
+    finally:
+        close_page(page)
+        ctx.close()
+
+
+def test_a_refused_keep_shows_the_text_and_reverts_the_tick(browser, where_server):
+    """A keep the server refuses, because the project is not in Build, shows its text and puts the tick back."""
+    base, e, script = where_server
+    conn = db.connect(e.db_path)
+    try:
+        db.begin_write(conn)
+        conn.execute("UPDATE project SET current_phase = 'planning' WHERE id = ?", (PID,))
+        conn.commit()
+    finally:
+        conn.close()
+    ctx, page = open_where(browser, base, DESKTOP)
+    try:
+        where_heading(page).wait_for()
+        card = page.get_by_role("region", name="Directions from the lead")
+        card.get_by_role("button", name="Suggest directions").click()
+        rows = card.locator("label.wn-row")
+        expect(rows).to_have_count(5, timeout=15_000)
+        box = rows.nth(0).get_by_role("checkbox", name="Keep Make the payment import safe")
+        box.check()
+        alert = page.get_by_role("region", name="Add your own").get_by_role("alert")
+        expect(alert).to_contain_text("only once the project is in Build", timeout=15_000)
+        expect(box).not_to_be_checked()
+    finally:
+        close_page(page)
+        ctx.close()
+
+
+def test_an_own_line_over_80_characters_is_kept_under_its_first_80(browser, where_server):
+    """The kept milestone's name is the first line of the person's words, capped at the 80 the future route allows;
+    the whole text is the goal."""
+    base, e, script = where_server
+    long = ("Customers should be able to pay by card even when the bank's site is down at night, and the receipt"
+            " must arrive by e-mail.")
+    assert len(long) > 80
+    ctx, page = open_where(browser, base, DESKTOP)
+    try:
+        where_heading(page).wait_for()
+        add = page.get_by_role("region", name="Add your own")
+        field = add.get_by_role("textbox")
+        field.fill(long)
+        add.get_by_role("button", name="Add to the list").click()
+        expect(kept_names(page)).to_have_text([long[:80]], timeout=15_000)
+        expect(page.get_by_role("region", name="Add your own").get_by_role("alert")).to_have_count(0)
     finally:
         close_page(page)
         ctx.close()
