@@ -91,7 +91,7 @@ def busy(f, monkeypatch):
 
 
 def replanned(f, monkeypatch):
-    monkeypatch.setattr(f.c.app.state.flow, "replan_state", lambda c, pid: {"items": ["R-8"]})
+    monkeypatch.setattr(f.c.app.state.flow, "replan_state", lambda c, pid: {"items": ["R-8"], "proposal": "P-1"})
 
 
 def other_code(status):

@@ -87,8 +87,6 @@ def _may_replace(conn: sqlite3.Connection, project: dict, task: dict) -> bool:
     pid, tid = project["id"], task["id"]
     if task["status"] != "stuck" or not owned(task):
         return False
-    last = conn.execute("SELECT actor_type FROM audit_event WHERE project_id = ? AND object_type = 'task' AND object_id = ?"
-                        " AND action = 'changed task status' ORDER BY id DESC LIMIT 1", (pid, tid)).fetchone()
     if retry.stuck_via(conn, pid, tid) == stops.VIA or _set_aside(conn, pid, tid):
         return False
     return not (acceptance.is_test_task(conn, project, task)
