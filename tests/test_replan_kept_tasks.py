@@ -2,6 +2,7 @@
 
 import contextlib
 import copy
+import sqlite3
 from types import SimpleNamespace
 
 import pytest
@@ -32,10 +33,100 @@ def write(db, doc):
     plan.write_plan(conn, EventBus(), project, copy.deepcopy(doc), agent_id=None)
 
 
-def decide(db, task_id, outcome):
+def decide(db, task_id, outcome, by="human"):
     conn, _ = db
     card = conn.execute("SELECT id FROM approval WHERE task_id = ? AND status = 'open'", (task_id,)).fetchone()
-    approvals.decide(conn, EventBus(), "demo", card["id"], outcome, decider_kind="human", decider_id="po", note="n")
+    who = {"human": "po", "mcp": "outside", "lead": lead_of(conn) if by == "lead" else None}[by]
+    approvals.decide(conn, EventBus(), "demo", card["id"], outcome, decider_kind=by, decider_id=who, note="n",
+                     reason="r")
+    return card["id"]
+
+
+def lead_of(conn):
+    have = conn.execute("SELECT id FROM agent WHERE role_id = 'lead'").fetchone()
+    if not have:
+        conn.execute("INSERT INTO agent (project_id, id, uid, role_id, kind, status) VALUES"
+                     " ('demo', 'lead-1', 'lead-1', 'lead', 'lead', 'idle')")
+        conn.commit()
+    return have["id"] if have else "lead-1"
+
+
+def status(db, tid):
+    return tasks_of(db)[tid][0]
+
+
+def changed_cards(db):
+    return [(r["mode"], r["held_tasks"]) for r in db[0].execute(
+        "SELECT mode, json_extract(payload, '$.held_tasks') AS held_tasks FROM approval WHERE status = 'open'"
+        " AND json_extract(payload, '$.changed')")]
+
+
+def refuse(db, how):
+    """A no to the spec of T-1: rule `auto` approves first where a person reverses that."""
+    conn = db[0]
+    if how == "reversed":
+        set_rules(conn, "demo", ("spec", "auto", None, None), default="auto")
+        write(db, FIRST)
+        card = conn.execute("SELECT id FROM approval WHERE task_id = 'T-1'").fetchone()["id"]
+        approvals.reverse(conn, EventBus(), "demo", card, decider_id="po")
+    else:
+        set_rules(conn, "demo", ("spec", "lead", None, None)) if how == "lead" else None
+        write(db, FIRST)
+        decide(db, "T-1", "reject", by=how)
+
+
+@pytest.mark.parametrize("new_task", [True, False], ids=["beside-a-new-task", "alone"])
+@pytest.mark.parametrize("rule", ["auto", "lead"])
+@pytest.mark.parametrize("how", ["human", "mcp", "reversed"])
+def test_a_persons_no_is_undone_only_by_a_person(plan_db, how, rule, new_task):  # noqa: F811
+    refuse(plan_db, how)
+    set_rules(plan_db[0], "demo", ("spec", rule, None, None))
+    write(plan_db, again(NEW, third=new_task))
+    assert status(plan_db, "T-1") == "spec"
+    assert [(mode, "T-1" in held) for mode, held in changed_cards(plan_db)] == [("human", True)]
+
+
+@pytest.mark.parametrize("rule", ["auto", "human"])
+@pytest.mark.parametrize("how", ["human", "lead", "reversed"])
+def test_a_refused_task_is_not_asked_again_for_the_same_spec(plan_db, how, rule):  # noqa: F811
+    refuse(plan_db, how)
+    set_rules(plan_db[0], "demo", ("spec", rule, None, None))
+    write(plan_db, again(OLD, third=True))
+    assert status(plan_db, "T-1") == "spec" and "T-1" not in open_cards(plan_db)
+    assert not changed_cards(plan_db)
+
+
+def test_a_lead_rejection_is_asked_again_as_the_rules_say(plan_db):  # noqa: F811
+    refuse(plan_db, "lead")
+    set_rules(plan_db[0], "demo", ("spec", "auto", None, None), default="auto")
+    write(plan_db, again(NEW, third=True))
+    assert status(plan_db, "T-1") == "ready"
+
+
+def test_going_back_to_a_refused_text_asks_nothing(plan_db):  # noqa: F811
+    write(plan_db, FIRST)
+    decide(plan_db, "T-1", "reject")
+    decide(plan_db, "T-2", "approve")
+    write(plan_db, again(NEW))
+    decide(plan_db, "T-1", "reject")
+    write(plan_db, again(OLD, third=True))
+    assert status(plan_db, "T-1") == "spec" and "T-1" not in str(changed_cards(plan_db))
+
+
+def test_a_later_replan_keeps_the_card_of_a_refused_task_for_a_person(plan_db):  # noqa: F811
+    refuse(plan_db, "human")
+    write(plan_db, again(NEW, third=True))
+    set_rules(plan_db[0], "demo", ("spec", "auto", None, None), default="auto")
+    write(plan_db, again(NEW + "\n3. more.", third=True))
+    assert status(plan_db, "T-1") == "spec"
+
+
+def test_a_description_without_the_spec_line_is_left_alone(plan_db):  # noqa: F811
+    write(plan_db, FIRST)
+    plan_db[0].execute("UPDATE task SET description = 'Person: keep the --json flag.' WHERE id = 'T-1'")
+    plan_db[0].commit()
+    write(plan_db, again(NEW))
+    assert tasks_of(plan_db)["T-1"][1] == "Person: keep the --json flag."
 
 
 def open_cards(db):
@@ -132,31 +223,71 @@ def test_tasks_of_a_rejected_changed_spec_get_a_card_again(plan_db):  # noqa: F8
     assert held and held[0] == '["T-2"]'
 
 
-def left(db):
-    """T-1 sent back, then a later card of the item approved the spec and released nothing."""
-    write(db, FIRST)
-    decide(db, "T-1", "reject")
+def left(db, spec=NEW, how="human", rule="human"):
+    """T-1 refused, then the spec was written again and approved on the card of a new task. An earlier version
+    raised no card for T-1."""
+    refuse(db, how)
     conn = db[0]
-    approvals.raise_gate(conn, EventBus(), "demo", "spec", "Later", role="planner",
-                         payload={"item_id": "R-1", "changed": True, "held_tasks": []})
-    card = conn.execute("SELECT id FROM approval WHERE title = 'Later'").fetchone()
-    approvals.decide(conn, EventBus(), "demo", card["id"], "approve", decider_kind="human", decider_id="po")
+    set_rules(conn, "demo", ("spec", "human", None, None))
+    write(db, again(spec, third=True))
+    conn.execute("DELETE FROM approval WHERE status = 'open' AND json_extract(payload, '$.changed')")
+    conn.commit()
+    decide(db, "T-3", "approve")
+    set_rules(conn, "demo", ("spec", rule, None, None))
+
+
+def look(db, times=2):  # the later looks add nothing
+    for _ in range(times):
+        plan.ask_for_left_specs(db[0], EventBus(), "demo")
 
 
 @pytest.mark.parametrize("change, cards", [
-    ("SELECT 1", ["T-1", "T-2"]),
-    ("DELETE FROM approval WHERE task_id = 'T-2'", ["T-1"]),              # no card was ever decided: not this case
-    ("UPDATE spec SET status = 'draft'", ["T-2"]),                        # the planner has it again
-    ("UPDATE approval SET status = 'rejected' WHERE title = 'Later'", ["T-2"]),
-    ("UPDATE approval SET payload = '{\"item_id\": \"R-9\"}' WHERE title = 'Later'", ["T-2"]),
-], ids=["left", "no-card", "spec-draft", "later-card-not-approved", "later-card-of-another-item"])
+    ("SELECT 1", ["T-1"]),
+    ("UPDATE spec SET status = 'draft'", []),                            # the planner has it again
+    ("DELETE FROM approval WHERE task_id = 'T-1'", []),                  # nobody refused it
+    ("DELETE FROM audit_event WHERE action = 'wrote plan'", []),         # what was refused cannot be read
+], ids=["left", "spec-draft", "no-card", "text-unknown"])
 def test_a_task_left_in_spec_gets_one_card(plan_db, change, cards):  # noqa: F811
     left(plan_db)
     plan_db[0].execute(change)
     plan_db[0].commit()
-    for _ in range(2):  # the second look adds nothing
-        plan.ask_for_left_specs(plan_db[0], EventBus(), "demo")
+    look(plan_db)
     assert open_cards(plan_db) == cards
+
+
+@pytest.mark.parametrize("how", ["human", "reversed"])
+def test_the_card_for_a_refused_task_is_for_a_person(plan_db, how):  # noqa: F811
+    left(plan_db, how=how, rule="auto")
+    look(plan_db)
+    assert status(plan_db, "T-1") == "spec" and changed_cards(plan_db) == [("human", '["T-1"]')]
+
+
+@pytest.mark.parametrize("how", ["human", "lead"])
+def test_the_same_spec_gets_no_card_at_start(plan_db, how):  # noqa: F811
+    left(plan_db, spec=OLD, how=how)
+    look(plan_db)
+    assert not open_cards(plan_db) and "rewritten" not in tasks_of(plan_db)["T-1"][1]
+
+
+@pytest.mark.parametrize("rule, fails", [("deny", False), ("human", True)], ids=["denied", "raise-fails"])
+def test_no_note_without_a_card(plan_db, rule, fails):  # noqa: F811
+    left(plan_db, how="lead", rule=rule)
+    before = tasks_of(plan_db)["T-1"]
+    if fails:
+        plan_db[0].execute("CREATE TRIGGER no_card BEFORE INSERT ON approval BEGIN SELECT RAISE(ABORT, 'no'); END")
+        plan_db[0].commit()
+    for _ in range(3):
+        with contextlib.suppress(sqlite3.Error):
+            look(plan_db, times=1)
+        plan_db[0].rollback()  # what the caller does after a failure
+    assert tasks_of(plan_db)["T-1"] == before and not open_cards(plan_db)
+
+
+def test_the_note_leaves_when_the_text_is_replaced(plan_db):  # noqa: F811
+    left(plan_db)
+    look(plan_db)
+    write(plan_db, again(NEW + "\n3. more.", words="Newest", third=True))
+    assert tasks_of(plan_db)["T-1"][1] == "Newest a.\n\nSpec: .moshpit/specs/R-1.md"
 
 
 def test_a_project_that_fails_at_start_leaves_nothing_half_done_and_stops_no_other(plan_db, monkeypatch):  # noqa: F811
@@ -175,4 +306,4 @@ def test_a_project_that_fails_at_start_leaves_nothing_half_done_and_stops_no_oth
 
     monkeypatch.setattr(plan, "ask_for_left_specs", fails_for_the_first)
     FlowService._ask_left_specs(SimpleNamespace(conn=lambda: contextlib.nullcontext(conn), bus=EventBus()))
-    assert open_cards(plan_db) == ["T-1", "T-2"] and "half done" not in tasks_of(plan_db)["T-1"][1]
+    assert open_cards(plan_db) == ["T-1"] and "half done" not in tasks_of(plan_db)["T-1"][1]
