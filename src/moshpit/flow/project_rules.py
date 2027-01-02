@@ -12,6 +12,7 @@ from moshpit.flow import built_text
 from moshpit.flow.gitio import branch_sha, git_bytes
 from moshpit.gates.errors import GateError
 from moshpit.marks import unmark
+from moshpit.privacy import unseen
 
 # What agent tools and contributors read as instructions. moshpit's own folder is never one.
 _PATTERN = re.compile(r"(^|/)(CLAUDE|AGENTS|GEMINI|CONTRIBUTING)\.md$|(^|/)\.(claude|cursor)/.*\.(md|mdc)$"
@@ -27,6 +28,17 @@ HEAD = ("Rules of this project: instruction files of its repository that a perso
 END = "(end of the rules of this project)"
 
 
+def _shown(text: str) -> str:
+    """The text with each character a person cannot see written out, so what they tick is all there is."""
+    return "".join(f"<U+{ord(c):04X}>" if c != "\n" and unseen(c) else c for c in text.replace("\r\n", "\n"))
+
+
+def _block(rules: list[tuple[str, str]]) -> str:
+    """The rule set as the agents get it, from (path, accepted text)."""
+    files = [f"### {unmark(path)}\n{body.strip()}" for path, body in rules]
+    return "\n\n".join([HEAD, *files, END])
+
+
 def candidates(repo: str, branch: str) -> dict[str, dict]:
     """path -> {sha, text, why}: the instruction files of the branch head. `why`: why it cannot be ticked."""
     r = git_bytes(repo, "ls-tree", "-r", "-z", "-l", branch_sha(repo, branch))
@@ -38,7 +50,7 @@ def candidates(repo: str, branch: str) -> dict[str, dict]:
         mode, _, sha, size = meta.decode().split()
         path = raw.decode(errors="replace")
         if (mode not in _PLAIN or path.startswith(".moshpit/") or not _PATTERN.search(path)
-                or not path.isprintable() or "\ufffd" in path or len(out) >= MAX_FILES):
+                or not path.isprintable() or any(map(unseen, path)) or "\ufffd" in path or len(out) >= MAX_FILES):
             continue
         text, why = None, None
         if int(size) > MAX_FILE * 4:
@@ -54,7 +66,7 @@ def candidates(repo: str, branch: str) -> dict[str, dict]:
         if text is not None:
             if "\0" in text:
                 text, why = None, "not text"
-            elif len(text) > MAX_FILE:
+            elif len(text := _shown(text)) > MAX_FILE:
                 text, why = None, "too long"
             else:
                 text = unmark(built_store.clean(text))  # what the person sees is what the agents get
@@ -87,7 +99,10 @@ def accept(conn: sqlite3.Connection, project: dict, picks: dict[str, str], actor
     """A person's ticked set, path -> the id of the content they saw. It replaces the set as a whole. The id of the
     accepted content keeps that text, whatever the file is now. No commit."""
     pid = project["id"]
-    now = candidates(project["repo_path"], project["main_branch"])
+    before = _accepted(conn, pid)
+    # Unticking needs no git: the files are read only when a pick is not the text that is kept already.
+    unticks = all(path in before and before[path]["sha"] == sha for path, sha in picks.items())
+    now = {} if unticks else candidates(project["repo_path"], project["main_branch"])
     db.begin_write(conn)
     kept = _accepted(conn, pid)
     rows = []
@@ -101,7 +116,7 @@ def accept(conn: sqlite3.Connection, project: dict, picks: dict[str, str], actor
             raise GateError(409, "NOT_A_RULE", f"{path} cannot be accepted: {file['why']}")
         else:
             rows.append((pid, path, sha, file["text"], actor, db.now()))
-    if sum(len(r[3]) for r in rows) > MAX_SET:
+    if len(_block([(r[1], r[3]) for r in rows])) > MAX_SET:
         raise GateError(409, "RULES_TOO_LONG", f"the ticked files are over {MAX_SET} characters together; tick fewer")
     conn.execute("DELETE FROM project_rule WHERE project_id = ?", (pid,))
     conn.executemany("INSERT INTO project_rule (project_id, path, sha, body, accepted_by, accepted_at)"
@@ -115,5 +130,4 @@ def bodies(conn: sqlite3.Connection, pid: str, role_id: str) -> list[tuple[str, 
     kept = {} if role_id in NO_RULES else _accepted(conn, pid)
     if not kept:
         return []
-    files = [f"### {path}\n{r['body'].strip()}" for path, r in kept.items()]
-    return [("project-rules", "\n\n".join([HEAD, *files, END]))]
+    return [("project-rules", _block([(path, r["body"]) for path, r in kept.items()]))]

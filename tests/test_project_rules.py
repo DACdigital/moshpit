@@ -177,7 +177,7 @@ def test_characters_a_person_cannot_see_are_shown_escaped(client, database, code
 
 def test_a_path_with_characters_a_person_cannot_see_is_not_offered(client, code, read):  # noqa: F811
     bad = os.fsdecode(b"bad\xff")  # a name that is no UTF-8
-    for folder in ("ok", "a\u3164", "b\u200b", "c\nd", bad):
+    for folder in ("ok", "a\u3164", "b\u200b", "c\nd", "e\tf", bad):
         commit(code, f"{folder}/CLAUDE.md", "text\n")
     assert list(listed(client)) == ["ok/CLAUDE.md"]
 

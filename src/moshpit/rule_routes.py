@@ -38,8 +38,12 @@ class Picks(BaseModel):
 
 @router.post("", dependencies=[Person])
 def accept(aid: str, body: Picks, request: Request, conn: sqlite3.Connection = Conn) -> dict:
-    """The whole ticked set, each file with the id of the content the person saw."""
+    """The whole ticked set, each file with the id of the content the person saw. `files` is null when the set is
+    saved and the files cannot be read now."""
     project = _project(conn, aid)
     project_rules.accept(conn, project, {f.path: f.sha for f in body.files}, request.app.state.actor)
     conn.commit()
-    return {"files": project_rules.view(conn, project)}
+    try:
+        return {"files": project_rules.view(conn, project)}
+    except GateError:
+        return {"files": None}
