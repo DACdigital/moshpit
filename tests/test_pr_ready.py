@@ -6,6 +6,7 @@ import json
 
 import pytest
 
+from moshpit import audit
 from moshpit.flow import forge_flow
 from moshpit.integrations import forge as forge_calls
 from tests.test_flow import build_flow, build_one  # noqa: F401  (build_flow is a fixture)
@@ -60,6 +61,15 @@ NOT_NOW = {
 @pytest.mark.parametrize("change", NOT_NOW.values(), ids=NOT_NOW)
 def test_nothing_is_called(p, change):  # noqa: F811
     change(at_gate(p))
+    assert p.ready() is None and readies(p.gh) == 0 and p.gh.prs[0]["draft"] is True
+
+
+def test_no_ready_while_the_last_push_failed(p):  # noqa: F811
+    at_gate(p)
+    audit.record(p.conn, "p", "forge push", "task", "T-1",
+                 {"code": "REMOTE_FAILED", "text": "Not pushed: x", "commit": "b" * 40})
+    p.conn.commit()
+    p.sql("DELETE FROM approval")
     assert p.ready() is None and readies(p.gh) == 0 and p.gh.prs[0]["draft"] is True
 
 
