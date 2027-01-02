@@ -2,17 +2,19 @@
 
 import asyncio
 import json
+import threading
 
 import pytest
 
 from moshpit.gates.errors import GateError
+from moshpit.runs.manager import RunError
 from tests.test_flow import build_flow  # noqa: F401
 from tests.test_rounds import ARCH_CHANGE, CHANGE, refused, round_, rounds, started, to_architect, write  # noqa: F401
 from tests.test_rounds_faults import login_expires
 from tests.test_rounds_faults import QUESTION
 from tests.test_rounds_sign import behind_a_writer, card, ended, kept_notes, status, told, why_ended
 from tests.test_plan_kept_now import milestone, set_slots
-from tests.waiting import until
+from tests.waiting import WAIT_S, hold_open, until
 
 
 @pytest.fixture
@@ -380,10 +382,20 @@ def test_the_answer_to_a_planner_that_is_gone_starts_the_planner_of_the_round(si
     tools = planning(f)
     f.c.portal.call(tools.ask_batch, [QUESTION])
     stop(f, "planner")
+    go, first = threading.Event(), f.script.on["planner"]
+
+    async def planner(client, text, tools):  # its turn stays open: what else it is to get stays kept
+        await first(client, text, tools)
+        await hold_open(go, WAIT_S)
+
+    f.script.on["planner"] = planner
     [q] = f.approvals("stuck")
     f.ok(f.decide(q["id"], "answer", answer="Only the names."))
     until(lambda: len(f.planner) == 2, "planner again")
     assert "Only the names." in f.planner[-1] and "one milestone" in f.planner[-1] and status(f) == "plan"
+    until(lambda: not f.service.background, "the answer is dealt with")
+    assert not kept_answers(f)  # it is with this planner: it is not kept as a note to be told once more
+    go.set()
     plan_write(f, f.tools[-1], milestone(f.mid, name="Export"))
     assert status(f) == "closed"
 
@@ -506,3 +518,31 @@ def test_a_rejected_round_reaches_an_analyst_whose_session_is_not_open_yet(signi
     woken.result(timeout=30)
     until(lambda: told(f, "Only the names."), "the run that took over told")
     until(lambda: not kept_notes(f), "the note is with the analyst")
+
+
+def kept_answers(f):
+    return f.sql("SELECT step, args FROM held_step WHERE step IN ('_tell_asker', 'planner_note')")
+
+
+def test_an_answer_the_planner_of_the_round_cannot_be_told_is_kept(signing, monkeypatch):
+    f = signing
+    tools = planning(f)
+    f.c.portal.call(tools.ask_batch, [QUESTION])
+    mgr = f.service.get_mgr()
+    send, refused_once = mgr.send_message, []
+
+    async def send_message(pid, run_id, text, *args, **kw):
+        if text.startswith("Answer to Q-") and not refused_once:  # the answer itself, sent to the asker
+            refused_once.append(run_id)
+            raise RunError(409, "RUN_NOT_ACTIVE", "the run is ending")
+        return await send(pid, run_id, text, *args, **kw)
+
+    monkeypatch.setattr(mgr, "send_message", send_message)
+    [q] = f.approvals("stuck")
+    f.ok(f.decide(q["id"], "answer", answer="Only the names."))
+    until(lambda: refused_once, "the planner could not be told")
+    until(lambda: not f.service.background, "the answer is dealt with")
+    assert kept_answers(f) and not any("Only the names." in t for t in f.planner)
+    f.c.portal.call(f.service.replay_held)
+    until(lambda: any("Only the names." in t for t in f.planner), "planner told")
+    until(lambda: not kept_answers(f), "the answer is with the planner")
