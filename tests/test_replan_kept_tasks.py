@@ -107,7 +107,7 @@ def test_a_new_task_that_needs_no_card_is_not_held_with_the_older_ones(plan_db):
 
 def test_built_tasks_get_no_card_beside_a_new_task(plan_db):  # noqa: F811
     write(plan_db, FIRST)
-    for tid, status in (("T-1", "done"), ("T-2", "review")):
+    for tid, status in (("T-1", "done"), ("T-2", "backlog")):
         decide(plan_db, tid, "approve")
         set_status(plan_db, tid, status)
     write(plan_db, again(NEW, third=True))
