@@ -397,3 +397,21 @@ def test_a_kill_while_every_reader_waits_is_told(old, monkeypatch):
     f.until(lambda: _view(f)["state"] != "running", "the reading is over")
     assert not _rows(f, "SELECT id FROM run WHERE project_id = ?", AID)
     assert _view(f)["stopped"] is True
+
+
+def test_all_projects_and_the_project_name_the_unsigned_folder(old):
+    f = old
+    agents = Readers(f, held=True)
+
+    def named():
+        card = next(p for p in f.ok(f.c.get("/v1/overview"), 200)["projects"] if p["id"] == AID)
+        return card["unsigned"], f.ok(f.c.get(f"/v1/projects/{AID}"), 200)["unsigned"]
+
+    f.ok(f.c.post(URL, json={}), 201)
+    assert named() == (AID, AID)
+    f.until(lambda: agents.names, "a reader works")
+    f.ok(f.c.post(f"{URL}/stop"), 200)
+    _over(f, "stopped")
+    assert named() == (AID, AID)  # the reading is over, and still not signed
+    f.ok(f.c.post(f"/v1/attach/{AID}/skip"), 201)
+    assert named() == (None, None)

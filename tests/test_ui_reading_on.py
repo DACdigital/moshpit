@@ -5,6 +5,7 @@ as it was, also after moshpit is stopped in the middle of a reading and started 
 Skipped when playwright, a browser or ui/dist is missing."""
 
 import contextlib
+import os
 from pathlib import Path
 
 import pytest
@@ -24,6 +25,7 @@ DIST = Path(__file__).resolve().parents[1] / "ui" / "dist"
 DESKTOP = {"width": 1280, "height": 900}
 AID = "invoice-desk"
 OWN_PAGE = {"sec-fetch-site": "same-origin"}
+SHOTS = os.environ.get("MOSHPIT_SHOTS")
 
 
 @pytest.fixture(autouse=True)
@@ -200,3 +202,55 @@ def test_areas_read_without_a_line_are_not_called_nothing_read(browser, folder, 
         expect(page.get_by_role("heading", name="Nothing to sign")).to_be_visible()
         expect(page.get_by_role("heading", name="Nothing was read")).to_have_count(0)
         expect(page.get_by_role("button", name="Skip reading")).to_be_visible()
+
+
+def _shot(page, name, viewport):
+    if SHOTS:
+        page.screenshot(path=f"{SHOTS}/{name}-{viewport['width']}.png", full_page=True)
+
+
+@pytest.mark.parametrize("viewport", [PHONE, DESKTOP], ids=["phone", "desktop"])
+def test_a_person_finds_the_way_back_to_an_unsigned_project(browser, folder, tmp_path, viewport):  # noqa: F811
+    from playwright.sync_api import expect
+
+    app, _ = _app(tmp_path, tmp_path / "db" / "m.db", held=False)
+    with _served(app, browser, viewport) as (base, page):
+        _attach(base, page, folder)
+        page.goto(f"{base}/#/attach/{AID}")
+        page.get_by_role("button", name="Read all areas").click()
+        expect(page.get_by_text("3 of 3 areas read.")).to_be_visible()
+
+        page.goto(f"{base}/#/")
+        main = page.locator("main")
+        expect(main.get_by_text("Not signed yet")).to_be_visible()
+        expect(main.get_by_role("button", name="Start planning")).to_have_count(0)
+        _shot(page, "all-projects", viewport)
+        main.get_by_role("link", name="Invoice desk").click()
+        page.wait_for_url(lambda url: url.endswith(f"/attach/{AID}"))
+
+        back = main.get_by_role("link", name="Go back to what moshpit read")
+        for name in ("", "chat", "crew", "gates", "discovery"):
+            page.goto(f"{base}/#/p/{AID}/{name}")
+            expect(main.get_by_text("This project is not signed yet.")).to_be_visible()
+            expect(back).to_be_visible()
+            expect(main.get_by_role("button")).to_have_count(0)
+        expect(page.get_by_role("button", name="CROWD CONTROL")).to_have_count(0)
+        page.goto(f"{base}/#/p/{AID}")
+        expect(back).to_be_visible()
+        _shot(page, "project-home", viewport)
+        for name in ("notes", "audit"):  # both work before the signature: the line stands above the page
+            page.goto(f"{base}/#/p/{AID}/{name}")
+            expect(back).to_be_visible()
+            expect(main.get_by_role("heading", level=1)).to_be_visible()
+        back.click()
+        page.wait_for_url(lambda url: url.endswith(f"/attach/{AID}"))
+
+        page.get_by_role("link", name="Check what was read and sign").click()
+        page.get_by_role("button", name="Sign it").click()
+        page.wait_for_url(lambda url: "/built" not in url)
+        page.goto(f"{base}/#/p/{AID}")
+        expect(page.get_by_role("heading", name="Invoice desk").first).to_be_attached()
+        expect(page.get_by_text("This project is not signed yet.")).to_have_count(0)
+        page.goto(f"{base}/#/")
+        expect(main.get_by_role("link", name="Invoice desk")).to_be_visible()
+        expect(main.get_by_text("Not signed yet")).to_have_count(0)
