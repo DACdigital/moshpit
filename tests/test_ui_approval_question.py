@@ -296,7 +296,7 @@ def test_a_scenarios_card_does_not_offer_the_spec_as_the_full_plan(serve, browse
     base_url, _, _ = serve([("spec", {"item_id": "R-9", "kind": "scenarios"})], decide=passed_on(PLAIN))
     page, card = opened(browser, base_url, "approvals", SIZES[1])
     try:
-        assert PLAIN["why"] in card.inner_text()
+        assert OTHER in card.inner_text()  # the options are on the card, the link to the spec is not
         assert card.get_by_role("button", name="Read the full plan").count() == 0
     finally:
         page.close()
