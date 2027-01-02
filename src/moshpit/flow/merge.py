@@ -10,7 +10,7 @@ from typing import NoReturn
 import yaml
 
 from moshpit import audit, db, push_scan, sync
-from moshpit.flow import acceptance, checks, forge_flow, hygiene, merge_guard, po, reviewed, scenario_change, team_findings
+from moshpit.flow import acceptance, checks, forge_flow, hygiene, known_red, merge_guard, po, reviewed, scenario_change, team_findings
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import REPO_LOCK, branch_sha, git, git_bytes, head
 from moshpit.gates import approvals, tasks
@@ -488,6 +488,7 @@ def finish_merged(conn, project: dict, task: dict, merge_commit: str, *, keep: b
     audit.record(conn, pid, "merged task", "task", tid, {"commit": merge_commit, "branch": task["branch"]},
                  actor_type=actor_type, actor_id=actor_id)
     team_findings.merged(conn, pid, tid, merge_commit)
+    known_red.merged(conn, pid, tid)
     removed = True
     try:
         folders = WorktreeManager(repo, project["worktree_dir"], project["main_branch"])

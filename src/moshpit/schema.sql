@@ -860,3 +860,19 @@ CREATE TABLE IF NOT EXISTS reading_run (
   n INTEGER NOT NULL,
   PRIMARY KEY (project_id, run_id)
 );
+
+-- Red tests a person accepted (schema 58, flow/known_red.py): a check passes with them. The list only gets shorter.
+CREATE TABLE IF NOT EXISTS red_accept (
+  project_id TEXT PRIMARY KEY REFERENCES project(id),
+  command TEXT NOT NULL,  -- the test and setup command of the run the list came from: it holds for these only
+  setup TEXT,
+  names TEXT NOT NULL,  -- a JSON list
+  accepted_by TEXT NOT NULL,
+  accepted_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS red_seen (
+  project_id TEXT NOT NULL REFERENCES project(id),
+  ref TEXT NOT NULL,  -- a test_result uid, or "merge:<task id>" for the latest merge check of a task
+  names TEXT NOT NULL,  -- a JSON list
+  PRIMARY KEY (project_id, ref)
+);
