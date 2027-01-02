@@ -412,6 +412,13 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None, *, merge_on_git
                            "runs", "Look")
             return act("start_design", "Start the design", "The designer's last run saved no screen." if versions
                        else "The designer makes the first mockups.", "design", "Start")
+        if phase == "build" and not busy and not auto and not planned() and not rounds.open_round(conn, pid) \
+                and future.came_with_code(conn, p["repo_path"]):
+            # the person chooses what moshpit works on next on the "Where next?" page: for a project that came in
+            # with its code and has no round, no plan and nothing running, that page is the next step
+            return act("where_next", "Where next?",
+                       "The lead proposes directions from what it read. You pick, and nothing is built until you do.",
+                       "where-next", "Open")
         setup = buildstart.setup_text(conn, pid)
         unrun = acceptance.command_wait(conn, p) if not setup and phase == "build" else None
         setup = setup or unrun

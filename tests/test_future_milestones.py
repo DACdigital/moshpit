@@ -74,6 +74,38 @@ def test_a_person_keeps_a_milestone_for_later(planned):
     assert "goal" not in milestones(planned)["M1"]
 
 
+def test_a_second_keep_under_the_same_name_keeps_it_once(planned):
+    """A double tick or a second tab: a keep under a name already kept for later returns the one row, not a second."""
+    first = add(planned)["id"]
+    assert add(planned)["id"] == first
+    assert [m for m in milestones(planned) if milestones(planned)[m]["name"] == "Export"] == [first]
+
+
+def test_a_keep_of_the_same_name_as_an_empty_planned_milestone_is_its_own_row(planned):
+    """The planner's empty milestone has no goal: it is no keep for later, so a keep under its name is a new row."""
+    write(planned, {"milestones": [*BASE["milestones"], {"id": "M7", "name": "Export", "items": []}]})
+    assert add(planned)["id"] != "M7"
+
+
+def test_a_keep_of_the_same_name_as_a_filled_milestone_is_its_own_row(planned):
+    """M3 is on the roadmap with its items now: it is planned work, so a keep under its name is a new row."""
+    add(planned)  # M3 Export, kept for later
+    write(planned, {"milestones": [{"id": "M3", "name": "Export", "items": [item("R-9")]}]},
+          Scope(new_in=frozenset({"M3"})))
+    assert add(planned)["id"] != "M3"
+
+
+def test_a_keep_of_the_same_name_as_a_milestone_with_an_open_round_is_its_own_row(planned):
+    """M3 has an open round: it is work under way, so a keep under its name is a new row."""
+    add(planned)  # M3 Export, kept for later
+    conn, project = planned
+    conn.execute("INSERT INTO milestone_round (project_id, number, milestone_id, status, seen, created_at, updated_at)"
+                 " VALUES (?, 1, 'M3', 'questions', '{}', '2026-12-30T00:00:00+00:00', '2026-12-30T00:00:00+00:00')",
+                 (project["id"],))
+    conn.commit()
+    assert add(planned)["id"] != "M3"
+
+
 @pytest.mark.parametrize("sql, code", [
     ("UPDATE project SET current_phase = 'design'", "WRONG_PHASE"),
     ("DELETE FROM roadmap_item", "NO_PLAN"),

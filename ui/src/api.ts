@@ -284,15 +284,16 @@ export type RoadmapDraftPhase = {
 }
 export type RoadmapDraftStructured = { phases: RoadmapDraftPhase[] }
 export type RoadmapView = {
-  acceptance_on?: boolean; phases: RoadmapPhase[]; draft?: RoadmapDraft | null; draft_structured?: RoadmapDraftStructured | null
+  acceptance_on?: boolean; came_with_code?: boolean; phases: RoadmapPhase[]; draft?: RoadmapDraft | null; draft_structured?: RoadmapDraftStructured | null
 }
 /** One line of the "What's built" page a direction was read from. */
 export type DirectionsSource = { id: string; text: string; by: string }
 /** One direction the lead proposed, or one milestone split out of a person's wish. */
 export type DirectionItem = { name: string; goal: string; features: string[]; sources: DirectionsSource[] }
-/** The "Where next?" question and answer: the request open or answered, the person's wish if any, and what the lead
- * proposed. A project that was never asked has a null request, an empty wish and no directions. */
-export type DirectionsView = { request: string | null; wish: string; answered: boolean; directions: DirectionItem[] }
+/** The "Where next?" question and answer: the request open or answered, the person's wish if any, what the lead
+ * proposed, and `failed` with its `reason` when the lead could not answer. A project that was never asked has a null
+ * request, an empty wish and no directions. */
+export type DirectionsView = { request: string | null; wish: string; answered: boolean; failed: boolean; reason: string; directions: DirectionItem[] }
 
 export interface OrderRow {
   id: string; title: string; place: number; functionality: string; milestone: string

@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field
 
 from moshpit.flow import merge_hold
 from moshpit import audit
-from moshpit.flow import acceptance, discovery, go_ahead, order_move, order_view, plan, po, roadmap_draft
+from moshpit.flow import acceptance, discovery, future, go_ahead, order_move, order_view, plan, po, roadmap_draft
 from moshpit.flow.gitio import REPO_LOCK, commit_paths, git, snapshot
 from moshpit.flow.gitio import head as commit_head
 from moshpit.flow.routes import Conn, _proj
@@ -186,9 +186,12 @@ def draft(repo: Path | str) -> dict | None:
 def roadmap_view(pid: str, request: Request, c: sqlite3.Connection = Conn):
     project = _proj(request, c, pid)
     view = build(c, request.app.state.runs.data_dir, pid)
+    # the "Where next?" button: only a project that came in with its code has that page to go to
     if view["phases"]:
-        return {**view, "acceptance_on": acceptance.settings(project)["on"], "draft": None, "draft_structured": None}
-    return {**view, "draft": draft(project["repo_path"]), "draft_structured": roadmap_draft.read(project)}
+        return {**view, "acceptance_on": acceptance.settings(project)["on"], "came_with_code":
+                future.came_with_code(c, project["repo_path"]), "draft": None, "draft_structured": None}
+    return {**view, "came_with_code": future.came_with_code(c, project["repo_path"]), "draft":
+            draft(project["repo_path"]), "draft_structured": roadmap_draft.read(project)}
 
 
 # Reorder -------------------------------------------------------------------------------

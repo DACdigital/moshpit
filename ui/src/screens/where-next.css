@@ -24,7 +24,11 @@
 .wn-row .wy { display: block; margin: 3px 0 7px; font-size: 14px; color: var(--text-2); line-height: 1.4; }
 .mt { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 .mt .sx { font-size: 13px; color: var(--text-2); }
-.wn-src { font-size: 12px; color: var(--text-2); border: 1px solid var(--seam-soft); border-radius: 999px; padding: 1px 8px; }
+
+/* the lead did not answer: the page stops waiting and says so, with the reason and the way back in */
+.wy-fail { border-color: var(--seam); }
+.wy-fail p { margin: 6px 0; }
+.wy-fail .built-acts { margin-top: 10px; }
 
 /* the kept list and the quiet text around it */
 .mu { font-size: 14px; color: var(--text-2); }
