@@ -115,6 +115,23 @@ def test_going_back_to_a_refused_text_asks_nothing(plan_db):  # noqa: F811
     assert status(plan_db, "T-1") == "spec" and "T-1" not in str(changed_cards(plan_db))
 
 
+@pytest.mark.parametrize("over", ["approved", "reject-reversed"])
+def test_a_no_that_was_taken_back_counts_no_more(plan_db, over):  # noqa: F811
+    refuse(plan_db, "human" if over == "approved" else "lead")
+    conn = plan_db[0]
+    if over == "approved":  # a person approves the new text
+        write(plan_db, again(NEW))
+        card = conn.execute("SELECT id FROM approval WHERE status = 'open' AND json_extract(payload, '$.changed')")
+        approvals.decide(conn, EventBus(), "demo", card.fetchone()["id"], "approve", decider_kind="human",
+                         decider_id="po")
+    else:
+        card = conn.execute("SELECT id FROM approval WHERE status = 'rejected'").fetchone()["id"]
+        approvals.reverse(conn, EventBus(), "demo", card, decider_id="po")
+    set_rules(conn, "demo", ("spec", "auto", None, None), default="auto")
+    write(plan_db, again(NEWER))
+    assert status(plan_db, "T-1") == "ready"
+
+
 def test_a_later_replan_keeps_the_card_of_a_refused_task_for_a_person(plan_db):  # noqa: F811
     refuse(plan_db, "human")
     write(plan_db, again(NEW, third=True))
