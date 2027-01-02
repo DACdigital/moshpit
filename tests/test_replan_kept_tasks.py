@@ -25,6 +25,7 @@ def roadmap(spec, *tasks):
 
 
 OLD, NEW = "1. add works.\n2. help lists add.", "1. add works.\n2. help lists add first."
+NEWER = "1. add works.\n2. help lists add last."
 FIRST = roadmap(OLD, task("a", "1"), task("b", "2"))
 
 
@@ -108,7 +109,8 @@ def test_going_back_to_a_refused_text_asks_nothing(plan_db):  # noqa: F811
     decide(plan_db, "T-1", "reject")
     decide(plan_db, "T-2", "approve")
     write(plan_db, again(NEW))
-    decide(plan_db, "T-1", "reject")
+    card = plan_db[0].execute("SELECT id FROM approval WHERE status = 'open'").fetchone()["id"]
+    approvals.decide(plan_db[0], EventBus(), "demo", card, "reject", decider_kind="human", decider_id="po", note="n")
     write(plan_db, again(OLD, third=True))
     assert status(plan_db, "T-1") == "spec" and "T-1" not in str(changed_cards(plan_db))
 
@@ -117,7 +119,7 @@ def test_a_later_replan_keeps_the_card_of_a_refused_task_for_a_person(plan_db): 
     refuse(plan_db, "human")
     write(plan_db, again(NEW, third=True))
     set_rules(plan_db[0], "demo", ("spec", "auto", None, None), default="auto")
-    write(plan_db, again(NEW + "\n3. more.", third=True))
+    write(plan_db, again(NEWER, third=True))
     assert status(plan_db, "T-1") == "spec"
 
 
@@ -173,7 +175,7 @@ def test_what_moshpit_added_to_a_task_stays(plan_db):  # noqa: F811
 
 @pytest.mark.parametrize("spec, cards, states", [
     (NEW, ["T-2", "T-3"], ["spec", "spec", "spec"]),   # the sent back and the ready one wait for the new text
-    (OLD, ["T-1", "T-3"], ["spec", "ready", "spec"]),  # only the sent back one has no card left
+    (OLD, ["T-3"], ["spec", "ready", "spec"]),         # the refused text stands: nothing is asked again
 ], ids=["spec-changed", "spec-unchanged"])
 def test_which_older_task_gets_a_card_beside_a_new_task(plan_db, spec, cards, states):  # noqa: F811
     write(plan_db, FIRST)
@@ -217,7 +219,7 @@ def test_tasks_of_a_rejected_changed_spec_get_a_card_again(plan_db):  # noqa: F8
     card = conn.execute("SELECT id FROM approval WHERE status = 'open'").fetchone()
     approvals.decide(conn, EventBus(), "demo", card["id"], "reject", decider_kind="human", decider_id="po", note="n")
     set_status(plan_db, "T-1", "backlog")  # the rejected card names T-1; T-2 is only in its held list
-    write(plan_db, again(NEW, third=True))
+    write(plan_db, again(NEWER, third=True))
     held = conn.execute("SELECT json_extract(payload, '$.held_tasks') FROM approval WHERE status = 'open'"
                         " AND json_extract(payload, '$.changed')").fetchone()
     assert held and held[0] == '["T-2"]'
@@ -229,6 +231,8 @@ def left(db, spec=NEW, how="human", rule="human"):
     refuse(db, how)
     conn = db[0]
     set_rules(conn, "demo", ("spec", "human", None, None))
+    if "T-2" in open_cards(db):
+        decide(db, "T-2", "approve")
     write(db, again(spec, third=True))
     conn.execute("DELETE FROM approval WHERE status = 'open' AND json_extract(payload, '$.changed')")
     conn.commit()
@@ -245,7 +249,7 @@ def look(db, times=2):  # the later looks add nothing
     ("SELECT 1", ["T-1"]),
     ("UPDATE spec SET status = 'draft'", []),                            # the planner has it again
     ("DELETE FROM approval WHERE task_id = 'T-1'", []),                  # nobody refused it
-    ("DELETE FROM audit_event WHERE action = 'wrote plan'", []),         # what was refused cannot be read
+    ("UPDATE project SET repo_path = '/nowhere'", []),                    # what was refused cannot be read
 ], ids=["left", "spec-draft", "no-card", "text-unknown"])
 def test_a_task_left_in_spec_gets_one_card(plan_db, change, cards):  # noqa: F811
     left(plan_db)
@@ -286,7 +290,7 @@ def test_no_note_without_a_card(plan_db, rule, fails):  # noqa: F811
 def test_the_note_leaves_when_the_text_is_replaced(plan_db):  # noqa: F811
     left(plan_db)
     look(plan_db)
-    write(plan_db, again(NEW + "\n3. more.", words="Newest", third=True))
+    write(plan_db, again(NEWER, words="Newest", third=True))
     assert tasks_of(plan_db)["T-1"][1] == "Newest a.\n\nSpec: .moshpit/specs/R-1.md"
 
 

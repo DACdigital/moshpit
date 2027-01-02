@@ -3,7 +3,6 @@ card that releases them, so none of them is left in spec with nothing to move it
 
 import copy
 
-from moshpit.gates import approvals
 from tests.flow_env import until
 
 FIRST = {"title": "Add", "owns": ["add.py"], "description": "Keep USAGE unchanged.", "role": "backend-dev"}
@@ -46,16 +45,8 @@ def test_a_rejected_task_is_released_by_the_new_spec(build_api):
         assert "List add in USAGE." in text and "unchanged" not in text and "Spec: .moshpit/specs/R-1.md" in text
 
 
-def stuck_by_an_earlier_version(f):
-    """The state the fault left: the card of T-1 was rejected, a later card approved the spec, T-1 got none."""
-    with f.c.app.state.flow.conn() as c:
-        approvals.raise_gate(c, f.c.app.state.bus, "demo", "spec", "Approve changed spec R-1", role="planner",
-                             payload={"item_id": "R-1", "changed": True, "held_tasks": []})
-
-
 def test_a_task_already_left_in_spec_gets_a_card_at_server_start(build_api):
     client, f = build_api()
-
     plans = [V1]
 
     async def planner(c, text, tools):
@@ -67,15 +58,19 @@ def test_a_task_already_left_in_spec_gets_a_card_at_server_start(build_api):
         f.ok(f.post("/planning/start"), 201)
         first = until(lambda: list(open_specs(f)), "the spec card", observe=f.why_no_plan)[0]
         f.ok(f.decide(first, "reject", note="No."))
-        stuck_by_an_earlier_version(f)
-        later = next(iter(open_specs(f)))
-        f.ok(f.decide(later))
+        plans.append(second_version())
+        f.ok(f.post("/planning/start"), 201)
+        cards = until(lambda: len(open_specs(f)) == 2 and list(open_specs(f).values()), "two cards",
+                      observe=f.why_no_plan)
+        with f.c.app.state.flow.conn() as c:  # an earlier version raised no card for the older task
+            c.execute("DELETE FROM approval WHERE json_extract(payload, '$.changed')")
+            c.commit()
+        f.ok(f.decide(next(a["id"] for a in cards if a["task_id"] == "T-2")))
         assert f.task("T-1")["status"] == "spec" and not open_specs(f)
 
         f.c.portal.call(f.c.app.state.flow.start_queue_at_boot)
         cards = until(lambda: list(open_specs(f).values()), "a card for T-1")
-        assert cards[0]["task_id"] == "T-1"
-        assert "The spec of R-1 was rewritten" in f.task("T-1")["description"]
+        assert cards[0]["task_id"] == "T-1" and cards[0]["mode"] == "human"
         f.c.portal.call(f.c.app.state.flow.start_queue_at_boot)  # the next start adds nothing
         f.ok(f.decide(cards[0]["id"]))
         assert f.task("T-1")["status"] == "ready" and not open_specs(f)

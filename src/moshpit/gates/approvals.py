@@ -695,7 +695,7 @@ def lead_rejects(conn, pid: str, phase: str) -> tuple[int, str | None]:
 
 def human_only(gate: str, payload: dict, autonomous: bool = False) -> bool:
     """A card of the chat, a proposal the lead passed on, new dependencies (D-29), blocking PO questions, a design or
-    Discovery gate after the lead's rejections, a merge with scenarios a person waived and a merge that changes the
+    Discovery gate after the lead's rejections, a spec card that holds a task a person refused, a merge with scenarios a person waived and a merge that changes the
     project's own setup (merge_guard.config_changes) always go to the
     human (the PO), whatever the rules and the autonomy mode say. Only the human can decide them. A merge that went
     through the mobile check, changes files that steer the test run or changes scenarios of an earlier item, is the
@@ -711,6 +711,8 @@ def human_only(gate: str, payload: dict, autonomous: bool = False) -> bool:
     if gate == "role":  # a prompt change the lead may not decide (routing.settle_prompt), or a role that needs a person
         return bool((payload.get("prompt") or {}).get("human") or (payload.get("new_role") or {}).get("why_person"))
     if gate == "proposal" and _round_of_a_person(payload):
+        return True
+    if gate == "spec" and payload.get("person_refused"):  # only a person takes back a person's no (flow/plan.py)
         return True
     return (gate in ("dependency", "scenario_change") or (gate == "proposal" and bool(payload.get("for_person") or payload.get("card"))) or (gate == "question" and bool(payload.get("blocking")))
             or (gate == "phase" and bool(payload.get("override") or payload.get("lead_rounds")))
