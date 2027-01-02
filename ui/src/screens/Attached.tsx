@@ -41,6 +41,8 @@ export default function Attached() {
   const reading = rq.data?.on ? rq.data : null  // null: reading is not switched on, and this page only starts
   const open = looking || (d.state === 'reading' && reading !== null)  // before the yes
   const started = !!reading?.state
+  const over = d.state === 'reading' && started && reading?.state !== 'running'
+  const nothing = over && !reading?.stored  // nothing to sign: skipping is the way on, beside reading again
   const noteText = note ?? (d.note ?? '')
   const save = () => noteRun.run(async () => {
     await api.saveAttachNote(d.id, noteText)
@@ -71,7 +73,7 @@ export default function Attached() {
       {d.state === 'reading' && !open && <p className="note">moshpit is working on this folder elsewhere; this page only looks.</p>}
       {(d.state === 'to_sign' || d.state === 'signed') && <p className="note">This folder is signed in.</p>}
       {rq.error && <ErrorBox error={rq.error} />}
-      {d.state === 'reading' && started && reading?.state !== 'running' &&
+      {over && !nothing &&
         <p><Link className="btn btn-go" to={`/attach/${d.id}/built`}>Check what was read and sign</Link></p>}
 
       <div className="attach">
@@ -138,8 +140,8 @@ export default function Attached() {
               <button className="btn btn-go" disabled={noteRun.busy || noteText.trim() === (d.note ?? '')} onClick={save}>Save note</button>
             </section>
 
-            {!started && <section className="panel attach-start" aria-label="Start">
-              <h2>{reading ? 'I know this project' : 'Start'}</h2>
+            {(!started || nothing) && <section className="panel attach-start" aria-label="Start">
+              <h2>{nothing ? 'Nothing was read' : reading ? 'I know this project' : 'Start'}</h2>
               <p>moshpit starts without reading the whole project. The agents read only the part they change. This adds a
                 .moshpit folder to your project and commits it. If the project has no git name yet, moshpit sets one for it.</p>
               {skipRun.error && <p className="errbox" role="alert">{skipRun.error}</p>}

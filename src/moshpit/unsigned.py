@@ -26,10 +26,12 @@ _WAITING = "('reading', 'to_sign')"
 _OPEN = re.compile(r"/notes|/runs/[^/]+/(stop|interrupt)")
 
 
-def folder_waits(conn: sqlite3.Connection, path: str) -> bool:
+def folder_waits(conn: sqlite3.Connection, path: str, own: str = "") -> bool:
     """True when `path`, resolved, is a folder that nobody signed for, lies inside one, or belongs to the same git
-    repository: a write there would be a write into that folder or its repository."""
-    waiting = [Path(r[0]) for r in conn.execute(f"SELECT repo_path FROM attach WHERE state IN {_WAITING}")]
+    repository: a write there would be a write into that folder or its repository. `own`: the attach row that is
+    being signed or skipped, which does not count."""
+    waiting = [Path(r[0]) for r in conn.execute(f"SELECT repo_path FROM attach WHERE state IN {_WAITING} AND id != ?",
+                                                (own,))]
     folder = Path(path)
     if any(folder.is_relative_to(w) for w in waiting):
         return True

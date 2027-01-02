@@ -9,7 +9,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
-from moshpit import audit
+from moshpit import audit, built_store
 from moshpit.flow import reading
 from moshpit.flow.areas import cut
 from moshpit.flow.attach import commit_files
@@ -41,7 +41,7 @@ def view(conn: sqlite3.Connection, aid: str, areas_before: list[tuple[str, int]]
         areas = [{"name": a["name"], "files": len(a["files"]), "state": a["state"], "opened": a["opened"]}
                  for a in reading.areas(conn, aid)]
     return {"on": True, "state": state, "areas": areas, "cost_usd": reading.spent_usd(conn, aid), "limit_usd": limit,
-            "price_usd": PRICE_USD}
+            "stored": bool(built_store.lines(conn, aid)), "price_usd": PRICE_USD}
 
 
 def make_project(conn: sqlite3.Connection, attach: sqlite3.Row, repo: Path, types: list[str] | None,

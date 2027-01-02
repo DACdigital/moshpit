@@ -433,6 +433,7 @@ export interface FirstTestRun {
 export interface ReadingView {
   on: boolean; state?: 'running' | 'stopped' | 'done' | null; cost_usd?: number; limit_usd?: number;
   areas?: { name: string; files: number; state: string | null; opened: number }[];
+  stored?: boolean;  // a line of "What's built" is stored: there is something to sign
   price_usd?: { reader: number[]; check: number[]; join: number };
 }
 

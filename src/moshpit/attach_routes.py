@@ -13,7 +13,7 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, Field, field_validator
 
-from moshpit import audit, db, notes, unsigned
+from moshpit import audit, built_store, db, notes, unsigned
 from moshpit.db import now
 from moshpit.flow import discovery, first_tests
 from moshpit.flow.attach import commit_files, read_state, top
@@ -202,10 +202,13 @@ def close(conn: sqlite3.Connection, pid: str, aid: str, actor: str, state: str =
     audit.record(conn, pid, action, "project", pid, {}, actor_id=actor)
 
 
-def ready_to_write(request: Request, row: sqlite3.Row, advice: str = "add it as a project instead") -> Path:
+def ready_to_write(conn: sqlite3.Connection, request: Request, row: sqlite3.Row,
+                   advice: str = "add it as a project instead") -> Path:
     """The folder of an attach row, when moshpit's own files may be committed there now.
     `advice`: what to say to do when the folder has `.moshpit/` already."""
     repo = _folder(request, row["repo_path"])
+    if unsigned.folder_waits(conn, str(repo), own=row["id"]):  # asked at the attach too; a reading may start since
+        raise GateError(409, unsigned.CODE, unsigned.MESSAGE)
     _refuse_moshpit(repo, advice)
     try:
         switched = register_branch(repo) != row["branch"]
@@ -245,15 +248,16 @@ def write_files(request: Request, row: sqlite3.Row, repo: Path, built: str | Non
 async def skip(aid: str, request: Request, conn: sqlite3.Connection = Conn) -> dict:
     """The person's "Skip reading". `async` with no await: two requests cannot both write."""
     row = _row(conn, aid)
-    # 'reading' with nothing stored and nothing under way: a first start that failed
+    # 'reading' that is over or never began, with no line stored: there is nothing to sign, so it may be skipped
     unread = (row["state"] == "reading" and not request.app.state.readers.busy(aid)
-              and not conn.execute("SELECT 1 FROM reading WHERE project_id = ?", (aid,)).fetchone())
+              and not conn.execute("SELECT 1 FROM reading WHERE project_id = ? AND state = 'running'", (aid,)).fetchone()
+              and not built_store.lines(conn, aid))
     if row["state"] != "looking" and not unread:
         raise GateError(409, "ATTACH_STATE", f"this folder is '{row['state']}'; there is no reading to skip")
-    repo = ready_to_write(request, row)
+    repo = ready_to_write(conn, request, row)
     taken = [(p["id"], p["repo_path"]) for p in
              conn.execute("SELECT id, repo_path FROM project WHERE id = ? OR repo_path = ?", (aid, str(repo)))]
-    if taken and not (unread and taken == [(aid, str(repo))]):  # the failed start's own rows
+    if taken and not (unread and taken == [(aid, str(repo))]):  # the rows that the start of the reading made
         raise GateError(409, "PROJECT_EXISTS", "a project with this name or folder is already there")
     write_files(request, row, repo)
     actor = request.app.state.actor

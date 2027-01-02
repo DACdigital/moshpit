@@ -282,3 +282,38 @@ def test_the_note_can_be_written_while_the_project_is_read(old):
 def test_a_reading_of_an_unknown_folder_is_not_found(old):
     _refused(old.c.get("/v1/attach/nothing/reading"), 404, "ATTACH_NOT_FOUND")
     _refused(old.c.post("/v1/attach/nothing/reading/stop"), 404, "ATTACH_NOT_FOUND")
+
+
+@pytest.mark.parametrize("how", ["stop", "stop-all", "no report"])
+def test_a_reading_that_stored_no_line_can_be_skipped(old, how):
+    f = old
+    agents = Readers(f, held=how != "no report")
+    if how == "no report":  # every reader ends without a report
+        async def silent(client, text, run_tools):
+            pass
+
+        f.script.on["code-reader"] = silent
+    f.ok(f.c.post(URL, json={}), 201)
+    if how == "stop":
+        f.until(lambda: agents.names, "a reader works")
+        f.ok(f.c.post(f"{URL}/stop"), 200)
+    elif how == "stop-all":
+        f.until(lambda: agents.names, "a reader works")
+        f.ok(f.c.post("/v1/stop-all"), 200)
+    f.until(lambda: _view(f)["state"] != "running", "the reading is over")
+    assert _view(f)["stored"] is False
+    f.ok(f.c.post(f"/v1/attach/{AID}/skip"), 201)
+    assert _rows(f, "SELECT state FROM attach WHERE id = ?", AID) == [("skipped",)]
+    assert _rows(f, "SELECT current_phase FROM project WHERE id = ?", AID) == [("build",)]
+    assert (f.folder / ".moshpit").is_dir()
+
+
+def test_a_reading_that_runs_or_stored_a_line_is_not_skipped(old):
+    f = old
+    agents = Readers(f, held=True)
+    f.ok(f.c.post(URL, json={}), 201)
+    _refused(f.c.post(f"/v1/attach/{AID}/skip"), 409, "ATTACH_STATE")
+    agents.release()
+    assert _over(f)["stored"] is True
+    _refused(f.c.post(f"/v1/attach/{AID}/skip"), 409, "ATTACH_STATE")
+    assert not (f.folder / ".moshpit").exists()

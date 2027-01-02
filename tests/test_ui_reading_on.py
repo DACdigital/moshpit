@@ -158,3 +158,24 @@ def test_a_reading_goes_on_after_a_restart_and_nothing_else_starts(browser, fold
     assert _checksum(folder) == before
     assert _rows(app, "SELECT DISTINCT a.role_id FROM run r JOIN agent a ON a.project_id = r.project_id AND"
                       " a.id = r.agent_id WHERE r.project_id = ?", AID) == [("reader",)]
+
+
+@pytest.mark.parametrize("viewport", [PHONE, DESKTOP], ids=["phone", "desktop"])
+def test_a_person_skips_a_reading_that_stored_nothing(browser, folder, tmp_path, viewport):  # noqa: F811
+    from playwright.sync_api import expect
+
+    app, _ = _app(tmp_path, tmp_path / "db" / "m.db", held=True)
+    with _served(app, browser, viewport) as (base, page):
+        _attach(base, page, folder)
+        page.goto(f"{base}/#/attach/{AID}")
+        page.get_by_role("button", name="Read all areas").click()
+        skip = page.get_by_role("button", name="Skip reading")
+        expect(page.get_by_role("button", name="Stop and use what is read")).to_be_visible()
+        expect(skip).to_have_count(0)
+        page.get_by_role("button", name="Stop and use what is read").click()
+        expect(skip).to_be_visible()
+        expect(page.get_by_role("link", name="Check what was read and sign")).to_have_count(0)
+        skip.click()
+        page.wait_for_url(lambda url: url.endswith(f"/p/{AID}"))
+    assert (folder / ".moshpit").is_dir() and run_git(folder, "status", "--porcelain") == ""
+    assert _rows(app, "SELECT state FROM attach WHERE id = ?", AID) == [("skipped",)]
