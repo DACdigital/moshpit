@@ -177,6 +177,8 @@ def ready_for_review(conn: sqlite3.Connection, project: dict, task_id: str, *, r
     mode, task = _wanted(conn, project), _fresh(conn, project, {"id": task_id})
     if mode is None or not mode.on or task.get("forge_state") != "pr_open" or task["status"] != "review":
         return None
+    if any(n["id"] == task_id for n in task_push.not_pushed(conn, project["id"])):
+        return None  # the last push of the task did not land: the next push that works asks again
     if not reopened and task["forge_error"] == PR_FAILED and _last(conn, project["id"], task_id).get("reason") == forge.CLOSED:
         return None
     return mark_pr_ready(conn, project, task, runner=runner)
