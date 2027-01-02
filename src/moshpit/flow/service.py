@@ -3420,9 +3420,10 @@ class FlowService:
                                               if rebase else blocked or earlier or None)
         return {"passed": passed, "results": results, "next": restarted}
 
-    async def _send_back(self, pid: str, tid: str, text: str, stuck_note: str | None = None, by: str | None = None) -> str:
+    async def _send_back(self, pid: str, tid: str, text: str, stuck_note: str | None = None, by: str | None = None,
+                         refused: tuple[str, str] | None = None) -> str:
         with self._working(pid, tid):
-            return await self._send_back_step(pid, tid, text, stuck_note, by=by)
+            return await self._send_back_step(pid, tid, text, stuck_note, by=by, refused=refused)
 
     async def send_tests_back(self, pid: str, tid: str, reason: str, agent_id: str) -> str:
         """The lead sends wrong acceptance tests back to the test-agent, with a reason for the audit log. Only the test
@@ -3488,11 +3489,20 @@ class FlowService:
         return approvals.withdraw_gates_with_tests(c, pid, tid, note=f"the acceptance tests of {tid} are changed")
 
     async def _send_back_step(self, pid: str, tid: str, text: str, stuck_note: str | None = None,
-                              tests_back: str | None = None, by: str | None = None) -> str:
+                              tests_back: str | None = None, by: str | None = None,
+                              refused: tuple[str, str] | None = None) -> str:
         """Failed checks or a review with changes: back to building and the builder works on it again.
-        `tests_back`: the reason of a send-back that counts for the test task; `by`: the lead, when it asked."""
-        gave_up = None
+        `tests_back`: the reason of a send-back that counts for the test task; `by`: the lead, when it asked.
+        `refused`: (code, reason) of a refused merge request. The same code for the same commit of the branch a second
+        time stops the task."""
+        gave_up = head = None
+        again = False
         with self.conn() as c:
+            if refused and (branch := tasks.get(c, pid, tid)["branch"]):
+                head = approvals.branch_commit(self.project(c, pid)["repo_path"], branch)
+                # Read before the status: the row and the move to building are stored together, so a second refusal of
+                # the same moment finds the task building and leaves it.
+                again = head is not None and retry.sent_back_for(c, pid, tid, refused[0], head)
             t = tasks.get(c, pid, tid)
             if t["status"] != "review":
                 return "unchanged"
@@ -3502,6 +3512,12 @@ class FlowService:
             if fails + clashes >= self.max_test_failures:
                 gave_up = " and ".join([f"{fails} failed test runs"] * bool(fails or not clashes) + [
                     f"{clashes} merge check{'s' * (clashes > 1)} that found a conflict"] * bool(clashes)) + (f". {stuck_note}" if stuck_note else "")
+        if again and refused:
+            await self.review_step_failed(
+                pid, tid, refused[0], f"The merge was refused again and branch {t['branch']} has no new commit, so the "
+                "builder is not started again. Change the branch so that it passes, commit, then retry the review. "
+                f"The refusal: {refused[1]}", kind="merge_request")
+            return "stuck"
         if gave_up:  # the one stuck path: the card cause, the audit row and one notice to the lead
             await self.review_step_failed(pid, tid, "TEST_FAILURES", gave_up)
             return "stuck"
@@ -3515,6 +3531,9 @@ class FlowService:
             if tests_back:
                 audit.record(c, pid, retry.TESTS_BACK, "task", tid, {"reason": tests_back},
                              actor_type="agent" if by else "moshpit", actor_id=by or "moshpit")
+            if refused and head:
+                audit.record(c, pid, retry.REFUSED_BACK, "task", tid, {"code": refused[0], "commit": head},
+                             actor_type="moshpit", actor_id="moshpit")
             closed = self._tests_leave_review(c, pid, tid)
             c.execute("INSERT OR REPLACE INTO builder_note (project_id, task_id, note) VALUES (?,?,?)", (pid, tid, text))
             c.commit()
@@ -4367,7 +4386,8 @@ class FlowService:
             raise e  # held, not failed: the step is kept
         if e.code in ("MERGE_CHECK", "MERGE_HYGIENE"):
             await self._send_back(pid, tid, f"The review approved the task, but the merge request failed "
-                                  f"({e.code}):\n\n{e.message}\n\nFix it, rerun the tests, and call moshpit_done again.")
+                                  f"({e.code}):\n\n{e.message}\n\nFix it, rerun the tests, and call moshpit_done again.",
+                                  refused=(e.code, e.message.split("\n")[0]))
             return
         with self.conn() as c:  # one card on the home page says what is missing, so no task is stuck for it
             for_command = e.code in acceptance.COMMAND_WAITS and acceptance.command_wait(c, self.project(c, pid)) is not None
