@@ -100,7 +100,8 @@ def test_a_round_says_what_is_next_before_and_after_the_first_change(app, browse
         expect(line).to_have_text(f"For milestone {name}. v2 is still a copy of v1.")
         assert start.count() == 0
         page.get_by_role("button", name="v2", exact=True).click()
-        with page.expect_response("**/design/start"):  # "networkidle" is a past event here: it waits for nothing
+        # not "networkidle": it is reached once per page load, so it need not wait for this click's request
+        with page.expect_response("**/design/start"):
             start.click()
         assert posted == ["POST"]
 
