@@ -25,6 +25,7 @@ from moshpit.appraisals import install as install_appraisal_routes
 from moshpit.attach_routes import close as close_attach, router as attach_router
 from moshpit.built_routes import install as install_built_routes
 from moshpit.reading_routes import router as reading_router
+from moshpit.red_accept_routes import router as red_accept_router
 from moshpit.compare import install as install_compare_routes
 from moshpit.events import EventBus, event_stream
 from moshpit.flow import discovery, next_action
@@ -426,6 +427,7 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
     app.include_router(attach_router)
     install_built_routes(app)
     app.include_router(reading_router)
+    app.include_router(red_accept_router)
     # A person may have an attached folder read. Until the signature only the readers work on it (unsigned.py).
     app.state.reading_on = True
     app.state.updates_on = False  # the update of What's built after a merge: off until its page is there

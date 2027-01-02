@@ -71,8 +71,11 @@ def merge_commands(conn, project: dict, task: dict, acceptance_spec: dict | None
         start = accepted("mobile_start", mobile)
         mobile = {**mobile, "start": start} if start else mobilecheck.NOT_CONFIGURED
     setup = runnable(conn, pid, "setup")
+    from moshpit.flow import known_red  # it reads the first run, whose module imports this one
+    excuse = known_red.excuser(conn, pid, test)
     return {"test": test, "acceptance_spec": acceptance_spec, "mobile_spec": mobile,
-            **({"setup": setup} if setup else {}), **({"earlier": earlier} if earlier else {})}
+            **({"setup": setup} if setup else {}), **({"earlier": earlier} if earlier else {}),
+            **({"excuse": excuse} if excuse else {})}
 
 
 def require_worktree(project: dict, task: dict, what: str) -> Path:
@@ -188,9 +191,20 @@ def _run_cmds(conn, bus, project: dict, task: dict, data_dir: Path, cmds: list, 
             outcome, code, text = "error", None, f"{r.reason}\n{r.output}"
         else:
             outcome, code, text = ("pass" if r.returncode == 0 else "fail"), r.returncode, r.output
+        red = None
+        if kind == "tests" and outcome == "fail":
+            from moshpit.flow import known_red  # as in merge_commands
+            excuse = known_red.excuser(conn, project["id"], cmd)
+            red = excuse and excuse(r.returncode, r.output, cwd)
+            outcome = "fail" if red is None else "pass"
         uid = store_result(conn, bus, project, task, data_dir, kind=kind, cmd=cmd, commit=commit, outcome=outcome,
                            exit_code=code, text=text)
-        out.append({"uid": uid, "kind": kind, "outcome": outcome, "exit_code": code, "log_tail": text[-LOG_TAIL:]})
+        if red:
+            known_red.seen(conn, project["id"], uid, red)
+            known_red.note(conn, project["id"], "tests", ("task", task["id"]), red)
+            conn.commit()
+        out.append({"uid": uid, "kind": kind, "outcome": outcome, "exit_code": code, "log_tail": text[-LOG_TAIL:],
+                    **({"left_out": red} if red else {})})
         if outcome != "pass":
             break  # no eval when the tests fail
     return out
@@ -200,7 +214,8 @@ def merged_with_main(project: dict, task: dict, *, test: list[str] | None, timeo
                      acceptance_spec: dict | None = None, data_dir: Path | None = None, mobile_spec: dict | None = None,
                      main_sha: str | None = None, head_sha: str | None = None, setup: list[str] | None = None,
                      earlier: list[dict] | None = None, earlier_limit: float = earlier_runs.LIMIT_S,
-                     waived: dict | None = None, new_tests: list[tuple[str, str]] | None = None) -> dict:
+                     waived: dict | None = None, new_tests: list[tuple[str, str]] | None = None,
+                     excuse=None) -> dict:
     """Merge the task branch into the current main in a scratch worktree and run the tests there.
     Each branch can pass alone and still clash with what main got since it started. Blocking: call it from a thread.
     `test` is the accepted test command; None checks only the merge.
@@ -218,7 +233,9 @@ def merged_with_main(project: dict, task: dict, *, test: list[str] | None, timeo
     reason "setup_fail" with `message` (no output) and the output in `log_tail`: nothing of the branch was tested.
     with `mobile_spec` (see mobilecheck.plan) the mobile check runs after the tests; findings give reason
     "mobile_fail" and `findings`. Warnings (not configured, no browser) come back in `warnings` and do not fail.
-    `new_tests` (see scenario_change.new_tests): the project tests run with these in place of main's."""
+    `new_tests` (see scenario_change.new_tests): the project tests run with these in place of main's.
+    `excuse` (see known_red.excuser): red project tests a person accepted. With it the result holds `left_out`, the red
+    tests of this run, and `left_out_whole`: True when only the branch was merged, so they are those of the new main."""
     repo = project["repo_path"]
     # Commit ids, not names: a tag named like a branch would win. The caller passes the ids its gate pins.
     main = main_sha or branch_sha(repo, project["main_branch"])
@@ -258,13 +275,15 @@ def merged_with_main(project: dict, task: dict, *, test: list[str] | None, timeo
             run_setup(project, wt, setup)
         except SetupFailed as e:
             return {"ok": False, "reason": "setup_fail", "message": e.said, "log_tail": e.output}
-        text = ""
+        text, red = "", None
         if test:
             overlay(lambda *a: git(*a, cwd=wt), new_tests or [])
             t = sandbox.run_project_command(test, kind="merge_check", cwd=wt, timeout=timeout,
                                             data_dir=data_dir, repo=repo)
             ok, text = t.ok, (t.reason if t.limit else t.output)
-            if not ok:
+            if excuse:
+                red = [] if ok else None if t.limit else excuse(t.returncode, t.output, wt)
+            if not ok and red is None:
                 return {"ok": False, "reason": "tests_fail", "log_tail": text[-LOG_TAIL:]}
         if acceptance_spec and data_dir and not (wt / "tests" / "acceptance" / acceptance_spec["item"]).is_dir():
             return {"ok": False, "reason": "acceptance_missing", "item": acceptance_spec["item"],
@@ -280,6 +299,8 @@ def merged_with_main(project: dict, task: dict, *, test: list[str] | None, timeo
             if m["status"] == "skipped":
                 warnings.append(m["message"])
         extra = {"warnings": warnings} if warnings else {}
+        if red is not None:
+            extra |= {"left_out": red, "left_out_whole": alone == merged}
         if mobile_ran:
             extra["mobile_checked"] = True  # someone then decides: this pass is not a final approval (human_only)
         own, failed = None, None

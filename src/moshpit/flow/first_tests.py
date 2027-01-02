@@ -64,6 +64,12 @@ def view(conn: sqlite3.Connection, pid: str) -> dict | None:
             "commit": row["commit_sha"], "red": None if row["red_tests"] is None else json.loads(row["red_tests"])}
 
 
+def _work_started(conn: sqlite3.Connection, pid: str) -> bool:
+    """A task of the project was built once, whatever became of it: its audit row stays."""
+    return conn.execute("SELECT 1 FROM audit_event WHERE project_id = ? AND action = 'changed task status' AND"
+                        " json_extract(detail, '$.to') = 'building'", (pid,)).fetchone() is not None
+
+
 def _result(project: dict, commit: str, setup: list[str] | None, test: list[str], data_dir: Path, timeout: float) -> dict:
     """Run both commands in a checkout of `commit` that is removed afterwards."""
     repo = project["repo_path"]
@@ -104,11 +110,12 @@ def _result(project: dict, commit: str, setup: list[str] | None, test: list[str]
 
 def run(db_path: Path | str, bus: Any, data_dir: Path | str, pid: str, *, timeout: float = checks.TIMEOUT_S) -> dict | None:
     """Run the accepted setup and test commands of an attached project on its main and store what came back; a new
-    run replaces the stored one. None, and nothing runs, when the project was not attached, has no test command or
-    one of the two commands waits for a person. Blocking: call it from a thread."""
+    run replaces the stored one. None, and nothing runs, when the project was not attached, has no test command,
+    one of the two commands waits for a person or a task has started: the stored run is what main did before
+    moshpit's work. Blocking: call it from a thread."""
     with contextlib.closing(db.connect(db_path)) as conn:
         project = conn.execute("SELECT p.* FROM project p JOIN attach a ON a.id = p.id WHERE p.id = ?", (pid,)).fetchone()
-        if not project:
+        if not project or _work_started(conn, pid):
             return None
         try:
             test, setup = checks.runnable(conn, pid, "test"), checks.runnable(conn, pid, "setup")
@@ -125,7 +132,7 @@ def run(db_path: Path | str, bus: Any, data_dir: Path | str, pid: str, *, timeou
             still = (checks.runnable(conn, pid, "test"), checks.runnable(conn, pid, "setup")) == (test, setup)
         except GateError:
             still = False
-        if not still:
+        if not still or _work_started(conn, pid):  # a task that started while the commands ran ends it too
             conn.rollback()
             return None
         conn.execute("INSERT OR REPLACE INTO first_test_run (project_id, commit_sha, command, setup, outcome, reason,"

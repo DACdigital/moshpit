@@ -449,6 +449,8 @@ export interface BuiltPage {
 const BUILT = (aid: string) => `/v1/attach/${encodeURIComponent(aid)}/built`
 
 export const api = {
+  knownRed: (pid: string) => get<{ offered: string[]; accepted: string[] | null }>(`${P(pid)}/known-red`),
+  acceptRed: (pid: string, names: string[]) => post(`${P(pid)}/known-red`, { names }),
   built: (aid: string) => get<BuiltPage>(BUILT(aid)),
   correctBuilt: (aid: string, line: string, text: string) => post<BuiltLine>(`${BUILT(aid)}/lines/${line}`, { text }),
   answerBuilt: (aid: string, line: string, answer: string) => post<BuiltLine>(`${BUILT(aid)}/lines/${line}/answer`, { answer }),
