@@ -515,10 +515,10 @@ def write_plan(conn: sqlite3.Connection, bus, project: dict, plan: dict, *, agen
     for item in dict.fromkeys([*specs_changed, *(t[1] for t in new_tasks)]):
         only = None
         if item in new_items:  # the new tasks have their cards; the older ones of the item may need one
-            ready = [r["id"] for r in conn.execute("SELECT id FROM task WHERE project_id = ? AND item_id = ? AND"
-                                                   " status = 'ready' ORDER BY rowid", (pid, item))
-                     if r["id"] not in made_now] if item in specs_changed else []
-            only = ready + [tid for tid in _sent_back_tasks(conn, pid, item) if tid not in made_now]
+            back = _sent_back_tasks(conn, pid, item)
+            only = [r["id"] for r in conn.execute("SELECT id, status FROM task WHERE project_id = ? AND item_id = ?"
+                                                  " ORDER BY rowid", (pid, item))
+                    if r["id"] not in made_now and (r["id"] in back or r["status"] == "ready" and item in specs_changed)]
             if not only:
                 continue
         gates.append(_changed_spec_gate(conn, bus, pid, item, agent_id, actor_type, agent_id or actor_id,
@@ -635,7 +635,7 @@ def _changed_spec_gate(conn, bus, pid: str, item: str, agent_id, actor_type: str
                 "SELECT 1 FROM approval WHERE project_id = ? AND task_id = ? AND gate = 'spec' AND status = 'open'",
                 (pid, t["id"])).fetchone():
             held.append(t["id"])
-    for tid in ((_open_changed_gate(conn, pid, item) or {}).get("held_tasks") or []) if only is None else []:  # carry the older gate's tasks
+    for tid in (_open_changed_gate(conn, pid, item) or {}).get("held_tasks") or []:  # carry the older gate's tasks
         row = conn.execute("SELECT status FROM task WHERE project_id = ? AND id = ?", (pid, tid)).fetchone()
         if row and row["status"] == "spec" and tid not in held:
             held.append(tid)
