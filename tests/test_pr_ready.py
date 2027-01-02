@@ -139,7 +139,38 @@ def app(forge):  # noqa: F811
     forge.gates = lambda: forge.f.sql("SELECT status FROM approval WHERE gate = 'merge'")
     forge.idle = lambda: forge.f.until(lambda: not forge.flow.background, "the steps are over")
     forge.state = lambda tid: forge.f.sql("SELECT forge_state FROM task WHERE id = ?", tid)[0]["forge_state"]
+    forge.why = lambda tid: why_not_ready(forge, tid)
+    forge.ready = lambda tid: ready(forge, tid)
     return forge
+
+
+def why_not_ready(app, tid):
+    """The task, its gates, its audit rows and the steps still running. A step that has nothing to do returns without a
+    log line, so a wait that ends in nothing says this."""
+    task = app.f.sql("SELECT status, forge_state, forge_error, merges_on_github, pr_number FROM task WHERE id = ?", tid)
+    gates = app.f.sql("SELECT gate, status FROM approval WHERE task_id = ?", tid)
+    rows = app.f.sql("SELECT action, detail FROM audit_event ORDER BY id DESC LIMIT 40")
+    running = sorted(f"{t.get_name()} {t.get_coro().__name__}" for t in list(app.flow.background))
+    return "\n".join([f"task: {[dict(r) for r in task]}", f"gates: {[dict(r) for r in gates]}", f"running: {running}",
+                      *(f"audit: {r['action']} {(r['detail'] or '')[:300]}" for r in reversed(rows))])
+
+
+def ready(app, tid):
+    """Wait for the task's pull request to leave draft."""
+    try:
+        app.f.until(lambda: app.state(tid) == "pr_ready", "ready")
+    except AssertionError as e:
+        raise AssertionError(f"{e}\n{app.why(tid)}") from None
+
+
+@needs_sandbox
+def test_a_pull_request_that_did_not_come_is_explained(app):
+    app.gh.fail["create"] = ("gh: Bad gateway (HTTP 502)", 1)
+    tid = build_one(app.f)[0]
+    app.f.until(app.gates, "the gate")
+    app.idle()
+    why = app.why(tid)
+    assert "'forge_error': 'pr_failed'" in why and "audit: forge pr " in why and "Bad gateway" in why
 
 
 @needs_sandbox
@@ -147,7 +178,7 @@ def test_the_gate_of_an_approved_review_marks_it_ready_and_an_open_page_hears_it
     told, publish = [], app.flow.bus.publish
     monkeypatch.setattr(app.flow.bus, "publish", lambda e: (told.append((e["kind"], readies(app.gh))), publish(e)))
     tid = build_one(app.f)[0]
-    app.f.until(lambda: app.state(tid) == "pr_ready", "ready")
+    app.ready(tid)
     app.f.until(lambda: ("task", 1) in told, "the page is told")
     app.idle()
     assert app.gates() and app.gh.prs[0]["draft"] is False and readies(app.gh) == 1
@@ -161,7 +192,7 @@ def test_a_pull_request_that_comes_after_the_gate_is_marked_ready_too(app):
     app.idle()
     assert app.gh.prs == [] and readies(app.gh) == 0
     app.ended_again(tid)
-    app.f.until(lambda: app.state(tid) == "pr_ready", "ready")
+    app.ready(tid)
     assert len(app.gh.prs) == 1 and readies(app.gh) == 1
 
 
@@ -177,7 +208,7 @@ def test_the_ready_step_waits_for_a_push_of_the_project(app):
     app.f.c.portal.call(asyncio.sleep, 0.5)
     assert len(app.gh.calls) == calls and app.flow.background
     app.f.c.portal.call(lock.release)
-    app.f.until(lambda: app.state(tid) == "pr_ready", "ready")
+    app.ready(tid)
 
 
 @needs_sandbox
@@ -231,3 +262,16 @@ def test_a_stop_only_delays_it(app, hold, lift):
         app.idle()
     assert app.state(tid) == "pr_ready" and readies(app.gh) == 2  # the failed one and this one
     assert app.f.sql("SELECT 1 FROM held_step") == []
+
+
+@needs_sandbox
+def test_a_wait_that_ends_in_nothing_says_why(app, monkeypatch):
+    app.gh.fail["create"] = ("gh: Bad gateway (HTTP 502)", 1)
+    tid = build_one(app.f)[0]
+    app.f.until(app.gates, "the gate")
+    app.idle()
+    monkeypatch.setattr("tests.waiting.WAIT_S", 0.2)
+    with pytest.raises(AssertionError) as e:
+        app.ready(tid)
+    text = str(e.value)
+    assert text.startswith("timed out after 0s: ready") and "'forge_error': 'pr_failed'" in text and "Bad gateway" in text

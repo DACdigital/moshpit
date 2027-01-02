@@ -45,7 +45,7 @@ def test_rework_leaves_the_pull_request_ready(app):  # noqa: F811
     """A send-back does not take the ready pull request back to draft: it stays ready while findings are fixed."""
     app.flow.merge_on_github = True
     tid = build_one(app.f)[0]
-    app.f.until(lambda: app.state(tid) == "pr_ready", "ready")
+    app.ready(tid)
     app.idle()
     gate_id = app.f.sql("SELECT id FROM approval WHERE gate = 'merge'")[0]["id"]
     app.f.script.on["backend-dev"] = noop  # the rework does not report done: the task stays with its builder
@@ -112,7 +112,7 @@ def approved_at_the_gate(app, on):  # noqa: F811
     """A task built with the switch `on`, at its open merge gate. Returns (task id, gate id)."""
     app.flow.merge_on_github = on
     tid = build_one(app.f)[0]
-    app.f.until(lambda: app.state(tid) == "pr_ready", "ready")
+    app.ready(tid)
     app.idle()
     return tid, app.f.sql("SELECT id FROM approval WHERE gate = 'merge'")[0]["id"]
 
