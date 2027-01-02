@@ -120,6 +120,19 @@ def test_a_step_label_gives_ranges_and_says_nothing_when_the_task_covers_every_s
         "all": "", "run": "steps 1-2", "gap": "steps 1, 3", "one": "step 2", "messy": "steps 1, 3"}
 
 
+def test_a_row_where_no_task_covers_anything_says_no_step_label(browser):  # noqa: F811
+    out = run(browser, "layout", view([item("A", task("a", covers=[]), task("b", covers=[]))]))
+    assert {i: b["step"] for i, b in boxes(out).items()} == {"a": "", "b": ""}
+
+
+def test_a_row_without_criteria_still_names_its_steps(browser):  # noqa: F811
+    out = run(browser, "layout", {"acceptance_on": True, "phases": [
+        {"id": "M0", "name": "Phase 0", "lane": "now", "after": [],
+         "items": [{"id": "A", "title": "A", "after": [], "criteria": [], "tasks": [task("a", covers=[2])],
+                    "in_loop": False, "status": "building", "blocked_by": []}]}]})
+    assert boxes(out)["a"]["step"] == "step 2"
+
+
 def test_an_item_that_waits_for_another_points_from_its_last_tasks_to_the_first(browser):  # noqa: F811
     out = run(browser, "layout", view([
         item("A", task("a1"), task("a2", waits=["a1"])),
