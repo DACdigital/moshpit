@@ -128,3 +128,41 @@ def test_the_test_task_stays(left, monkeypatch, keeps):
     before = left.task("T-64")["status"]
     left.c.portal.call(left.c.app.state.flow.release_holds, "demo")
     assert left.task("T-64")["status"] == before
+
+
+def test_work_added_later_and_dropped_does_not_count_the_item_done(left):
+    check(left)
+    run(left, "INSERT INTO task (project_id, id, uid, item_id, phase_id, title, role_id, status, branch, created_by,"
+              " created_at) VALUES ('demo','T-65','u65','R-8','build','More','backend-dev','ready','task/T-65','po','now')")
+    assert state(left)[1] is False
+    run(left, "UPDATE task SET status = 'cancelled' WHERE id = 'T-65'")
+    assert state(left)[1:3] == (False, "backlog")
+
+
+def test_a_merged_test_task_stays(left):
+    run(left, "UPDATE task SET status = 'done' WHERE id = 'T-64'")
+    left.c.portal.call(left.c.app.state.flow.release_holds, "demo")
+    assert left.task("T-64")["status"] == "done"
+
+
+def test_a_paused_project_is_repaired_and_nothing_starts(left):
+    run(left, "INSERT OR REPLACE INTO dispatch_state (project_id, paused_at) VALUES ('demo', 'now')")
+    runs = len(left.sql("SELECT 1 FROM run"))
+    check(left)
+    assert left.task("T-64")["status"] == "cancelled"
+    assert len(left.sql("SELECT 1 FROM run")) == runs
+
+
+@pytest.mark.parametrize("two_items", [{"dispatch_auto": True}], indirect=True, ids=["auto"])
+def test_a_later_item_that_waits_for_the_closed_one_starts_after_the_repair(left):
+    run(left, "INSERT INTO roadmap_item (project_id, id, milestone_id, title, position, spec_path, after_items) VALUES"
+              " ('demo', 'R-9', 'M-9', 'Next', 2, 'docs/r9.md', '[\"R-8\"]')")
+    run(left, "INSERT INTO task (project_id, id, uid, item_id, phase_id, title, role_id, status, branch, created_by,"
+              " created_at) VALUES ('demo','T-66','u66','R-9','build','Next','qa','ready','task/T-66','po','now')")
+    run(left, "UPDATE project SET autonomy = 'autonomous'")
+    with left.c.app.state.flow.conn() as c:
+        assert plan.task_hold(c, "demo", tasks.get(c, "demo", "T-66")) == ["R-8"]
+    check(left)
+    with left.c.app.state.flow.conn() as c:
+        assert plan.task_hold(c, "demo", tasks.get(c, "demo", "T-66")) == []
+    left.until(lambda: left.task("T-66")["status"] != "ready", "T-66 starts")
