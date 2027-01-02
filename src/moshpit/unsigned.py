@@ -11,7 +11,8 @@ import re
 import sqlite3
 from pathlib import Path
 
-from fastapi import Request
+from fastapi import WebSocketException
+from starlette.requests import HTTPConnection
 
 from moshpit import db
 from moshpit.gates.errors import GateError
@@ -64,16 +65,25 @@ def refuse(conn: sqlite3.Connection, project_id: str) -> None:
         raise GateError(409, CODE, MESSAGE)
 
 
-def guard_write(request: Request) -> None:
-    """A dependency of every route of the app, so a route added later is covered too. Reads pass."""
-    pid = request.path_params.get("pid")
-    if pid is None or request.method in ("GET", "HEAD", "OPTIONS"):
+def guard_write(link: HTTPConnection) -> None:
+    """A dependency of every route of the app, so a route added later is covered too. Reads pass. A websocket of a
+    project can carry a write at any time, so each one counts as a write and no path of it is open."""
+    pid = link.path_params.get("pid")
+    if pid is None:
         return
-    # what comes after the project's id; a path of another shape matches nothing open, so it is refused
-    if _OPEN.fullmatch(request.url.path.partition(f"/projects/{pid}")[2]):
-        return
-    conn = db.connect(request.app.state.db_path)
+    websocket = link.scope["type"] == "websocket"
+    if not websocket:
+        if link.scope["method"] in ("GET", "HEAD", "OPTIONS"):
+            return
+        # what comes after the project's id; a path of another shape matches nothing open, so it is refused
+        if _OPEN.fullmatch(link.url.path.partition(f"/projects/{pid}")[2]):
+            return
+    conn = db.connect(link.app.state.db_path)
     try:
         refuse(conn, pid)
+    except GateError as e:
+        if not websocket:
+            raise
+        raise WebSocketException(1008, e.message) from None  # before accept; an HTTP answer cannot be given
     finally:
         conn.close()

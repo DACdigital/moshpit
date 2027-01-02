@@ -4,6 +4,8 @@
 import re
 
 import pytest
+from fastapi import WebSocket
+from starlette.websockets import WebSocketDisconnect
 
 from moshpit import cli
 from moshpit.runs.manager import RunError
@@ -78,6 +80,41 @@ def test_reads_notes_and_a_stop_still_work(read):
     f.ok(f.c.get(P), 200)
     f.ok(f.c.post(f"{P}/notes", json={"text": "look at the tests", "page": "/attach"}, headers=PAGE), 201)
     _refused(f.c.post(f"{P}/runs/A-01.99/stop", json={}), 409, "RUN_NOT_ACTIVE")
+
+
+async def _socket(ws: WebSocket):
+    await ws.accept()
+    await ws.send_text("hello")
+    await ws.close()
+
+
+def _connect(f, path):
+    """What a websocket at `path` says first, from moshpit's own page. The product has no websocket yet."""
+    app = f.c.app
+    app.add_api_websocket_route(path.replace(AID, "{pid}"), _socket)
+    app.router.routes.insert(0, app.router.routes.pop())  # before the UI mount, which would claim the path
+    with f.c.websocket_connect(f"ws://127.0.0.1:8765{path}", headers={"origin": "http://127.0.0.1:8765"}) as ws:
+        return ws.receive_text()
+
+
+@pytest.mark.parametrize("under", ["/test-ws", "/notes", "/runs/A-01.1/stop"], ids=["other", "notes", "stop"])
+def test_a_websocket_of_the_project_is_refused(read, under):
+    with pytest.raises(WebSocketDisconnect) as refused:
+        _connect(read, P + under)
+    assert (refused.value.code, refused.value.reason) == (1008, ("this project is not signed yet: sign What's built "
+                                                                 "or skip the reading first"))
+
+
+def test_a_websocket_of_no_project_is_accepted(read):
+    assert _connect(read, "/v1/test-ws") == "hello"
+
+
+def test_a_websocket_of_a_signed_project_is_accepted(read):
+    f = read
+    version = f.ok(f.c.get(f"/v1/attach/{AID}/built"), 200)["version"]
+    f.ok(f.c.post(f"/v1/attach/{AID}/built/sign", json={"version": version}, headers=PAGE), 201)
+    assert _connect(f, f"{P}/test-ws") == "hello"
+    f.before = _checksum(f.folder)  # the fixture compares with the folder as signed
 
 
 @pytest.mark.parametrize("start", ["lead", "task", "phase", "resume"])
