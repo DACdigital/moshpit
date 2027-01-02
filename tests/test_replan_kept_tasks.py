@@ -1,11 +1,14 @@
 """What a replan does to a task it keeps: which get the new words, and which get a card again."""
 
+import contextlib
 import copy
+from types import SimpleNamespace
 
 import pytest
 
 from moshpit.events import EventBus
 from moshpit.flow import plan
+from moshpit.flow.service import FlowService
 from moshpit.gates import approvals
 from tests.test_approvals import set_rules
 from tests.test_flow import plan_db  # noqa: F401  (fixture)
@@ -154,3 +157,22 @@ def test_a_task_left_in_spec_gets_one_card(plan_db, change, cards):  # noqa: F81
     for _ in range(2):  # the second look adds nothing
         plan.ask_for_left_specs(plan_db[0], EventBus(), "demo")
     assert open_cards(plan_db) == cards
+
+
+def test_a_project_that_fails_at_start_leaves_nothing_half_done_and_stops_no_other(plan_db, monkeypatch):  # noqa: F811
+    left(plan_db)
+    conn = plan_db[0]
+    row = dict(conn.execute("SELECT * FROM project").fetchone()) | {"id": "aaa", "uid": "other", "repo_path": "/nowhere"}
+    conn.execute(f"INSERT INTO project ({','.join(row)}) VALUES ({','.join('?' * len(row))})", list(row.values()))
+    conn.commit()
+    real = plan.ask_for_left_specs
+
+    def fails_for_the_first(c, bus, pid):
+        if pid != "aaa":
+            return real(c, bus, pid)
+        c.execute("UPDATE task SET description = 'half done' WHERE id = 'T-1'")
+        raise RuntimeError("no card")
+
+    monkeypatch.setattr(plan, "ask_for_left_specs", fails_for_the_first)
+    FlowService._ask_left_specs(SimpleNamespace(conn=lambda: contextlib.nullcontext(conn), bus=EventBus()))
+    assert open_cards(plan_db) == ["T-1", "T-2"] and "half done" not in tasks_of(plan_db)["T-1"][1]

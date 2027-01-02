@@ -3656,7 +3656,11 @@ class FlowService:
         """A task that an earlier version left in spec with no card gets one, so no person repairs the project."""
         with self.conn() as c:
             for r in c.execute("SELECT id FROM project ORDER BY id").fetchall():
-                plan.ask_for_left_specs(c, self.bus, r["id"])
+                try:
+                    plan.ask_for_left_specs(c, self.bus, r["id"])
+                except Exception:  # noqa: BLE001 - one project must not stop the others
+                    c.rollback()  # no note on a task that got no card
+                    log.exception("no card for the tasks left in spec in %s", r["id"])
 
     async def _after_boot(self) -> None:
         await self._replay_held()
