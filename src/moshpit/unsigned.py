@@ -59,10 +59,16 @@ def _git_dir(folder: Path) -> Path | None:
         return None
 
 
+def waiting_row(conn: sqlite3.Connection, project_id: str) -> str | None:
+    """The attached folder's id when the project is one that nobody signed yet: a reading made its rows with the
+    folder's own path. None for every other project."""
+    row = conn.execute(f"SELECT a.id FROM project p JOIN attach a ON a.repo_path = p.repo_path WHERE p.id = ?"
+                       f" AND a.state IN {_WAITING}", (project_id,)).fetchone()
+    return row[0] if row else None
+
+
 def waits(conn: sqlite3.Connection, project_id: str) -> bool:
-    """True when the project is one that nobody signed yet: a reading made its rows with the folder's own path."""
-    return conn.execute(f"SELECT 1 FROM project p JOIN attach a ON a.repo_path = p.repo_path WHERE p.id = ?"
-                        f" AND a.state IN {_WAITING}", (project_id,)).fetchone() is not None
+    return waiting_row(conn, project_id) is not None
 
 
 def refuse(conn: sqlite3.Connection, project_id: str) -> None:

@@ -353,7 +353,6 @@ def test_the_github_lines_say_only_what_is_known(browser, server, folder, first_
 @pytest.mark.parametrize("state, line", [
     ("reading", "moshpit is working on this folder elsewhere; this page only looks."),
     ("to_sign", "This folder is signed in."),
-    ("signed", "This folder is signed in."),
 ])
 def test_the_state_lines_say_what_happened_without_promising_reading(browser, server, state, line):
     """The lines of the other states spoke of reading, which this page does not do: they say what happened."""

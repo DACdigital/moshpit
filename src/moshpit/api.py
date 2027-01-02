@@ -230,7 +230,8 @@ def project_detail(conn: sqlite3.Connection, pid: str, data_dir: Path | str | No
                 a["silent"] = silent[a["id"]]
     p["rule_sets"] = [{k: r[k] for k in r.keys() if k != "body"} for r in q("rule_set", "id")]  # prompt text
     p["gate_rules"] = [dict(r) for r in q("gate_rule", "level, gate")]
-    p["stopped"] = stops.line(conn, pid) or give_up_line(conn, pid, runs)
+    p["unsigned"] = unsigned.waiting_row(conn, pid)  # the attached folder whose page is the way back, or None
+    p["stopped"] = stops.line(conn, pid, say_start=not p["unsigned"]) or give_up_line(conn, pid, runs)
     return p
 
 
@@ -349,7 +350,8 @@ def overview_data(app: FastAPI, conn: sqlite3.Connection) -> dict:
                     **{f"waiting_{kind}": n for kind, n in approvals.waiting_for_person(conn, p["id"], merge_on_github=on_github).items()},
                     **{f"agents_{kind}": n for kind, n in agents.items()},
                     "agents_total": total, "next": nxt["action"], "waiting_on": nxt.get("waiting_on"),
-                    "stopped": mgr.stopped_line(p["id"]) or give_up_line(conn, p["id"], mgr)})
+                    "stopped": mgr.stopped_line(p["id"]) or give_up_line(conn, p["id"], mgr),
+                    "unsigned": unsigned.waiting_row(conn, p["id"])})
     # Folders that were looked at and have not started, and are not a project yet: the All projects screen lists
     # them with their state. A folder that became a project keeps its row (a definition starting in Discovery, a
     # CLI add): it is left out, by id and by repo_path, so it is not listed beside its own project card.

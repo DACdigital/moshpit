@@ -193,7 +193,10 @@ def user_only(at: str) -> str:
     return f"Stopped by the user at {_clock(at)}. Only the user can start it again, in the moshpit UI."
 
 
-def message(at: str, everything: bool = True) -> str:
+def message(at: str, everything: bool = True, say_start: bool = True) -> str:
+    """`say_start` false: where the lead cannot be started, the text does not ask for it."""
+    if not say_start:
+        return f"Stopped by you at {_clock(at)}."
     rest = "Nothing starts until you start the lead." if everything else \
         "The lead stays stopped until you start it. Other agents can still start; check Runs."
     return f"Stopped by you at {_clock(at)}. {rest}"
@@ -208,10 +211,10 @@ def _clock(at: str) -> str:
     return f"{datetime.fromisoformat(at).astimezone():%H:%M}"
 
 
-def line(c: sqlite3.Connection, pid: str) -> str | None:
+def line(c: sqlite3.Connection, pid: str, say_start: bool = True) -> str | None:
     """What to tell the person about a stopped project, else None."""
     at = stopped_at(c, pid)
-    return message(at, killed(c, pid)) if at else None
+    return message(at, killed(c, pid), say_start) if at else None
 
 
 def blocked(c: sqlite3.Connection, pid: str, *, task_id: str | None, agent_id: str, lead: bool, person: bool,

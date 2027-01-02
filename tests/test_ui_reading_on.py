@@ -5,6 +5,7 @@ as it was, also after moshpit is stopped in the middle of a reading and started 
 Skipped when playwright, a browser or ui/dist is missing."""
 
 import contextlib
+import os
 from pathlib import Path
 
 import pytest
@@ -24,6 +25,7 @@ DIST = Path(__file__).resolve().parents[1] / "ui" / "dist"
 DESKTOP = {"width": 1280, "height": 900}
 AID = "invoice-desk"
 OWN_PAGE = {"sec-fetch-site": "same-origin"}
+SHOTS = os.environ.get("MOSHPIT_SHOTS")
 
 
 @pytest.fixture(autouse=True)
@@ -34,12 +36,12 @@ def _fake_tool_server(monkeypatch):
                             "type": "sdk", "name": "moshpit", "tools": tools, "done_only": done_only})
 
 
-def _app(data: Path, db_path: Path, held: bool, lines: bool = True):
+def _app(data: Path, db_path: Path, held: bool, lines: bool = True, auto: bool = True):
     """The app of `moshpit serve`, with a fake session in place of a model's. `held`: no reader ever reports.
-    `lines` false: the readers report and name no line."""
+    `lines` false: the readers report and name no line. `auto` false: nothing starts by itself after the signature."""
     from moshpit.api import create_app
 
-    app = create_app(db_path, ui_dist=DIST, lead_auto=True, dispatch_auto=True)
+    app = create_app(db_path, ui_dist=DIST, lead_auto=auto, dispatch_auto=auto)
     sdk = FakeSDK()
     app.state.runs = manager.RunManager(app.state.db_path, app.state.bus, OkAdapter(sdk), app.state.gate_client,
                                 data / "data", auth_check=False, idle_nudge=False)
@@ -129,7 +131,7 @@ def test_a_person_has_a_project_read_and_signs(browser, folder, tmp_path, viewpo
                      AID) == [("join", "read"), ("check", "read")]
         # what else a person can open before the signature writes nothing
         page.goto(f"{base}/#/p/{AID}")
-        expect(page.get_by_role("heading").first).to_be_visible()
+        expect(page.get_by_text("This project is not signed yet.")).to_be_visible()
         refused = page.request.post(f"{base}/v1/projects/{AID}/sync", headers=OWN_PAGE)
         assert (refused.status, refused.json()["error"]["code"]) == (409, "PROJECT_NOT_SIGNED")
         assert _checksum(folder) == before
@@ -200,3 +202,109 @@ def test_areas_read_without_a_line_are_not_called_nothing_read(browser, folder, 
         expect(page.get_by_role("heading", name="Nothing to sign")).to_be_visible()
         expect(page.get_by_role("heading", name="Nothing was read")).to_have_count(0)
         expect(page.get_by_role("button", name="Skip reading")).to_be_visible()
+
+
+def _shot(page, name, viewport):
+    if SHOTS:
+        page.screenshot(path=f"{SHOTS}/{name}-{viewport['width']}.png", full_page=True)
+
+
+@pytest.mark.parametrize("viewport", [PHONE, DESKTOP], ids=["phone", "desktop"])
+def test_a_person_finds_the_way_back_to_an_unsigned_project(browser, folder, tmp_path, viewport):  # noqa: F811
+    from playwright.sync_api import expect
+
+    app, _ = _app(tmp_path, tmp_path / "db" / "m.db", held=False)
+    with _served(app, browser, viewport) as (base, page):
+        _attach(base, page, folder)
+        page.goto(f"{base}/#/attach/{AID}")
+        page.get_by_role("button", name="Read all areas").click()
+        expect(page.get_by_text("3 of 3 areas read.")).to_be_visible()
+
+        page.goto(f"{base}/#/")
+        main = page.locator("main")
+        expect(main.get_by_text("Not signed yet")).to_be_visible()
+        expect(main.get_by_role("button", name="Start planning")).to_have_count(0)
+        _shot(page, "all-projects", viewport)
+        main.get_by_role("link", name="Invoice desk").click()
+        page.wait_for_url(lambda url: url.endswith(f"/attach/{AID}"))
+
+        back = main.get_by_role("link", name="Go back to what moshpit read")
+        for name in ("", "chat", "crew", "gates", "discovery"):
+            page.goto(f"{base}/#/p/{AID}/{name}")
+            expect(main.get_by_text("This project is not signed yet.")).to_be_visible()
+            expect(back).to_be_visible()
+            expect(main.get_by_role("button")).to_have_count(0)
+        expect(page.get_by_role("button", name="CROWD CONTROL")).to_have_count(0)
+        page.goto(f"{base}/#/p/{AID}")
+        expect(back).to_be_visible()
+        if viewport == PHONE:  # a phone has no top bar: the project's name still heads the page
+            expect(page.locator(".ptitle")).to_have_text("Invoice desk")
+            page.get_by_role("button", name="Show controls").click()
+            controls = page.get_by_role("dialog", name="Controls")
+            expect(controls.get_by_role("button", name="Kill the amps")).to_be_visible()
+            expect(controls.get_by_role("group", name="Mode")).to_have_count(0)
+            controls.get_by_role("button", name="Close controls").dispatch_event("click")
+        _shot(page, "project-home", viewport)
+        for name in ("notes", "audit"):  # both work before the signature: the line stands above the page
+            page.goto(f"{base}/#/p/{AID}/{name}")
+            expect(back).to_be_visible()
+            expect(main.get_by_role("heading", level=1)).to_be_visible()
+        back.click()
+        page.wait_for_url(lambda url: url.endswith(f"/attach/{AID}"))
+
+        page.get_by_role("link", name="Check what was read and sign").click()
+        page.get_by_role("button", name="Sign it").click()
+        page.wait_for_url(lambda url: "/built" not in url)
+        page.goto(f"{base}/#/p/{AID}")
+        expect(page.get_by_role("heading", name="Invoice desk").first).to_be_attached()
+        expect(page.get_by_text("This project is not signed yet.")).to_have_count(0)
+        page.goto(f"{base}/#/")
+        expect(main.get_by_role("link", name="Invoice desk")).to_be_visible()
+        expect(main.get_by_text("Not signed yet")).to_have_count(0)
+
+
+def test_a_second_window_learns_of_the_signature(browser, folder, tmp_path):  # noqa: F811
+    from playwright.sync_api import expect
+
+    # no lead starts after the signature, so no event of the project tells an open page about it
+    app, _ = _app(tmp_path, tmp_path / "db" / "m.db", held=False, auto=False)
+    with _served(app, browser, DESKTOP) as (base, page):
+        _attach(base, page, folder)
+        page.goto(f"{base}/#/attach/{AID}")
+        page.get_by_role("button", name="Read all areas").click()
+        expect(page.get_by_text("3 of 3 areas read.")).to_be_visible()
+        other = page.context.new_page()
+        try:
+            # this window hears no event of the project, as one whose stream is down: the overview is all it has
+            other.route("**/v1/projects/*/events*", lambda route: route.abort())
+            other.goto(f"{base}/#/p/{AID}/runs")
+            line = other.get_by_text("This project is not signed yet.")
+            expect(line).to_be_visible()
+            other.wait_for_load_state("networkidle")  # what a page reads again just after it opens is read
+            page.goto(f"{base}/#/attach/{AID}/built")
+            page.get_by_role("button", name="Sign it").click()
+            page.wait_for_url(lambda url: "/built" not in url)
+            expect(line).to_have_count(0, timeout=60_000)  # the overview is read every 15 s
+            expect(other.locator("main").get_by_role("heading", name="Runs")).to_be_visible()
+            # the folder's own address, which the button of a page not read again yet opens, leads to the project
+            other.goto(f"{base}/#/attach/{AID}")
+            other.wait_for_url(lambda url: url.endswith(f"/p/{AID}"))
+        finally:
+            close_page(other)
+
+
+def test_a_stopped_unsigned_project_offers_no_lead_start(browser, folder, tmp_path):  # noqa: F811
+    from playwright.sync_api import expect
+
+    app, _ = _app(tmp_path, tmp_path / "db" / "m.db", held=False)
+    with _served(app, browser, DESKTOP) as (base, page):
+        _attach(base, page, folder)
+        page.goto(f"{base}/#/attach/{AID}")
+        page.get_by_role("button", name="Read all areas").click()
+        expect(page.get_by_text("3 of 3 areas read.")).to_be_visible()
+        assert page.request.post(f"{base}/v1/stop-all", headers=OWN_PAGE).ok
+        page.goto(f"{base}/#/p/{AID}")
+        expect(page.get_by_text("Stopped by you at")).to_be_visible()
+        expect(page.get_by_text("This project is not signed yet.")).to_be_visible()
+        expect(page.get_by_role("button", name="Start the lead")).to_have_count(0)
+        expect(page.get_by_text("start the lead")).to_have_count(0)  # nor does its text ask for one
