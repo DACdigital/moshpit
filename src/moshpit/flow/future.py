@@ -31,6 +31,12 @@ class Future(BaseModel):
     features: list[Annotated[str, Field(min_length=1, max_length=200)]] = Field(default_factory=list, max_length=10)
 
 
+def came_with_code(conn: sqlite3.Connection, repo_path: str) -> bool:
+    """The project was added with its code, and its reading was signed or skipped."""
+    return conn.execute("SELECT 1 FROM attach WHERE repo_path = ? AND state IN ('skipped','signed')",
+                        (repo_path,)).fetchone() is not None
+
+
 def _entry(mid: str, body: Future) -> dict:
     return {"id": mid, "name": body.name, "goal": body.goal, "features": body.features, "items": []}
 
@@ -97,13 +103,15 @@ def only_kept(conn: sqlite3.Connection, pid: str, mid: str) -> None:
 
 
 def _write(conn: sqlite3.Connection, bus: EventBus, project: dict, mid: str, what: str, actor_id: str,
-           edit: Callable[[list[dict]], None]) -> None:
+           edit: Callable[[list[dict]], None], *, new_file: bool = False) -> None:
     """The end of each change: roadmap.yaml and its commit, the audit row, the commit. The caller holds the database
-    write lock and has changed the row; a failure here rolls that back with the connection."""
+    write lock and has changed the row; a failure here rolls that back with the connection. `new_file`: no plan was
+    written yet, so a roadmap.yaml that is not there starts empty."""
     pid, repo, rel = project["id"], Path(project["repo_path"]), ".moshpit/roadmap.yaml"
     with restoring(repo, [rel]) as wrote:  # read, write, commit: one step
         try:
-            doc = yaml.safe_load(plan.read_roadmap(repo) or "")
+            text = plan.read_roadmap(repo)
+            doc = {"milestones": []} if text is None and new_file else yaml.safe_load(text or "")
             edit(doc["milestones"])
         except (ValueError, KeyError, TypeError, yaml.YAMLError):
             raise GateError(409, "ROADMAP_FILE_UNREADABLE", "roadmap.yaml cannot be read, so nothing was changed. "
@@ -122,7 +130,8 @@ def add(conn: sqlite3.Connection, bus: EventBus, project: dict, body: Future, *,
     db.begin_write(conn)
     if conn.execute("SELECT current_phase FROM project WHERE id = ?", (pid,)).fetchone()[0] != "build":
         raise GateError(409, "WRONG_PHASE", "a milestone is kept for later only once the project is in Build")
-    if not conn.execute("SELECT 1 FROM roadmap_item WHERE project_id = ?", (pid,)).fetchone():
+    planned = conn.execute("SELECT 1 FROM roadmap_item WHERE project_id = ?", (pid,)).fetchone()
+    if not planned and not came_with_code(conn, project["repo_path"]):
         raise GateError(409, "NO_PLAN", "there is no plan yet; keep a milestone for later once the planner has written it")
     taken = {r["id"] for r in conn.execute("SELECT id FROM milestone WHERE project_id = ?", (pid,))}
     taken_numbers = [int(m.group(1)) for i in taken if (m := re.fullmatch(r"M(\d{1,6})", i))]
@@ -133,7 +142,8 @@ def add(conn: sqlite3.Connection, bus: EventBus, project: dict, body: Future, *,
     conn.execute("INSERT INTO milestone (project_id, id, name, position, goal, features) VALUES (?,?,?,"
                  " (SELECT COALESCE(MAX(position), -1) + 1 FROM milestone WHERE project_id = ?), ?, ?)",
                  (pid, mid, body.name, pid, body.goal, db.dumps(body.features)))
-    _write(conn, bus, project, mid, "added future milestone", actor_id, lambda ms: ms.append(_entry(mid, body)))
+    _write(conn, bus, project, mid, "added future milestone", actor_id, lambda ms: ms.append(_entry(mid, body)),
+           new_file=not planned)
     return {"id": mid}
 
 

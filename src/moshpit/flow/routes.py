@@ -12,9 +12,10 @@ from pydantic import BaseModel, Field, StrictBool
 from starlette.types import Receive, Scope, Send
 
 from moshpit import audit, db, notes, stops
-from moshpit.flow import (acceptance, autopilot, chat_delivery, chat_view, design, discovery, future, github_main, go_ahead, lead_chat, plan,
-                          session_import, sources)
+from moshpit.flow import (acceptance, autopilot, chat_delivery, chat_view, design, directions, discovery, future, github_main,
+                          go_ahead, lead_chat, plan, session_import, sources)
 from moshpit.flow import evidence as task_evidence
+from moshpit.flow import known_red
 from moshpit.flow import picture_store
 from moshpit.flow import next_action as next_mod
 from moshpit.flow.gitio import REPO_LOCK, commit_paths, restore_file
@@ -349,6 +350,27 @@ def post_chat_message(pid: str, body: LeadMessage, request: Request, c: sqlite3.
     return {**message, "cards": []}  # the shape of a read; a new message has no card
 
 
+# Where next? ------------------------------------------------------------------------------------
+
+class WhereNext(BaseModel):
+    wish: str | None = Field(default=None, max_length=directions.MAX_WISH)
+
+
+@router.get("/directions")
+def get_directions(pid: str, request: Request, c: sqlite3.Connection = Conn):
+    _proj(request, c, pid)
+    return directions.view(c, pid)
+
+
+@router.post("/directions", status_code=202, dependencies=PERSON)
+async def ask_directions(pid: str, body: WhereNext, request: Request, c: sqlite3.Connection = Conn):
+    """Ask the lead "where next?", or to split `wish` into milestones. Not an MCP tool."""
+    flow = _flow(request)
+    asked, message = directions.ask(c, _proj(request, c, pid), body.wish, actor_id=request.app.state.actor)
+    flow.ask_lead_where_next(pid, message)
+    return {"request": asked}
+
+
 # Discovery checks -------------------------------------------------------------------------------
 
 @router.get("/discovery/checks")
@@ -667,6 +689,8 @@ def task_checks(pid: str, tid: str, request: Request, c: sqlite3.Connection = Co
     tasks.get(c, pid, tid)
     results = [dict(r) for r in c.execute("SELECT * FROM test_result WHERE project_id = ? AND task_id = ? ORDER BY rowid",
                                           (pid, tid))]
+    left = known_red.of_results(c, pid)  # a "pass" with red tests a person accepted before says which
+    results = [r | {"left_out": left[r["uid"]]} if r["uid"] in left else r for r in results]
     return {"results": results, "reviews": _flow(request).review_of(c, pid, tid)}
 
 

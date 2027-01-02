@@ -810,6 +810,18 @@ CREATE TABLE IF NOT EXISTS built_update (
   failures INTEGER NOT NULL DEFAULT 0
 );
 
+-- What an update after a merge would say in place of a person's line (schema 57, built_store.py). The line stays as
+-- it is until a person decides. A decided row stays: a text a person declined is not offered for that line again.
+CREATE TABLE IF NOT EXISTS built_offer (
+  id INTEGER PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES project(id),
+  line_id TEXT NOT NULL,  -- the person's line in built_line
+  text TEXT NOT NULL,
+  commit_sha TEXT NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('open','replaced','taken','kept')),
+  created_at TEXT NOT NULL
+);
+
 -- A merge held until the task `waits_for` has merged.
 CREATE TABLE IF NOT EXISTS merge_hold (
   project_id TEXT NOT NULL REFERENCES project(id),
@@ -848,4 +860,20 @@ CREATE TABLE IF NOT EXISTS reading_run (
   run_id TEXT NOT NULL,
   n INTEGER NOT NULL,
   PRIMARY KEY (project_id, run_id)
+);
+
+-- Red tests a person accepted (schema 58, flow/known_red.py): a check passes with them. The list only gets shorter.
+CREATE TABLE IF NOT EXISTS red_accept (
+  project_id TEXT PRIMARY KEY REFERENCES project(id),
+  command TEXT NOT NULL,  -- the test and setup command of the run the list came from: it holds for these only
+  setup TEXT,
+  names TEXT NOT NULL,  -- a JSON list
+  accepted_by TEXT NOT NULL,
+  accepted_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS red_seen (
+  project_id TEXT NOT NULL REFERENCES project(id),
+  ref TEXT NOT NULL,  -- a test_result uid, or "merge:<task id>" for the latest merge check of a task
+  names TEXT NOT NULL,  -- a JSON list
+  PRIMARY KEY (project_id, ref)
 );

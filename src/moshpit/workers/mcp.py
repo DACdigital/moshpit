@@ -19,6 +19,23 @@ from moshpit.gates.routing import KINDS_TEXT
 from moshpit.privacy import agent_error
 
 KIND_HELP = f"Always set kind: {KINDS_TEXT}. A call without a kind is refused."
+# The rule every question text carries, and the rule the lead gets when it writes a question for the person. Both are
+# in the tool descriptions, in RULES_FOOTER (runs.manager) and in the lead role text (template/default/roles/lead.md).
+QUESTION_RULE = ("A person who has not read the code or the plan reads this question. One question, one sentence. No "
+                 "ids, file names, constants or commit numbers in the question or the options: say what the user of "
+                 "the product will see. Say why a person must decide. For each option say what happens and who does "
+                 "the work.")
+OWN_WORDS = ("When you pass a question to the person, write it again in your own words: question, why, options, "
+             "option_effects, recommendation (one of the options). Do not copy the agent's text. The chosen option "
+             "goes back to the agent as its answer, so each option must be clear to that agent too.")
+# The two fields a question that goes to a person must carry (gates.questions.check_ask, needs_effects). The rule is
+# in the descriptions too: an agent reads it in the schema instead of learning it from the refusal it gets back.
+PLAIN_ARGS = {"why": {"type": "string", "description": "Why a person must decide this. Required for a question a "
+                                                        "person decides."},
+              "option_effects": {"type": "array", "items": {"type": "string"},
+                                 "description": "What each option does and who does the work: one entry per option, "
+                                                "in the same order. Required for a question a person decides that "
+                                                "lists options."}}
 # not an enum and not required in the schema: the server would refuse with its own text, again and again, and the
 # question would reach nobody. The handler asks for the kind (gates.questions.needs_kind).
 KIND = {"description": "One of the kinds in the tool text."}
@@ -53,9 +70,11 @@ ESTIMATE = {"type": "object", "properties": {"epics": {"description": "A list of
 class RunTools(Protocol):
     async def status(self, text: str) -> str: ...
     async def ask(self, question: str, options: list[str], recommendation: str | None,
-                  kind: str | None = None) -> str: ...
+                  kind: str | None = None, *, why: str | None = None,
+                  option_effects: list[str] | None = None) -> str: ...
     async def ask_po(self, question: str, context: str, options: list[str], recommendation: str | None,
-                     blocking: bool, kind: str | None = None) -> str: ...
+                     blocking: bool, kind: str | None = None, *, why: str | None = None,
+                     option_effects: list[str] | None = None) -> str: ...
     async def answer(self, approval_id: str, answer: str, reason: str) -> str: ...
     async def propose(self, kind: str, title: str, why: str, effect_goal: str, effect_cost: str, effect_risk: str,
                       changes: str, confidence: str,
@@ -91,7 +110,7 @@ class RunTools(Protocol):
     async def finding_drop(self, finding_id: str, reason: str) -> str: ...
     async def decide(self, approval_id: str, decision: str, reason: str, inside_scope: bool | None = None,
                      to_person: bool = False, until: str | None = None) -> str: ...
-    async def escalate(self, approval_id: str, recommendation: str) -> str: ...
+    async def escalate(self, approval_id: str, recommendation: str, *, plain: dict | None = None) -> str: ...
     async def propose_role(self, role: dict) -> str: ...
     async def propose_prompt(self, kind: str, id: str, text: str, reason: str) -> str: ...
     async def brief_update(self, section: str, text: str | None, complete: bool | None) -> str: ...
@@ -104,6 +123,7 @@ class RunTools(Protocol):
     async def discovery_ready(self, note: str) -> str: ...
     async def challenge_write(self, text: str, verdict: str) -> str: ...
     async def verdict_write(self, best: bool, summary: str, tradeoffs: list[str]) -> str: ...
+    async def directions_write(self, request: str, found: list) -> str: ...
     async def feasibility_write(self, version: int, verdict: str, notes: str) -> str: ...
     async def design_write(self, screen: str, html: str, title: str | None) -> str: ...
     async def plan_write(self, plan: dict) -> str: ...
@@ -138,7 +158,8 @@ ROLE_TOOLS = {"analyst": ["brief_update", "discovery_ready", "challenge_write", 
               **{r: ["add_dependency"] for r in BUILDERS},
               "fetcher": ["source_save", "source_failed"], "advisor": ["propose", "advisor_report"]}
 LEAD_TOOLS = ["decide", "escalate", "propose_role", "verdict_write", "answer", "brief_amend", "replan", "proposal_applied", "retry_review", "send_to_builder", "task_restart", "tests_send_back", "scenario_change",
-              "findings_list", "finding_drop", "approval_read", "chat_answer", "chat_propose", "start_milestone"]
+              "findings_list", "finding_drop", "approval_read", "chat_answer", "chat_propose", "directions_write",
+              "start_milestone"]
 NO_PO = ("fetcher",)  # roles that never ask the PO
 NO_PROMPT = ("fetcher",)  # reads pages anybody can write: a page must not suggest a prompt change
 ALL_NAMES = ["status", "ask", "ask_po", "handoff", "done", "html_text", "add_dependency", *LEAD_TOOLS, "brief_update", "architecture_update", "estimate_write",
@@ -189,15 +210,16 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None,
 
     @tool("moshpit_ask",
           "Ask the human or the lead a question and wait for the answer. If it returns 'still "
-          "waiting', continue with other work or call again with the same question. " + KIND_HELP,
+          "waiting', continue with other work or call again with the same question. " + QUESTION_RULE + " " + KIND_HELP,
           {"type": "object", "properties": {
               "question": {"type": "string"},
               "options": {"type": "array", "items": {"type": "string"}},
               "recommendation": {"type": "string"},
-              "kind": KIND}, "required": ["question"]})
+              **PLAIN_ARGS, "kind": KIND}, "required": ["question"]})
     async def ask(args):
-        return await guarded(tools.ask, args["question"], args.get("options") or [],
-                             args.get("recommendation"), args.get("kind"))
+        return await guarded(lambda: tools.ask(args["question"], args.get("options") or [],
+                                               args.get("recommendation"), args.get("kind"), why=args.get("why"),
+                                               option_effects=args.get("option_effects")))
 
     @tool("moshpit_handoff",
           "Save a handoff note for your next fresh session: goal, what is done, state of code and "
@@ -242,16 +264,19 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None,
           "Ask the product owner (PO) a business question: what to build, which behaviour, what to cut, what a "
           "word means. Not for technical choices you can make yourself. Give context, the options and your "
           "recommendation. blocking true only if the task cannot go on without the answer: then end your turn and "
-          "wait, the answer comes as a message. Non-blocking: go on with your recommendation. " + KIND_HELP,
+          "wait, the answer comes as a message. Non-blocking: go on with your recommendation. " + QUESTION_RULE +
+          " " + KIND_HELP,
           {"type": "object", "properties": {
               "question": {"type": "string"}, "context": {"type": "string"},
               "options": {"type": "array", "items": {"type": "string"}},
               "recommendation": {"type": "string"}, "blocking": {"type": "boolean"},
-              "kind": KIND},
+              **PLAIN_ARGS, "kind": KIND},
            "required": ["question"]})
     async def ask_po(args):
-        return await guarded(tools.ask_po, args["question"], args.get("context") or "", args.get("options") or [],
-                             args.get("recommendation"), bool(args.get("blocking")), args.get("kind"))
+        return await guarded(lambda: tools.ask_po(args["question"], args.get("context") or "",
+                                                  args.get("options") or [], args.get("recommendation"),
+                                                  bool(args.get("blocking")), args.get("kind"), why=args.get("why"),
+                                                  option_effects=args.get("option_effects")))
 
     @tool("moshpit_html_text",
           "Read an .html file inside your workdir as plain text (tags, scripts and styles removed). Read only. "
@@ -286,10 +311,20 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None,
                                  args.get("inside_scope"), args.get("to_person", False), args.get("until"))
 
         @tool("moshpit_escalate",
-              "Lead only: hand an open approval to the human, with your recommendation.",
-              {"approval_id": str, "recommendation": str})
+              "Lead only: hand an open approval to the human, with your recommendation. When the approval is a "
+              "question, the four plain fields are required. " + QUESTION_RULE + " " + OWN_WORDS,
+              {"type": "object", "properties": {
+                  "approval_id": {"type": "string"}, "recommendation": {"type": "string"},
+                  "question": {"type": "string", "description": "The question, written again for the person."},
+                  "options": {"type": "array", "items": {"type": "string"},
+                              "description": "2 to 4 options, the recommendation being one of them."},
+                  **PLAIN_ARGS},  # why and option_effects come from here, the one place that describes them
+               "required": ["approval_id", "recommendation"]})
         async def escalate(args):
-            return await guarded(tools.escalate, args["approval_id"], args["recommendation"])
+            plain = {k: v for k, v in (("question", args.get("question")), ("why", args.get("why")),
+                                       ("options", args.get("options")),
+                                       ("option_effects", args.get("option_effects"))) if v is not None}
+            return await guarded(lambda: tools.escalate(args["approval_id"], args["recommendation"], plain=plain or None))
 
         @tool("moshpit_propose_role",
               "Lead only: propose a new role, or new fields of an existing one. Nothing changes until the role gate "
@@ -310,6 +345,20 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None,
                   "tradeoffs": {"type": "array", "items": {"type": "string"}}}, "required": ["best", "summary"]})
         async def verdict_write(args):
             return await guarded(tools.verdict_write, bool(args["best"]), args["summary"], args.get("tradeoffs") or [])
+
+        @tool("moshpit_directions_write",
+              "Lead only: answer the person's \"where next?\", once. request is the id from the message. Each direction "
+              "has name, goal, features (rough, a list) and sources (ids of lines of What's built, such as L-3). It "
+              "only proposes: the person picks on moshpit's page.",
+              {"type": "object", "properties": {
+                  "request": {"type": "string"},
+                  "directions": {"type": "array", "items": {"type": "object", "properties": {
+                      "name": {"type": "string"}, "goal": {"type": "string"},
+                      "features": {"type": "array", "items": {"type": "string"}},
+                      "sources": {"type": "array", "items": {"type": "string"}}}, "required": ["name", "goal"]}}},
+               "required": ["request", "directions"]})
+        async def directions_write(args):
+            return await guarded(tools.directions_write, args["request"], args["directions"])
 
         @tool("moshpit_answer",
               "Lead only: answer a crew question that is set to you (a PO question, or a stuck agent's question). "
@@ -407,7 +456,7 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None,
         async def start_milestone(args):
             return await guarded(tools.start_milestone, args["milestone_id"])
 
-        all_tools += [chat_answer, chat_propose, approval_read, decide, escalate, propose_role, verdict_write, answer, brief_amend, replan, proposal_applied,
+        all_tools += [chat_answer, chat_propose, approval_read, decide, escalate, propose_role, verdict_write, directions_write, answer, brief_amend, replan, proposal_applied,
                       retry_review, send_to_builder, task_restart, tests_send_back, start_milestone]
 
     if lead and getattr(tools, "scenario_changes", False):
@@ -747,12 +796,14 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None,
               "one answer box each. Do not write the questions in the chat: say only how many you asked, "
               "their numbers and who is waited on. Each item: "
               "question (up to 500 characters), why (up to 300), suggested_answer (up to 300), options (optional, "
-              "short strings), kind. Returns at once; go on with your suggested answers, each answer comes as a "
-              "message. " + KIND_HELP,
+              "short strings), option_effects (required for a question a person decides that lists options: one "
+              "entry per option, up to 300 each, what it does and who does the work), kind. Returns at once; go on "
+              "with your suggested answers, each answer comes as a message. " + QUESTION_RULE + " " + KIND_HELP,
               {"type": "object", "properties": {"questions": {"type": "array", "minItems": 1, "maxItems": 10, "items": {
                   "type": "object", "properties": {
                       "question": {"type": "string"}, "why": {"type": "string"}, "suggested_answer": {"type": "string"},
                       "options": {"type": "array", "items": {"type": "string"}},
+                      "option_effects": {"type": "array", "items": {"type": "string"}},
                       "kind": KIND},
                   "required": ["question", "why", "suggested_answer"]}}}, "required": ["questions"]})
         async def ask_batch(args):

@@ -65,10 +65,12 @@ def _head(project: dict) -> str:
 def phase(conn: sqlite3.Connection, pid: str) -> str:
     """The phases that ended, as one word: another word means that one more ended."""
     ended = []
-    milestones = conn.execute("SELECT id FROM milestone WHERE project_id = ? ORDER BY position", (pid,)).fetchall()
+    milestones = conn.execute(  # one kept for later has no item yet: it is no phase
+        "SELECT id FROM milestone m WHERE project_id = ? AND EXISTS (SELECT 1 FROM roadmap_item i WHERE"
+        " i.project_id = m.project_id AND i.milestone_id = m.id) ORDER BY position", (pid,)).fetchall()
     for m in milestones:
         items = conn.execute("SELECT id FROM roadmap_item WHERE project_id = ? AND milestone_id = ?", (pid, m["id"])).fetchall()
-        if items and all(plan.item_done(conn, pid, i["id"]) for i in items):
+        if all(plan.item_done(conn, pid, i["id"]) for i in items):
             ended.append(f"{m['id']}:{len(items)}")  # with the count: it can get an item and end again
     if milestones:
         return ",".join(ended)

@@ -17,7 +17,9 @@ LEAD_INTRO = (
     "You are the lead agent of this project. Below is the current project digest. "
     "Approvals marked 'waiting for you' are yours to settle, each with the tool its line names: moshpit_answer "
     "with your answer and a short reason for a crew question, moshpit_decide with approve or reject and a short "
-    "reason for everything else. Call moshpit_escalate with your recommendation when a human should decide. "
+    "reason for everything else. Call moshpit_escalate with your recommendation when a human should decide; when the "
+    "approval is a question, also pass question, why, options, option_effects (one effect per option) and the "
+    "recommendation, written again for a person who has not read the code or the plan. "
     "You cannot decide your own requests, deny rules, or budget raises above the cap. "
     "When nothing is waiting, say so in one line and stop. New approvals reach you as short messages. "
     "Never approve or pass on by title: read what the approval is about first (a named file with the Read tool, a "
@@ -387,7 +389,9 @@ def approval_message(conn: sqlite3.Connection, project_id: str, approval_id: str
     if routing.lead_tool(a["gate"], payload) == "moshpit_answer":
         return (f"Crew question waiting for you (autonomous mode): {_approval_line(conn, a)}\n"
                 f"Answer with moshpit_answer({approval_id}, answer, reason), or moshpit_escalate({approval_id}, "
-                "recommendation) to leave it to the PO." + record)
+                "recommendation) to leave it to the PO. When you pass a question on, write it again for the person who "
+                "reads it: question, why, options, option_effects (one effect per option) and the recommendation."
+                + record)
     if a["gate"] == "proposal":
         return (f"Advisor proposal waiting for you: {_approval_line(conn, a)}\n"
                 f"Turn it down with moshpit_decide({approval_id}, reject, reason). Accept it only inside the agreed "

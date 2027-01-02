@@ -24,14 +24,14 @@ from pathlib import Path
 from typing import AbstractSet, Any, Callable, Iterator, cast
 
 from moshpit import (agent_counts, appraisal_store, appraisal_writer, audit, commands, db, gitsafe, models, reader,
-                     run_time_store, sandbox, seats, stops, userconfig)
+                     run_time_store, sandbox, seats, stops, unsigned, userconfig)
 from moshpit import seat as seat_rule
 from moshpit.digest import READ_LIMIT, approval_text, cut_words, lead_prompt, signing_print
 from moshpit.marks import from_person, unmark
 from moshpit.events import EventBus, append_run_event
 from moshpit.flow import evidence as task_evidence
 from moshpit.flow import browser as browser_driver
-from moshpit.flow import built_text, chat_card, hygiene, lead_chat, mobilecheck, retry, stall, start_queue, team_findings
+from moshpit.flow import built_text, chat_card, directions, hygiene, lead_chat, mobilecheck, retry, stall, start_queue, team_findings
 from moshpit.flow import built_update
 from moshpit.flow import reading as stored_reading
 from moshpit.flow import snapshot as commit_copy
@@ -39,6 +39,7 @@ from moshpit.flow.builder_prompt import builder_prompt, kept_note
 from moshpit.gates import tasks as gate_tasks
 from moshpit.gates import approvals
 from moshpit.gates import questions as questions_mod
+from moshpit.gates import routing
 from moshpit.gates.engine import Decision as GateDecision
 from moshpit.gates.engine import Policy, decide_mode, load_policy, match_action
 from moshpit.gates.errors import GateError
@@ -149,6 +150,9 @@ STOPPED_NO_PROCESS = "stopped with no process behind it"  # agent step when a st
 RULES_FOOTER = (
     "\n\nYou work as a moshpit agent. Use moshpit_status for short progress notes, moshpit_ask when "
     "you need a decision (always with its kind), and call moshpit_done with a summary when the task is finished."
+    "\n\nA person who has not read the code or the plan reads this question. One question, one sentence. No ids, "
+    "file names, constants or commit numbers in the question or the options: say what the user of the product will "
+    "see. Say why a person must decide. For each option say what happens and who does the work."
     "\n\nKeep every chat message to a few lines. Never restate the brief, the task or the sources; "
     "no reminders, no sign-offs."
 )
@@ -810,6 +814,12 @@ class RunManager:
         held = c.execute("SELECT 1 FROM dispatch_hold WHERE project_id = ? AND task_id = ?", (pid, task_id)).fetchone()
         return row["status"] if row else None, bool(replan and row and row["item_id"] in replan["items"]), bool(held)
 
+    @staticmethod
+    def _refuse_unsigned(c: sqlite3.Connection, pid: str) -> None:
+        """Nothing but a reader starts on a project that nobody signed (unsigned.py)."""
+        if unsigned.waits(c, pid):
+            raise RunError(409, unsigned.CODE, unsigned.MESSAGE)
+
     async def start_run(self, project_id: str, agent_id: str, task_id: str, prompt: str | None = None,
                         actor_id: str = "human", manual: bool = False) -> dict:
         with stops.decision(stops.decided(self._kills)):  # a Kill during the read below still stops this start
@@ -826,6 +836,7 @@ class RunManager:
                          manual: bool, notes: tuple[str, list[str]],
                          seen: list[tuple[str | None, bool, bool]]) -> dict:
         with self._db() as c:
+            self._refuse_unsigned(c, project_id)  # first: a start makes the task's folder and branch
             project, agent, task, role = self._load(c, project_id, agent_id, task_id)
             # a planner run started with a task took the task over (ready -> building -> review) and skipped
             # the milestone hold. A task runs only with its own role, or the reviewer while it is in review.
@@ -987,6 +998,7 @@ class RunManager:
             project = c.execute("SELECT * FROM project WHERE id = ?", (project_id,)).fetchone()
             if not project:
                 raise RunError(404, "PROJECT_NOT_FOUND", f"project '{project_id}' not found")
+            self._refuse_unsigned(c, project_id)
             row = c.execute("SELECT id FROM agent WHERE project_id = ? AND role_id = ? AND def_status = 'active'"
                             " ORDER BY id LIMIT 1", (project_id, project["lead_role"])).fetchone()
             if not row:
@@ -1025,6 +1037,8 @@ class RunManager:
             _, agent, _, role = self._load(c, project_id, agent_id, None, phase=True)
             if role["id"] not in TASKLESS_ROLES:
                 raise RunError(422, "NOT_A_PHASE_ROLE", f"role '{role['id']}' works on tasks; start it with a task")
+            if role["id"] != reader.ROLE:
+                self._refuse_unsigned(c, project_id)
             self._check_free(project_id, agent_id)
             c.execute("UPDATE agent SET task_id = NULL WHERE project_id = ? AND id = ?", (project_id, agent_id))
             run_id = f"{agent_id}.{db.next_id(c, project_id, 'run:' + agent_id)}"
@@ -1302,6 +1316,7 @@ class RunManager:
             old = c.execute("SELECT * FROM run WHERE project_id = ? AND id = ?", (project_id, run_id)).fetchone()
             if not old:
                 raise RunError(404, "RUN_NOT_FOUND", f"run '{run_id}' not found")
+            self._refuse_unsigned(c, project_id)  # a reader's run is not resumed either
             if old["status"] == "running":
                 raise RunError(409, "RUN_ACTIVE", f"run '{run_id}' is still running")
             if not old["session_id"]:
@@ -4044,7 +4059,21 @@ class _Tools:
         self.m._event(self.lv, None, "system", {"event": "status", "text": text})
         return "ok"
 
-    async def ask(self, question: str, options: list[str], recommendation: str | None, kind: str | None = None) -> str:
+    def _person_route(self, kind: str | None) -> bool:
+        """Whether this question goes straight to a person, and must therefore say why and what each option does."""
+        lv = self.lv
+        with self.m._db() as c:
+            policy, autonomy = load_policy(c, lv.project_id)
+            return routing.goes_to_person(c, lv.project_id, kind=kind, role=lv.role_id,
+                                          lead_role=policy.lead_role, autonomy=autonomy)
+
+    def _ask_refusal(self, kind: str | None, why: str | None, option_effects: list[str] | None,
+                     options: list[str]) -> str:
+        """The fixed refusal for a direct ask that a person must read without why or without the effects, else ""."""
+        return questions_mod.check_ask(why, option_effects, options, to_person=self._person_route(kind))
+
+    async def ask(self, question: str, options: list[str], recommendation: str | None, kind: str | None = None,
+                  *, why: str | None = None, option_effects: list[str] | None = None) -> str:
         lv = self.lv
         late = getattr(self, "late_answers", {})
         if question in late:  # answered after a timeout (and sent as a message too): no second gate
@@ -4058,9 +4087,13 @@ class _Tools:
         if task is None:
             if questions_mod.needs_kind(kind, question, lv.kind_asked):
                 return f"Not asked: {questions_mod.KIND_ASK}, and send the question again."
+            refusal = self._ask_refusal(kind, why, option_effects, options)
+            if refusal:  # a person reads this question: nothing is written, so the agent may send it again
+                return f"Not asked: {refusal}. Send the question again with the field it names."
+            action = {"question": question, "options": options, "recommendation": recommendation, "kind": kind}
+            action.update({k: v for k, v in (("why", why), ("option_effects", option_effects)) if v is not None})
             self.m._event(lv, None, "question", {"via": "moshpit_ask", "question": question, "options": options})
-            task = asyncio.create_task(self.m._ask_gate(
-                lv, "stuck", {"question": question, "options": options, "recommendation": recommendation, "kind": kind}))
+            task = asyncio.create_task(self.m._ask_gate(lv, "stuck", action))
             lv.asks[question] = task
         task.waiting = getattr(task, "waiting", 0) + 1  # a caller collects the answer: no late message
         try:
@@ -4096,14 +4129,19 @@ class _Tools:
         t.add_done_callback(lv.gate_tasks.discard)
 
     async def ask_po(self, question: str, context: str, options: list[str], recommendation: str | None,
-                     blocking: bool, kind: str | None = None) -> str:
+                     blocking: bool, kind: str | None = None, *, why: str | None = None,
+                     option_effects: list[str] | None = None) -> str:
         lv = self.lv
         if lv.role_id == "fetcher":
             raise PermissionError("the source fetcher does not ask the PO")
         if questions_mod.needs_kind(kind, question, lv.kind_asked):
             return f"Not asked: {questions_mod.KIND_ASK}, and send the question again."
+        refusal = self._ask_refusal(kind, why, option_effects, options)
+        if refusal:  # the PO reads this question: nothing is written, so the agent may send it again
+            return f"Not asked: {refusal}. Send the question again with the field it names."
         out = self.m.flow.ask_po(lv.project_id, lv.agent_id, lv.run_id, lv.task_id, lv.role_id, question,
-                                 context, options, recommendation, blocking, kind) if self.m.flow else None
+                                 context, options, recommendation, blocking, kind, why=why,
+                                 option_effects=option_effects) if self.m.flow else None
         if out is None:
             raise RuntimeError("the project flow is not available")
         if "known" in out:
@@ -4127,13 +4165,15 @@ class _Tools:
         lv = self.lv
         if lv.role_id == "fetcher":
             raise PermissionError("the source fetcher does not ask the human")
-        send, back, already, made = [], [], [], []
+        send, back, noeffects, already, made = [], [], [], [], []
         for n, it in enumerate(questions_mod.check_batch(questions), 1):
             key = questions_mod.question_key(it["question"])
             if key in lv.filed_batch:  # an agent often sends the whole list again
                 already.append(f"Q-{lv.filed_batch[key]}")
             elif questions_mod.needs_kind(it["kind"], it["question"], lv.kind_asked):
                 back.append(str(n))
+            elif questions_mod.needs_effects(self._person_route(it["kind"]), it["options"], it.get("option_effects")):
+                noeffects.append(str(n))  # a person reads these options without saying what each one does
             else:
                 send.append(it)
         if send:
@@ -4155,6 +4195,9 @@ class _Tools:
         if back:
             out.append(f"Not filed: question {', '.join(back)} of this call. For each, {questions_mod.KIND_ASK}, and "
                        "send only those again.")
+        if noeffects:
+            out.append(f"Not filed: question {', '.join(noeffects)} of this call. Each goes to a person, who reads "
+                       f"every option. For each, {questions_mod.EFFECTS_ASK}, and send only those again.")
         return " ".join(out)
 
     async def propose(self, kind: str, title: str, why: str, effect_goal: str, effect_cost: str, effect_risk: str,
@@ -4559,6 +4602,11 @@ class _Tools:
         self._lead_only()
         return await self._flow().verdict_write(self.lv.project_id, self.lv.agent_id, best, summary, tradeoffs)
 
+    async def directions_write(self, request: str, found: list) -> str:
+        self._lead_only()
+        with self.m._db() as c:
+            return directions.write(c, self.m.bus, self.lv.project_id, request, found, agent_id=self.lv.agent_id)
+
     async def feasibility_write(self, version: int, verdict: str, notes: str) -> str:
         self._architect_only()
         return await self._flow().feasibility_write(self.lv.project_id, self.lv.agent_id, version, verdict, notes)
@@ -4603,10 +4651,31 @@ class _Tools:
                                        to_person=to_person, seen=read, until=until)
         return json.dumps(out)
 
-    async def escalate(self, approval_id: str, recommendation: str) -> str:
+    def _plain_fields(self, approval_id: str, recommendation: str, plain: dict | None) -> tuple[str, dict | None]:
+        """The fixed refusal for a question the lead escalates without its plain fields, and the fields to store.
+
+        A merge approval or a gave-up run is not a question: it keeps working with the recommendation alone and stores
+        nothing, so the card reads the agent's own text as before."""
+        lv = self.lv
+        with self.m._db() as c:
+            row = c.execute("SELECT gate, payload FROM approval WHERE id = ? AND project_id = ?",
+                            (approval_id, lv.project_id)).fetchone()
+        if row is None:  # the gate reports it
+            return "", plain
+        if not routing.asks_a_question(row["gate"], json.loads(row["payload"] or "{}")):
+            return "", None
+        try:
+            return "", questions_mod.check_plain(plain or {}, recommendation)
+        except questions_mod.QuestionError as err:
+            return str(err), None
+
+    async def escalate(self, approval_id: str, recommendation: str, *, plain: dict | None = None) -> str:
         self._lead_only()
+        refusal, checked = self._plain_fields(approval_id, recommendation, plain)
+        if refusal:  # a question a person reads: nothing is written, so the lead may send it again
+            return f"Not escalated: {refusal}. Send the question again with the field it names."
         out = await self.m.gate.escalate(approval_id, recommendation, self.lv.agent_id,
-                                         project_id=self.lv.project_id)
+                                         project_id=self.lv.project_id, plain=checked)
         return json.dumps(out)
 
     @property

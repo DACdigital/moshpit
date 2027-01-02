@@ -17,11 +17,12 @@ class Recorder:
         self.calls.append(("status", text))
         return "ok"
 
-    async def ask(self, question, options, recommendation, kind=None):
+    async def ask(self, question, options, recommendation, kind=None, *, why=None, option_effects=None):
         self.calls.append(("ask", question, options, recommendation, kind))
         return "answer"
 
-    async def ask_po(self, question, context, options, recommendation, blocking, kind=None):
+    async def ask_po(self, question, context, options, recommendation, blocking, kind=None, *, why=None,
+                     option_effects=None):
         self.calls.append(("ask_po", question, context, options, recommendation, blocking, kind))
         return "recorded"
 
@@ -43,7 +44,7 @@ class Recorder:
         self.calls.append(("decide", approval_id, decision, reason))
         return "decided"
 
-    async def escalate(self, approval_id, recommendation):
+    async def escalate(self, approval_id, recommendation, *, plain=None):
         self.calls.append(("escalate", approval_id, recommendation))
         return "escalated"
 
@@ -98,7 +99,8 @@ EVERY_WORKER = {"moshpit_status", "moshpit_ask", "moshpit_ask_po", "moshpit_hand
 LEAD_ONLY = {"moshpit_decide", "moshpit_escalate", "moshpit_propose_role", "moshpit_verdict_write", "moshpit_answer",
              "moshpit_brief_amend", "moshpit_replan", "moshpit_proposal_applied", "moshpit_retry_review",
              "moshpit_task_restart", "moshpit_tests_send_back", "moshpit_scenario_change", "moshpit_findings_list", "moshpit_finding_drop",
-             "moshpit_approval_read", "moshpit_chat_answer", "moshpit_chat_propose", "moshpit_send_to_builder"}
+             "moshpit_approval_read", "moshpit_chat_answer", "moshpit_chat_propose", "moshpit_send_to_builder",
+             "moshpit_directions_write"}
 
 
 @pytest.mark.parametrize("role, own", [(None, set()), ("backend-dev", {"moshpit_add_dependency"})])

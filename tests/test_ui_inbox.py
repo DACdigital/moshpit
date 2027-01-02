@@ -15,7 +15,7 @@ from moshpit import db
 from moshpit.events import EventBus
 from moshpit.gates import approvals
 from tests.ui_demo import DEMO_ID, seed_demo
-from tests.ui_routes import close_page, pump
+from tests.ui_routes import Held, close_page, pump
 from tests.waiting import until
 
 DIST = Path(__file__).resolve().parents[1] / "ui" / "dist"
@@ -232,8 +232,7 @@ def open_list(page, base_url, screen):
 
 def hold_list(page, screen):
     """Keep every reload of the screen's list unanswered and count the calls. Returns (held, sent)."""
-    held, sent = [], []
-    page.route(LIST_URL[screen], lambda route: held.append(route))
+    held, sent = Held(page, LIST_URL[screen]), []
     page.on("request", lambda r: sent.append(r.url) if CALL_URL.search(r.url) else None)
     return held, sent
 
@@ -318,14 +317,16 @@ def test_a_pass_taken_over_is_usable_once_the_list_has_reloaded(browser, serve):
     made = gate(path, "risky", "Delete the old data", {"action": "delete"}, mode="lead")
     page = browser.new_page(viewport={"width": 1280, "height": 900})
     try:
-        open_list(page, base_url, "approvals")
+        with page.expect_response(re.compile(r"/events$")):  # the live stream is on before the click
+            open_list(page, base_url, "approvals")
         held, sent = hold_list(page, "approvals")
         card = pass_card(page, "Delete the old data")
         take = card.get_by_role("button", name="Take over")
         take.click()
-        until(lambda: held, "the reload is on its way", pump=pump(page))
+        # Two asks: the card's reload and the one the take-over's live event brings. The screen reads the newer only.
+        until(lambda: len(held) >= 2, "the list is asked for twice", pump=pump(page))
         assert take.is_disabled(), "Take over can be clicked again"
-        held.pop(0).continue_()
+        held.release()
         approve = card.get_by_role("button", name="Approve")
         approve.click()  # the same card, now the person's to decide
         until(lambda: len(sent) == 2, "the decision goes out", pump=pump(page))

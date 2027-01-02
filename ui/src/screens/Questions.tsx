@@ -5,6 +5,7 @@ import { Avatar, Icon, RoleTag, specFor, stateOf } from '../lib/avatar'
 import { useAsync } from '../hooks'
 import { useProject } from '../Shell'
 import { waitLine } from '../lib/waits'
+import { AgentWords, Options, reading } from '../lib/question'
 import { Empty, ErrorBox, Guard, NoteDialog, PageHead, Stale, Time, useAction } from '../ui'
 
 /** True when the approval carries a non-empty questions list (the AskUserQuestion shape): `questions` is an array
@@ -51,8 +52,8 @@ function Who({ a, d }: { a: Approval; d: ProjectDetail | null }) {
  *  `failed` is the error text of a refused call, or why the decision was not saved. */
 export function QuestionRow({ a, d, pid, onDone }: { a: Approval; d: ProjectDetail | null; pid: string; onDone: (failed?: string) => void }) {
   const p = a.payload || {}
-  const suggested = String(p.suggested_answer ?? p.recommendation ?? '')
-  const opts: string[] = Array.isArray(p.options) ? p.options.map(String) : []
+  const r = reading(a) // the version written for this person, or the agent's own fields
+  const suggested = r.rec
   const label = p.number ? `Q-${p.number}` : 'Question'
   const act = useAction()
   const [sent, setSent] = useState(false) // a decided card takes no second call while the list reloads
@@ -65,18 +66,17 @@ export function QuestionRow({ a, d, pid, onDone }: { a: Approval; d: ProjectDeta
     onDone(out.err)
   }
   return (
-    <article className="pass g-mic" aria-label={`${label}: ${p.question}`}>
+    <article className="pass g-mic" aria-label={`${label}: ${r.question}`}>
       <div className="strip"><span className="hole" /><Icon name="mic" /><span className="vt">{label}</span><span className="hole" /></div>
       <div className="body" style={{ overflowWrap: 'anywhere' }}>
         <div className="top2"><Who a={a} d={d} /><span className="age"><Time ts={a.created_at} /></span></div>
-        <div className="t">{p.number ? <span className="plain">{label} </span> : null}{String(p.question)}</div>
+        <div className="t">{p.number ? <span className="plain">{label} </span> : null}{r.question}</div>
         {p.human_reason && <p className="detail">Needs you because: {String(p.human_reason)}</p>}
-        {p.why && <p className="detail">Why it matters: {String(p.why)}</p>}
+        {r.why && <p className="detail">Why it matters: {r.why}</p>}
         {waitLine(a, d) && <p className="detail">{waitLine(a, d)}</p>}
-        {suggested && <p className="detail">Suggested answer: <b>{suggested}</b></p>}
-        {opts.length > 0 && (
-          <div className="row wrap">{opts.map((o) => <button key={o} className={`btn btn-sm ${answer === o ? 'btn-go' : 'btn-no'}`} aria-pressed={answer === o} onClick={() => setAnswer(o)}>{o}</button>)}</div>
-        )}
+        {r.plain && <AgentWords a={a} />}
+        {!r.plain && suggested && <p className="detail">Suggested answer: <b>{suggested}</b></p>}
+        {r.items.length > 0 && <Options a={a} answer={answer} onPick={setAnswer} />}
         <div className="stack" style={{ marginBottom: 8 }}>
           <textarea value={answer} onChange={(e) => setAnswer(e.target.value)} placeholder="Your answer" rows={2} aria-label={`Your answer to ${label}`} style={{ background: 'var(--card-2)', color: 'var(--card-text)' }} />
         </div>

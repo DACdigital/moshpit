@@ -254,7 +254,10 @@ def test_a_milestone_that_ended_without_plan_changes_opens_nothing(r):
     assert r.look() is True and len(r.gh.calls) == calls  # asked once
 
 
-def test_without_milestones_the_later_one_is_opened_once_when_all_tasks_are_done(r):
+@pytest.mark.parametrize("kept_for_later", [False, True], ids=["none", "only-kept"])
+def test_without_milestones_the_later_one_is_opened_once_when_all_tasks_are_done(r, kept_for_later):
+    if kept_for_later:
+        milestone(r, "M1", 0, [])  # no items: it is no phase, and it ends none
     r.task("P-2", "building")
     r.merged()
     r.sha = r.commit_at(".moshpit/decisions.md")
