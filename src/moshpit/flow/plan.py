@@ -394,19 +394,19 @@ def write_plan(conn: sqlite3.Connection, bus, project: dict, plan: dict, *, agen
     _check_drops(conn, pid, plan)
     replaced = _check_replaces(conn, pid, plan)
     plan_scope.check_replaced(conn, pid, [old for old, _ in replaced], scope, closed)
-    later = {r["id"]: (r["goal"], r["features"]) for r in conn.execute(
-        "SELECT id, goal, features FROM milestone WHERE project_id = ? AND goal IS NOT NULL", (pid,))}
+    later = {r["id"]: (r["goal"], r["features"], r["go_ahead"]) for r in conn.execute(
+        "SELECT id, goal, features, go_ahead FROM milestone WHERE project_id = ? AND goal IS NOT NULL", (pid,))}
     doc: dict = {"milestones": []}
     conn.execute("DELETE FROM milestone WHERE project_id = ?", (pid,))
     conn.execute("DELETE FROM roadmap_item WHERE project_id = ?", (pid,))
     new_tasks, specs_changed, previous, files = [], [], {}, {}
     for mi, m in enumerate(plan["milestones"]):
-        goal, features = later.get(m["id"], (None, None))  # a person wrote these; a plan never does
+        goal, features, go = later.get(m["id"], (None, None, None))  # a person wrote these; a plan never does
         if goal is not None and not m.get("items"):
             m = {**m, "after": []}  # kept for later: it waits for nothing until it is planned
-        conn.execute("INSERT INTO milestone (project_id, id, name, position, after_items, goal, features)"
-                     " VALUES (?,?,?,?,?,?,?)", (pid, m["id"], m["name"].strip(), mi,
-                                                json.dumps(m["after"]) if m.get("after") else None, goal, features))
+        conn.execute("INSERT INTO milestone (project_id, id, name, position, after_items, goal, features, go_ahead)"
+                     " VALUES (?,?,?,?,?,?,?,?)", (pid, m["id"], m["name"].strip(), mi,
+                                                  json.dumps(m["after"]) if m.get("after") else None, goal, features, go))
         items = []
         for ii, it in enumerate(m.get("items") or []):
             spec_rel = f"specs/{it['id']}.md"

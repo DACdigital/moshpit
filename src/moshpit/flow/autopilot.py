@@ -60,6 +60,9 @@ async def advance(flow: "FlowService", pid: str) -> None:
             await _design(flow, pid)
             await _planning(flow, pid)
             await _unchanged_specs(flow, pid)
+            from moshpit.flow import go_ahead  # not at import time: the gates import this module
+
+            await go_ahead.tell_lead(flow, pid)
 
 
 async def _planning(flow: "FlowService", pid: str) -> None:

@@ -150,8 +150,11 @@ def add(conn: sqlite3.Connection, bus: EventBus, project: dict, body: Future, *,
 def edit(conn: sqlite3.Connection, bus: EventBus, project: dict, mid: str, body: Future, *, actor_id: str) -> dict:
     db.begin_write(conn)
     only_kept(conn, project["id"], mid)
-    conn.execute("UPDATE milestone SET name = ?, goal = ?, features = ? WHERE project_id = ? AND id = ?",
-                 (body.name, body.goal, db.dumps(body.features), project["id"], mid))
+    features = db.dumps(body.features)
+    # a changed goal or features ends a go-ahead for good: writing the old text back does not revive it
+    conn.execute("UPDATE milestone SET name = ?, go_ahead = CASE WHEN goal = ? AND features = ? THEN go_ahead END,"
+                 " goal = ?, features = ? WHERE project_id = ? AND id = ?",
+                 (body.name, body.goal, features, body.goal, features, project["id"], mid))
 
     def change(ms: list[dict]) -> None:
         ms[:] = [{**m, **_entry(mid, body)} if m.get("id") == mid else m for m in ms]
