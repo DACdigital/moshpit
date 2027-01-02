@@ -797,6 +797,30 @@ CREATE TABLE IF NOT EXISTS built_line (
   PRIMARY KEY (project_id, id)
 );
 
+-- How far "What's built" follows main (schema 56, flow/built_update.py). One row per project, made by the first look
+-- after the signature. `to_sha`, `areas` and `run_id` are of the last run.
+CREATE TABLE IF NOT EXISTS built_update (
+  project_id TEXT PRIMARY KEY REFERENCES project(id),
+  commit_sha TEXT NOT NULL,  -- the commit the page matches
+  state TEXT NOT NULL CHECK (state IN ('idle','running','too_large','stopped')),
+  to_sha TEXT,
+  areas TEXT,  -- a JSON list of the names of the areas the run may write
+  run_id TEXT,
+  failures INTEGER NOT NULL DEFAULT 0
+);
+
+-- What an update after a merge would say in place of a person's line (schema 57, built_store.py). The line stays as
+-- it is until a person decides. A decided row stays: a text a person declined is not offered for that line again.
+CREATE TABLE IF NOT EXISTS built_offer (
+  id INTEGER PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES project(id),
+  line_id TEXT NOT NULL,  -- the person's line in built_line
+  text TEXT NOT NULL,
+  commit_sha TEXT NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('open','replaced','taken','kept')),
+  created_at TEXT NOT NULL
+);
+
 -- A merge held until the task `waits_for` has merged.
 CREATE TABLE IF NOT EXISTS merge_hold (
   project_id TEXT NOT NULL REFERENCES project(id),
@@ -836,7 +860,7 @@ CREATE TABLE IF NOT EXISTS reading_run (
   n INTEGER NOT NULL,
   PRIMARY KEY (project_id, run_id)
 );
--- The project's own rules (schema 56, flow/project_rules.py): instruction files a person ticked. body is the
+-- The project's own rules (schema 60, flow/project_rules.py): instruction files a person ticked. body is the
 -- accepted text; sha is the git blob it was read from.
 CREATE TABLE IF NOT EXISTS project_rule (
   project_id TEXT NOT NULL REFERENCES project(id),

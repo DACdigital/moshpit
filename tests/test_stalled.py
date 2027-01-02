@@ -559,7 +559,9 @@ def test_a_planner_that_waits_for_an_answer_has_the_spec_and_takes_no_new_start(
         set_rules(c, "demo", ("question", who, None, None))
 
     async def planner(client, text, tools):
-        await tools.ask_po("How do sums round?", "The spec does not say.", ["up", "down"], "up", True, "what")
+        await tools.ask_po("How do sums round?", "The spec does not say.", ["up", "down"], "up", True, "what",
+                           why="The answer decides how a sum rounds.",
+                           option_effects=["up: round up.", "down: round down."])
 
     f.script.on["planner"] = planner
     first = f.ok(f.post("/specs/R-1/ask"), 201)

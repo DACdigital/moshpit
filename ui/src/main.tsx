@@ -11,6 +11,7 @@ import Approvals from './screens/Approvals'
 import SpecReview from './screens/SpecReview'
 import Outcomes from './screens/Outcomes'
 import OrderView from './screens/OrderView'
+import Round from './screens/Round'
 import Roadmap from './screens/Roadmap'
 import Inbox from './screens/Inbox'
 import Questions from './screens/Questions'
@@ -27,6 +28,7 @@ import Notes from './screens/Notes'
 import Reviews from './screens/Reviews'
 import Phones from './screens/Phones'
 import Attached from './screens/Attached'
+import Built from './screens/Built'
 import './base.css'
 import './app.css'
 
@@ -39,6 +41,7 @@ createRoot(document.getElementById('root')!).render(
             <Route path="/" element={<Home />} />
             <Route path="/new" element={<Wizard />} />
             <Route path="/attach/:aid" element={<Attached />} />
+            <Route path="/attach/:aid/built" element={<Built />} />
             <Route path="/phones" element={<Phones />} />
             <Route path="/notes" element={<Notes />} />
             <Route path="/p/:pid/notes" element={<Notes />} />
@@ -46,6 +49,7 @@ createRoot(document.getElementById('root')!).render(
             <Route path="/p/:pid/approvals" element={<Approvals />} />
             <Route path="/p/:pid/spec-review" element={<SpecReview />} />
             <Route path="/p/:pid/roadmap" element={<Roadmap />} />
+            <Route path="/p/:pid/round" element={<Round />} />
             <Route path="/p/:pid/roadmap/order" element={<OrderView />} />
             <Route path="/p/:pid/outcomes" element={<Outcomes />} />
             <Route path="/p/:pid/outcomes/:item" element={<Outcomes />} />

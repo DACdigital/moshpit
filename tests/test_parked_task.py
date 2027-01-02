@@ -39,7 +39,9 @@ def _asking_builder(asked: list, release: threading.Event | None = None):
             await tools.done("implemented", [])
             return
         asked.append(text)
-        await tools.ask_po(QUESTION, "usage test", ["keep", "restore"], "restore", True, "how")
+        await tools.ask_po(QUESTION, "usage test", ["keep", "restore"], "restore", True, "how",
+                           why="The answer decides whether the rejected edit ships.",
+                           option_effects=["keep: keep the edit and fix the gate.", "restore: restore the file, the edit is lost."])
         if release:
             await hold_open(release)
             raise RuntimeError("the builder's process ended")
@@ -364,7 +366,8 @@ def test_a_reviewers_approval_counts_after_its_question_parked_the_task(f):
             await tools.review_report("approve", "fine", [])
             return
         asked.append(text)
-        await tools.ask_po(QUESTION, "review", ["yes", "no"], "yes", True, "how")
+        await tools.ask_po(QUESTION, "review", ["yes", "no"], "yes", True, "how", why="The answer decides the review.",
+                           option_effects=["yes: the review passes.", "no: the review is refused."])
 
     f.script.on["reviewer"] = reviews
     tid = _built_and_dispatched(f)

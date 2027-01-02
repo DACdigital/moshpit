@@ -41,7 +41,7 @@ class _Group:
     splittable: bool = True
 
 
-def _reason(path: str, mode: str, size: int) -> str | None:
+def why_left_out(path: str, mode: str, size: int) -> str | None:
     """Why a file is not read, or None."""
     *folders, name = path.split("/")
     if mode == "120000":
@@ -215,7 +215,7 @@ def cut(files: Mapping[str, tuple[str, int]]) -> dict[str, Any]:
     source: list[str] = []
     tests: list[str] = []
     for path, (mode, size) in sorted(files.items()):
-        if reason := _reason(path, mode, size):
+        if reason := why_left_out(path, mode, size):
             left_out.append((path, reason))
         else:
             (tests if _is_test(path) else source).append(path)

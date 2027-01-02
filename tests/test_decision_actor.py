@@ -314,7 +314,7 @@ def test_the_other_discovery_role_hears_who_answered(flow):  # noqa: F811
 
     async def asker(client, text, tools):
         if not text.startswith("FYI"):
-            await tools.ask("Who signs off releases?", [], None, "how")
+            await tools.ask("Who signs off releases?", [], None, "how", why="The answer names the person who signs.")
 
     async def waiter(client, text, tools):
         await hold_open(release)  # stays live so the FYI is sent to it
