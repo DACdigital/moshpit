@@ -92,7 +92,9 @@ def server(tmp_path_factory):
         conn.commit()
     finally:
         conn.close()
-    with serve(create_app(path, ui_dist=DIST)) as base:
+    app = create_app(path, ui_dist=DIST)
+    app.state.reading_on = False  # the page without the reading; with it: test_ui_attached_reading, test_ui_reading_on
+    with serve(app) as base:
         yield base
 
 
@@ -118,7 +120,9 @@ def started_server(tmp_path_factory):
         conn.commit()
     finally:
         conn.close()
-    with serve(create_app(path, ui_dist=DIST)) as base:
+    app = create_app(path, ui_dist=DIST)
+    app.state.reading_on = False  # the page without the reading
+    with serve(app) as base:
         yield base
 
 

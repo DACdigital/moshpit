@@ -66,8 +66,9 @@ def refuse(conn: sqlite3.Connection, project_id: str) -> None:
 
 
 def guard_write(link: HTTPConnection) -> None:
-    """A dependency of every route of the app, so a route added later is covered too. Reads pass. A websocket of a
-    project can carry a write at any time, so each one counts as a write and no path of it is open."""
+    """A dependency of the app's FastAPI routes, also of one added later; a plain Starlette route or a mount gets no
+    dependency, so this does not see it. Reads pass. A FastAPI websocket of a project can carry a write at any time,
+    so each one counts as a write and no path of it is open."""
     pid = link.path_params.get("pid")
     if pid is None:
         return

@@ -426,9 +426,8 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
     app.include_router(attach_router)
     install_built_routes(app)
     app.include_router(reading_router)
-    # Off, and nothing in the product sets it: first a reader runs with the real CLI, and nothing but the readers
-    # may work on a project that nobody signed for (flow/reading_page.py).
-    app.state.reading_on = False
+    # A person may have an attached folder read. Until the signature only the readers work on it (unsigned.py).
+    app.state.reading_on = True
     app.state.updates_on = False  # the update of What's built after a merge: off until its page is there
     install_compare_routes(app)
     install_time_routes(app)

@@ -1,0 +1,160 @@
+"""Reading an existing project in the product as it starts: no switch set by the test, the lead's auto start and the
+dispatcher on, the pages in a browser. The readers are fakes, no model is called. Until the signature the folder stays
+as it was, also after moshpit is stopped in the middle of a reading and started again.
+
+Skipped when playwright, a browser or ui/dist is missing."""
+
+import contextlib
+from pathlib import Path
+
+import pytest
+
+from moshpit.runs import manager
+from tests.conftest import init_repo, run_git
+from tests.fakes import FakeSDK
+from tests.flow_env import Script
+from tests.run_env import OkAdapter
+from tests.test_snapshot import _checksum
+from tests.test_ui_attached_page import AREAS, _many_files
+from tests.test_ui_mobile import PHONE, browser  # noqa: F401  (the browser fixture)
+from tests.ui_routes import close_page
+from tests.ui_server import serve
+
+DIST = Path(__file__).resolve().parents[1] / "ui" / "dist"
+DESKTOP = {"width": 1280, "height": 900}
+AID = "invoice-desk"
+OWN_PAGE = {"sec-fetch-site": "same-origin"}
+
+
+@pytest.fixture(autouse=True)
+def _fake_tool_server(monkeypatch):
+    """The fake session calls the tools itself, so it is handed them and not the SDK's server."""
+    monkeypatch.setattr(manager, "build_server",
+                        lambda tools, lead=False, role_id=None, done_only=False: {
+                            "type": "sdk", "name": "moshpit", "tools": tools, "done_only": done_only})
+
+
+def _app(data: Path, db_path: Path, held: bool):
+    """The app of `moshpit serve`, with a fake session in place of a model's. `held`: no reader ever reports."""
+    from moshpit.api import create_app
+
+    app = create_app(db_path, ui_dist=DIST, lead_auto=True, dispatch_auto=True)
+    sdk = FakeSDK()
+    app.state.runs = manager.RunManager(app.state.db_path, app.state.bus, OkAdapter(sdk), app.state.gate_client,
+                                data / "data", auth_check=False, idle_nudge=False)
+    app.state.runs.lead_exit_hook = app.state.lead.on_lead_exit
+    app.state.runs.lead_gone_hook = app.state.lead.escalate_run_ended
+    app.state.runs.lead_worked_hook = app.state.lead.lead_worked
+    app.state.runs.flow = app.state.flow
+    app.router.on_shutdown.append(app.state.runs.stop_all)  # no process ends here to take the sessions with it
+    script = Script(sdk)
+
+    async def read(client, text, tools):
+        if 'named "' not in text.split("\n")[0]:  # the join and the check of the page: nothing to change
+            await tools.reading_write({"lines": []})
+            return
+        name = text.split('named "')[1].split('"')[0]
+        if held:  # until the run is stopped: here, by the server's end
+            await client._gate.wait()
+            return
+        area = name.rsplit("/", 1)[-1]
+        await tools.reading_write({"summary": f"Area {name}.",
+                                   "lines": [{"text": f"{area} is there.", "files": [f"{name}/{area}.py"]}]})
+
+    script.on["code-reader"] = read
+    return app, script
+
+
+@contextlib.contextmanager
+def _served(app, browser, viewport):  # noqa: F811
+    """A running app and a page on it, closed before the server stops."""
+    touch = viewport["width"] < 500
+    with serve(app) as base:
+        ctx = browser.new_context(viewport=viewport, is_mobile=touch, has_touch=touch)
+        page = ctx.new_page()
+        try:
+            yield base, page
+        finally:
+            close_page(page)
+            ctx.close()
+
+
+def _attach(base, page, folder):
+    made = page.request.post(f"{base}/v1/attach", data={"name": "Invoice desk", "repo_path": str(folder)},
+                             headers=OWN_PAGE)
+    assert made.status == 201, made.text()
+
+
+@pytest.fixture
+def folder(tmp_path):
+    if not (DIST / "index.html").exists():
+        pytest.skip("ui/dist is not built (cd ui && npm run build)")
+    repo = init_repo(tmp_path / "code")
+    run_git(repo, "rm", "-q", "README.md")
+    for name in AREAS:
+        _many_files(repo, name, 55)
+        area = name.rsplit("/", 1)[-1]
+        (repo / name / f"{area}.py").write_text(f"{area} = 1\n")
+    run_git(repo, "add", ".")
+    run_git(repo, "commit", "-q", "-m", "add code")
+    return repo
+
+
+def _rows(app, sql, *args):
+    with app.state.flow.conn() as c:
+        return [tuple(r) for r in c.execute(sql, args)]
+
+
+def _roles_that_ran(script):
+    return {role for role, _ in script.calls}
+
+
+@pytest.mark.parametrize("viewport", [PHONE, DESKTOP], ids=["phone", "desktop"])
+def test_a_person_has_a_project_read_and_signs(browser, folder, tmp_path, viewport):  # noqa: F811
+    from playwright.sync_api import expect
+
+    before = _checksum(folder)
+    app, script = _app(tmp_path, tmp_path / "db" / "m.db", held=False)
+    with _served(app, browser, viewport) as (base, page):
+        _attach(base, page, folder)
+        page.goto(f"{base}/#/attach/{AID}")
+        page.get_by_role("button", name="Read all areas").click()
+        expect(page.get_by_text("3 of 3 areas read.")).to_be_visible()
+        page.get_by_role("link", name="Check what was read and sign").click()
+        sign = page.get_by_role("button", name="Sign it")
+        expect(sign).to_be_enabled()
+        assert _rows(app, "SELECT name, state FROM reading_area WHERE project_id = ? AND n < 0 ORDER BY n DESC",
+                     AID) == [("join", "read"), ("check", "read")]
+        # what else a person can open before the signature writes nothing
+        page.goto(f"{base}/#/p/{AID}")
+        expect(page.get_by_role("heading").first).to_be_visible()
+        refused = page.request.post(f"{base}/v1/projects/{AID}/sync", headers=OWN_PAGE)
+        assert (refused.status, refused.json()["error"]["code"]) == (409, "PROJECT_NOT_SIGNED")
+        assert _checksum(folder) == before
+        assert _roles_that_ran(script) == {"code-reader"}
+        page.goto(f"{base}/#/attach/{AID}/built")
+        sign.click()
+        page.wait_for_url(lambda url: "/built" not in url)
+    assert (folder / ".moshpit").is_dir() and run_git(folder, "status", "--porcelain") == ""
+    assert _rows(app, "SELECT state FROM attach WHERE id = ?", AID) == [("signed",)]
+
+
+def test_a_reading_goes_on_after_a_restart_and_nothing_else_starts(browser, folder, tmp_path):  # noqa: F811
+    from playwright.sync_api import expect
+
+    before = _checksum(folder)
+    db_path = tmp_path / "db" / "m.db"
+    app, _ = _app(tmp_path, db_path, held=True)
+    with _served(app, browser, DESKTOP) as (base, page):
+        _attach(base, page, folder)
+        page.goto(f"{base}/#/attach/{AID}")
+        page.get_by_role("button", name="Read all areas").click()
+        expect(page.get_by_role("button", name="Stop and use what is read")).to_be_visible()
+    app, script = _app(tmp_path, db_path, held=False)
+    with _served(app, browser, DESKTOP) as (base, page):
+        page.goto(f"{base}/#/attach/{AID}")
+        expect(page.get_by_text("3 of 3 areas read.")).to_be_visible()
+        assert _roles_that_ran(script) == {"code-reader"}
+    assert _checksum(folder) == before
+    assert _rows(app, "SELECT DISTINCT a.role_id FROM run r JOIN agent a ON a.project_id = r.project_id AND"
+                      " a.id = r.agent_id WHERE r.project_id = ?", AID) == [("reader",)]

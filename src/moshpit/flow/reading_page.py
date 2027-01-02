@@ -3,8 +3,7 @@
 
 A reading is stored with a project, and an attached folder is none yet. The first start makes the project's rows from
 moshpit's own template: no file is written into the folder and git writes nothing. Every other route then knows the
-project, and nothing yet keeps them from writing into a folder that nobody signed for, so the reading stays switched
-off (`app.state.reading_on`)."""
+project; until the signature or "Skip reading" unsigned.py refuses what would write into the folder."""
 
 import sqlite3
 from pathlib import Path

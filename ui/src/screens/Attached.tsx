@@ -11,12 +11,13 @@ const PHRASE: Record<string, string> = {
   picture: 'a picture', font: 'a font', link: 'a link', submodule: 'a submodule', 'lock file': 'a lock file',
 }
 
-/** The attached-folder page. An attached folder is not a project yet: this page only looks. It says what moshpit
- * found in the commit — the areas the files cut into, folded with their counts, what is left out, the branch and the
- * version, the GitHub lines only where the upstream is known to be on GitHub and the first fetch worked — keeps the
- * note, and offers the one yes, "Start the project", which writes .moshpit/, keeps the note on the project and makes
- * the project. Nothing is read from the folder and nothing of it changes before that yes; after it the person lands
- * on the project's home page. On a phone the found, the note and Start come before the file lists. */
+/** The attached-folder page, until the person says yes. It says what moshpit found in the commit — the areas the files
+ * cut into, folded with their counts, what is left out, the branch and the version, the GitHub lines only where the
+ * upstream is known to be on GitHub and the first fetch worked — keeps the note, lets the person have the folder read,
+ * and offers "Start the project" ("Skip reading" where reading is offered), which writes .moshpit/, keeps the note on
+ * the project and makes the project. Nothing of the folder changes before that or the signature of what was read; after
+ * it the person lands on the project's home page. On a phone the found, the note and Start come before the file
+ * lists. */
 export default function Attached() {
   const { aid } = useParams()
   const navigate = useNavigate()

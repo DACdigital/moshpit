@@ -93,8 +93,8 @@ def test_switched_off_nothing_starts(old):
     assert not _rows(f, "SELECT id FROM project WHERE id = ?", AID)
 
 
-def test_a_new_app_has_the_reading_switched_off(build):  # noqa: F811
-    assert build.c.app.state.reading_on is False
+def test_a_new_app_has_the_reading_switched_on(build):  # noqa: F811
+    assert build.c.app.state.reading_on is True
 
 
 def test_before_the_start_the_page_gets_the_areas_and_the_prices(old):

@@ -3,7 +3,7 @@ answers, "Read this too", "Sign it" and, for a text that an update offers, "Take
 
 The project rows must be there already: a reading makes them, and nothing here does. Every write takes moshpit's own
 page or a signed-in phone, and no agent tool or MCP tool offers one. "Read this too" starts runs only while
-`app.state.reading_on` is true; nothing in the product sets it yet."""
+`app.state.reading_on` is true."""
 
 import sqlite3
 
