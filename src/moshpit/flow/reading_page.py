@@ -9,7 +9,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
-from moshpit import audit, built_store
+from moshpit import audit, built_store, stops
 from moshpit.flow import reading
 from moshpit.flow.areas import cut
 from moshpit.flow.attach import commit_files
@@ -45,12 +45,22 @@ def view(conn: sqlite3.Connection, aid: str, areas_before: list[tuple[str, int]]
 
 
 def _stopped(conn: sqlite3.Connection, aid: str) -> bool:
-    """True when a person's stop is why areas were not read: the reading's stop, or a stop of its runs."""
-    last = conn.execute("SELECT action FROM audit_event WHERE project_id = ? AND action IN"
-                        " ('started reading', 'stopped reading') ORDER BY rowid DESC LIMIT 1", (aid,)).fetchone()
-    return (last is not None and last["action"] == "stopped reading") or conn.execute(
-        "SELECT 1 FROM reading_area a JOIN run r ON r.project_id = a.project_id AND r.id = a.run_id"
-        " WHERE a.project_id = ? AND a.state = 'not_read' AND r.exit_reason = 'stopped'", (aid,)).fetchone() is not None
+    """True when a person stopped the last start of the reading: its stop, Kill the amps or a stop of a reader's run
+    while it went on. Read from what a person's stop records: a run that moshpit ends itself is stored as stopped too."""
+    started = conn.execute("SELECT id, ts FROM audit_event WHERE project_id = ? AND action = 'started reading'"
+                           " ORDER BY id DESC LIMIT 1", (aid,)).fetchone()
+    if started is None:
+        return False
+    if conn.execute("SELECT 1 FROM audit_event WHERE project_id = ? AND action = 'stopped reading' AND id > ?",
+                    (aid, started["id"])).fetchone():
+        return True
+    # a person's stop since that start, and a reader run that ended as stopped at or after it
+    return conn.execute(
+        "SELECT 1 FROM reading_run x JOIN run r ON r.project_id = x.project_id AND r.id = x.run_id JOIN"
+        " (SELECT stopped_at AS at, NULL AS agent FROM start_stop WHERE project_id = ? AND scope = ? UNION ALL"
+        " SELECT stopped_at, work FROM stop_work WHERE project_id = ?) s ON s.agent IS NULL OR s.agent = r.agent_id"
+        " WHERE x.project_id = ? AND r.exit_reason = 'stopped' AND s.at >= ? AND s.at <= r.ended_at",
+        (aid, stops.PROJECT, aid, aid, started["ts"])).fetchone() is not None
 
 
 def make_project(conn: sqlite3.Connection, attach: sqlite3.Row, repo: Path, types: list[str] | None,

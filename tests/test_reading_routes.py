@@ -318,3 +318,69 @@ def test_a_reading_that_runs_or_stored_a_line_is_not_skipped(old):
     assert _over(f)["stored"] is True
     _refused(f.c.post(f"/v1/attach/{AID}/skip"), 409, "ATTACH_STATE")
     assert not (f.folder / ".moshpit").exists()
+
+
+def _starts_fail_from(f, monkeypatch, nth):
+    """The `nth` start of a reader and every later one fails, as with no seat free to it."""
+    mgr, calls = f.c.app.state.runs, []
+    real = mgr.start_phase_run
+
+    async def start(*args, **kwargs):
+        calls.append(args)
+        return {"status": "failed"} if len(calls) >= nth else await real(*args, **kwargs)
+
+    monkeypatch.setattr(mgr, "start_phase_run", start)
+
+
+def test_a_failed_start_is_not_told_as_a_stop(old, monkeypatch):
+    f = old
+    Readers(f, held=True)
+    _starts_fail_from(f, monkeypatch, 2)  # while the first reader works: moshpit ends it itself
+    f.ok(f.c.post(URL, json={}), 201)
+    f.until(lambda: _view(f)["state"] != "running", "the reading is over")
+    assert _rows(f, "SELECT exit_reason FROM run WHERE project_id = ?", AID) == [("stopped",)]
+    assert _view(f)["stopped"] is False
+
+
+def test_a_stop_before_a_retry_that_failed_is_not_told(old, monkeypatch):
+    f = old
+    agents = Readers(f, held=True)
+    f.ok(f.c.post(URL, json={}), 201)
+    f.until(lambda: agents.names, "a reader works")
+    f.ok(f.c.post(f"{URL}/stop"), 200)
+    _over(f, "stopped")
+    _starts_fail_from(f, monkeypatch, 1)
+    f.ok(f.c.post(URL, json={}), 201)
+    f.until(lambda: _view(f)["state"] != "running", "the retry is over")
+    assert _view(f)["stopped"] is False
+
+
+def test_a_stop_of_everything_after_the_reading_is_not_told(old):
+    f = old
+
+    async def silent(client, text, run_tools):
+        pass
+
+    f.script.on["code-reader"] = silent
+    f.ok(f.c.post(URL, json={}), 201)
+    _over(f)
+    f.ok(f.c.post("/v1/stop-all"), 200)
+    assert _view(f)["stopped"] is False
+
+
+def test_a_person_who_stops_the_reader_runs_is_told_the_reading_was_stopped(old):
+    f = old
+    agents = Readers(f, held=True)
+    f.ok(f.c.post(URL, json={}), 201)
+    f.until(lambda: len(agents.names) == readers.AT_ONCE, "the readers work")
+    stopped = set()
+
+    def all_over():
+        for (run,) in _rows(f, "SELECT id FROM run WHERE project_id = ? AND status = 'running'", AID):
+            if run not in stopped:
+                f.ok(f.c.post(f"/v1/projects/{AID}/runs/{run}/stop", json={}), 202)
+                stopped.add(run)
+        return _view(f)["state"] != "running"
+
+    f.until(all_over, "every reader was stopped")
+    assert _view(f)["stopped"] is True
