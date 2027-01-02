@@ -570,12 +570,18 @@ def refusals(conn, pid: str, tid: str) -> list[tuple[int, bool]]:
     return out
 
 
+def _released(a: dict) -> list[str]:
+    """The tasks that a yes to this spec card releases."""
+    p = _payload(a)
+    return (p.get("held_tasks") or []) if p.get("changed") else [a["task_id"]] if a["task_id"] else []
+
+
 def releases_refused(conn, a: dict) -> bool:
     """A yes to this spec card, or its withdrawal, releases a task that a person said no to."""
     if a["gate"] != "spec":
         return False
-    p, pid = _payload(a), a["project_id"]
-    for tid in (p.get("held_tasks") or []) if p.get("changed") else [a["task_id"]] if a["task_id"] else []:
+    pid = a["project_id"]
+    for tid in _released(a):
         row = conn.execute("SELECT status FROM task WHERE project_id = ? AND id = ?", (pid, tid)).fetchone()
         if row and row["status"] == "spec" and any(person for _, person in refusals(conn, pid, tid)):
             return True
@@ -890,8 +896,9 @@ def decide(conn: sqlite3.Connection, bus, project_id: str, approval_id: str, out
         db.begin_write(conn)  # a no given on another card lands before this check or after the release
         if releases_refused(conn, a):
             conn.rollback()
+            pass_on = ": pass it on with moshpit_escalate" if decider_kind == "lead" else ""
             raise GateError(403, "HUMAN_ONLY", f"approval {approval_id} holds a task that a person refused; only a "
-                            "human can release it")
+                            f"human can release it{pass_on}")
     status = OUTCOMES[outcome]
     was = {"status": "open", "mode": "lead"} if decider_kind == "lead" else {"status": "open"}
     if not _update_if(conn, project_id, approval_id, was, status=status, decided_by=decider_id, decider_kind=decider_kind,
@@ -1097,15 +1104,14 @@ def reverse(conn, bus, project_id: str, approval_id: str, *, decider_id: str, no
             prompt_edit.undo_proposal(conn, a, actor_id=decider_id)
         elif a["gate"] == "phase":
             phases.on_reversed(conn, a, "human", decider_id)
-        elif a["gate"] == "spec" and a["task_id"]:
-            t = tasks.get(conn, project_id, a["task_id"])
-            if t["status"] == "ready":  # work has not started: back to spec
-                conn.execute("UPDATE task SET status = 'spec' WHERE project_id = ? AND id = ?",
-                             (project_id, a["task_id"]))
-                audit.record(conn, project_id, "changed task status", "task", a["task_id"],
-                             {"from": "ready", "to": "spec", "note": "spec approval reversed", "via": "gate"},
-                             actor_type="human", actor_id=decider_id)
-                tasks.publish_task(bus, project_id, tasks.get(conn, project_id, a["task_id"]))
+        elif a["gate"] == "spec":
+            for tid in _released(a):
+                if tasks.get(conn, project_id, tid)["status"] == "ready":  # work has not started: back to spec
+                    conn.execute("UPDATE task SET status = 'spec' WHERE project_id = ? AND id = ?", (project_id, tid))
+                    audit.record(conn, project_id, "changed task status", "task", tid,
+                                 {"from": "ready", "to": "spec", "note": "spec approval reversed", "via": "gate"},
+                                 actor_type="human", actor_id=decider_id)
+                    tasks.publish_task(bus, project_id, tasks.get(conn, project_id, tid))
     elif a["status"] == "rejected" and a["gate"] == "phase":
         pass  # the phase is already back to active
     conn.commit()
