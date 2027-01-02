@@ -179,13 +179,20 @@ def test_only_a_merge_is_held(build_flow):
     assert r.json()["error"]["code"] == "HOLD_MERGE_ONLY"
 
 
-@pytest.mark.parametrize("why", ["the same files", "an earlier item"])
+@pytest.mark.parametrize("why", ["the same files", "the same files, in no item", "its tests", "an earlier item"])
 def test_a_named_task_that_waits_for_this_one_is_refused(build_flow, why):
     f = build_flow
     tid, other, _ = _held_task(f)
     with f.c.app.state.flow.conn() as c:
-        if why == "the same files":
+        if why.startswith("the same files"):
             c.execute("UPDATE task SET owns = (SELECT owns FROM task WHERE id = ?) WHERE id = ?", (tid, other))
+            if why.endswith("in no item"):  # no plan order names the held task: only the shared files do
+                c.execute("UPDATE task SET item_id = NULL WHERE id = ?", (other,))
+        elif why == "its tests":  # the test task of the held task's item, which runs on the held code
+            settings = f.repo / ".moshpit" / "project.yaml"  # this project has acceptance tests off
+            settings.write_text(settings.read_text().replace("acceptance: false", "acceptance: true"))
+            c.execute("INSERT OR REPLACE INTO scenario_set (project_id, item_id, status, test_task_id, updated_at)"
+                      " SELECT project_id, item_id, 'approved', ?, 'now' FROM task WHERE id = ?", (other, tid))
         else:
             cols = [r[1] for r in c.execute("PRAGMA table_info(roadmap_item)")]
             item = dict(c.execute("SELECT * FROM roadmap_item WHERE id = (SELECT item_id FROM task WHERE id = ?)",

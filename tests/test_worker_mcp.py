@@ -100,7 +100,7 @@ LEAD_ONLY = {"moshpit_decide", "moshpit_escalate", "moshpit_propose_role", "mosh
              "moshpit_brief_amend", "moshpit_replan", "moshpit_proposal_applied", "moshpit_retry_review",
              "moshpit_task_restart", "moshpit_tests_send_back", "moshpit_scenario_change", "moshpit_findings_list", "moshpit_finding_drop",
              "moshpit_approval_read", "moshpit_chat_answer", "moshpit_chat_propose", "moshpit_send_to_builder",
-             "moshpit_directions_write"}
+             "moshpit_directions_write", "moshpit_start_milestone"}
 
 
 @pytest.mark.parametrize("role, own", [(None, set()), ("backend-dev", {"moshpit_add_dependency"})])

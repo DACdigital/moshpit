@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import AbstractSet, Any, Callable, Iterator, cast
 
 from moshpit import (agent_counts, appraisal_store, appraisal_writer, audit, commands, db, gitsafe, models, reader,
-                     run_time_store, sandbox, seats, stops, userconfig)
+                     run_time_store, sandbox, seats, stops, unsigned, userconfig)
 from moshpit import seat as seat_rule
 from moshpit.digest import READ_LIMIT, approval_text, cut_words, lead_prompt, signing_print
 from moshpit.marks import from_person, unmark
@@ -814,6 +814,12 @@ class RunManager:
         held = c.execute("SELECT 1 FROM dispatch_hold WHERE project_id = ? AND task_id = ?", (pid, task_id)).fetchone()
         return row["status"] if row else None, bool(replan and row and row["item_id"] in replan["items"]), bool(held)
 
+    @staticmethod
+    def _refuse_unsigned(c: sqlite3.Connection, pid: str) -> None:
+        """Nothing but a reader starts on a project that nobody signed (unsigned.py)."""
+        if unsigned.waits(c, pid):
+            raise RunError(409, unsigned.CODE, unsigned.MESSAGE)
+
     async def start_run(self, project_id: str, agent_id: str, task_id: str, prompt: str | None = None,
                         actor_id: str = "human", manual: bool = False) -> dict:
         with stops.decision(stops.decided(self._kills)):  # a Kill during the read below still stops this start
@@ -830,6 +836,7 @@ class RunManager:
                          manual: bool, notes: tuple[str, list[str]],
                          seen: list[tuple[str | None, bool, bool]]) -> dict:
         with self._db() as c:
+            self._refuse_unsigned(c, project_id)  # first: a start makes the task's folder and branch
             project, agent, task, role = self._load(c, project_id, agent_id, task_id)
             # a planner run started with a task took the task over (ready -> building -> review) and skipped
             # the milestone hold. A task runs only with its own role, or the reviewer while it is in review.
@@ -991,6 +998,7 @@ class RunManager:
             project = c.execute("SELECT * FROM project WHERE id = ?", (project_id,)).fetchone()
             if not project:
                 raise RunError(404, "PROJECT_NOT_FOUND", f"project '{project_id}' not found")
+            self._refuse_unsigned(c, project_id)
             row = c.execute("SELECT id FROM agent WHERE project_id = ? AND role_id = ? AND def_status = 'active'"
                             " ORDER BY id LIMIT 1", (project_id, project["lead_role"])).fetchone()
             if not row:
@@ -1029,6 +1037,8 @@ class RunManager:
             _, agent, _, role = self._load(c, project_id, agent_id, None, phase=True)
             if role["id"] not in TASKLESS_ROLES:
                 raise RunError(422, "NOT_A_PHASE_ROLE", f"role '{role['id']}' works on tasks; start it with a task")
+            if role["id"] != reader.ROLE:
+                self._refuse_unsigned(c, project_id)
             self._check_free(project_id, agent_id)
             c.execute("UPDATE agent SET task_id = NULL WHERE project_id = ? AND id = ?", (project_id, agent_id))
             run_id = f"{agent_id}.{db.next_id(c, project_id, 'run:' + agent_id)}"
@@ -1306,6 +1316,7 @@ class RunManager:
             old = c.execute("SELECT * FROM run WHERE project_id = ? AND id = ?", (project_id, run_id)).fetchone()
             if not old:
                 raise RunError(404, "RUN_NOT_FOUND", f"run '{run_id}' not found")
+            self._refuse_unsigned(c, project_id)  # a reader's run is not resumed either
             if old["status"] == "running":
                 raise RunError(409, "RUN_ACTIVE", f"run '{run_id}' is still running")
             if not old["session_id"]:
@@ -4252,6 +4263,11 @@ class _Tools:
     async def brief_amend(self, source_id: str, section: str, text: str) -> str:
         self._lead_only()
         return await self._flow().brief_amend(self.lv.project_id, self.lv.agent_id, source_id, section, text)
+
+    async def start_milestone(self, milestone_id: str) -> str:
+        self._lead_only()
+        run = await self._flow().lead_start_milestone(self.lv.project_id, self.lv.agent_id, milestone_id)
+        return f"ok. The analyst (run {run['id']}) started on {milestone_id}."
 
     async def replan(self, source_id: str, note: str) -> str:
         self._lead_only()

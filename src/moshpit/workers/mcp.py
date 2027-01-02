@@ -81,6 +81,7 @@ class RunTools(Protocol):
                       cost_change: str | None = None, touches: list | None = None) -> str: ...
     async def advisor_report(self, read: dict, checklist: dict, summary: str) -> str: ...
     async def brief_amend(self, source_id: str, section: str, text: str) -> str: ...
+    async def start_milestone(self, milestone_id: str) -> str: ...
     async def replan(self, proposal_id: str, note: str) -> str: ...
     async def proposal_applied(self, proposal_id: str, note: str) -> str: ...
     async def retry_review(self, task_id: str) -> str: ...
@@ -157,7 +158,8 @@ ROLE_TOOLS = {"analyst": ["brief_update", "discovery_ready", "challenge_write", 
               **{r: ["add_dependency"] for r in BUILDERS},
               "fetcher": ["source_save", "source_failed"], "advisor": ["propose", "advisor_report"]}
 LEAD_TOOLS = ["decide", "escalate", "propose_role", "verdict_write", "answer", "brief_amend", "replan", "proposal_applied", "retry_review", "send_to_builder", "task_restart", "tests_send_back", "scenario_change",
-              "findings_list", "finding_drop", "approval_read", "chat_answer", "chat_propose", "directions_write"]
+              "findings_list", "finding_drop", "approval_read", "chat_answer", "chat_propose", "directions_write",
+              "start_milestone"]
 NO_PO = ("fetcher",)  # roles that never ask the PO
 NO_PROMPT = ("fetcher",)  # reads pages anybody can write: a page must not suggest a prompt change
 ALL_NAMES = ["status", "ask", "ask_po", "handoff", "done", "html_text", "add_dependency", *LEAD_TOOLS, "brief_update", "architecture_update", "estimate_write",
@@ -447,8 +449,15 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None,
             return await guarded(tools.chat_propose, args["message_id"], args["title"], args["why"], args["cost"],
                                  args["risk"], args.get("changes") or [], args.get("brief") or {})
 
+        @tool("moshpit_start_milestone",
+              "Lead only, in an autonomous project: start the next milestone kept for later, with a person's go-ahead "
+              "for it. Give its id. It starts the analyst. Refused without the go-ahead, or while planned work or "
+              "another round is open.", {"milestone_id": str})
+        async def start_milestone(args):
+            return await guarded(tools.start_milestone, args["milestone_id"])
+
         all_tools += [chat_answer, chat_propose, approval_read, decide, escalate, propose_role, verdict_write, directions_write, answer, brief_amend, replan, proposal_applied,
-                      retry_review, send_to_builder, task_restart, tests_send_back]
+                      retry_review, send_to_builder, task_restart, tests_send_back, start_milestone]
 
     if lead and getattr(tools, "scenario_changes", False):
         @tool("moshpit_scenario_change",

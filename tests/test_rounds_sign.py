@@ -12,6 +12,7 @@ from moshpit.flow import discovery
 from moshpit.gates import approvals
 from moshpit.gates.autonomy import set_autonomy
 from moshpit.gates.errors import GateError
+from moshpit.runs.manager import RunError
 from tests.test_flow import build_flow  # noqa: F401
 from tests.test_lead_proposals import PLAIN
 from tests.test_rounds import ARCH_CHANGE, CHANGE, round_, rounds, start, started, to_architect, write  # noqa: F401
@@ -412,3 +413,25 @@ def test_a_signature_waits_for_the_write_lock_before_it_writes_the_texts(round_,
     behind_a_writer(f, monkeypatch, "UPDATE milestone_round SET status = 'dropped'",
                     lambda: f.service.apply_round("demo"))
     assert status(f) == "dropped" and texts(f) == before
+
+
+def test_the_reason_of_a_round_sent_back_is_kept_when_the_analyst_cannot_be_told(round_, monkeypatch):
+    f = round_
+    a = card(f)
+    mgr = f.service.get_mgr()
+    send, refused_once = mgr.send_message, []
+
+    async def send_message(pid, run_id, text, *args, **kw):
+        if "Only the names." in text and not refused_once:
+            refused_once.append(run_id)
+            raise RunError(409, "RUN_NOT_ACTIVE", "the run is ending")
+        return await send(pid, run_id, text, *args, **kw)
+
+    monkeypatch.setattr(mgr, "send_message", send_message)
+    f.ok(f.decide(a["id"], "reject", note="Only the names."))
+    until(lambda: refused_once, "the analyst could not be told")
+    until(lambda: not f.service.background, "the send-back is over")
+    assert kept_notes(f) and not told(f, "Only the names.")
+    f.c.portal.call(f.service.deliver_all_planner_notes)  # tries what is kept again
+    until(lambda: told(f, "Only the names."), "analyst told")
+    until(lambda: not kept_notes(f), "the note is with the analyst")
