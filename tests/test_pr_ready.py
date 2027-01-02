@@ -73,6 +73,17 @@ def test_no_ready_while_the_last_push_failed(p):  # noqa: F811
     assert p.ready() is None and readies(p.gh) == 0 and p.gh.prs[0]["draft"] is True
 
 
+def test_no_ready_while_the_last_push_failed_and_the_host_key_is_gone(p):  # noqa: F811
+    """The guard reads the task's own last push: an incomplete push setup does not hide a failed one."""
+    at_gate(p)
+    audit.record(p.conn, "p", "forge push", "task", "T-1",
+                 {"code": "REMOTE_FAILED", "text": "Not pushed: x", "commit": "b" * 40})
+    p.conn.commit()
+    (p.data / "known_hosts" / "p").unlink()  # the push setup is incomplete now: not_pushed lists no task
+    p.sql("DELETE FROM approval")
+    assert p.ready() is None and readies(p.gh) == 0 and p.gh.prs[0]["draft"] is True
+
+
 def test_a_stop_is_no_failure(p):  # noqa: F811
     def stopped(argv, **k):
         raise forge_calls.Stopped()
