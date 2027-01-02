@@ -341,3 +341,19 @@ def test_spec_review_keeps_approve_where_the_options_do_not_decide(serve, browse
         assert card.get_by_role("button", name="Approve", exact=True).count() == 1
     finally:
         page.close()
+
+
+def test_a_milestone_proposal_in_the_inbox_asks_for_changes_with_a_pencil(serve, browser):  # noqa: F811
+    def round_card(conn, made):
+        conn.execute("UPDATE approval SET payload = json_set(payload, '$.milestone_round', json('{\"number\": 1}'))"
+                     " WHERE id = ?", (made[0]["id"],))
+        conn.commit()
+
+    base_url, _, _ = serve([("proposal", {"title": "Add a mark", "why": "People asked."})], decide=round_card)
+    page = browser.new_page(viewport={"width": 390, "height": 844})
+    try:
+        page.goto(url(base_url, "inbox"))
+        button = page.locator('article[aria-label^="Proposal:"]').first.get_by_role("button", name="Ask for changes")
+        assert button.locator("use").get_attribute("href") == "#i-pen"
+    finally:
+        page.close()

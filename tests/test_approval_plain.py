@@ -75,8 +75,9 @@ def test_an_approval_passed_on_without_plain_fields_is_as_before(engine, gate): 
     assert got["mode"] == "human" and "plain" not in got["payload"] and got["decision_note"] == "Please look at it."
 
 
-@pytest.mark.parametrize("options", [["Keep it", "Keep it"], ["Keep it", "Keep  it"], ["Keep it", "keep it"]],
-                         ids=["same", "inner-space", "case"])
+@pytest.mark.parametrize("options", [["Keep it", "Keep it"], ["Keep it", "Keep  it"], ["Keep it", "keep it"],
+                                     ["Keep it", "Keep\u200b it"], ["Keep it", "Keep it (recommended)"]],
+                         ids=["same", "inner-space", "case", "zero-width", "typed-mark"])
 def test_two_options_that_read_the_same_are_refused(engine, options):  # noqa: F811
     a = approval(engine, "spec", SPEC)
     fields = FIELDS | {"options": options}

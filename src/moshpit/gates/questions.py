@@ -6,6 +6,7 @@ Every refusal text is fixed per check. It names the item and the field and never
 """
 
 import sqlite3
+import unicodedata
 
 from moshpit import db
 from moshpit.gates import approvals
@@ -29,6 +30,12 @@ class QuestionError(ValueError):
 
 def _norm(text: str) -> str:
     return " ".join(text.lower().split())
+
+
+def _looks(option: str) -> str:
+    """What a person can tell apart on a button: no invisible characters, and not the mark the page adds itself."""
+    seen = "".join(c for c in option if unicodedata.category(c) != "Cf")
+    return _norm(_norm(seen).replace("(recommended)", ""))
 
 
 def _text(raw: object, name: str, limit: int, at: str = "") -> str:
@@ -101,7 +108,7 @@ def check_plain(fields: object, recommendation: object) -> dict:
     if len(raw) > MAX_PLAIN_OPTIONS:
         raise QuestionError(f"options has more than {MAX_PLAIN_OPTIONS} entries")
     options = _entries("options", raw, MAX_OPTION)
-    if len({_norm(o) for o in options}) != len(options):  # two buttons that read the same could decide differently
+    if len({_looks(o) for o in options}) != len(options):  # two buttons that read the same could decide differently
         raise QuestionError("options has the same entry twice")
     effects = fields.get("option_effects")
     if effects is None:
