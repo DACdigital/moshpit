@@ -520,8 +520,9 @@ def write_plan(conn: sqlite3.Connection, bus, project: dict, plan: dict, *, agen
         if item in new_items:  # the new tasks have their cards; the older ones of the item may need one
             back = _sent_back_tasks(conn, pid, project["repo_path"], item)
             only = [r["id"] for r in conn.execute("SELECT id, status FROM task WHERE project_id = ? AND item_id = ?"
-                                                  " ORDER BY rowid", (pid, item))
-                    if r["id"] not in made_now and (r["id"] in back or r["status"] == "ready" and item in specs_changed)]
+                                                  " ORDER BY rowid", (pid, item)).fetchall()
+                    if r["id"] not in made_now and (r["id"] in back or item in specs_changed and (
+                        r["status"] == "ready" or r["status"] == "spec" and _never_refused(conn, pid, r["id"])))]
             if not only:
                 continue
         gates.append(_changed_spec_gate(conn, bus, pid, item, agent_id, actor_type, agent_id or actor_id,
@@ -572,27 +573,9 @@ def _open_changed_gate(conn, pid: str, item: str) -> dict | None:
 
 def _spec_cards(conn, pid: str, tid: str) -> list[sqlite3.Row]:
     """The spec approvals that ask about this task, oldest first."""
-    return conn.execute("SELECT id, status, decider_kind FROM approval WHERE project_id = ?1 AND gate = 'spec' AND"
+    return conn.execute("SELECT status FROM approval WHERE project_id = ?1 AND gate = 'spec' AND"
                         " (task_id = ?2 OR EXISTS (SELECT 1 FROM json_each(payload, '$.held_tasks') WHERE value = ?2))"
                         " ORDER BY rowid", (pid, tid)).fetchall()
-
-
-def _refusals(conn, pid: str, tid: str) -> list[tuple[int, bool]]:
-    """(audit row, by a person) for each no to the spec of this task since it was last approved. A person says no by
-    rejecting (the control MCP acts for one) or by reversing an approval."""
-    out = []
-    for card in reversed(_spec_cards(conn, pid, tid)):
-        if card["status"] == "approved":
-            break
-        if card["status"] not in ("rejected", "reversed"):
-            continue
-        row = conn.execute("SELECT id, json_extract(detail, '$.previous_status') AS was FROM audit_event WHERE"
-                           " project_id = ? AND object_id = ? AND action = ? ORDER BY id DESC LIMIT 1",
-                           (pid, card["id"], f"{card['status']} approval")).fetchone()
-        if card["status"] == "reversed" and row["was"] != "approved":
-            break  # a person overturned a no
-        out.append((row["id"], card["status"] == "reversed" or card["decider_kind"] in ("human", "mcp")))
-    return out
 
 
 def _rewritten_since(conn, pid: str, repo: str, item: str, refusals: list[tuple[int, bool]]) -> bool:
@@ -615,10 +598,15 @@ def _sent_back_tasks(conn, pid: str, repo: str, item: str) -> list[str]:
                           (pid, item)).fetchall():
         if any(c["status"] == "open" for c in _spec_cards(conn, pid, t["id"])):
             continue
-        refusals = _refusals(conn, pid, t["id"])
+        refusals = approvals.refusals(conn, pid, t["id"])
         if refusals and _rewritten_since(conn, pid, repo, item, refusals):
             out.append(t["id"])
     return out
+
+
+def _never_refused(conn, pid: str, tid: str) -> bool:
+    """No open card asks about the task and no no stands: the lead took it back with the rest of its pass."""
+    return not approvals.refusals(conn, pid, tid) and not any(c["status"] == "open" for c in _spec_cards(conn, pid, tid))
 
 
 def _rewritten_note(item: str) -> str:
@@ -650,7 +638,7 @@ def _changed_spec_gate(conn, bus, pid: str, item: str, agent_id, actor_type: str
                        previous: dict | None = None, defer: list | None = None, only: list[str] | None = None) -> dict:
     """A replan changed the spec of an item with tasks already planned: its ready tasks wait again, and the
     changed spec goes to a gate like a new one. `only`: the tasks it holds, when the item also has new tasks:
-    those have gates of their own. A card that holds a task a person refused is for a person."""
+    those have gates of their own."""
     title = conn.execute("SELECT title FROM roadmap_item WHERE project_id = ? AND id = ?", (pid, item)).fetchone()[0]
     held = []
     for t in conn.execute("SELECT id FROM task WHERE project_id = ? AND item_id = ? AND status = 'ready' ORDER BY rowid",
@@ -681,8 +669,6 @@ def _changed_spec_gate(conn, bus, pid: str, item: str, agent_id, actor_type: str
     now = conn.execute("SELECT body FROM spec WHERE project_id = ? AND item_id = ?", (pid, item)).fetchone()
     payload = {"item_id": item, "spec_path": f".moshpit/specs/{item}.md", "changed": True, "held_tasks": held,
                "changed_body": now["body"] if now else None, **({"previous": previous} if previous else {})}
-    if any(person for tid in held for _, person in _refusals(conn, pid, tid)):
-        payload["person_refused"] = True
     res = approvals.raise_gate(conn, bus, pid, "spec", f"Approve changed spec {item}: {title}",
                                task_id=held[0] if held else None, agent_id=agent_id,
                                role=None if agent_id else "planner", payload=payload, defer=defer)
