@@ -440,7 +440,9 @@ def test_the_app_reads_none_of_what_the_run_must_not_read(world, tmp_path, monke
     with world.db() as conn:
         project = dict(conn.execute("SELECT * FROM project WHERE id = 'demo'").fetchone())
         hide = manager.deny_read(conn, project, tmp_path / "data")
-    assert CHECKOUT in hide  # the tests run moshpit from a clone, as the README installs it
+    # The tests run moshpit from a clone, as the README installs it: it is on the list, unless the project lies inside
+    # it, as in the scratch copy of tools/guard_mutation.py, which keeps the test folders in itself.
+    assert (CHECKOUT in hide) is not Path(project["repo_path"]).resolve().is_relative_to(CHECKOUT)
     world.accept("python3 app.py {port} own.txt " + " ".join(str(f) for f in secrets))
     seen = []
     for n, hidden in enumerate((hide, ())):
