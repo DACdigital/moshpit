@@ -76,8 +76,8 @@ def left_behind(conn: sqlite3.Connection, project: dict) -> list[tuple[str, str,
         replaced = [(t["id"], by) for t in code if (by := _merged_with(conn, pid, t["id"]))]
         if not replaced or _set_aside(conn, pid, tid) or scenario_change.writes_new_tests(conn, pid, tid):
             continue
-        old, by = ", ".join(t for t, _ in replaced), ", ".join(sorted({c for _, b in replaced for c in b}))
-        out.append((tid, item, f"closed with the replaced task {old}: its work merged with {by}"))
+        old, new = ", ".join(t for t, _ in replaced), ", ".join(sorted({c for _, b in replaced for c in b}))
+        out.append((tid, item, f"closed with the replaced task {old}: its work merged with {new}"))
     return out
 
 

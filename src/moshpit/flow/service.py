@@ -4224,7 +4224,7 @@ class FlowService:
                 tid, until = h["task_id"], h["waits_for"]
                 if merge_hold.held(c, pid).get(tid) != until or not (by := stuck_hold.replaced_by(c, p, tid, until)):
                     continue
-                if self._worked_on(c, pid, until):
+                if self._taken(c, pid, until):
                     continue
                 try:
                     if item := tasks.get(c, pid, until)["item_id"]:
@@ -4246,7 +4246,7 @@ class FlowService:
         for writer in back:
             self._later(self._tests_for_change, pid, writer)
 
-    def _worked_on(self, c, pid: str, tid: str) -> bool:
+    def _taken(self, c, pid: str, tid: str) -> bool:
         """A run, a check, a step, a queued start or a stop has the task."""
         return bool(tid in self.get_mgr().active_task_ids(pid) or (pid, tid) in self.checking or (pid, tid) in self.inflight
                     or c.execute("SELECT 1 FROM start_queue WHERE project_id = ? AND task_id = ?", (pid, tid)).fetchone()
@@ -4259,7 +4259,7 @@ class FlowService:
         with self.conn() as c:
             db.begin_write(c)
             for tid, item, why in stuck_hold.left_behind(c, self.project(c, pid)):
-                if self._worked_on(c, pid, tid):
+                if self._taken(c, pid, tid):
                     continue
                 try:
                     self.refuse_during_replan(c, pid, f"close {tid}", {item})
