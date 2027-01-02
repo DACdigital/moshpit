@@ -59,7 +59,8 @@ def batch(*items):
 
 
 def single(question, kind=None):
-    return lambda t: t.ask(question, [], None, kind)
+    # a question with no kind is handed back before it is refused for the missing why, so the why never changes said[0]
+    return lambda t: t.ask(question, [], None, kind, why="It decides what the task holds.")
 
 
 def assert_names_the_kinds(sentence):
@@ -151,7 +152,7 @@ def test_a_single_question_with_a_kind_is_asked_at_once(env):
 
 
 def test_a_question_for_the_owner_is_handed_back_once_too(env):
-    ask = lambda t: t.ask_po("Which colour?", "", [], None, False)  # noqa: E731
+    ask = lambda t: t.ask_po("Which colour?", "", [], None, False, why="It decides the label.")  # noqa: E731
     said = agent(env, ask, ask)
     assert said[0].startswith("Not asked: set kind to ")
     assert "project flow is not available" in str(said[1])  # it went on to be asked

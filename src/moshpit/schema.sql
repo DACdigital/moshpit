@@ -809,6 +809,18 @@ CREATE TABLE IF NOT EXISTS built_update (
   failures INTEGER NOT NULL DEFAULT 0
 );
 
+-- What an update after a merge would say in place of a person's line (schema 57, built_store.py). The line stays as
+-- it is until a person decides. A decided row stays: a text a person declined is not offered for that line again.
+CREATE TABLE IF NOT EXISTS built_offer (
+  id INTEGER PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES project(id),
+  line_id TEXT NOT NULL,  -- the person's line in built_line
+  text TEXT NOT NULL,
+  commit_sha TEXT NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('open','replaced','taken','kept')),
+  created_at TEXT NOT NULL
+);
+
 -- A merge held until the task `waits_for` has merged.
 CREATE TABLE IF NOT EXISTS merge_hold (
   project_id TEXT NOT NULL REFERENCES project(id),

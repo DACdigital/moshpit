@@ -2,10 +2,11 @@ import { useState } from 'react'
 import { Navigate } from 'react-router-dom'
 import { api, type Approval, type Decision, type ProjectDetail } from '../api'
 import { waitLine } from '../lib/waits'
+import { AgentWords, Options, reading } from '../lib/question'
 import { Avatar, Icon, RoleTag, specFor, stateOf } from '../lib/avatar'
 import { useAsync } from '../hooks'
 import { useProject } from '../Shell'
-import { answerText } from './Pass'
+import { reasonLine } from './Pass'
 import { Empty, ErrorBox, Guard, NoteDialog, PageHead, Time, useAction } from '../ui'
 import { ChatCard } from './ChatCard'
 
@@ -37,8 +38,7 @@ function Warning({ a }: { a: Approval }) {
 
 function QuestionCard({ a, d, pid, onDone }: { a: Approval; d: ProjectDetail | null; pid: string; onDone: () => void }) {
   const p = a.payload || {}
-  const opts: string[] = Array.isArray(p.options) ? p.options.map(String) : []
-  const rec = p.recommendation ? String(p.recommendation) : ''
+  const r = reading(a) // the version written for this person, or the agent's own fields
   const open = a.status === 'open'
   const blocking = !!p.blocking
   const waits = waitLine(a, d)
@@ -49,23 +49,25 @@ function QuestionCard({ a, d, pid, onDone }: { a: Approval; d: ProjectDetail | n
   const [dlg, setDlg] = useState(false)
   const go = async (fn: () => Promise<unknown>) => { await act.run(async () => { await fn(); setSent(true) }); onDone() }
   return (
-    <article className={`pass ${open ? '' : 'done'} ${blocking && open ? 'g-pyro' : 'g-mic'}`} aria-label={`Question: ${p.question || a.title}`}>
+    <article className={`pass ${open ? '' : 'done'} ${blocking && open ? 'g-pyro' : 'g-mic'}`} aria-label={`Question: ${r.question || a.title}`}>
       <div className="strip"><span className="hole" /><Icon name={blocking && open ? 'hourglass' : 'mic'} /><span className="vt">{blocking && open ? 'Blocking' : 'Question'}</span><span className="hole" /></div>
       <div className="body">
         <div className="top2"><Who a={a} d={d} /><span className="age"><Time ts={open ? a.created_at : a.decided_at} /></span></div>
         {waits && <p className="detail" style={blocking ? { color: 'var(--danger)', fontWeight: 700, margin: '6px 0 0' } : undefined}>{waits}</p>}
-        <div className="t">{String(p.question || a.title)}</div>
+        <div className="t">{r.question || a.title}</div>
         {open && p.human_reason && <p className="detail">Needs you because: {String(p.human_reason)}</p>}
-        {p.context && <p className="detail">{String(p.context)}</p>}
-        {rec && (
-          <p className="detail">Agent suggests: <b>{rec}</b>{open && <> <button className="btn btn-no btn-sm" onClick={() => setAnswer(rec)}>Use this</button></>}</p>
+        {r.why && <p className="detail">Why it matters: {r.why}</p>}
+        {!r.plain && p.context && <p className="detail">{String(p.context)}</p>}
+        {r.plain && <AgentWords a={a} />}
+        {!r.plain && r.rec && (
+          <p className="detail">Agent suggests: <b>{r.rec}</b>{open && <> <button className="btn btn-no btn-sm" onClick={() => setAnswer(r.rec)}>Use this</button></>}</p>
         )}
         {!open && (
           <div className="row wrap">
             <span className={`verdict ${a.status}`}><Icon name={a.status === 'rejected' || a.status === 'expired' ? 'x' : a.status === 'withdrawn' ? 'undo' : 'check'} />{a.status}</span>
             <span className="detail" style={{ margin: 0, whiteSpace: 'pre-line' }}>
               by {a.decider_kind === 'human' ? 'you' : a.decider_kind || 'moshpit'}
-              {a.decision_note ? `. Why: ${a.decision_note}` : a.answer ? `. Answer: ${answerText(a.answer)}` : ''}
+              {reasonLine(a)}
             </span>
           </div>
         )}
@@ -73,7 +75,7 @@ function QuestionCard({ a, d, pid, onDone }: { a: Approval; d: ProjectDetail | n
         {open && (
           <>
             <div className="stack" style={{ marginBottom: 8 }}>
-              {opts.length > 0 && <div className="row wrap">{opts.map((o) => <button key={o} className={`btn btn-sm ${answer === o ? 'btn-go' : 'btn-no'}`} aria-pressed={answer === o} onClick={() => setAnswer(o)}>{o}{o === rec ? ' (suggested)' : ''}</button>)}</div>}
+              {r.items.length > 0 && <Options a={a} answer={answer} onPick={setAnswer} />}
               <textarea value={answer} onChange={(e) => setAnswer(e.target.value)} placeholder="Your answer" rows={2} aria-label="Your answer" style={{ background: 'var(--card-2)', color: 'var(--card-text)' }} />
             </div>
             <div className="acts">

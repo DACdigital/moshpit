@@ -128,7 +128,9 @@ def test_the_answer_to_its_question_still_fills_it(kept):
     async def planner(client, text, tools):
         prompts.append(text)
         if len(prompts) == 1:
-            await tools.ask_po("Which search?", "An invented toy.", ["Word", "Date"], "Word", False, "legal")
+            await tools.ask_po("Which search?", "An invented toy.", ["Word", "Date"], "Word", False, "legal",
+                               why="The answer decides what the search looks for.",
+                               option_effects=["Word: search by word.", "Date: search by date."])
         else:
             answers.append(await tools.plan_write({"milestones": PLAN["milestones"] + [milestone(mid)]}))
 
@@ -218,7 +220,9 @@ def test_the_answer_sent_to_another_open_planner_takes_the_request_with_it(kept)
     async def planner(client, text, tools):
         prompts.append(text)
         if len(prompts) == 1:
-            await tools.ask_po("Which search?", "An invented toy.", ["Word", "Date"], "Word", False, "legal")
+            await tools.ask_po("Which search?", "An invented toy.", ["Word", "Date"], "Word", False, "legal",
+                               why="The answer decides what the search looks for.",
+                               option_effects=["Word: search by word.", "Date: search by date."])
         elif "Answer: By word" in text:
             answers.append(await tools.plan_write({"milestones": PLAN["milestones"] + [milestone(mid)]}))
 

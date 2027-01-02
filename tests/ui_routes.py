@@ -30,6 +30,24 @@ def pump(page):
     return lambda: page.wait_for_timeout(1)
 
 
+class Held(list):
+    """The requests to `url` that the test keeps unanswered, until `release()`.
+
+    A screen may ask again at any time (250 ms after it mounts, and on a live event), and it then drops the answer
+    to the older ask. A test that answers only what it holds at one moment leaves a later ask open for ever, and the
+    screen waits for it. So `release()` answers what is held and lets every later ask pass."""
+
+    def __init__(self, page, url):
+        super().__init__()
+        self._free = False
+        page.route(url, lambda route: route.continue_() if self._free else self.append(route))
+
+    def release(self) -> None:
+        self._free = True  # first: a handler can run during the `continue_` calls below
+        while self:
+            self.pop(0).continue_()
+
+
 def wait_for_frame(page) -> None:
     """Wait until the frame around a project screen is filled in. The project and the overview can land after the
     screen's own data: they grow the header, and on a phone that pushes the screen down under a position a test has

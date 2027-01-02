@@ -57,6 +57,13 @@ def is_crew_question(gate: str, payload: dict) -> bool:
     return gate == "question" or (gate == "stuck" and bool(payload.get("question") or (isinstance(qs, list) and qs)))
 
 
+def asks_a_question(gate: str, payload: dict) -> bool:
+    """Whether this approval is one question a person has to read and answer: a PO question, or a stuck gate that
+    carries the agent's own `question`. AskUserQuestion (a non-empty `questions` list) is another shape with its own
+    texts, and a stuck gate with neither is an agent that gave up: neither takes the plain fields."""
+    return gate == "question" or (gate == "stuck" and bool(payload.get("question")))
+
+
 def lead_tool(gate: str, payload: dict) -> str:
     """The tool the lead settles this approval with. Every text to the lead takes the name from here."""
     return "moshpit_answer" if is_crew_question(gate, payload) else "moshpit_decide"
@@ -66,6 +73,28 @@ SUPERVISED_REASON = "the project is supervised, so the human answers every quest
 LEAD_ASKED_REASON = "the lead asked it, so no agent seat can answer it"
 NO_LEAD_REASON = "no lead agent is available to answer it"
 RULE_REASON = "a gate rule keeps this question with the human"
+
+
+def _has_lead_seat(conn, project_id: str, lead_role: str | None) -> bool:
+    """Whether an active agent holds lead_role in this project."""
+    return conn.execute("SELECT 1 FROM agent WHERE project_id = ? AND role_id = ? AND def_status = 'active' LIMIT 1",
+                        (project_id, lead_role)).fetchone() is not None
+
+
+def goes_to_person(conn, project_id: str, *, kind: object, role: str | None, lead_role: str | None,
+                   autonomy: str) -> bool:
+    """Whether a question goes straight to a person, and must therefore say why it matters and what each option does.
+
+    Crowd control (a project that is not autonomous) decides every question. So does an autonomous one when the kind is
+    one only the owner may decide, when the kind is missing or unknown, when the lead asks about its own question, or
+    when no agent holds the lead seat. Everything else waits for an agent seat, and those two fields stay optional."""
+    if autonomy != "autonomous":
+        return True
+    if classify(kind).to_human:
+        return True
+    if lead_role is not None and role == lead_role:
+        return True
+    return not _has_lead_seat(conn, project_id, lead_role)
 
 
 def settle_proposal(conn, project_id: str, decision, *, role: str | None, lead_role: str | None, autonomy: str):
@@ -81,9 +110,7 @@ def settle_proposal(conn, project_id: str, decision, *, role: str | None, lead_r
         return to("human"), None
     if role is not None and role == lead_role:
         return to("human"), "the lead made it, so no agent seat can decide it"
-    row = conn.execute("SELECT 1 FROM agent WHERE project_id = ? AND role_id = ? AND def_status = 'active' LIMIT 1",
-                       (project_id, lead_role)).fetchone()
-    return (to("lead"), None) if row else (to("human"), NO_LEAD_REASON)
+    return (to("lead"), None) if _has_lead_seat(conn, project_id, lead_role) else (to("human"), NO_LEAD_REASON)
 
 
 def settle_prompt(decision, *, leads_own: bool, by_lead: bool, has_lead: bool):
@@ -121,9 +148,7 @@ def settle_question(conn, project_id: str, decision, *, kind: object, role: str 
     if decision.mode == "auto":
         return decision, None  # the operator's own auto rule
     if decision.mode == "lead":
-        row = conn.execute("SELECT 1 FROM agent WHERE project_id = ? AND role_id = ? AND def_status = 'active' LIMIT 1",
-                           (project_id, lead_role)).fetchone()
-        return (decision, None) if row else human(NO_LEAD_REASON)
+        return (decision, None) if _has_lead_seat(conn, project_id, lead_role) else human(NO_LEAD_REASON)
     if lead_role is not None and role == lead_role:  # a refusal of the self-approval guard, or the lead's own rule
         return human(LEAD_ASKED_REASON)
     return human(SUPERVISED_REASON if autonomy != "autonomous" else RULE_REASON)

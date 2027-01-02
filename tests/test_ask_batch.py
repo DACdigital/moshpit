@@ -225,7 +225,11 @@ PLAN1 = {"milestones": [{"id": "M1", "name": "Core", "items": [
     {"id": "R-1", "title": "X", "spec": "Context: an invented toy.\n\n1. It works.",
      "tasks": [{"title": "Do x", "owns": ["x.py"], "description": "Write x.py.", "role": "backend-dev"}]}]}]}
 
-BATCH = [item(question="Which database?", options=["SQLite", "Postgres"]), item(question="Which port?", suggested_answer="80"),
+# the first item lists options, so it carries the effects a person reads: ask_batch hands one of those back without
+# them (as moshpit_ask refuses it), and the other two have nothing to describe
+BATCH = [item(question="Which database?", options=["SQLite", "Postgres"],
+              option_effects=["The file is the database.", "A server has to run and be tuned."]),
+         item(question="Which port?", suggested_answer="80"),
          item(question="Which name?", suggested_answer="moshpit")]
 
 
@@ -289,7 +293,8 @@ LONG_ANSWER = (OPT + ", because a room held for a guest who may not pay earns no
                "loyalty points still stand for the guest who paid late.")
 
 
-BATCH_LONG = [item(question=LONG_Q, options=[OPT, "Keep the slot reserved"], suggested_answer=OPT),
+BATCH_LONG = [item(question=LONG_Q, options=[OPT, "Keep the slot reserved"], suggested_answer=OPT,
+                   option_effects=["The room is sold again.", "The room stays held and earns nothing."]),
               item(question="Which port?", suggested_answer="80"), item(question="Which name?", suggested_answer="moshpit")]
 
 
