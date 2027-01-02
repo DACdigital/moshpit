@@ -241,3 +241,15 @@ def test_a_very_large_file_is_refused_without_being_read(client, code, read):  #
     run_git(code, "add", "CLAUDE.md")
     run_git(code, "commit", "-q", "-m", "large")
     assert listed(client)["CLAUDE.md"]["why"] == "too long"  # read, it would be "not text"
+
+
+def test_a_file_whose_content_git_has_lost_is_an_answer_not_a_crash(client, code, read):  # noqa: F811
+    commit(code, "CLAUDE.md", "Use tabs.\n")
+    sha = listed(client)["CLAUDE.md"]["sha"]
+    (code / ".git" / "objects" / sha[:2] / sha[2:]).unlink()
+    refused(client.get(RULES), "GIT_FAILED")
+
+
+def test_a_byte_order_mark_is_not_part_of_the_text(client, code, read):  # noqa: F811
+    commit(code, "CLAUDE.md", "\ufeffUse tabs.\n")
+    assert listed(client)["CLAUDE.md"]["text"] == "Use tabs.\n"
