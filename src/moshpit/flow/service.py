@@ -4246,11 +4246,11 @@ class FlowService:
         for writer in back:
             self._later(self._tests_for_change, pid, writer)
 
-    def _taken(self, c, pid: str, tid: str) -> bool:
-        """A run, a check, a step, a queued start or a stop has the task."""
+    def _taken(self, c, pid: str, tid: str, *, pause_holds: bool = True) -> bool:
+        """A run, a check, a step, a queued start, a stop or, unless `pause_holds` is off, a pause has the task."""
         return bool(tid in self.get_mgr().active_task_ids(pid) or (pid, tid) in self.checking or (pid, tid) in self.inflight
                     or c.execute("SELECT 1 FROM start_queue WHERE project_id = ? AND task_id = ?", (pid, tid)).fetchone()
-                    or stops.blocked(c, pid, task_id=tid, agent_id=tid, lead=False, person=False, handoff=False))
+                    or stops.blocked(c, pid, task_id=tid, agent_id=tid, lead=False, person=False, handoff=not pause_holds))
 
     def _close_replaced(self, pid: str) -> None:
         """Close each test task that merged orders left with nothing to wait for (stuck_hold.left_behind); its branch is
@@ -4259,7 +4259,7 @@ class FlowService:
         with self.conn() as c:
             db.begin_write(c)
             for tid, item, why in stuck_hold.left_behind(c, self.project(c, pid)):
-                if self._taken(c, pid, tid):
+                if self._taken(c, pid, tid, pause_holds=False):  # a pause holds starts, and closing starts nothing
                     continue
                 try:
                     self.refuse_during_replan(c, pid, f"close {tid}", {item})
@@ -4267,7 +4267,8 @@ class FlowService:
                     continue
                 gone.append(tasks.apply_transition(c, pid, tid, "cancelled", actor_type="moshpit", actor_id="moshpit",
                                                    note=why, via="scenario change"))
-                audit.record(c, pid, plan.FINISHED_WITH_REPLACED, "item", item, {"task": tid, "why": why},
+                had = [r[0] for r in c.execute("SELECT id FROM task WHERE project_id = ? AND item_id = ?", (pid, item))]
+                audit.record(c, pid, plan.FINISHED_WITH_REPLACED, "item", item, {"task": tid, "why": why, "tasks": had},
                              actor_type="moshpit", actor_id="moshpit")
             c.commit()
         for task in gone:

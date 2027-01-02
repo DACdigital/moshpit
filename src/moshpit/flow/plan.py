@@ -643,9 +643,13 @@ def _item_states(conn: sqlite3.Connection, pid: str, item_id: str) -> list[str]:
     left, and reads as done."""
     states = [r["status"] for r in conn.execute(
         "SELECT status FROM task WHERE project_id = ? AND item_id = ? AND status != 'cancelled'", (pid, item_id))]
-    if not states and conn.execute("SELECT 1 FROM audit_event WHERE project_id = ? AND object_type = 'item' AND"
-                                   " object_id = ? AND action = ?", (pid, item_id, FINISHED_WITH_REPLACED)).fetchone():
-        return ["done"]
+    if not states and (r := conn.execute("SELECT detail FROM audit_event WHERE project_id = ? AND object_type = 'item'"
+                                         " AND object_id = ? AND action = ? ORDER BY id DESC LIMIT 1",
+                                         (pid, item_id, FINISHED_WITH_REPLACED)).fetchone()):
+        # the mark counts for the tasks the item had then: work added later and dropped was never built
+        have = {t["id"] for t in conn.execute("SELECT id FROM task WHERE project_id = ? AND item_id = ?", (pid, item_id))}
+        if have <= set(json.loads(r["detail"])["tasks"]):
+            return ["done"]
     return states
 
 
