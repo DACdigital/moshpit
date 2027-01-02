@@ -167,6 +167,27 @@ def test_the_list_names_each_step_and_the_state_of_its_tasks(open_at, width):
     assert not page.evaluate("document.documentElement.scrollWidth > window.innerWidth")
 
 
+def test_the_list_keeps_the_step_note_of_a_task_that_covers_every_step(browser, tmp_path, open_at):  # noqa: F811
+    """The box of a Rows view says nothing when its task covers every step of the row; the list stands under the
+    first step alone, so it keeps the note and the reader sees which steps the task stands for."""
+    rows = [("One milestone", [("A whole row", ["First step", "Second step"],
+                                [("The whole row task", "q", 1, 0)], [])])]
+    with site(tmp_path, rows) as address:
+        conn = db.connect(tmp_path / "db.sqlite")
+        conn.execute("UPDATE task SET covers = '[1, 2]' WHERE project_id = ? AND title = 'The whole row task'", (DEMO_ID,))
+        conn.commit()
+        conn.close()
+        page = listed(open_at(390, address))
+        item = page.locator(".tl-item", has_text="The whole row task")
+        item.wait_for()
+        assert "(steps 1-2)" in item.inner_text(), f"the list lost the step note: {item.inner_text()!r}"
+        page.get_by_role("button", name="Rows", exact=True).click()
+        task = box(page, "The whole row task")
+        task.wait_for()
+        assert "step" not in task.inner_text(), "the box says nothing when the task covers every step"
+        page.close()
+
+
 def test_the_page_says_where_the_order_of_the_tasks_is_changed(open_at):
     page = open_at(390)
     link = page.get_by_role("link", name="Change what comes next in Order")
@@ -237,11 +258,52 @@ def test_pinned_names_follow_a_narrower_screen(open_at):
                            " return getComputedStyle(document.querySelector('.tl-wrap')).getPropertyValue('--view') === b.clientWidth + 'px' }")
 
 
+SIX_COLUMNS = [("Six columns", [("One row", [f"Step number {n}" for n in range(1, 7)],
+                 [(f"Done piece {n}", "w", n, n - 1) for n in range(1, 6)] + [("The open piece", "q", 6, 5)], [])])]
+
+# Where "Now" sits inside the frame: the head must be wholly between the frame's edges.
+NOW_FRAME = """() => {
+  const sc = document.querySelector('.tl-box')
+  const now = document.querySelector('.tl-head.now')
+  const b = sc.getBoundingClientRect(), n = now.getBoundingClientRect()
+  return { inside: n.left >= b.left - 1 && n.right <= b.right + 1,
+           nowLeft: Math.round(n.left - b.left), scrollLeft: Math.round(sc.scrollLeft), frame: Math.round(b.width) }
+}"""
+
+
+def test_narrowing_the_window_to_a_phone_keeps_now_in_the_frame(browser, tmp_path, open_at):  # noqa: F811
+    """A window narrowed from 1600 to a phone re-scrolls Rows with the width measured before the narrowing: the
+    scroll lands past "Now" and the pinned names hold that scroll for ever. The scroll waits for the measurement
+    that matches the frame."""
+    with site(tmp_path, SIX_COLUMNS) as address:
+        page = open_at(1600, address)
+        page.get_by_role("button", name="Rows", exact=True).click()
+        page.locator(".tl-task").nth(5).wait_for()
+        page.set_viewport_size({"width": 390, "height": 800})
+        page.wait_for_function("() => [...document.querySelectorAll('.tl-task')]"
+                               ".every((e) => Math.round(e.getBoundingClientRect().width) === 112)")
+        got = page.evaluate(NOW_FRAME)
+        assert got["inside"], f"the narrowed window leaves Now off the frame: {got}"
+        page.close()
+
+
 def test_a_row_without_tasks_says_so(browser, tmp_path, open_at):  # noqa: F811
     rows = [("Has a task", ["Do it"], [("Its task", "q", 1, 0)], []), ("Export", ["Do it"], [], [])]
     with site(tmp_path, [("Later work", rows)]) as address:
         page = open_at(1280, address)
         page.locator(".tl-names .tl-name", has_text="Export").get_by_text("no tasks yet").wait_for()
+        page.close()
+
+
+def test_an_empty_phase_says_its_name_without_its_id(browser, tmp_path, open_at):  # noqa: F811
+    """The "no tasks yet" line of the Rows view names the phase by its name alone: the reader sees the id as noise."""
+    rows = [("Has a task", ["Do it"], [("Its task", "q", 1, 0)], [])]
+    with site(tmp_path, [("Full phase", rows), ("Empty phase", [])]) as address:
+        page = open_at(1280, address)
+        line = page.locator(".tl-empty", has_text="Empty phase")
+        line.get_by_text("no tasks yet").wait_for()
+        text = line.inner_text()
+        assert "M2" not in text, f"the empty phase line shows its id: {text!r}"
         page.close()
 
 

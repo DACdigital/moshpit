@@ -118,6 +118,9 @@ def test_a_step_label_gives_ranges_and_says_nothing_when_the_task_covers_every_s
                                             task("messy", covers=[3, 1]), criteria=three)]))
     assert {i: b["step"] for i, b in boxes(out).items()} == {
         "all": "", "run": "steps 1-2", "gap": "steps 1, 3", "one": "step 2", "messy": "steps 1, 3"}
+    # The list view shows the box of a task covering every step under the first step alone, so it keeps the full note.
+    assert {i: b["stepFull"] for i, b in boxes(out).items()} == {
+        "all": "steps 1-3", "run": "steps 1-2", "gap": "steps 1, 3", "one": "step 2", "messy": "steps 1, 3"}
 
 
 def test_a_row_where_no_task_covers_anything_says_no_step_label(browser):  # noqa: F811
