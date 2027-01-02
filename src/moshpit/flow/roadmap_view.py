@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field
 
 from moshpit.flow import merge_hold
 from moshpit import audit
-from moshpit.flow import acceptance, discovery, order_move, order_view, plan, po, roadmap_draft
+from moshpit.flow import acceptance, discovery, go_ahead, order_move, order_view, plan, po, roadmap_draft
 from moshpit.flow.gitio import REPO_LOCK, commit_paths, git, snapshot
 from moshpit.flow.gitio import head as commit_head
 from moshpit.flow.routes import Conn, _proj
@@ -109,6 +109,7 @@ def build(conn: sqlite3.Connection, data_dir: Path | str, pid: str) -> dict:
     phases, open_n = [], 0
     milestones = plan.get_roadmap(conn, pid)["milestones"]
     looped = plan.waits_in_a_loop(milestones)
+    ticked = go_ahead.given(conn, pid)
     times = _times(conn, pid)
     for position, m in enumerate(milestones, 1):
         items = [_item(conn, data_dir, pid, it, n, looped, times) for n, it in enumerate(m["items"], 1)]
@@ -125,7 +126,7 @@ def build(conn: sqlite3.Connection, data_dir: Path | str, pid: str) -> dict:
         unmet = [i for i in m["after"] if not plan.item_done(conn, pid, i)]
         phases.append({
             "id": m["id"], "name": m["name"], "position": position, "lane": lane, "after": m["after"],
-            "future": kept, "goal": m.get("goal"), "features": m.get("features", []),
+            "future": kept, "goal": m.get("goal"), "features": m.get("features", []), "go_ahead": m["id"] in ticked,
             "blocked_by": [{"kind": "item", "ref": i, "text": f"after {i}"} for i in unmet], "items": items,
             "progress": {"tasks_done": sum(i["tasks_done"] for i in items),
                          "tasks_total": sum(i["tasks_total"] for i in items),

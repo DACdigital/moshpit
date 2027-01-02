@@ -511,6 +511,7 @@ All endpoints are under `/v1`. Errors use `{"error": {"code", "message", "detail
 | `GET /projects/{id}/roadmap`, `GET .../specs/{item}` | Roadmap with status; one spec |
 | `GET /projects/{id}/roadmap/view` | What the Roadmap page shows: phases, functionalities, tasks, criteria and waits |
 | `PUT /projects/{id}/roadmap/order` | Move a phase, or a functionality inside its phase. In the UI only milestones kept for later have move buttons. See below |
+| `PUT /projects/{id}/roadmap/future/{milestone}/go-ahead` | A person lets the lead of an autonomous project start a milestone kept for later, or takes that back. From the moshpit page only |
 | `POST /projects/{id}/planning/start` | Start the planner (with a note, a replan; the page's `milestone` lets it fill that milestone kept for later) |
 | `POST /projects/{id}/build/dispatch` | Start ready tasks |
 | `GET /projects/{id}/build/dispatcher` | Dispatcher state, the next task and why the others wait |
