@@ -152,6 +152,15 @@ def _no_reviewer(c):
     start_queue.enqueue(c, "demo", c.execute("SELECT id FROM task").fetchone()["id"], "review", "reviewer", {})
 
 
+def _where_next(conn):
+    """A signed reading with nothing planned: the "Where next?" page is the move."""
+    repo = conn.execute("SELECT repo_path FROM project WHERE id = 'demo'").fetchone()[0]
+    conn.execute("INSERT INTO attach (id, name, repo_path, state, branch, commit_sha, created_at)"
+                 " VALUES ('wn-signed', 'Signed reading', ?, 'signed', 'main', ?, '2026-12-30T00:00:00+00:00')",
+                 (repo, "a" * 40))
+    conn.commit()
+
+
 # kind -> how to reach it. "pin" kinds already had a button to another screen before the rule: the case pins it.
 CARD_CASES = {
     "start": (lambda c: _phase(c, "discovery"), "pin"),
@@ -169,6 +178,7 @@ CARD_CASES = {
     "no_agent": (_no_reviewer, "new"),
     "setup": (lambda c: clear(c, "test"), "new"),
     "lead_waits": (lambda c: _lead_gate(c), "new"),
+    "where_next": (_where_next, "new"),
 }
 # Kinds that need a running crew, a finished document or a design with screens: reaching them here would fake the
 # whole flow. They go through the same act() as the rest, which is the one place the rule is kept.

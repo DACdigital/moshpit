@@ -71,7 +71,8 @@ def test_a_missing_empty_oversized_or_bad_file_gives_no_draft(empty, name):
     if NOT_A_DRAFT[name] is not None:
         write_arch(empty, NOT_A_DRAFT[name])
     r = empty.get("/roadmap/view")
-    assert r.status_code == 200 and r.json() == {"phases": [], "draft": None, "draft_structured": None}
+    assert r.status_code == 200 and r.json() == {"phases": [], "came_with_code": False, "draft": None,
+                                                 "draft_structured": None}
     assert str(empty.repo) not in r.text and "Traceback" not in r.text
 
 
