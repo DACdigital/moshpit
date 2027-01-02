@@ -58,7 +58,7 @@ export default function TaskTimeline({ pid, view, order }: { pid: string; view: 
             <Collapse key={p.id} p={p} open={shown.has(p.id)} toggle={toggle} named={closed.length > 1} />
           ))}
           {view.phases.filter((p) => !laid.milestones.some((m) => m.id === p.id)).map((p) => (
-            <p key={p.id} className="tl-empty"><span className="pill">{LANE[p.lane]}</span> {p.id} {p.name}: no tasks yet</p>
+            <p key={p.id} className="tl-empty"><span className="pill">{LANE[p.lane]}</span> {p.name}: no tasks yet</p>
           ))}
           <Rows view={view} rows={laid.rows} shown={shown} phone={phone} milestones={laid.milestones} now={laid.now} selected={selected} select={setSelected} />
           {selected && <Selected pid={pid} rows={laid.rows} id={selected} order={order} />}
@@ -111,7 +111,7 @@ function TaskList({ pid, view, rows, shown, toggle }: Shared) {
                     <h4>{s.n === null ? 'Not linked to a step' : `${s.n}. ${s.name ?? s.text}`}</h4>
                     {s.tasks.map((t) => (
                       <Link key={t.id} className={`tl-item ${cls(t.state)}`} to={taskPath(pid, t.id)}>
-                        <span>{t.title}{t.step.startsWith('steps') && <small> ({t.step})</small>}</span><span>{t.state}</span>
+                        <span>{t.title}{t.stepFull.startsWith('steps') && <small> ({t.stepFull})</small>}</span><span>{t.state}</span>
                       </Link>
                     ))}
                   </div>
