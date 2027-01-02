@@ -32,7 +32,7 @@ from mcp.server.streamable_http_manager import StreamableHTTPASGIApp
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from moshpit import audit, db
+from moshpit import audit, db, unsigned
 from moshpit.api import (ApiError, CreateProject, WizardSource, create_project_from, list_project_rows,
                          overview_data, project_detail)
 from moshpit.digest import signing_print
@@ -51,6 +51,9 @@ DEFAULT_CALLER = "mcp"
 MAX_CALLER = 80
 MAX_AUDIT_TEXT = 300
 TOKEN_ENV = "MOSHPIT_MCP_TOKEN"
+# the tools that also act on a project that nobody signed: they read, or end a run; any other tool is refused there
+OPEN_UNSIGNED = frozenset({"get_project", "discovery_chat", "brief", "roadmap", "inbox", "decisions", "proposals",
+                           "list_approvals", "get_approval", "status", "queue", "list_runs", "run_log", "stop_run"})
 
 
 # token -----------------------------------------------------------------------------------------
@@ -197,7 +200,19 @@ def install(app: FastAPI) -> MCPServer:
     def need_project(c, pid: str) -> dict:
         return flow().project(c, pid)
 
-    tool = lambda fn: mcp.tool()(guarded(fn))  # noqa: E731
+    def signed_only(fn):
+        if fn.__name__ in OPEN_UNSIGNED:
+            return fn
+
+        @functools.wraps(fn)
+        async def wrapper(*a, **kw):
+            if pid := kw.get("project_id"):
+                with conn() as c:
+                    unsigned.refuse(c, pid)
+            return await fn(*a, **kw)
+        return wrapper
+
+    tool = lambda fn: mcp.tool()(guarded(signed_only(fn)))  # noqa: E731
 
     # projects ---
 
