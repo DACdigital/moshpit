@@ -15,7 +15,7 @@ export function Selected({ pid, rows, id, order }: { pid: string; rows: TaskRow[
   const why = order?.tasks.find((o) => o.id === id)?.why
   return (
     <p className="tl-selected" role="status">
-      <b>{t.id} {t.title}</b> ({row.title}{step ? `, ${t.step} ${step.name ?? step.text}` : ''}): {t.state}.
+      <b>{t.id} {t.title}</b> ({row.title}{step ? `, ${t.step ? `${t.step} ` : ''}${step.name ?? step.text}` : ''}): {t.state}.
       {before.length > 0 && ` Waits for: ${before.join(', ')}.`}
       {after.length > 0 && ` Waited for by: ${after.join(', ')}.`}
       {why && ` Cannot start yet: ${why}.`} <Link to={taskPath(pid, t.id)}>Open task</Link>
@@ -28,6 +28,7 @@ const PAD = 8
 const LANE_GAP = 6
 const BOX = 54
 const HEAD = 30
+const MAX_W = 200 // the widest a column grows when the columns fill a wide screen
 
 type RowsProps = {
   view: RoadmapView; rows: TaskRow[]; shown: Set<string>; phone: boolean; milestones: ReturnType<typeof layout>['milestones']; now: number
@@ -35,9 +36,17 @@ type RowsProps = {
 }
 
 export function Rows({ view, rows, shown, phone, milestones, now, selected, select }: RowsProps) {
-  const w = phone ? 112 : 124
+  const [viewW, setViewW] = useState(0) // the width of the frame, measured; 0 before the first paint
+  const fixed = phone ? 112 : 124 // the column width when the columns do not fill the frame
+  const cols = Math.max(now + 1, ...rows.flatMap((r) => r.boxes.map((b) => b.col + 1)), 1)
+  // When every column fits, they share the full width of the frame and the row lines run to its edge; a desktop
+  // column stops growing at MAX_W. More columns than fit: the fixed width and sideways scroll, as before.
+  const natural = G / 2 + cols * (fixed + G)
+  const fits = viewW > 0 && natural <= viewW
+  const w = fits ? Math.min(phone ? Infinity : MAX_W, fixed + Math.floor((viewW - natural) / cols)) : fixed
   const step = w + G
   const x = (col: number) => G / 2 + col * step
+  const width = fits ? Math.max(G / 2 + cols * step, viewW) : G / 2 + cols * step
   const hidden = new Set(view.phases.filter((p) => p.lane === 'done' && !shown.has(p.id)).map((p) => p.id))
   const open = rows.filter((r) => !hidden.has(r.phase))
 
@@ -57,7 +66,7 @@ export function Rows({ view, rows, shown, phone, milestones, now, selected, sele
 
   // A milestone's words wrap, so its bar (rows) or its pinned lines (phone) take the height the text needs.
   const barH = Math.max(BOX, ...milestones.map((m) => (heights[`mile ${m.id}`] ?? 0) + 4))
-  const mileHeight = phone ? (heights.miles ?? milestones.length * 18) + 4 + 28 : barH + 2 * PAD
+  const mileHeight = phone ? (heights.miles ?? milestones.length * 18) + 18 : barH + 2 * PAD
   let y = HEAD + mileHeight
   const pos: Record<string, Placed> = {}
   const bands = open.map((r, i) => {
@@ -74,8 +83,6 @@ export function Rows({ view, rows, shown, phone, milestones, now, selected, sele
     return band
   })
   const height = y + 6
-  const cols = Math.max(now + 1, ...rows.flatMap((r) => r.boxes.map((b) => b.col + 1)), 1)
-  const width = x(cols)
   const nowX = x(now) + w / 2
 
   // Lines run in the gap under a row's name, so each row needs its own name height.
@@ -99,21 +106,22 @@ export function Rows({ view, rows, shown, phone, milestones, now, selected, sele
   useLayoutEffect(() => {
     const el = scroller.current
     const key = `${phone}`
-    if (el && opened.current !== key && Object.keys(heights).length) {
+    // Scroll only when the measured width matches the frame: a window narrowed to a phone renders one frame with
+    // the old width, and a scroll from that geometry lands past "Now" and keeps it off screen for ever.
+    if (el && viewW === el.clientWidth && opened.current !== key && Object.keys(heights).length) {
       opened.current = key
       el.scrollLeft = Math.max(0, nowX - el.clientWidth * (phone ? 0.3 : 0.5))
     }
     scrolled()
-  }, [heights, phone, width])
+  }, [heights, phone, width, viewW])
 
   // The pinned names are as wide as the box, also after a resize or a turned phone.
   const onResize = useRef(scrolled)
   onResize.current = scrolled
-  const [, setBoxWidth] = useState(0)
   useEffect(() => {
     const el = scroller.current
     if (!el) return
-    const watch = new ResizeObserver(() => { onResize.current(); setBoxWidth(el.clientWidth) })
+    const watch = new ResizeObserver(() => { onResize.current(); setViewW(el.clientWidth) })
     watch.observe(el)
     return () => watch.disconnect()
   }, [])
@@ -157,22 +165,22 @@ export function Rows({ view, rows, shown, phone, milestones, now, selected, sele
           {cols > now + 1 && <span className="tl-head" style={{ left: x(now + 1) }}>Coming, in order</span>}
           {milestones.map((m) => (
             <div key={m.id} className={`tl-mbar ${cls(m.state)}`}
-              style={{ left: x(m.from), width: (m.to - m.from) * step + w, top: phone ? HEAD + mileHeight - 20 : HEAD + PAD, height: phone ? 14 : barH }}>
+              style={{ left: x(m.from), width: (m.to - m.from) * step + w, top: phone ? HEAD + mileHeight - 8 : HEAD + PAD, height: phone ? 4 : barH }}>
               {!phone && (
-                <span data-measure={`mile ${m.id}`}><b>{m.id} {m.name}</b><small>{m.sub}</small></span>
+                <span data-measure={`mile ${m.id}`}><b>{m.name}</b><small>{m.sub}</small></span>
               )}
             </div>
           ))}
           {phone && (
             <div className="tl-mile" style={{ top: HEAD + 3 }}>
               {milestones.filter((m) => onScreen.split(',').includes(m.id)).map((m) => (
-                <div key={m.id}><b>{m.id} {m.name}</b> <span>{m.sub}</span></div>
+                <div key={m.id}><b>{m.name}</b> <span>{m.sub}</span></div>
               ))}
             </div>
           )}
           {phone && ( // room for every milestone's lines, so that scrolling does not move the rows
             <div className="tl-mile tl-sizer" data-measure="miles" aria-hidden="true">
-              {milestones.map((m) => <div key={m.id}><b>{m.id} {m.name}</b> <span>{m.sub}</span></div>)}
+              {milestones.map((m) => <div key={m.id}><b>{m.name}</b> <span>{m.sub}</span></div>)}
             </div>
           )}
           {bands.map((b) => (

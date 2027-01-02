@@ -247,7 +247,7 @@ def test_a_half_written_note_stays_while_the_next_step_cannot_be_loaded(browser,
 
         page.route(LATE["next"], answer)
         page.goto(f"{url}/#/p/{DEMO_ID}")
-        page.locator("article.pass", has_text="Merge task T-2").get_by_role("button", name="Reject").click()
+        page.locator("article.pass", has_text="Merge task T-2").get_by_role("button", name="Ask for changes").click()
         note = page.get_by_role("dialog").get_by_label("Note")
         note.fill("Half a note")
         hang.append(True)

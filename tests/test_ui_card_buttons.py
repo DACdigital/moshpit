@@ -22,7 +22,7 @@ SIZES = {"phone": {"width": 390, "height": 844}, "tablet": {"width": 768, "heigh
 NORMAL = {"seat": "default", "five_hour": 0.91, "seven_day": 0.4, "age_s": 30}
 READINGS = {"normal": NORMAL, "stale": NORMAL | {"stale": True, "age_s": 4000, "poll_error": "no answer"},
             "missing": None}
-BUTTONS = ("Approve", "Reject", "Withdraw")
+BUTTONS = ("Approve", "Ask for changes", "Withdraw")  # a merge card: a rejection goes back to the builder
 TITLE_FONT = "**/Barlow-Bold.ttf"  # the font of the card's title
 DISPLAY_FONT = "**/MetalMania-Regular.ttf"  # the font of the headings
 # The page's own limit on the wait for a font runs when the test says so, not by the clock.

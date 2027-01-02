@@ -1,4 +1,5 @@
 import type { Approval } from '../api'
+import { sendsBack } from './sendBack'
 
 /** The mark on the option the agent or the lead suggests. */
 const MARK = ' (recommended)'
@@ -33,6 +34,7 @@ export function reading(a: Approval) {
     why: text(src.why),
     items,
     rec: text(plain ? plain.recommendation : p.recommendation ?? p.suggested_answer),
+    asProposed: text(plain?.as_proposed),  // a spec approval: the option that approves
   }
 }
 
@@ -71,6 +73,31 @@ export function Options({ a, answer, onPick }: { a: Approval; answer: string; on
           {effect && <p className="detail qeff">{effect}</p>}
         </div>
       ))}
+    </div>
+  )
+}
+
+/** The options of an approval the lead passed on, each with what happens and the suggested one marked. With `pick`
+ *  they are the buttons that decide, and each says before the click what it does. */
+export function Choices({ a, autonomy, busy, pick }: { a: Approval; autonomy?: string; busy?: boolean; pick?: (option: string, approves: boolean) => void }) {
+  const { items, rec, asProposed } = reading(a)
+  const back = sendsBack(a, autonomy)
+  return (
+    <div className="qopts">
+      {items.map(({ option, effect }, i) => {
+        const approves = option === asProposed
+        const label = `${option}${rec && option === rec ? MARK : ''}`
+        return (
+          <div className="qopt" key={i}>
+            {pick
+              ? <button type="button" className={`btn btn-sm qopt-btn ${approves ? 'btn-go' : 'btn-no'}`} disabled={busy}
+                        onClick={() => pick(option, approves)}>{label}</button>
+              : <p className="detail qname">{label}</p>}
+            {effect && <p className="detail qeff">{effect}</p>}
+            {pick && <p className="detail qeff">{approves ? 'This approves it as it stands.' : `This asks for changes. ${back}`}</p>}
+          </div>
+        )
+      })}
     </div>
   )
 }

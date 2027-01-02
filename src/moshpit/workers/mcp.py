@@ -312,18 +312,23 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None,
 
         @tool("moshpit_escalate",
               "Lead only: hand an open approval to the human, with your recommendation. When the approval is a "
-              "question, the four plain fields are required. " + QUESTION_RULE + " " + OWN_WORDS,
+              "question, the four plain fields are required. On any other approval, send all four to show the person the "
+              "question and the options; on a spec approval also send as_proposed. " + QUESTION_RULE + " " + OWN_WORDS,
               {"type": "object", "properties": {
                   "approval_id": {"type": "string"}, "recommendation": {"type": "string"},
                   "question": {"type": "string", "description": "The question, written again for the person."},
                   "options": {"type": "array", "items": {"type": "string"},
                               "description": "2 to 4 options, the recommendation being one of them."},
+                  "as_proposed": {"type": "string",
+                                  "description": "Spec approval only: the option that approves the text as it stands. "
+                                                 "Each other option is sent back as the person's note."},
                   **PLAIN_ARGS},  # why and option_effects come from here, the one place that describes them
                "required": ["approval_id", "recommendation"]})
         async def escalate(args):
             plain = {k: v for k, v in (("question", args.get("question")), ("why", args.get("why")),
                                        ("options", args.get("options")),
-                                       ("option_effects", args.get("option_effects"))) if v is not None}
+                                       ("option_effects", args.get("option_effects")),
+                                       ("as_proposed", args.get("as_proposed"))) if v is not None}
             return await guarded(lambda: tools.escalate(args["approval_id"], args["recommendation"], plain=plain or None))
 
         @tool("moshpit_propose_role",

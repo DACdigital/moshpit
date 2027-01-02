@@ -24,6 +24,7 @@ from moshpit.command_routes import router as command_router
 from moshpit.appraisals import install as install_appraisal_routes
 from moshpit.attach_routes import close as close_attach, router as attach_router
 from moshpit.built_routes import install as install_built_routes
+from moshpit.rule_routes import router as rule_router
 from moshpit.reading_routes import router as reading_router
 from moshpit.red_accept_routes import router as red_accept_router
 from moshpit.compare import install as install_compare_routes
@@ -426,6 +427,7 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
     app.include_router(note_router)
     app.include_router(attach_router)
     install_built_routes(app)
+    app.include_router(rule_router)
     app.include_router(reading_router)
     app.include_router(red_accept_router)
     # Off, and nothing in the product sets it: first a reader runs with the real CLI, and nothing but the readers
