@@ -122,10 +122,11 @@ def test_tasks_of_a_rejected_changed_spec_get_a_card_again(plan_db):  # noqa: F8
     conn = plan_db[0]
     card = conn.execute("SELECT id FROM approval WHERE status = 'open'").fetchone()
     approvals.decide(conn, EventBus(), "demo", card["id"], "reject", decider_kind="human", decider_id="po", note="n")
+    set_status(plan_db, "T-1", "backlog")  # the rejected card names T-1; T-2 is only in its held list
     write(plan_db, again(NEW, third=True))
     held = conn.execute("SELECT json_extract(payload, '$.held_tasks') FROM approval WHERE status = 'open'"
                         " AND json_extract(payload, '$.changed')").fetchone()
-    assert held and held[0] == '["T-1","T-2"]'
+    assert held and held[0] == '["T-2"]'
 
 
 def left(db):
