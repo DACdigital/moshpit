@@ -302,6 +302,7 @@ def test_a_reading_that_stored_no_line_can_be_skipped(old, how):
         f.ok(f.c.post("/v1/stop-all"), 200)
     f.until(lambda: _view(f)["state"] != "running", "the reading is over")
     assert _view(f)["stored"] is False
+    assert _view(f)["stopped"] is (how != "no report")  # the only reason for the end that the page names
     f.ok(f.c.post(f"/v1/attach/{AID}/skip"), 201)
     assert _rows(f, "SELECT state FROM attach WHERE id = ?", AID) == [("skipped",)]
     assert _rows(f, "SELECT current_phase FROM project WHERE id = ?", AID) == [("build",)]

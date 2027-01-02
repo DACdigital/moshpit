@@ -41,7 +41,16 @@ def view(conn: sqlite3.Connection, aid: str, areas_before: list[tuple[str, int]]
         areas = [{"name": a["name"], "files": len(a["files"]), "state": a["state"], "opened": a["opened"]}
                  for a in reading.areas(conn, aid)]
     return {"on": True, "state": state, "areas": areas, "cost_usd": reading.spent_usd(conn, aid), "limit_usd": limit,
-            "stored": bool(built_store.lines(conn, aid)), "price_usd": PRICE_USD}
+            "stored": bool(built_store.lines(conn, aid)), "stopped": _stopped(conn, aid), "price_usd": PRICE_USD}
+
+
+def _stopped(conn: sqlite3.Connection, aid: str) -> bool:
+    """True when a person's stop is why areas were not read: the reading's stop, or a stop of its runs."""
+    last = conn.execute("SELECT action FROM audit_event WHERE project_id = ? AND action IN"
+                        " ('started reading', 'stopped reading') ORDER BY rowid DESC LIMIT 1", (aid,)).fetchone()
+    return (last is not None and last["action"] == "stopped reading") or conn.execute(
+        "SELECT 1 FROM reading_area a JOIN run r ON r.project_id = a.project_id AND r.id = a.run_id"
+        " WHERE a.project_id = ? AND a.state = 'not_read' AND r.exit_reason = 'stopped'", (aid,)).fetchone() is not None
 
 
 def make_project(conn: sqlite3.Connection, attach: sqlite3.Row, repo: Path, types: list[str] | None,
