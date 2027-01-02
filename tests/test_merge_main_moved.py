@@ -2,6 +2,7 @@
 merges. R-0 is built and tested on main, as in tests/test_acceptance_earlier.py."""
 
 import json
+import shutil
 
 import pytest
 
@@ -203,3 +204,24 @@ def test_a_card_approved_at_once_is_checked_again_and_merged(two_items, monkeypa
     said = f.ok(merge_r1(f, KEEPS), 201)
     assert said["outcome"] == "approved" and said["effects"]["merge"]["outcome"] == "merged", said
     assert len(ran) == 2 and merged_into_main(f, "T-1")
+
+
+def test_a_second_check_that_could_not_run_keeps_the_approval(two_items):  # noqa: F811
+    f = two_items
+    gate = f.ok(merge_r1(f, KEEPS), 201)["approval"]
+    commit_in(f.repo, {"notes.txt": "a note\n"}, "main moves")
+    shutil.rmtree(f.sql("SELECT worktree_path FROM task WHERE id = 'T-1'")[0]["worktree_path"])
+    said = f.ok(f.decide(gate["id"]))["effects"]["merge"]
+    assert said["outcome"] == "failed" and said["code"] == "NO_WORKTREE", said
+    assert status_of(f, gate) == "approved" and not merged_into_main(f, "T-1")
+
+
+def test_a_checked_main_that_git_cannot_compare_is_checked_again(two_items):  # noqa: F811
+    f = two_items
+    gate = f.ok(merge_r1(f, KEEPS), 201)["approval"]
+    before = checks_run(f)
+    with f.c.app.state.flow.conn() as c:  # the commit the check ran on is not in the repository
+        c.execute("UPDATE approval SET payload = json_set(payload, '$.main_head', ?) WHERE id = ?", ("0" * 40, gate["id"]))
+        c.commit()
+    assert f.ok(f.decide(gate["id"]))["effects"]["merge"]["outcome"] == "merged"
+    assert checks_run(f) - before == 1

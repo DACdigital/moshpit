@@ -237,7 +237,8 @@ def test_the_top_bar_counts_the_readers_without_waiting_for_its_own_look(browser
         page.goto(f"{site.base}/#/attach/{AID}")
         progress = page.get_by_role("region", name="Reading by area")
         expect(progress).to_be_visible()
-        page.clock.pause_at(T0 + 5)
+        # just ahead of the page's own time, which ran on during the load; a longer jump would fire the bar's own look
+        page.clock.pause_at(page.evaluate("Date.now()") / 1000 + 2)
 
         def bar(count):
             return page.get_by_text(re.compile(rf"^{count} running")).filter(visible=True).first

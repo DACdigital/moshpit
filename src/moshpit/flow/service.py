@@ -21,10 +21,10 @@ from typing import Any, Callable, cast
 
 import anyio
 
-from moshpit import audit, commands, db, notes as feedback, prompt_edit, role_edit, stops
+from moshpit import audit, commands, db, notes as feedback, prompt_edit, role_edit, stops, unsigned
 from moshpit.events import append_run_event
 from moshpit.flow.dispatcher import Dispatcher
-from moshpit.flow import merge_hold, stuck_hold
+from moshpit.flow import known_red, merge_hold, stuck_hold
 from moshpit.flow import acceptance, advisor, attach, autopilot, built_text, buildstart, chat_apply, chat_delivery, chat_view, checks, deps, design, discovery, discovery_next, earlier, forge_flow, future, github_main, github_merge, github_wait, hygiene, lead_chat, merge, merge_guard, mobilecheck, next_action, order, picture_store, pictures, plan, plan_run, plan_scope, po, replan, retry, review_pictures, reviewed, rounds, scenario_change, sources, stall, start_queue, takeover, testline, waiver
 from moshpit.flow import evidence as task_evidence
 from moshpit.flow.discovery import publish
@@ -1660,6 +1660,9 @@ class FlowService:
 
     async def _advance(self, pid: str) -> None:
         try:
+            with self.conn() as c:
+                if unsigned.waits(c, pid):
+                    return
             await autopilot.advance(self, pid)
             self.step_error.pop(pid, None)
         except Exception:  # the next call tries again; the step is read from the database, so it is not stored
@@ -2715,6 +2718,8 @@ class FlowService:
     async def _look(self, pid: str) -> dict | None:
         def work() -> tuple[dict | None, bool]:
             with self.conn() as c:
+                if unsigned.waits(c, pid):  # a look can move main: nobody signed for that
+                    return None, False
                 p = self.project(c, pid)
                 before = github_main.on_page(c, p), github_main.ahead(c, p)
                 out = github_main.take(c, p, bus=self.bus, stopping=self._stopping)
@@ -3690,8 +3695,11 @@ class FlowService:
         queue, the second time it is marked stuck. Runs at server start, when the last live run ends and when a stop is lifted; never on a timer."""
         with self.conn() as c:
             held = [r[0] for r in c.execute("SELECT DISTINCT project_id FROM merge_hold")]
+            replaced = [r[0] for r in c.execute("SELECT DISTINCT project_id FROM scenario_change WHERE status = 'merged'")]
         for pid in held:
             await self.release_holds(pid)
+        for pid in replaced:
+            self._close_replaced(pid)  # also what an earlier server left behind
         async with self._stall_lock:
             self.stall_passes += 1
             mgr = self.get_mgr()
@@ -4175,6 +4183,7 @@ class FlowService:
         stuck keeps the hold; the lead is told once, with what it can do. A stuck task whose files the approved orders
         of the held task cover is cancelled first (flow/stuck_hold.py)."""
         self._replace_stuck(pid)
+        self._close_replaced(pid)  # after a merge: a replaced task's test task has nothing left to wait for
         ask, tell = [], []
         with self.conn() as c:
             db.begin_write(c)  # two calls must not both ask
@@ -4220,10 +4229,7 @@ class FlowService:
                 tid, until = h["task_id"], h["waits_for"]
                 if merge_hold.held(c, pid).get(tid) != until or not (by := stuck_hold.replaced_by(c, p, tid, until)):
                     continue
-                busy = (until in self.get_mgr().active_task_ids(pid) or (pid, until) in self.checking
-                        or (pid, until) in self.inflight
-                        or c.execute("SELECT 1 FROM start_queue WHERE project_id = ? AND task_id = ?", (pid, until)).fetchone())
-                if busy or stops.blocked(c, pid, task_id=until, agent_id=until, lead=False, person=False, handoff=False):
+                if self._taken(c, pid, until):
                     continue
                 try:
                     if item := tasks.get(c, pid, until)["item_id"]:
@@ -4244,6 +4250,34 @@ class FlowService:
             tasks.publish_task(self.bus, pid, task)
         for writer in back:
             self._later(self._tests_for_change, pid, writer)
+
+    def _taken(self, c, pid: str, tid: str, *, pause_holds: bool = True) -> bool:
+        """A run, a check, a step, a queued start, a stop or, unless `pause_holds` is off, a pause has the task."""
+        return bool(tid in self.get_mgr().active_task_ids(pid) or (pid, tid) in self.checking or (pid, tid) in self.inflight
+                    or c.execute("SELECT 1 FROM start_queue WHERE project_id = ? AND task_id = ?", (pid, tid)).fetchone()
+                    or stops.blocked(c, pid, task_id=tid, agent_id=tid, lead=False, person=False, handoff=not pause_holds))
+
+    def _close_replaced(self, pid: str) -> None:
+        """Close each test task that merged orders left with nothing to wait for (stuck_hold.left_behind); its branch is
+        kept and its item counts as finished. Read from the database, so a later look repairs what an earlier one left."""
+        gone = []
+        with self.conn() as c:
+            db.begin_write(c)
+            for tid, item, why in stuck_hold.left_behind(c, self.project(c, pid)):
+                if self._taken(c, pid, tid, pause_holds=False):  # a pause holds starts, and closing starts nothing
+                    continue
+                try:
+                    self.refuse_during_replan(c, pid, f"close {tid}", {item})
+                except GateError:
+                    continue
+                gone.append(tasks.apply_transition(c, pid, tid, "cancelled", actor_type="moshpit", actor_id="moshpit",
+                                                   note=why, via="scenario change"))
+                had = [r[0] for r in c.execute("SELECT id FROM task WHERE project_id = ? AND item_id = ?", (pid, item))]
+                audit.record(c, pid, plan.FINISHED_WITH_REPLACED, "item", item, {"task": tid, "why": why, "tasks": had},
+                             actor_type="moshpit", actor_id="moshpit")
+            c.commit()
+        for task in gone:
+            tasks.publish_task(self.bus, pid, task)
 
     @staticmethod
     def _move_holds(c, pid: str, gone: str, to: str) -> None:
@@ -4459,6 +4493,14 @@ class FlowService:
                                              main_sha=main_sha, head_sha=head_sha,  # the pinned commits
                                              earlier_limit=self.earlier_limit_s,
                                              waived=waiver.waived(c, pid, tid, head_sha))
+            red = merged.get("left_out") or []
+            if merged.pop("left_out_whole", False):  # what this merge would leave red on main
+                known_red.seen(c, pid, f"merge:{tid}", red)
+            else:
+                known_red.seen(c, pid, f"merge:{tid}", None)
+            if red and merged["ok"]:
+                known_red.note(c, pid, "merge check", ("task", tid), red)
+            c.commit()
             if ran := merged.pop("earlier_runs", None):  # what the earlier items add to a merge
                 audit.record(c, pid, "ran earlier acceptance", "task", tid, ran, actor_type="moshpit",
                              actor_id="moshpit")
@@ -4532,6 +4574,8 @@ class FlowService:
                 payload["scenario_changes"] = pinned
             if merged.get("waived"):  # never merged without saying so
                 payload["waived"] = merged["waived"]
+            if merged.get("left_out"):
+                payload["red_left_out"] = merged["left_out"]
             if merged.get("mobile_checked"):
                 payload["mobile_checked"] = True  # human_only: a person's, or the lead's in an autonomous project
                 payload["note"] = MOBILE_NOTE
@@ -6085,6 +6129,8 @@ class FlowService:
     async def advisor_check(self, pid: str) -> dict:
         """Fire the triggers that hold now: one advisor run (or a message to the live one) for all of them."""
         with self.conn() as c:
+            if unsigned.waits(c, pid):
+                return {"fired": [], "run_id": None}
             p = self.project(c, pid)
             found = advisor.check(c, p)
             if not found:
