@@ -571,6 +571,9 @@ def test_the_phone_milestone_is_a_thin_filled_line_under_its_name(open_at):
     page = open_at(390)
     page.get_by_role("button", name="Rows", exact=True).click()
     box(page, "Save a draft").wait_for()
+    # The pinned names follow the scroll, and the scroll only runs once the observer measured: these columns never
+    # fit on a phone, so the wait is the scroll landing rather than the frame. 5 s is a safety net, its expiry is the failure.
+    page.wait_for_function("() => document.querySelector('.tl-box').scrollLeft > 0", timeout=5000)
     got = page.evaluate(MILESTONE_LINE)
     assert got["bars"], "no milestone bars on the phone"
     assert "Answer from one page" in got["names"], f"the milestone names are not drawn: {got['names']!r}"
