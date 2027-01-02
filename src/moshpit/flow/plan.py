@@ -818,7 +818,7 @@ def spec_diff(repo: Path | str, rel: str, max_chars: int = 20000) -> str:
 def spec_review(conn: sqlite3.Connection, pid: str, repo: Path | str) -> list[dict]:
     """Every open spec gate with its spec diff, oldest first, to decide in one sitting."""
     out = []
-    for a in conn.execute("SELECT id, title, task_id, payload, created_at FROM approval WHERE project_id = ? AND"
+    for a in conn.execute("SELECT id, title, task_id, payload, created_at, mode, configured_mode FROM approval WHERE project_id = ? AND"
                           " gate = 'spec' AND status = 'open' ORDER BY rowid", (pid,)).fetchall():
         p = json.loads(a["payload"] or "{}")
         item = p.get("item_id")
@@ -827,7 +827,9 @@ def spec_review(conn: sqlite3.Connection, pid: str, repo: Path | str) -> list[di
             item = row["item_id"] if row else None
         rel = p.get("spec_path") or (f".moshpit/specs/{item}.md" if item else None)
         out.append({"approval_id": a["id"], "title": a["title"], "task_id": a["task_id"], "item_id": item,
-                    "changed": bool(p.get("changed")), "held_tasks": p.get("held_tasks") or [],
+                    "changed": bool(p.get("changed")), "kind": p.get("kind"),
+                    "plain": p.get("plain"), "mode": a["mode"], "configured_mode": a["configured_mode"],
+                    "held_tasks": p.get("held_tasks") or [],
                     "spec_path": rel, "created_at": a["created_at"],
                     "diff": spec_diff(repo, rel) if rel else ""})
     return out

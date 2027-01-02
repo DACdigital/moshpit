@@ -3,6 +3,7 @@
 Skipped when playwright, a browser or ui/dist is missing."""
 
 import contextlib
+import re
 import shutil
 from itertools import pairwise
 from pathlib import Path
@@ -84,7 +85,8 @@ def test_no_sideways_scroll(browser, base_url, path, viewport):
 def test_approval_buttons_are_big_enough(browser, base_url):
     ctx, page = open_page(browser, base_url, f"/p/{DEMO_ID}/approvals", PHONE)
     try:
-        boxes = [page.get_by_role("button", name=n).nth(i).bounding_box() for n in ("Approve", "Reject") for i in range(3)]
+        names = ("Approve", re.compile("^(Reject|Ask for changes)$"))  # the words differ where a rejection goes back
+        boxes = [page.get_by_role("button", name=n).nth(i).bounding_box() for n in names for i in range(3)]
         assert len(boxes) == 6
         for b in boxes:
             assert b["height"] >= 44 and b["width"] >= 44

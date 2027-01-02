@@ -58,7 +58,7 @@ def test_read_and_sign_on_a_phone(browser, base_url, tmp_path):  # noqa: F811
     try:
         page.goto(f"{base_url}/#/p/{DEMO_ID}/approvals")
         card = page.locator("article.pass", has_text="Sign the brief, architecture and estimate")
-        card.get_by_role("button", name="Reject").wait_for()
+        card.get_by_role("button", name="Ask for changes").wait_for()
         assert card.get_by_role("button", name="Approve").count() == 0
         card.get_by_role("link", name="Read and sign").click()
         page.locator("article.pass").first.wait_for(state="detached")  # the Approvals page is gone
