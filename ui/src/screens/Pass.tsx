@@ -2,8 +2,10 @@ import { useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api, type Approval, type ProjectDetail, WAIVE_REASON, type WaiveReason } from '../api'
 import { Avatar, Icon, RoleTag, specFor, stateOf } from '../lib/avatar'
+import { FullPlan } from '../lib/fullPlan'
 import { MergeChecks } from '../lib/mergeChecks'
-import { AgentWords, Options, reading } from '../lib/question'
+import { AgentWords, Choices, Options, reading } from '../lib/question'
+import { ChangesDialog, sendsBack } from '../lib/sendBack'
 import { UncheckedNotes } from '../lib/unchecked'
 import { Diff, ErrorBox, NoteDialog, Time, useAction } from '../ui'
 
@@ -116,6 +118,10 @@ export function PassCard({ a, d, pid, onDone, readOnly }: { a: Approval; d: Proj
   const r = reading(a)  // the version written for this person, or the agent's own fields
   const title = r.plain && r.question ? r.question : a.title  // a question a person reads: not the agent's title
   const go = async (fn: () => Promise<unknown>) => { await act.run(async () => { await fn(); setSentFor(latest.current) }); onDone() }
+  const back = sendsBack(a, d?.autonomy)  // '' where a rejection ends it
+  // the lead's options decide a spec approval, each named for what it does; every other card keeps its buttons
+  const picks = open && !readOnly && a.mode === 'human' && a.gate === 'spec' && !!r.asProposed
+  const asWritten = a.gate !== 'stuck' && r.plain  // an approval the lead passed on: its question is the title
   // From the approval itself, so it shows after a reload, in another tab and for another person.
   const notices = open || !a.decision_warning ? [] : [a.decision_warning]
   const waitingLead = open && a.mode !== 'human'
@@ -124,6 +130,8 @@ export function PassCard({ a, d, pid, onDone, readOnly }: { a: Approval; d: Proj
   const [covers, setCovers] = useState(() => suggestCovers(a))
   const canRemember = ['risky', 'spec', 'merge'].includes(a.gate) && !(a.gate === 'spec' && a.payload?.changed) && !!suggestCovers(a)
   const coveredBy: string | undefined = a.payload?.covered_by
+  const approve = () => go(() => api.decide(pid, a.id, 'approve', undefined, undefined, remember ? covers.trim() : undefined))
+  const pick = (option: string, approves: boolean) => approves ? approve() : go(() => api.decide(pid, a.id, 'reject', option))
 
   return (
     <article className={`pass ${open || a.merge_retry ? '' : 'done'} ${info.cls}`} aria-label={`${info.plain}: ${title}`}>
@@ -137,9 +145,12 @@ export function PassCard({ a, d, pid, onDone, readOnly }: { a: Approval; d: Proj
           <span className="age"><Time ts={open ? a.created_at : a.decided_at} /></span>
         </div>
         <div className="t">{title}</div>
+        {asWritten && <p className="detail">{a.title}</p>}
         {summary(a) && <p className="detail">{summary(a)}</p>}
         {r.why && <p className="detail">Why it matters: {r.why}</p>}
         {r.plain && a.gate === 'stuck' && <AgentWords a={a} />}
+        {asWritten && <Choices a={a} autonomy={d?.autonomy} busy={busy || (remember && !covers.trim())} pick={picks ? pick : undefined} />}
+        {asWritten && a.gate === 'spec' && a.payload?.item_id && <FullPlan pid={pid} item={String(a.payload.item_id)} />}
         {a.gate === 'merge' && a.task_id && a.payload?.evidence && (
           <p className="detail">Builder's report: {String(a.payload.evidence)}. <Link to={`/p/${pid}/outcomes?task=${encodeURIComponent(a.task_id)}`}>Read the report</Link></p>
         )}
@@ -198,8 +209,8 @@ export function PassCard({ a, d, pid, onDone, readOnly }: { a: Approval; d: Proj
                 ? <Link className="btn btn-go" to={`/p/${pid}/discovery`}><Icon name="pen" />Read and sign</Link>
                 : a.gate === 'stuck'
                 ? <button className="btn btn-go" disabled={busy || !answer.trim()} onClick={() => go(() => api.decide(pid, a.id, 'answer', undefined, answer.trim()))}><Icon name="send" />Answer</button>
-                : <button className="btn btn-go" disabled={busy || (remember && !covers.trim())} onClick={() => go(() => api.decide(pid, a.id, 'approve', undefined, undefined, remember ? covers.trim() : undefined))}><Icon name="check" />Approve</button>}
-              <button className="btn btn-no" disabled={busy} onClick={() => setDlg('reject')}><Icon name="x" />Reject</button>
+                : !picks && <button className="btn btn-go" disabled={busy || (remember && !covers.trim())} onClick={approve}><Icon name="check" />Approve</button>}
+              <button className="btn btn-no" disabled={busy} onClick={() => setDlg('reject')}><Icon name="x" />{back ? 'Ask for changes' : 'Reject'}</button>
               <button className="btn btn-no" disabled={busy} onClick={() => setDlg('withdraw')} title="Raised by mistake: close it with no other effect"><Icon name="undo" />Withdraw</button>
             </div>
             {canRemember && (
@@ -219,7 +230,8 @@ export function PassCard({ a, d, pid, onDone, readOnly }: { a: Approval; d: Proj
         {sentFor === a && <p className="detail" role="status">Sent.</p>}
         {act.error && <ErrorBox error={act.error} />}
       </div>
-      {dlg === 'reject' && <NoteDialog title="Reject with a note" text={a.payload?.github_main ? "GitHub's main stays out of the project, and moshpit does not ask again for the same commit. To take it after all, push another commit there or merge it yourself." : 'The agent gets your note and can try again.'} ok="Reject" required onCancel={() => setDlg(null)} onOk={(n) => { setDlg(null); go(() => api.decide(pid, a.id, 'reject', n)) }} />}
+      {dlg === 'reject' && back && <ChangesDialog text={back} onCancel={() => setDlg(null)} onOk={(n) => { setDlg(null); go(() => api.decide(pid, a.id, 'reject', n)) }} />}
+      {dlg === 'reject' && !back && <NoteDialog title="Reject with a note" text={a.payload?.github_main ? "GitHub's main stays out of the project, and moshpit does not ask again for the same commit. To take it after all, push another commit there or merge it yourself." : 'The agent gets your note and can try again.'} ok="Reject" required onCancel={() => setDlg(null)} onOk={(n) => { setDlg(null); go(() => api.decide(pid, a.id, 'reject', n)) }} />}
       {dlg === 'withdraw' && <NoteDialog title="Withdraw this gate" text="Use this when the gate should never have been raised. Nothing is sent to any agent and there is no replan." ok="Withdraw" onCancel={() => setDlg(null)} onOk={(n) => { setDlg(null); go(() => api.decide(pid, a.id, 'withdraw', n)) }} />}
       {dlg === 'reverse' && <NoteDialog title="Reverse this decision" text={prompt ? 'The text from before comes back, unless somebody changed it again. The next run gets it.' : 'The decision is undone and the approval opens again if it is still possible.'} ok="Reverse" onCancel={() => setDlg(null)} onOk={(n) => { setDlg(null); go(() => api.reverse(pid, a.id, n)) }} />}
     </article>
@@ -329,7 +341,7 @@ function ScenarioList({ a, pid }: { a: Approval; pid: string }) {
         </details>
       ))}
       {p.item_id && <Link className="detail" to={`/p/${pid}/outcomes/${encodeURIComponent(String(p.item_id))}`}>Open the outcome page for {String(p.item_id)}</Link>}
-      {a.status === 'open' && <p className="detail">Reject with a note to send them back to the PO agent; it revises the same file.</p>}
+      {a.status === 'open' && <p className="detail">Ask for changes to send them back to the PO agent; it revises the same file.</p>}
     </div>
   )
 }

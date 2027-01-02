@@ -344,12 +344,12 @@ def test_a_decided_spec_takes_no_second_call_while_the_list_reloads(browser, ser
         open_list(page, base_url, "spec-review")
         held, sent = hold_list(page, "spec-review")
         card = pass_card(page, "Spec of the gift cards")
-        card.get_by_role("button", name="Reject").click()
-        dialog = page.get_by_role("dialog", name="Reject this spec")
+        card.get_by_role("button", name="Ask for changes").click()
+        dialog = page.get_by_role("dialog", name="What should change?")
         dialog.get_by_label("Note").fill("Not yet")
-        dialog.get_by_role("button", name="Reject").click()
+        dialog.get_by_role("button", name="Send").click()
         until(lambda: held, "the reload is on its way", pump=pump(page))
-        for name in ("Approve", "Reject"):
+        for name in ("Approve", "Ask for changes"):
             assert card.get_by_role("button", name=name).is_disabled(), f"{name} can be clicked again"
         card.get_by_role("button", name="Approve").click(force=True)
         assert len(sent) == 1
@@ -373,7 +373,8 @@ def test_a_refused_call_leaves_the_pass_and_the_spec_usable(browser, serve, scre
         approve = card.get_by_role("button", name="Approve")
         approve.click()
         card.get_by_role("alert").wait_for()
-        assert not approve.is_disabled() and not card.get_by_role("button", name="Reject").is_disabled()
+        no = "Ask for changes" if kind == "spec" else "Reject"
+        assert not approve.is_disabled() and not card.get_by_role("button", name=no).is_disabled()
     finally:
         close_page(page)
 

@@ -114,6 +114,17 @@ def check_plain(fields: object, recommendation: object) -> dict:
     return {"question": question, "why": why, "options": options, "option_effects": checked, "recommendation": rec}
 
 
+def check_as_proposed(raw: object, options: list[str]) -> str:
+    """The option of a spec approval that approves the text as it stands. The lead says which: it is never read from
+    the recommendation or from the words of an option, as either can stand for a change."""
+    if raw is None:
+        raise QuestionError("as_proposed is missing")
+    picked = raw.strip() if isinstance(raw, str) else ""
+    if picked not in options:
+        raise QuestionError("as_proposed is not one of the options")
+    return picked
+
+
 def needs_effects(to_person: bool, options: list[str], option_effects: object) -> bool:
     """Whether a question must carry option_effects: it goes straight to a person, it lists options and it has none.
 

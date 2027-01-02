@@ -315,7 +315,7 @@ export interface AcceptanceItem {
   totals: { pass: number; fail: number; not_run: number }; scenarios?: ScenarioView[]
 }
 export interface SpecReviewItem {
-  approval_id: string; title: string; task_id?: string | null; item_id?: string | null; changed: boolean; held_tasks: string[]
+  approval_id: string; title: string; task_id?: string | null; item_id?: string | null; changed: boolean; held_tasks: string[]; kind?: string | null
   spec_path?: string | null; created_at: string; diff: string
 }
 export interface Inbox { questions: Approval[]; proposals: Approval[]; decisions: Decision[]; open: number; blocking: number }
@@ -552,6 +552,7 @@ export const api = {
   acceptanceTask: (pid: string, tid: string) =>
     get<AcceptanceItem & { task: { id: string; title: string; status: string; role_id: string; item_id: string }; done_summary?: string | null; evidence?: TaskEvidence | null }>(`${P(pid)}/acceptance/tasks/${encodeURIComponent(tid)}`),
   taskPictures: (pid: string, tid: string) => get<TaskPictures | null>(`${P(pid)}/tasks/${encodeURIComponent(tid)}/pictures`),
+  spec: (pid: string, item: string) => get<{ body: string }>(`${P(pid)}/specs/${encodeURIComponent(item)}`),
   specReview: (pid: string) => get<{ items: SpecReviewItem[] }>(`${P(pid)}/spec-review`),
   reverse: (pid: string, aid: string, note?: string) => post<Approval>(`${P(pid)}/approvals/${aid}/reverse`, { note }),
   takeOver: (pid: string, aid: string) => post<Approval>(`${P(pid)}/approvals/${aid}/take-over`),

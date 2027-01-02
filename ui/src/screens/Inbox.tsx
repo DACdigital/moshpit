@@ -2,7 +2,8 @@ import { useState } from 'react'
 import { Navigate } from 'react-router-dom'
 import { api, type Approval, type Decision, type ProjectDetail } from '../api'
 import { waitLine } from '../lib/waits'
-import { AgentWords, Options, reading } from '../lib/question'
+import { AgentWords, Choices, Options, reading } from '../lib/question'
+import { ChangesDialog, sendsBack } from '../lib/sendBack'
 import { Avatar, Icon, RoleTag, specFor, stateOf } from '../lib/avatar'
 import { useAsync } from '../hooks'
 import { useProject } from '../Shell'
@@ -101,6 +102,8 @@ function Changes({ v }: { v: unknown }) {
 function ProposalCard({ a, d, pid, onDone, applied }: { a: Approval; d: ProjectDetail | null; pid: string; onDone: () => void; applied?: boolean }) {
   const p = a.payload || {}
   const open = a.status === 'open'
+  const r = reading(a)
+  const back = sendsBack(a, d?.autonomy)  // a milestone round goes back to be written again
   const act = useAction()
   const [sent, setSent] = useState(false) // as in QuestionCard: a decided card takes no second call while the list reloads
   const busy = act.busy || sent
@@ -128,6 +131,7 @@ function ProposalCard({ a, d, pid, onDone, applied }: { a: Approval; d: ProjectD
           ))}
         </div>
         <Changes v={p.changes} />
+        {r.plain && <><p className="detail"><b>{r.question}</b></p><p className="detail">Why it matters: {r.why}</p><Choices a={a} /></>}
         {open && p.human_reason && <p className="detail">Needs you because: {String(p.human_reason)}{a.decision_note ? `. ${a.decision_note}` : ''}</p>}
         {open && a.mode === 'lead' && <p className="detail">The lead agent is deciding. You can still decide it yourself.</p>}
         {!open && (
@@ -141,13 +145,14 @@ function ProposalCard({ a, d, pid, onDone, applied }: { a: Approval; d: ProjectD
         {open && (
           <div className="acts">
             <button className="btn btn-go" disabled={busy} onClick={() => setDlg('approve')}><Icon name="check" />Approve</button>
-            <button className="btn btn-no" disabled={busy} onClick={() => setDlg('reject')}><Icon name="x" />Reject</button>
+            <button className="btn btn-no" disabled={busy} onClick={() => setDlg('reject')}><Icon name="x" />{back ? 'Ask for changes' : 'Reject'}</button>
           </div>
         )}
         {act.error && <ErrorBox error={act.error} />}
       </div>
       {dlg === 'approve' && <NoteDialog title="Approve this proposal" text="Add a note if you want. It goes in the record." ok="Approve" onCancel={() => setDlg(null)} onOk={(n) => { setDlg(null); go(() => api.decide(pid, a.id, 'approve', n || undefined)) }} />}
-      {dlg === 'reject' && <NoteDialog title="Reject this proposal" text="Say why. The advisor reads your note." ok="Reject" required onCancel={() => setDlg(null)} onOk={(n) => { setDlg(null); go(() => api.decide(pid, a.id, 'reject', n)) }} />}
+      {dlg === 'reject' && back && <ChangesDialog text={back} onCancel={() => setDlg(null)} onOk={(n) => { setDlg(null); go(() => api.decide(pid, a.id, 'reject', n)) }} />}
+      {dlg === 'reject' && !back && <NoteDialog title="Reject this proposal" text="Say why. The advisor reads your note." ok="Reject" required onCancel={() => setDlg(null)} onOk={(n) => { setDlg(null); go(() => api.decide(pid, a.id, 'reject', n)) }} />}
     </article>
   )
 }

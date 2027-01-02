@@ -610,13 +610,13 @@ def _check_withdraw_safe(a: dict) -> None:
         return
     p = _payload(a)
     if p.get("kind") == "scenarios":
-        raise GateError(409, "WITHDRAW_NOT_SAFE", "scenarios cannot be withdrawn: reject them so they are written "
-                        "again, or waive them")
+        raise GateError(409, "WITHDRAW_NOT_SAFE", "scenarios cannot be withdrawn: ask for changes so they are "
+                        "written again, or waive them")
     if not p.get("changed"):
-        raise GateError(409, "WITHDRAW_NOT_SAFE", "a spec with no approved text yet cannot be withdrawn: reject the "
-                        "gate so the planner fixes the spec")
+        raise GateError(409, "WITHDRAW_NOT_SAFE", "a spec with no approved text yet cannot be withdrawn: ask for "
+                        "changes so the planner fixes the spec")
     if not p.get("previous"):
-        raise GateError(409, "WITHDRAW_NOT_SAFE", "there is no approved text to go back to: reject the gate so the "
+        raise GateError(409, "WITHDRAW_NOT_SAFE", "there is no approved text to go back to: ask for changes so the "
                         "planner fixes the spec")
 
 

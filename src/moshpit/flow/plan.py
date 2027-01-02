@@ -810,7 +810,8 @@ def spec_review(conn: sqlite3.Connection, pid: str, repo: Path | str) -> list[di
             item = row["item_id"] if row else None
         rel = p.get("spec_path") or (f".moshpit/specs/{item}.md" if item else None)
         out.append({"approval_id": a["id"], "title": a["title"], "task_id": a["task_id"], "item_id": item,
-                    "changed": bool(p.get("changed")), "held_tasks": p.get("held_tasks") or [],
+                    "changed": bool(p.get("changed")), "kind": p.get("kind"),
+                    "held_tasks": p.get("held_tasks") or [],
                     "spec_path": rel, "created_at": a["created_at"],
                     "diff": spec_diff(repo, rel) if rel else ""})
     return out
