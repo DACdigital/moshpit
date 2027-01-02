@@ -279,6 +279,10 @@ def test_narrowing_the_window_to_a_phone_keeps_now_in_the_frame(browser, tmp_pat
         page = open_at(1600, address)
         page.get_by_role("button", name="Rows", exact=True).click()
         page.locator(".tl-task").nth(5).wait_for()
+        # Measure the wide frame before the window narrows: the test starts from the state its docstring describes,
+        # and before the observer fires the rows sit at their natural width. 5 s is a safety net, its expiry is the failure.
+        page.wait_for_function("() => document.querySelector('.tl').getBoundingClientRect().width"
+                               " === document.querySelector('.tl-box').clientWidth", timeout=5000)
         page.set_viewport_size({"width": 390, "height": 800})
         page.wait_for_function("() => [...document.querySelectorAll('.tl-task')]"
                                ".every((e) => Math.round(e.getBoundingClientRect().width) === 112)")
