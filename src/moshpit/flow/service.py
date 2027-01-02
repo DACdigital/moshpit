@@ -24,7 +24,7 @@ import anyio
 from moshpit import audit, commands, db, notes as feedback, prompt_edit, role_edit, stops, unsigned
 from moshpit.events import append_run_event
 from moshpit.flow.dispatcher import Dispatcher
-from moshpit.flow import merge_hold
+from moshpit.flow import merge_hold, stuck_hold
 from moshpit.flow import acceptance, advisor, attach, autopilot, built_text, buildstart, chat_apply, chat_delivery, chat_view, checks, deps, design, discovery, discovery_next, earlier, forge_flow, future, github_main, github_merge, github_wait, hygiene, lead_chat, merge, merge_guard, mobilecheck, next_action, order, picture_store, pictures, plan, plan_run, plan_scope, po, replan, retry, review_pictures, reviewed, rounds, scenario_change, sources, stall, start_queue, takeover, testline, waiver
 from moshpit.flow import evidence as task_evidence
 from moshpit.flow.discovery import publish
@@ -3208,7 +3208,8 @@ class FlowService:
                        and retry.stuck_via(c, pid, tid) == stops.VIA)
             if not stopped and not (load_policy(c, pid)[1] == "autonomous" and retry.lead_may_restart(c, pid, tid)
                                     and tid not in self.get_mgr().active_task_ids(pid)):
-                raise GateError(409, "NOT_SET_ASIDE", f"{tid} is not a task you may start again")
+                raise GateError(409, "NOT_SET_ASIDE", f"{tid} is not a task you may start again. "
+                                f"{stuck_hold.instead(c, self.project(c, pid), tid, running=tid in self.get_mgr().active_task_ids(pid))}")
             if at := stops.work_stopped_at(c, pid, tid):  # its worker was stopped too: the dispatcher would refuse it
                 raise GateError(409, stops.STOPPED, f"{stops.note(at)}: only the person can start {tid} again")
             out = self._ready_again(c, pid, tid, "agent", actor_id, "started again by the lead")
@@ -3636,6 +3637,9 @@ class FlowService:
         await self.get_mgr().wake_queue()
 
     async def start_queue_at_boot(self) -> None:
+        with self.conn() as c:  # the lead of the last server may never have acted: it is told again
+            c.execute("UPDATE merge_hold SET told = 0")
+            c.commit()
         self._later(self._after_boot)
         self._later(self._apply_all_cards)
         self._later(self._rounds_at_boot)
@@ -4173,7 +4177,9 @@ class FlowService:
 
     async def release_holds(self, pid: str) -> None:
         """End each hold whose named task has merged or is cancelled, and ask for that merge again. A named task that is
-        stuck keeps the hold; the lead is told once."""
+        stuck keeps the hold; the lead is told once, with what it can do. A stuck task whose files the approved orders
+        of the held task cover is cancelled first (flow/stuck_hold.py)."""
+        self._replace_stuck(pid)
         ask, tell = [], []
         with self.conn() as c:
             db.begin_write(c)  # two calls must not both ask
@@ -4195,7 +4201,8 @@ class FlowService:
                         tell.append(f"{until} is cancelled, so the merge of {tid} no longer waits for it.")
                 elif h["named"] == "stuck" and not h["told"]:
                     c.execute("UPDATE merge_hold SET told = 1 WHERE project_id = ? AND task_id = ?", (pid, tid))
-                    tell.append(f"The merge of {tid} waits for {until}, and {until} is stuck.")
+                    step = stuck_hold.next_step(c, self.project(c, pid), tid, until) if self.scenario_changes else ""
+                    tell.append(f"The merge of {tid} waits for {until}, and {until} is stuck. {step}".rstrip())
             c.commit()
         if self.auto_merge_request:
             for tid in ask:
@@ -4205,6 +4212,56 @@ class FlowService:
                 await self._ask_lead(pid, text)
             except Exception:  # noqa: BLE001 - the lead being away must not stop the release
                 log.warning("moshpit: the lead was not told of a merge hold in %s", pid, exc_info=True)
+
+    def _replace_stuck(self, pid: str) -> None:
+        """Cancel each stuck task that a held merge waits for and that the held task's approved orders replace. Its
+        branch is kept. Nothing happens while somebody works on it, a stop holds it or a replan rewrites its item.
+        A writer that gets the task's work only now is sent back, and its tests are reviewed again."""
+        gone, back = [], []
+        with self.conn() as c:
+            db.begin_write(c)
+            p = self.project(c, pid)
+            for h in c.execute("SELECT task_id, waits_for FROM merge_hold WHERE project_id = ?", (pid,)).fetchall():
+                tid, until = h["task_id"], h["waits_for"]
+                if merge_hold.held(c, pid).get(tid) != until or not (by := stuck_hold.replaced_by(c, p, tid, until)):
+                    continue
+                busy = (until in self.get_mgr().active_task_ids(pid) or (pid, until) in self.checking
+                        or (pid, until) in self.inflight
+                        or c.execute("SELECT 1 FROM start_queue WHERE project_id = ? AND task_id = ?", (pid, until)).fetchone())
+                if busy or stops.blocked(c, pid, task_id=until, agent_id=until, lead=False, person=False, handoff=False):
+                    continue
+                try:
+                    if item := tasks.get(c, pid, until)["item_id"]:
+                        self.refuse_during_replan(c, pid, f"cancel {until}", {item})
+                except GateError:
+                    continue
+                for writer in stuck_hold.hand_over(c, p, tid):  # stuck or held after its orders were approved
+                    # its review from before does not count: it was not asked about the replaced task's work
+                    c.execute("UPDATE scenario_change SET handed = (SELECT COALESCE(MAX(id), 0) FROM audit_event) WHERE"
+                              " project_id = ? AND code_task = ? AND test_task = ? AND status = 'approved'",
+                              (pid, tid, writer))
+                    back.append(writer)
+                gone.append(tasks.apply_transition(c, pid, until, "cancelled", actor_type="moshpit", actor_id="moshpit",
+                                                   note=f"replaced by {', '.join(by)}", via="scenario change"))
+                self._move_holds(c, pid, until, tid)
+            c.commit()
+        for task in gone:
+            tasks.publish_task(self.bus, pid, task)
+        for writer in back:
+            self._later(self._tests_for_change, pid, writer)
+
+    @staticmethod
+    def _move_holds(c, pid: str, gone: str, to: str) -> None:
+        """Merges that waited for a replaced task wait for the task whose orders replaced it: the new tests are on main
+        with that one. A hold that could never end that way ends with the cancelled task, as any other."""
+        for h in c.execute("SELECT task_id FROM merge_hold WHERE project_id = ? AND waits_for = ? AND task_id != ?",
+                           (pid, gone, to)).fetchall():
+            try:
+                merge_hold.check(c, pid, h["task_id"], to)
+            except GateError:
+                continue
+            c.execute("UPDATE merge_hold SET waits_for = ?, told = 0 WHERE project_id = ? AND task_id = ?",
+                      (to, pid, h["task_id"]))
 
     async def _auto_merge_request(self, pid: str, tid: str) -> None:
         """With an approval that counts, ask for the merge gate without waiting for a person. The merge check and
@@ -4799,14 +4856,19 @@ class FlowService:
                 k: row[k] for k in ("changes", "reason", "source", "quote", "question", "said", "source_problem")}
             if not row["item_id"]:
                 payload |= {"changes": [], "files": [x["file"] for x in row["changes"]]}
-            gate = self._raise_gate(c, pid, scenario_change.GATE, f"Change scenarios of {item} for {tid}" if item else
-                                    f"May the project's tests change with {tid}? {', '.join(payload['files'])[:120]}",
+            replaces = stuck_hold.card_note(c, self.project(c, pid), tid, scenario_change.paths(
+                row["item_id"], row["changes"]))
+            gate = self._raise_gate(c, pid, scenario_change.GATE, (f"Change scenarios of {item} for {tid}" if item else
+                                    f"May the project's tests change with {tid}? {', '.join(payload['files'])[:120]}") + replaces,
                                     agent_id=agent_id, payload=payload)
             row["approval_id"] = gate["approval"]["id"]
             scenario_change.asked(c, pid, row["id"], row["approval_id"])
+        if row["status"] == "approved":
+            stuck_hold.hand_over(c, self.project(c, pid), tid)
         c.commit()
         if row["status"] == "approved":
             self._later(self._tests_for_change, pid, row["test_task"])
+            self._later(self.release_holds, pid)  # the last order a stuck task needs replaces it
         return row
 
     def withdraw_scenario_change(self, c, pid: str, change_id: str) -> dict:
@@ -6458,7 +6520,10 @@ class FlowService:
         if a["gate"] == scenario_change.GATE:
             out = scenario_change.decided(c, a)
             if test_task := out.pop("test_task", None):
+                stuck_hold.hand_over(c, self.project(c, a["project_id"]), a["payload"]["code_task"])
+                c.commit()
                 self._later(self._tests_for_change, a["project_id"], test_task)
+                self._later(self.release_holds, a["project_id"])
             return out
         if a["gate"] == "question" and a["status"] in ("answered", "rejected"):
             return self.question_decided(c, a)
