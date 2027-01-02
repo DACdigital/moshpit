@@ -8,7 +8,6 @@ state before the answer lands."""
 import asyncio
 import os
 import re
-import time
 from pathlib import Path
 
 import httpx
@@ -26,6 +25,7 @@ from tests.test_ui_mobile import PHONE, browser  # noqa: F401  (the browser fixt
 from tests.test_ui_resume import DIST
 from tests.ui_routes import close_page
 from tests.ui_server import serve
+from tests.waiting import until
 
 DESKTOP = {"width": 1280, "height": 900}
 PID = "invoice-desk"
@@ -463,12 +463,9 @@ def test_a_wish_already_held_opens_the_wish_side_filled(browser, where_server):
     base, e, script = where_server
     with httpx.Client(base_url=base, trust_env=False, headers={"sec-fetch-site": "same-origin"}) as c:
         assert c.post(f"/v1/projects/{PID}/directions", json={"wish": WISH_TEXT}).status_code == 202
-        for _ in range(60):  # the fake lead answers after its pause
-            if c.get(f"/v1/projects/{PID}/directions").json()["answered"]:
-                break
-            time.sleep(0.25)
-        else:
-            pytest.fail("the lead never answered the wish")
+        # the fake lead answers after its pause: wait for the answer, not for a fixed time
+        until(lambda: c.get(f"/v1/projects/{PID}/directions").json()["answered"], "the lead answered the wish",
+              observe=lambda: c.get(f"/v1/projects/{PID}/directions").json())
     ctx, page = open_where(browser, base, DESKTOP)
     try:
         where_heading(page).wait_for()
