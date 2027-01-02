@@ -330,7 +330,8 @@ def test_words_that_end_like_the_start_of_a_key_stay():
      "(`UPTIME_KUMA_IS_CONTAINER=<secret>`): **`RELEASE_BASE_BRANCH=<secret>`**"),
     ("`DRY_RUN=`, which reads `RELEASE_VERSION`", "`DRY_RUN=`, which reads `RELEASE_VERSION`"),
     ("`NODE_ENV=` exposes port `3001`", "`NODE_ENV=` exposes port `3001`"),
-], ids=["a value", "marks around the span", "no value before a comma", "no value before a space"])
+    ("`NODE_ENV=production node server.js`", "`NODE_ENV=<secret> node server.js`"),
+], ids=["a value", "marks around the span", "no value before a comma", "no value before a space", "a command"])
 def test_an_env_name_in_a_code_span_keeps_the_text_after_the_span(text, shown):
     assert privacy.safe_text(text, secrets=True) == shown
     assert privacy.hide_secrets(text) == shown

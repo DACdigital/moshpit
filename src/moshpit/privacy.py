@@ -101,6 +101,18 @@ _SECRET_WORD = (r"[\w-]*(?:token|secret|password|passwd|passphrase|pwd|apikey|se
 # What a listed name gives away is the rest of its line: no form of value is modelled. With nothing there but YAML block
 # marks, the next line that is not empty goes too.
 _REST = r"(?:[ \t\r]*(?:[|>][-+0-9|>]*[ \t\r]*)?\n(?:[ \t\r]*\n)*)?[^\n]+"
+# NAME=value. In a Markdown code span (`NAME=value`) the closing backtick ends the value, and `NAME=` has none: else
+# the backtick opens a "quoted value" and the words up to the next one are lost. The span ends only at a backtick with
+# nothing but punctuation before the next space. A value with a quote or a backslash is read as outside a span.
+_SPAN_END = r"`[.,;:!?)\]}*]*(?!\S)"
+_ENV = re.compile(rf"""((?<!`)`)?(?<!\w)([A-Z][A-Z0-9_]+=)"""
+                  rf"""(?(1)(?:(?={_SPAN_END})|[^`\s"'\\]+(?={_SPAN_END})|{_VALUE})|{_VALUE})""")
+
+
+def _hide_env_value(m: re.Match[str]) -> str:
+    return f"{m[1] or ''}{m[2]}{'<secret>' if m.end() > m.end(2) else ''}"
+
+
 _PEM = re.compile(rf"-----BEGIN {_PEM_MARK}(?s:.*?)(?:-----END {_PEM_MARK}|\Z)")
 _CLOUD_KEY = re.compile(rf"{_EDGE}(?:{_AWS}|{_GOOGLE}|{_STRIPE}[\w-]{{8,}})")
 _JWT = re.compile(r"(?<![\w-])eyJ[\w-]+\.[\w-]+\.[\w-]+")
@@ -109,7 +121,7 @@ _CONFIG_SECRETS = (
     (re.compile(r"\bBearer[ \t]+[\w.~+/=-]{8,}", re.IGNORECASE), "Bearer <secret>"),
     (_CLOUD_KEY, "<secret>"),
     (_JWT, "<secret>"),
-    (re.compile(rf"(?<!\w)([A-Z][A-Z0-9_]+=){_VALUE}"), r"\1<secret>"),  # an env value
+    (_ENV, _hide_env_value),
     (re.compile(rf"""(?<![\w-])({_SECRET_WORD}[*_`"']{{0,4}}[ \t]*[:=][ \t]*){_REST}""", re.IGNORECASE),
      r"\1<secret>"),
     (re.compile(rf"(?<![\w-])(--(?:password|passwd|passphrase|pwd|token|secret|api[_-]?key)[ \t]+){_VALUE}",
