@@ -134,8 +134,8 @@ def check_folder(path: str, request: Request, conn: sqlite3.Connection = Conn) -
 def create(body: NewAttach, request: Request, conn: sqlite3.Connection = Conn) -> dict:
     repo = _folder(request, body.repo_path)
     # a folder inside a waiting one, or of its repository: an attach and a skip would write there
-    if unsigned.folder_waits(conn, str(repo)):
-        raise GateError(409, unsigned.CODE, unsigned.MESSAGE)
+    if why := unsigned.folder_waits(conn, str(repo)):
+        raise GateError(409, unsigned.CODE, why)
     _refuse_moshpit(repo)
     try:
         branch = register_branch(repo)  # what a yes will commit on; refused now, not after the reading
@@ -207,8 +207,8 @@ def ready_to_write(conn: sqlite3.Connection, request: Request, row: sqlite3.Row,
     """The folder of an attach row, when moshpit's own files may be committed there now.
     `advice`: what to say to do when the folder has `.moshpit/` already."""
     repo = _folder(request, row["repo_path"])
-    if unsigned.folder_waits(conn, str(repo), own=row["id"]):  # asked at the attach too; a reading may start since
-        raise GateError(409, unsigned.CODE, unsigned.MESSAGE)
+    if why := unsigned.folder_waits(conn, str(repo), own=row["id"]):  # asked at the attach too; one may start since
+        raise GateError(409, unsigned.CODE, why)
     _refuse_moshpit(repo, advice)
     try:
         switched = register_branch(repo) != row["branch"]

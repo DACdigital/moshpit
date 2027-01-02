@@ -111,8 +111,8 @@ export default function AttachReading({ aid, view, listing, poll, reload }: {
       {running && <button className="btn btn-line" disabled={run.busy} onClick={() => act(() => api.stopReading(aid))}>
         Stop and use what is read</button>}
       {!running && rest > 0 && <>
-        <p>{done ? 'What was read is kept. Reading the rest' : 'Nothing was read yet. Reading all areas'} costs
-          about {estimate(price, rest)}.</p>
+        <p>{view.stored ? 'What was read is kept. Reading the rest'
+          : done ? 'Reading the rest' : 'Nothing was read yet. Reading all areas'} costs about {estimate(price, rest)}.</p>
         {!done && view.stopped && <p>The reading was stopped.</p>}
         {limitField('Start no new reader after a total of $')}
         {left <= 0 && <p>{money(spent)} is already spent: type a higher total to {done ? 'read the rest' : 'try again'}.</p>}

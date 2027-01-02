@@ -34,8 +34,9 @@ def _fake_tool_server(monkeypatch):
                             "type": "sdk", "name": "moshpit", "tools": tools, "done_only": done_only})
 
 
-def _app(data: Path, db_path: Path, held: bool):
-    """The app of `moshpit serve`, with a fake session in place of a model's. `held`: no reader ever reports."""
+def _app(data: Path, db_path: Path, held: bool, lines: bool = True):
+    """The app of `moshpit serve`, with a fake session in place of a model's. `held`: no reader ever reports.
+    `lines` false: the readers report and name no line."""
     from moshpit.api import create_app
 
     app = create_app(db_path, ui_dist=DIST, lead_auto=True, dispatch_auto=True)
@@ -59,7 +60,8 @@ def _app(data: Path, db_path: Path, held: bool):
             return
         area = name.rsplit("/", 1)[-1]
         await tools.reading_write({"summary": f"Area {name}.",
-                                   "lines": [{"text": f"{area} is there.", "files": [f"{name}/{area}.py"]}]})
+                                   "lines": [{"text": f"{area} is there.", "files": [f"{name}/{area}.py"]}]
+                                   if lines else []})
 
     script.on["code-reader"] = read
     return app, script
@@ -184,3 +186,17 @@ def test_a_person_skips_a_reading_that_stored_nothing(browser, folder, tmp_path,
         page.wait_for_url(lambda url: url.endswith(f"/p/{AID}"))
     assert (folder / ".moshpit").is_dir() and run_git(folder, "status", "--porcelain") == ""
     assert _rows(app, "SELECT state FROM attach WHERE id = ?", AID) == [("skipped",)]
+
+
+def test_areas_read_without_a_line_are_not_called_nothing_read(browser, folder, tmp_path):  # noqa: F811
+    from playwright.sync_api import expect
+
+    app, _ = _app(tmp_path, tmp_path / "db" / "m.db", held=False, lines=False)
+    with _served(app, browser, DESKTOP) as (base, page):
+        _attach(base, page, folder)
+        page.goto(f"{base}/#/attach/{AID}")
+        page.get_by_role("button", name="Read all areas").click()
+        expect(page.get_by_text("3 of 3 areas read.")).to_be_visible()
+        expect(page.get_by_role("heading", name="Nothing to sign")).to_be_visible()
+        expect(page.get_by_role("heading", name="Nothing was read")).to_have_count(0)
+        expect(page.get_by_role("button", name="Skip reading")).to_be_visible()

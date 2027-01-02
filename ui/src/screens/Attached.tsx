@@ -43,6 +43,7 @@ export default function Attached() {
   const started = !!reading?.state
   const over = d.state === 'reading' && started && reading?.state !== 'running'
   const nothing = over && !reading?.stored  // nothing to sign: skipping is the way on, beside reading again
+  const someRead = !!reading?.areas?.some((a) => a.state === 'read')  // read, and no line stored from it
   const noteText = note ?? (d.note ?? '')
   const save = () => noteRun.run(async () => {
     await api.saveAttachNote(d.id, noteText)
@@ -141,7 +142,7 @@ export default function Attached() {
             </section>
 
             {(!started || nothing) && <section className="panel attach-start" aria-label="Start">
-              <h2>{nothing ? 'Nothing was read' : reading ? 'I know this project' : 'Start'}</h2>
+              <h2>{nothing ? (someRead ? 'Nothing to sign' : 'Nothing was read') :reading ? 'I know this project' : 'Start'}</h2>
               <p>moshpit starts without reading the whole project. The agents read only the part they change. This adds a
                 .moshpit folder to your project and commits it. If the project has no git name yet, moshpit sets one for it.</p>
               {skipRun.error && <p className="errbox" role="alert">{skipRun.error}</p>}

@@ -251,8 +251,8 @@ async def create_project_from(app: FastAPI, conn: sqlite3.Connection, body: Crea
         except ValueError:
             raise ApiError(422, "VALIDATION_ERROR", "invalid request",
                            [f"project_type: choose at least one type, each one of {', '.join(PROJECT_TYPE_IDS)}"])
-    if unsigned.folder_waits(conn, str(repo)):  # under another name too: its project is still not signed
-        raise ApiError(409, unsigned.CODE, unsigned.MESSAGE)
+    if why := unsigned.folder_waits(conn, str(repo)):  # under another name too: its project is still not signed
+        raise ApiError(409, unsigned.CODE, why)
     is_repo = repo.is_dir() and (repo / ".git").exists()
     if not is_repo and not body.create_repo:
         raise ApiError(400, "REPO_NOT_FOUND", f"{body.repo_path} is not a git repository")

@@ -300,4 +300,6 @@ def test_the_yes_of_a_folder_inside_a_waiting_one_writes_nothing(old, yes):  # n
         version = f.ok(f.c.get("/v1/attach/vendor/built"), 200)["version"]
         r = f.c.post("/v1/attach/vendor/built/sign", json={"version": version}, headers=PAGE)
     _refused(r, 409, CODE)
+    assert r.json()["error"]["message"] == (f"Old shop in {f.folder} is not signed yet: sign its What's built or skip "
+                                            "its reading first")  # the other folder, not the one asked about
     assert _checksum(f.folder) == before
