@@ -1,5 +1,6 @@
-""""Where next?" is the next step of a project that came in with its code: in Build, nothing planned, nothing running,
-no round open. Each operand of that rule has a flip here: the card yields to the work that is really there."""
+""""Where next?" is the next step of a project whose built code is signed: in Build, nothing planned, nothing
+running, no round open, no wish held. Each operand of that rule has a flip here: the card yields to the work that
+is really there."""
 
 import pytest
 
@@ -10,12 +11,12 @@ from moshpit.template import write_template
 
 @pytest.fixture
 def pid(conn, repo):
-    """A project in Build that came in with its code and has nothing yet: the state the rule is for."""
+    """A project in Build whose built code is signed and has nothing yet: the state the rule is for."""
     write_template(repo, "Demo", "demo")
     sync_project(conn, repo)
     conn.execute("UPDATE project SET current_phase = 'build' WHERE id = 'demo'")
     conn.execute("INSERT INTO attach (id, name, repo_path, state, branch, commit_sha, created_at)"
-                 " VALUES ('invoice-desk', 'Invoice desk', ?, 'skipped', 'main', ?, '2026-12-30T00:00:00+00:00')",
+                 " VALUES ('invoice-desk', 'Invoice desk', ?, 'signed', 'main', ?, '2026-12-30T00:00:00+00:00')",
                  (str(repo), "a" * 40))
     conn.commit()
     return "demo"
@@ -25,7 +26,7 @@ def move(conn, pid):
     return next_action.compute(conn, pid)["action"]
 
 
-def test_where_next_is_the_move_for_a_project_that_came_with_code(conn, pid):
+def test_where_next_is_the_move_for_a_project_whose_code_is_signed(conn, pid):
     act = move(conn, pid)
     assert (act["kind"], act["screen"], act["title"], act["primary"]) == \
         ("where_next", "where-next", "Where next?", "Open")
@@ -77,3 +78,19 @@ def test_an_open_round_gets_no_where_next(conn, pid):
                  " VALUES ('demo', 1, 'M1', 'questions', '{}', '2026-12-30T00:00:00+00:00', '2026-12-30T00:00:00+00:00')")
     conn.commit()
     assert move(conn, pid)["kind"] != "where_next"
+
+
+def test_a_reading_that_was_skipped_gets_no_where_next(conn, pid):
+    """Home offers the page once the built code is signed. A skipped reading reaches it from the roadmap instead."""
+    conn.execute("UPDATE attach SET state = 'skipped' WHERE id = 'invoice-desk'")
+    conn.commit()
+    assert move(conn, pid)["kind"] != "where_next"
+
+
+def test_a_wish_held_gets_no_where_next(conn, pid):
+    """The person wrote a wish on the start page: the first planning card carries it to the planner, so the card waits."""
+    conn.execute("INSERT INTO feedback_note (id, project_id, text, page, author, created_at)"
+                 " VALUES ('n-wish', 'demo', 'a wish for later', '/attach', 'person', '2026-12-30T00:00:00+00:00')")
+    conn.commit()
+    got = move(conn, pid)
+    assert got is None or got["kind"] != "where_next"

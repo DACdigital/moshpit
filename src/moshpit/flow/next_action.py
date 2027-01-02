@@ -198,6 +198,20 @@ def _failed_planning(conn: sqlite3.Connection, pid: str) -> str | None:
         else "Planning failed. Start planning to try again."
 
 
+def _wish_held(conn: sqlite3.Connection, pid: str) -> bool:
+    """A wish the person wrote on the start page and no planning has taken yet. The first planning card shows it (the
+    UI lists the notes of the '/attach' page that are not taken); the planner needs that brief before a direction."""
+    return conn.execute("SELECT 1 FROM feedback_note WHERE project_id = ? AND page = '/attach'"
+                        " AND taken_at IS NULL AND deleted_at IS NULL", (pid,)).fetchone() is not None
+
+
+def _reading_signed(conn: sqlite3.Connection, repo_path: str) -> bool:
+    """The person signed what the lead read about this repo. Home offers "Where next?" to a signed project only: the
+    card says the lead proposes directions from what it read, and a skipped reading has nothing signed to propose."""
+    return conn.execute("SELECT 1 FROM attach WHERE repo_path = ? AND state = 'signed'",
+                        (repo_path,)).fetchone() is not None
+
+
 def compute(conn: sqlite3.Connection, project_id: str, mgr=None, *, merge_on_github: bool = False) -> dict:
     p = dict(conn.execute("SELECT * FROM project WHERE id = ?", (project_id,)).fetchone())
     pid, phase = project_id, p["current_phase"]
@@ -412,10 +426,12 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None, *, merge_on_git
                            "runs", "Look")
             return act("start_design", "Start the design", "The designer's last run saved no screen." if versions
                        else "The designer makes the first mockups.", "design", "Start")
+        # a wish wins: the planner needs the brief first. Only with no wish held does the person choose what
+        # moshpit works on next on the "Where next?" page
         if phase == "build" and not busy and not auto and not planned() and not rounds.open_round(conn, pid) \
-                and future.came_with_code(conn, p["repo_path"]):
-            # the person chooses what moshpit works on next on the "Where next?" page: for a project that came in
-            # with its code and has no round, no plan and nothing running, that page is the next step
+                and _reading_signed(conn, p["repo_path"]) and not _wish_held(conn, pid):
+            # the person chooses what moshpit works on next on the "Where next?" page: a project whose built code is
+            # signed, with no round, no plan and nothing running, takes that page as its next step
             return act("where_next", "Where next?",
                        "The lead proposes directions from what it read. You pick, and nothing is built until you do.",
                        "where-next", "Open")
