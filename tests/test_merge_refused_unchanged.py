@@ -1,0 +1,112 @@
+"""A merge check that refuses the same commit a second time stops the task with one card. The builder is not started
+again on a commit it has not changed."""
+
+import shutil
+from pathlib import Path
+
+import pytest
+
+from tests.flow_env import GOOD_ADD, commit_in
+from tests.test_acceptance import acc, scenario_gates  # noqa: F401  (fixture and helper)
+from tests.test_flow import PLAN
+
+OLD_TEST = "tests/acceptance/x.py"
+NOTE = "outside owns"
+
+
+def _scripts(f, builds):
+    """`builds`: what the builder does on each start, in order; the last one is repeated. Returns the builder's prompts."""
+    prompts: list[str] = []
+
+    async def reviewer(client, text, tools):
+        cwd = Path(client.options.cwd)
+        await tools.review_report("approve", "ok", [{"severity": "advisory", "file": x, "text": NOTE}
+                                                    for x in (OLD_TEST,) if (cwd / x).exists()])
+
+    async def planner(client, text, tools):
+        await tools.plan_write(PLAN)
+
+    async def builder(client, text, tools):
+        prompts.append(text)
+        files = builds[min(len(prompts), len(builds)) - 1]
+        if files:
+            cwd = Path(client.options.cwd)
+            (cwd / "tests" / "acceptance").mkdir(parents=True, exist_ok=True)
+            commit_in(cwd, files)
+        await tools.done("implemented", [])
+
+    f.script.on.update({"reviewer": reviewer, "planner": planner, "backend-dev": builder})
+    return prompts
+
+
+def _build(f):
+    """One code task, approved with no test task, assigned: review, then moshpit's own merge request."""
+    f.scenarios, f.note = [], "No criteria."
+    f.c.app.state.flow.auto_merge_request = True
+    f.ok(f.post("/planning/start"), 201)
+    ids = f.until(lambda: [a["id"] for a in f.approvals("spec")], "spec gates")
+    with f.c.app.state.flow.conn() as c:
+        c.execute("UPDATE spec SET body = 'Context only.' WHERE item_id = 'R-1'")
+        c.commit()
+    for aid in ids:
+        f.ok(f.decide(aid))
+    f.ok(f.decide(f.until(lambda: scenario_gates(f), "gate")[0]["id"]))
+    f.ok(f.post("/tasks/T-1/assign"), 201)
+
+
+def _refusals(f):
+    return f.sql("SELECT COUNT(*) AS n FROM audit_event WHERE object_id = 'T-1' AND action = 'merge hygiene failed'")[0]["n"]
+
+
+BLOCKED = {"add.py": GOOD_ADD + "# x\n", OLD_TEST: "assert True\n"}
+
+
+def test_the_same_refusal_on_the_same_commit_stops_the_task_with_one_card(acc):
+    f = acc
+    prompts = _scripts(f, [BLOCKED, None])  # sent back, it says done with nothing changed
+    _build(f)
+    f.wait_task("T-1", "stuck")
+    assert (len(prompts), _refusals(f)) == (2, 2)  # the start and one send-back
+    assert "sent back to you" in prompts[1] and OLD_TEST in prompts[1]
+    card = f.get("/next-action").json()
+    assert card["retry_task"] == "T-1", card
+    said = f.task("T-1")["status_note"] if "status_note" in f.task("T-1") else card["detail"]
+    assert OLD_TEST in said and "task/T-1" in said and "retry the review" in said.lower(), said
+
+    # the same commit again: stopped at once, and the builder is not started
+    f.ok(f.post("/tasks/T-1/retry-review"))
+    f.until(lambda: _refusals(f) == 3, "the third refusal")
+    f.wait_task("T-1", "stuck")
+    assert len(prompts) == 2
+
+    # the way the card names: change the branch, then retry the review
+    wt = Path(f.task("T-1")["worktree_path"])
+    shutil.rmtree(wt / "tests" / "acceptance")
+    commit_in(wt, {"add.py": GOOD_ADD + "# y\n"})
+    f.ok(f.post("/tasks/T-1/retry-review"))
+    f.until(lambda: [a for a in f.approvals("merge") if a["task_id"] == "T-1"], "the merge card")
+    assert len(prompts) == 2
+
+
+def test_a_new_commit_that_is_refused_goes_back_to_the_builder_again(acc):
+    f = acc
+    prompts = _scripts(f, [BLOCKED, {"add.py": GOOD_ADD + "# z\n"}, None])
+    _build(f)
+    f.wait_task("T-1", "stuck")
+    assert (len(prompts), _refusals(f)) == (3, 3)
+
+
+@pytest.mark.parametrize("main_has", [{"add.py": "def add(a, b):\n    return b + a\n"}], ids=["conflict"])
+def test_a_merge_check_that_fails_twice_on_the_same_commit_stops_too(acc, main_has):
+    """The other refusal a send-back follows: the check of the branch on main."""
+    f = acc
+    prompts = _scripts(f, [{"add.py": GOOD_ADD + "# x\n"}, None])
+    async def builder_then_main_moves(client, text, tools, inner=f.script.on["backend-dev"]):
+        if not prompts:
+            commit_in(f.repo, main_has, "main moved")
+        await inner(client, text, tools)
+    f.script.on["backend-dev"] = builder_then_main_moves
+    _build(f)
+    f.wait_task("T-1", "stuck")
+    assert len(prompts) == 2
+    assert f.sql("SELECT COUNT(*) AS n FROM audit_event WHERE object_id = 'T-1' AND action = 'merge check failed'")[0]["n"] == 2
