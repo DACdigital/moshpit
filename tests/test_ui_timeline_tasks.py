@@ -384,3 +384,125 @@ def test_a_first_load_that_fails_shows_the_error(browser, live):
         assert page.locator(".tl-task").count() == 0, "a failed first load shows a timeline"
     finally:
         close_page(page)
+
+
+# --- The rows fill the frame when their columns fit; the phone milestone is a thin line ---
+
+ONE_COLUMN = [("One thing to do", [("The whole row", ["Do it"], [("The only task", "q", 1, 0)], [])])]
+TWO_COLUMNS = [("Two pieces", [("One row", ["First", "Second"],
+               [("The done piece", "w", 1, 0), ("The open piece", "q", 2, 1)], [])])]
+EIGHT_COLUMNS = [("Eight columns", [("One row", [f"Step number {n}" for n in range(1, 9)],
+                 [(f"Done piece {n}", "w", n, n - 1) for n in range(1, 8)] + [("The open piece", "q", 8, 7)], [])])]
+
+# The frame is what the page can show without scrolling sideways; the rows must fill it when they fit.
+FRAME = """() => {
+  const sc = document.querySelector('.tl-box')
+  const tl = document.querySelector('.tl')
+  const line = document.querySelector('.tl-box .tl-line')
+  return {
+    frame: sc.clientWidth,
+    content: tl.getBoundingClientRect().width,
+    line: line.getBoundingClientRect().width,
+    widths: [...document.querySelectorAll('.tl-task')].map((e) => Math.round(e.getBoundingClientRect().width)),
+    scrolls: sc.scrollWidth > sc.clientWidth + 1,
+  }
+}"""
+
+
+@pytest.mark.parametrize("width, task_width", [(390, None), (1280, 200)])
+def test_one_column_fills_the_frame_and_says_no_step_label(browser, tmp_path, open_at, width, task_width):
+    with site(tmp_path, ONE_COLUMN) as address:
+        page = open_at(width, address)
+        page.get_by_role("button", name="Rows", exact=True).click()
+        box(page, "The only task").wait_for()
+        got = page.evaluate(FRAME)
+        assert not got["scrolls"], f"the frame scrolls with one column: {got}"
+        assert got["content"] == got["frame"] and got["line"] == got["frame"], \
+            f"the rows do not reach the frame edge: {got}"
+        assert got["widths"] == [task_width if width == 1280 else got["frame"] - 24], \
+            f"the one column does not take the frame: {got}"
+        assert "step" not in box(page, "The only task").inner_text(), \
+            "the task covers every step of its row, so the label says nothing"
+        page.close()
+
+
+@pytest.mark.parametrize("width", [390, 1280])
+def test_two_columns_share_the_frame_width(browser, tmp_path, open_at, width):
+    with site(tmp_path, TWO_COLUMNS) as address:
+        page = open_at(width, address)
+        page.get_by_role("button", name="Rows", exact=True).click()
+        box(page, "The done piece").wait_for()
+        got = page.evaluate(FRAME)
+        assert not got["scrolls"], f"the frame scrolls with two columns: {got}"
+        assert got["content"] == got["frame"] and got["line"] == got["frame"], \
+            f"the rows do not reach the frame edge: {got}"
+        if width == 1280:
+            assert got["widths"] == [200, 200], f"the columns do not grow to the desktop maximum: {got}"
+        else:
+            assert got["widths"][0] == got["widths"][1] > 112, f"the columns do not share the frame: {got}"
+        page.close()
+
+
+@pytest.mark.parametrize("width", [390, 1280])
+def test_more_columns_than_fit_keep_their_fixed_width_and_scroll(browser, tmp_path, open_at, width):
+    """Eight columns do not fit on either screen: the tasks keep the fixed width and the frame scrolls sideways.
+    (Passes on main — it pins the behaviour the note says stays; the fix must not change it.)"""
+    with site(tmp_path, EIGHT_COLUMNS) as address:
+        page = open_at(width, address)
+        page.get_by_role("button", name="Rows", exact=True).click()
+        box(page, "The open piece").wait_for()
+        got = page.evaluate(FRAME)
+        assert got["scrolls"], f"eight columns fit in the frame; the test seed is wrong: {got}"
+        assert got["widths"] == ([112] * 8 if width == 390 else [124] * 8), \
+            f"the columns changed width when they do not fit: {got}"
+        page.close()
+
+
+MILESTONE_LINE = """() => {
+  const names = document.querySelector('.tl-mile:not(.tl-sizer)')
+  const nameBottom = names ? names.getBoundingClientRect().bottom : -1
+  return {
+    names: names ? names.textContent : '',
+    bars: [...document.querySelectorAll('.tl-mbar')].map((e) => {
+      const s = getComputedStyle(e)
+      const probe = document.createElement('i')
+      const state = [...e.classList].find((c) => c.startsWith('s-')) ?? ''
+      probe.className = state
+      document.body.appendChild(probe)
+      probe.style.background = getComputedStyle(probe).borderColor
+      const expected = getComputedStyle(probe).backgroundColor
+      probe.remove()
+      const r = e.getBoundingClientRect()
+      return { state, height: parseFloat(s.height), border: parseFloat(s.borderTopWidth),
+               filled: expected !== '' && s.backgroundColor === expected,
+               empty: e.textContent.trim() === '', below: r.top >= nameBottom }
+    }),
+  }
+}"""
+
+
+def test_the_phone_milestone_is_a_thin_filled_line_under_its_name(open_at):
+    page = open_at(390)
+    page.get_by_role("button", name="Rows", exact=True).click()
+    box(page, "Save a draft").wait_for()
+    got = page.evaluate(MILESTONE_LINE)
+    assert got["bars"], "no milestone bars on the phone"
+    assert "Answer from one page" in got["names"], f"the milestone names are not drawn: {got['names']!r}"
+    for b in got["bars"]:
+        assert 3 <= b["height"] <= 5, f"the milestone is {b['height']} px tall, not a thin line: {b}"
+        assert b["border"] == 0, f"the milestone line keeps a border: {b}"
+        assert b["state"] != '' and b["filled"], f"the milestone line is not filled with its state colour: {b}"
+        assert b["empty"], f"the milestone line still carries text: {b}"
+        assert b["below"], f"the milestone line is not under the milestone names: {b}"
+
+
+@pytest.mark.parametrize("width", [390, 1280])
+def test_a_milestone_is_named_without_its_id(open_at, width):
+    page = open_at(width)
+    page.get_by_role("button", name="Rows", exact=True).click()
+    box(page, "Save a draft").wait_for()
+    names = page.evaluate("() => [...document.querySelectorAll('.tl-mbar b, .tl-mile:not(.tl-sizer) b')]"
+                          ".map((e) => e.textContent)")
+    assert names, "no milestone names are drawn"
+    stray = [n for n in names if "M1" in n or "M2" in n or "M3" in n]
+    assert stray == [], f"a milestone id is drawn in front of the name: {stray}"
