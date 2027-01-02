@@ -201,6 +201,8 @@ WORDS = [
     ("design", "phase", {"phase_id": "discovery", "as_design": True}, None, ""),
     ("github-main", "merge", {"github_main": "a" * 40, "branch": "main"}, None, ""),
     ("risky", "risky", {"action": "delete"}, None, ""),
+    ("merge-no-task", "merge", {"branch": "task/t", "no_task": True}, None, ""),
+    ("gate-for-lead", "spec", {"item_id": "R-9", "for_lead": True}, None, f"The planner changes the plan. {LEAD_MAY}"),
 ]
 
 
@@ -209,7 +211,9 @@ def test_each_card_asks_for_changes_only_where_the_work_comes_back(serve, browse
                                                                    says):
     def arrange(conn, made):
         conn.execute("UPDATE approval SET mode = 'human', configured_mode = 'human', task_id = ?, title = ?"
-                     " WHERE id = ?", ("T-2" if gate == "merge" else None, TITLE, made[0]["id"]))
+                     " WHERE id = ?", ("T-2" if gate == "merge" and not payload.get("no_task") else None, TITLE, made[0]["id"]))
+        if payload.get("for_lead"):  # the gate is the lead's by setting, and this one was passed to the person
+            conn.execute("UPDATE approval SET configured_mode = 'lead' WHERE id = ?", (made[0]["id"],))
         if autonomy:
             conn.execute("UPDATE project SET autonomy = ? WHERE id = ?", (autonomy, DEMO_ID))
         if payload.get("as_design"):  # the demo's design phase is not active, so the card is turned into one here
@@ -224,5 +228,28 @@ def test_each_card_asks_for_changes_only_where_the_work_comes_back(serve, browse
         dialog = page.get_by_role("dialog", name="What should change?" if says else "Reject with a note")
         if says:
             assert says in dialog.inner_text()
+    finally:
+        page.close()
+
+
+def test_a_spec_card_still_with_the_lead_gives_no_buttons_for_the_options(serve, browser):  # noqa: F811
+    def back_to_lead(conn, made):
+        passed_on(PLAIN)(conn, made)
+        conn.execute("UPDATE approval SET mode = 'lead' WHERE id = ?", (made[0]["id"],))
+        conn.commit()
+
+    base_url, _, _ = serve([("spec", {"item_id": "R-9"})], decide=back_to_lead)
+    page, card = opened(browser, base_url, "approvals", SIZES[1])
+    try:
+        assert OTHER in card.inner_text() and card.locator(".qopt-btn").count() == 0
+    finally:
+        page.close()
+
+
+def test_a_task_that_gave_up_lists_the_options_once(serve, browser):  # noqa: F811
+    base_url, _, _ = serve([("stuck", {"reason": "gave up"})], decide=passed_on(PLAIN))
+    page, card = opened(browser, base_url, "approvals", SIZES[1])
+    try:
+        assert card.get_by_text(OTHER).count() == 1  # where the answer is picked, and no second list
     finally:
         page.close()
