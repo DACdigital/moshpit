@@ -11,6 +11,7 @@ from moshpit.events import EventBus
 from moshpit.flow import plan
 from moshpit.flow.service import FlowService
 from moshpit.gates import approvals
+from moshpit.gates.errors import GateError
 from tests.test_approvals import set_rules
 from tests.test_flow import plan_db  # noqa: F401  (fixture)
 
@@ -328,3 +329,85 @@ def test_a_project_that_fails_at_start_leaves_nothing_half_done_and_stops_no_oth
     monkeypatch.setattr(plan, "ask_for_left_specs", fails_for_the_first)
     FlowService._ask_left_specs(SimpleNamespace(conn=lambda: contextlib.nullcontext(conn), bus=EventBus()))
     assert open_cards(plan_db) == ["T-1"] and "half done" not in tasks_of(plan_db)["T-1"][1]
+
+
+def open_changed(db):
+    return [r["id"] for r in db[0].execute("SELECT id FROM approval WHERE status = 'open' AND"
+                                           " json_extract(payload, '$.changed') ORDER BY rowid")]
+
+
+def answer(db, card, outcome, by="human"):
+    who = {"human": "po", "mcp": "outside", "lead": lead_of(db[0]) if by == "lead" else None}[by]
+    approvals.decide(db[0], EventBus(), "demo", card, outcome, decider_kind=by, decider_id=who, note="n", reason="r")
+
+
+def two_cards(db):
+    """T-1 and T-2 are approved, then two replans leave two open cards that both hold them."""
+    write(db, FIRST)
+    for tid in ("T-1", "T-2"):
+        decide(db, tid, "approve")
+    set_rules(db[0], "demo", ("spec", "lead", None, None))
+    write(db, again(NEW))
+    write(db, again(NEWER))
+    return open_changed(db)
+
+
+@pytest.mark.parametrize("by, outcome", [("lead", "approve"), ("mcp", "approve"), ("mcp", "withdraw")])
+@pytest.mark.parametrize("no", ["human", "mcp"])
+def test_no_agent_releases_a_task_a_person_refused_on_another_card(plan_db, no, by, outcome):  # noqa: F811
+    older, newer = two_cards(plan_db)
+    if outcome == "withdraw":  # only the card of the current text gives its tasks back
+        older, newer = newer, older
+    answer(plan_db, newer, "reject", by=no)
+    with pytest.raises(GateError) as refused:
+        answer(plan_db, older, outcome, by=by)
+    plan_db[0].rollback()
+    assert refused.value.code == "HUMAN_ONLY"
+    assert status(plan_db, "T-1") == "spec" and older in open_changed(plan_db)
+
+
+@pytest.mark.parametrize("outcome", ["approve", "withdraw"])
+def test_a_person_releases_a_task_they_refused(plan_db, outcome):  # noqa: F811
+    older, newer = two_cards(plan_db)
+    if outcome == "withdraw":
+        older, newer = newer, older
+    answer(plan_db, newer, "reject")
+    answer(plan_db, older, outcome)
+    assert status(plan_db, "T-1") == "ready"
+
+
+def test_a_no_said_after_another_card_was_approved_still_counts(plan_db):  # noqa: F811
+    older, newer = two_cards(plan_db)
+    answer(plan_db, newer, "approve", by="lead")
+    answer(plan_db, older, "reject")
+    set_rules(plan_db[0], "demo", ("spec", "auto", None, None), default="auto")
+    write(plan_db, again(OLD))
+    assert status(plan_db, "T-1") == "spec" and [m for m, _ in changed_cards(plan_db)] == ["human"]
+
+
+def test_overturning_one_no_leaves_the_persons_other_no(plan_db):  # noqa: F811
+    older, newer = two_cards(plan_db)
+    answer(plan_db, older, "reject", by="lead")
+    answer(plan_db, newer, "reject")
+    approvals.reverse(plan_db[0], EventBus(), "demo", older, decider_id="po")
+    set_rules(plan_db[0], "demo", ("spec", "auto", None, None), default="auto")
+    write(plan_db, again(OLD))
+    assert status(plan_db, "T-1") == "spec" and [m for m, _ in changed_cards(plan_db)] == ["human"]
+
+
+def test_any_spec_card_for_a_refused_task_is_for_a_person(plan_db):  # noqa: F811
+    refuse(plan_db, "human")
+    conn = plan_db[0]
+    set_rules(conn, "demo", ("spec", "auto", None, None), default="auto")
+    res = approvals.raise_gate(conn, EventBus(), "demo", "spec", "Approve", task_id="T-1", role="planner")
+    assert res.outcome == "pending" and res.approval["mode"] == "human" and status(plan_db, "T-1") == "spec"
+
+
+def test_a_task_the_lead_took_back_is_asked_again_beside_a_new_task(plan_db):  # noqa: F811
+    set_rules(plan_db[0], "demo", ("spec", "lead", None, None))
+    write(plan_db, FIRST)
+    decide(plan_db, "T-2", "approve", by="lead")
+    decide(plan_db, "T-1", "reject", by="lead")
+    assert status(plan_db, "T-2") == "spec"
+    write(plan_db, again(NEW, third=True))
+    assert "T-2" in str(changed_cards(plan_db))
