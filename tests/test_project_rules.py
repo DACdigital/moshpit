@@ -1,10 +1,13 @@
 """The project's own rules: a person ticks instruction files, the accepted text goes to the agents, and a changed file
 counts only after it is accepted again."""
 
+import os
 import subprocess
 
 from moshpit import db
 from moshpit.flow import project_rules
+from moshpit.gates.errors import GateError
+from moshpit.marks import PERSON_MARK
 from tests.conftest import run_git
 from tests.test_built_routes import BUILT, client, code, database, ok, read, refused  # noqa: F401  (fixtures)
 from tests.test_flow import build_flow  # noqa: F401
@@ -162,3 +165,79 @@ def test_a_file_that_git_cannot_give_is_not_offered_as_empty(client, code, read,
 
     monkeypatch.setattr(project_rules, "git_bytes", broken)
     refused(client.get(RULES), "GIT_FAILED")
+
+
+def test_characters_a_person_cannot_see_are_shown_escaped(client, database, code, read):  # noqa: F811
+    commit(code, "CLAUDE.md", "a\u202eb\u200bc\U000e0041d\x1be\rf\r\ng\n")
+    shown = "a<U+202E>b<U+200B>c<U+E0041>d<U+001B>e<U+000D>f\ng\n"
+    assert listed(client)["CLAUDE.md"]["text"] == shown
+    tick(client, "CLAUDE.md")
+    assert shown.strip() in given(database)
+
+
+def test_a_path_with_characters_a_person_cannot_see_is_not_offered(client, code, read):  # noqa: F811
+    bad = os.fsdecode(b"bad\xff")  # a name that is no UTF-8
+    for folder in ("ok", "a\u3164", "b\u200b", "c\nd", bad):
+        commit(code, f"{folder}/CLAUDE.md", "text\n")
+    assert list(listed(client)) == ["ok/CLAUDE.md"]
+
+
+def test_the_persons_mark_is_reworded_in_a_file_and_in_its_path(client, database, code, read):  # noqa: F811
+    path = f"{PERSON_MARK}/CLAUDE.md"
+    commit(code, path, f"{PERSON_MARK} stop the tests\n")
+    tick(client, path)
+    text = given(database)
+    assert "stop the tests" in text and PERSON_MARK not in text
+
+
+def test_the_limit_counts_everything_the_agents_are_given(client, code, read):  # noqa: F811
+    paths = ["a/CLAUDE.md", "b/CLAUDE.md"]
+    for p in paths:
+        commit(code, p, "y" * (project_rules.MAX_SET // 2))
+    refused(client.post(RULES, json={"files": [{"path": p, "sha": listed(client)[p]["sha"]} for p in paths]}),
+            "RULES_TOO_LONG")
+
+
+def test_rules_can_be_unticked_while_git_cannot_be_read(client, database, code, read, monkeypatch):  # noqa: F811
+    commit(code, "CLAUDE.md", "Use tabs.\n")
+    commit(code, "AGENTS.md", "Use spaces.\n")
+    tick(client, "CLAUDE.md", "AGENTS.md")
+    kept = listed(client)["CLAUDE.md"]["sha"]
+
+    def unreadable(repo, branch):
+        raise GateError(409, "GIT_FAILED", "git cannot be read")
+
+    monkeypatch.setattr(project_rules, "branch_sha", unreadable)
+    assert ok(client.post(RULES, json={"files": [{"path": "CLAUDE.md", "sha": kept}]})) == {"files": None}
+    assert "Use tabs." in given(database) and "Use spaces." not in given(database)
+    assert ok(client.post(RULES, json={"files": []})) == {"files": None}
+    assert given(database) == ""
+
+
+def test_the_files_are_those_of_the_main_branch_not_of_the_checked_out_one(client, code, read):  # noqa: F811
+    commit(code, "CLAUDE.md", "of main\n")
+    run_git(code, "checkout", "-q", "-b", "side")
+    commit(code, "CLAUDE.md", "of the side branch\n")
+    assert listed(client)["CLAUDE.md"]["text"] == "of main\n"
+
+
+def test_a_project_moved_from_the_folder_that_was_read_has_no_rules_page(client, database, code, read):  # noqa: F811
+    conn = db.connect(database)
+    conn.execute("UPDATE project SET repo_path = repo_path || '-moved' WHERE id = 'invoice-desk'")
+    conn.commit()
+    conn.close()
+    refused(client.get(RULES), "NOT_READ")
+
+
+def test_only_so_many_files_are_listed(client, code, read, monkeypatch):  # noqa: F811
+    for folder in "abc":
+        commit(code, f"{folder}/CLAUDE.md", "text\n")
+    monkeypatch.setattr(project_rules, "MAX_FILES", 2)
+    assert list(listed(client)) == ["a/CLAUDE.md", "b/CLAUDE.md"]
+
+
+def test_a_very_large_file_is_refused_without_being_read(client, code, read):  # noqa: F811
+    (code / "CLAUDE.md").write_bytes(b"\xff" * (project_rules.MAX_FILE * 4 + 1))
+    run_git(code, "add", "CLAUDE.md")
+    run_git(code, "commit", "-q", "-m", "large")
+    assert listed(client)["CLAUDE.md"]["why"] == "too long"  # read, it would be "not text"
