@@ -153,11 +153,11 @@ def test_the_change_is_shown_line_by_line_and_signed(base, page):
     assert page.locator("pre.diff .del").first.inner_text().startswith("- Search in old tickets")
     page.get_by_text("writes these 2 sections and starts the design").wait_for()
     look(page, "sign")
-    button(page, "Send back").click()
-    page.get_by_role("dialog").get_by_label("Note").fill("Too wide.")
+    button(page, "Ask for changes").click()
+    page.get_by_role("dialog", name="What should change?").get_by_label("Note").fill("Too wide.")
     # not "networkidle": it is reached once per page load, so it need not wait for this click's request
     with page.expect_response("**/decide"):
-        page.get_by_role("dialog").get_by_role("button", name="Send back").click()
+        page.get_by_role("dialog").get_by_role("button", name="Send", exact=True).click()
     with page.expect_response("**/decide"):
         button(page, "Sign it").click()
     assert [(b["outcome"], b.get("note")) for _, b in decided] == [("reject", "Too wide."), ("approve", None)]

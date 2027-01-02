@@ -352,7 +352,7 @@ def test_a_question_the_lead_escalates_badly_is_refused_and_stays_with_the_lead(
 
 
 def test_an_approval_that_is_not_a_question_escalates_with_the_recommendation_alone(engine):
-    """Row 7: a gave-up run. The plain fields are dropped, the escalation works as today."""
+    """Row 7: a gave-up run. The lead's plain fields are kept, so the card can show them."""
     set_rules(engine.conn, "demo", ("stuck", "lead", None, None), ("question", "lead", None, None),
               autonomy="autonomous")
     a = crew_question(engine.conn, "demo", payload={"reason": "ended without done", "last_message": "I cannot."})
@@ -361,7 +361,7 @@ def test_an_approval_that_is_not_a_question_escalates_with_the_recommendation_al
     assert "is_error" not in said
     row = approvals.get(engine.conn, "demo", a["id"])
     assert row["mode"] == "human" and row["escalated"] == 1
-    assert "plain" not in row["payload"]
+    assert row["payload"]["plain"] == PLAIN
     assert row["decision_note"] == PLAIN_REC
 
 

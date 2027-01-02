@@ -25,7 +25,7 @@ from moshpit import audit, commands, db, notes as feedback, prompt_edit, role_ed
 from moshpit.events import append_run_event
 from moshpit.flow.dispatcher import Dispatcher
 from moshpit.flow import known_red, merge_hold, stuck_hold
-from moshpit.flow import acceptance, advisor, attach, autopilot, built_text, buildstart, chat_apply, chat_delivery, chat_view, checks, deps, design, discovery, discovery_next, earlier, forge_flow, future, github_main, github_merge, github_wait, hygiene, lead_chat, merge, merge_guard, mobilecheck, next_action, order, picture_store, pictures, plan, plan_run, plan_scope, po, replan, retry, review_pictures, reviewed, rounds, scenario_change, sources, stall, start_queue, takeover, testline, waiver
+from moshpit.flow import acceptance, advisor, attach, autopilot, built_text, buildstart, chat_apply, chat_delivery, chat_view, checks, deps, design, discovery, discovery_next, earlier, forge_flow, future, go_ahead, github_main, github_merge, github_wait, hygiene, lead_chat, merge, merge_guard, mobilecheck, next_action, order, picture_store, pictures, plan, plan_run, plan_scope, po, replan, retry, review_pictures, reviewed, rounds, scenario_change, sources, stall, start_queue, takeover, testline, waiver
 from moshpit.flow import evidence as task_evidence
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import FileKept, branch_sha, clean_error, git, restore_file, snapshot
@@ -1649,6 +1649,11 @@ class FlowService:
             c.commit()
         del self._uncounted[pid]
 
+    def kick_go_ahead(self, pid: str) -> None:
+        """A go-ahead was given: the lead may be told at once. Safe from a worker thread."""
+        if autopilot.AUTOPILOT:
+            self._later(self._advance, pid)
+
     async def go_on(self) -> None:
         """Every autonomous project takes its next step, each apart. Safe to call at any time and again."""
         if not autopilot.AUTOPILOT:
@@ -2023,31 +2028,46 @@ class FlowService:
 
     # the round of a milestone kept for later -------------------------------------------------
 
-    async def start_milestone(self, pid: str, mid: str) -> dict:
-        """A person's go-ahead for a kept milestone: open its round and start the analyst."""
+    async def lead_start_milestone(self, pid: str, agent_id: str, mid: str) -> dict:
+        """The lead's start, with a person's go-ahead: a stop, a pause and Kill hold it as they hold moshpit's own."""
+        with stops.by_moshpit():
+            return await self.start_milestone(pid, mid, lead=agent_id)
+
+    async def start_milestone(self, pid: str, mid: str, *, lead: str | None = None) -> dict:
+        """A person's start of a kept milestone, or the `lead`'s with their go-ahead: open its round and start the
+        analyst. Either uses the go-ahead up."""
+        used: list[str | None] = []
         with self.conn() as c:
-            number, prompt = self.open_milestone(c, pid, mid)
+            number, prompt = self.open_milestone(c, pid, mid, lead=lead, used=used)
         try:
             run = await self._start_round(pid, "analyst", prompt, number)
         except BaseException:
             with self.conn() as c:
                 rounds.forget(c, pid, number)
+                go_ahead.give_back(c, pid, mid, used[0])
                 c.commit()
             raise
         publish(self.bus, pid, "plan", event="milestones")
         return run
 
-    def open_milestone(self, c, pid: str, mid: str) -> tuple[int, str]:
-        """The checks and the new round in one step under the write lock: (number, the analyst's prompt). Commits."""
+    def open_milestone(self, c, pid: str, mid: str, *, lead: str | None = None,
+                       used: list | None = None) -> tuple[int, str]:
+        """The checks and the new round in one step under the write lock: (number, the analyst's prompt). Commits.
+        `used` gets the go-ahead this start takes."""
         db.begin_write(c)  # two starts at once: the second sees the first
         p = self.project(c, pid)
         self.require_phase(p, "build")
+        if lead:
+            go_ahead.check(c, p, mid)
         future.only_kept(c, pid, mid)
         mgr = self.get_mgr()
         runs = [r for (project, r) in mgr.live if project == pid] + list(mgr.pending_runs(pid))
         if any(m["id"] == mid for r in runs for m in future.told(c, pid, r)):
             raise GateError(409, "MILESTONE_BEING_PLANNED", f"a planner was told to plan {mid}; wait until it is done")
-        number = rounds.create(c, p, mid, self.actor)
+        number = rounds.create(c, p, mid, lead or self.actor, actor_type="agent" if lead else "human")
+        taken = go_ahead.take(c, pid, mid)
+        if used is not None:
+            used.append(taken)
         prompt = rounds.analyst_prompt(c, p, mid)
         c.commit()
         return number, prompt
@@ -2642,7 +2662,8 @@ class FlowService:
             self._look_at_github(pid)
 
     def ready_held(self, pid: str, tid: str) -> None:
-        """Take the pull request out of draft if the merge gate is open, in the background. Refused by a stop: a held step."""
+        """Take the pull request out of draft when the task is at review, in the background. Refused by a stop: a held
+        step."""
         self._spawn(self._ready(pid, tid), ("ready_held", [pid, tid]))
 
     async def _at_merge_gate(self, pid: str, tid: str) -> None:
@@ -2652,8 +2673,8 @@ class FlowService:
         def work() -> dict | None:
             with self.conn() as c:
                 try:
-                    out = forge_flow.ready_at_gate(c, self.project(c, pid), tid, runner=self._run_unless_stopped(pid, tid),
-                                                   reopened=self.merge_on_github)
+                    out = forge_flow.ready_for_review(c, self.project(c, pid), tid, runner=self._run_unless_stopped(pid, tid),
+                                                      reopened=self.merge_on_github)
                 except forge.Stopped:
                     self._refuse_held(True)
                 return tasks.get(c, pid, tid) if out else None
@@ -2669,24 +2690,8 @@ class FlowService:
         task = tasks.get(c, project["id"], tid)
         if task["status"] != "building":
             return
-        if forge_flow.gets_pr(c, project):  # never taken back: the settings can change while the task is built
+        if forge_flow.gets_pr(c, project):  # the task merges on GitHub from now on; a ready pull request is never taken back
             c.execute("UPDATE task SET merges_on_github = 1 WHERE project_id = ? AND id = ?", (project["id"], tid))
-        # rework; at pr_open a "ready" call can still be running, so draft_again looks again after it
-        if task["pr_number"] and task["forge_state"] in ("pr_open", "pr_ready"):
-            self._later(self.draft_again, project["id"], tid)
-
-    async def draft_again(self, pid: str, tid: str) -> None:
-        def work() -> dict | None:
-            with self.conn() as c:
-                try:
-                    out = forge_flow.draft_again(c, self.project(c, pid), tid, runner=self._run_unless_stopped(pid, tid))
-                except forge.Stopped:
-                    return None  # the task is at pr_open already: the next gate takes it out of draft, which is fine
-                return tasks.get(c, pid, tid) if out else None
-        async with self._push_locks[pid]:  # one at a time with the other calls for this pull request
-            task = await asyncio.to_thread(work)
-        if task:
-            tasks.publish_task(self.bus, pid, task)
 
     # GitHub's main ---------------------------------------------------------------------------
 
@@ -3652,12 +3657,23 @@ class FlowService:
         if not self._anything_live():
             await self.stalled_pass()
 
+    def _ask_left_specs(self) -> None:
+        """A task that an earlier version left in spec with no card gets one, so no person repairs the project."""
+        with self.conn() as c:
+            for r in c.execute("SELECT id FROM project ORDER BY id").fetchall():
+                try:
+                    plan.ask_for_left_specs(c, self.bus, r["id"])
+                except Exception:  # noqa: BLE001 - one project must not stop the others
+                    c.rollback()  # no note on a task that got no card
+                    log.exception("no card for the tasks left in spec in %s", r["id"])
+
     async def _after_boot(self) -> None:
         await self._replay_held()
         await self._deliver_all_chats()
         await self.drain_start_queue()
         await self.stalled_pass()
         self._ask_left_merges()
+        self._ask_left_specs()  # last: a failure here must not stop the steps above
 
     def _ask_left_merges(self) -> None:
         """The merge request that follows an approval is a background step with the merge check in it: the end of the

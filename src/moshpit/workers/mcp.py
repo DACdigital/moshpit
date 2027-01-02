@@ -81,6 +81,7 @@ class RunTools(Protocol):
                       cost_change: str | None = None, touches: list | None = None) -> str: ...
     async def advisor_report(self, read: dict, checklist: dict, summary: str) -> str: ...
     async def brief_amend(self, source_id: str, section: str, text: str) -> str: ...
+    async def start_milestone(self, milestone_id: str) -> str: ...
     async def replan(self, proposal_id: str, note: str) -> str: ...
     async def proposal_applied(self, proposal_id: str, note: str) -> str: ...
     async def retry_review(self, task_id: str) -> str: ...
@@ -157,7 +158,8 @@ ROLE_TOOLS = {"analyst": ["brief_update", "discovery_ready", "challenge_write", 
               **{r: ["add_dependency"] for r in BUILDERS},
               "fetcher": ["source_save", "source_failed"], "advisor": ["propose", "advisor_report"]}
 LEAD_TOOLS = ["decide", "escalate", "propose_role", "verdict_write", "answer", "brief_amend", "replan", "proposal_applied", "retry_review", "send_to_builder", "task_restart", "tests_send_back", "scenario_change",
-              "findings_list", "finding_drop", "approval_read", "chat_answer", "chat_propose", "directions_write"]
+              "findings_list", "finding_drop", "approval_read", "chat_answer", "chat_propose", "directions_write",
+              "start_milestone"]
 NO_PO = ("fetcher",)  # roles that never ask the PO
 NO_PROMPT = ("fetcher",)  # reads pages anybody can write: a page must not suggest a prompt change
 ALL_NAMES = ["status", "ask", "ask_po", "handoff", "done", "html_text", "add_dependency", *LEAD_TOOLS, "brief_update", "architecture_update", "estimate_write",
@@ -310,18 +312,23 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None,
 
         @tool("moshpit_escalate",
               "Lead only: hand an open approval to the human, with your recommendation. When the approval is a "
-              "question, the four plain fields are required. " + QUESTION_RULE + " " + OWN_WORDS,
+              "question, the four plain fields are required. On any other approval, send all four to show the person the "
+              "question and the options; on a spec approval also send as_proposed. " + QUESTION_RULE + " " + OWN_WORDS,
               {"type": "object", "properties": {
                   "approval_id": {"type": "string"}, "recommendation": {"type": "string"},
                   "question": {"type": "string", "description": "The question, written again for the person."},
                   "options": {"type": "array", "items": {"type": "string"},
                               "description": "2 to 4 options, the recommendation being one of them."},
+                  "as_proposed": {"type": "string",
+                                  "description": "Spec approval only: the option that approves the text as it stands. "
+                                                 "Each other option is sent back as the person's note."},
                   **PLAIN_ARGS},  # why and option_effects come from here, the one place that describes them
                "required": ["approval_id", "recommendation"]})
         async def escalate(args):
             plain = {k: v for k, v in (("question", args.get("question")), ("why", args.get("why")),
                                        ("options", args.get("options")),
-                                       ("option_effects", args.get("option_effects"))) if v is not None}
+                                       ("option_effects", args.get("option_effects")),
+                                       ("as_proposed", args.get("as_proposed"))) if v is not None}
             return await guarded(lambda: tools.escalate(args["approval_id"], args["recommendation"], plain=plain or None))
 
         @tool("moshpit_propose_role",
@@ -447,8 +454,15 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None,
             return await guarded(tools.chat_propose, args["message_id"], args["title"], args["why"], args["cost"],
                                  args["risk"], args.get("changes") or [], args.get("brief") or {})
 
+        @tool("moshpit_start_milestone",
+              "Lead only, in an autonomous project: start the next milestone kept for later, with a person's go-ahead "
+              "for it. Give its id. It starts the analyst. Refused without the go-ahead, or while planned work or "
+              "another round is open.", {"milestone_id": str})
+        async def start_milestone(args):
+            return await guarded(tools.start_milestone, args["milestone_id"])
+
         all_tools += [chat_answer, chat_propose, approval_read, decide, escalate, propose_role, verdict_write, directions_write, answer, brief_amend, replan, proposal_applied,
-                      retry_review, send_to_builder, task_restart, tests_send_back]
+                      retry_review, send_to_builder, task_restart, tests_send_back, start_milestone]
 
     if lead and getattr(tools, "scenario_changes", False):
         @tool("moshpit_scenario_change",

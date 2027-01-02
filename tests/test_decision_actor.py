@@ -475,3 +475,19 @@ def test_only_the_gate_moshpit_answered_from_a_decision_is_the_policys():
     gate = {"decider_kind": "lead", "payload": '{"covered_by": "D-1"}'}
     assert audit.decider_of({**gate, "decided_by": "lead"}) == ("auto", "D-1")
     assert audit.decider_of({**gate, "decided_by": LEAD}) == ("lead", LEAD)
+
+
+def test_the_planner_gets_the_option_a_person_chose_as_the_note(manual_flow):
+    """The card of a spec approval sends an option that does not approve as the note of a rejection."""
+    f, heard = manual_flow, []
+
+    async def planner(client, text, tools):
+        heard.append(text)
+        await tools.plan_write(PLAN)
+
+    f.script.on["planner"] = planner
+    rule(f, "spec", "person")
+    f.ok(f.post("/planning/start"), 201)
+    a = f.until(lambda: f.approvals("spec"), "spec gates")[0]
+    f.ok(f.decide(a["id"], "reject", note="Mark with a ! instead of a *"))
+    f.until(lambda: any("The note:\n\nMark with a ! instead of a *" in t for t in heard), "the planner is told")

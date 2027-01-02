@@ -245,7 +245,7 @@ Before you start you need a GitHub repository with a `main` branch that has at l
 
 12. **Confirm main.** Only if you know those commits, run the `confirm-main` line the setup showed. The mirror is now the source of the pushes.
 
-13. **Switch to autonomous.** On the project's Gates page press "Let it rip". This also lets the lead agent decide most gates for you. moshpit pushes task branches and opens one draft pull request per task, from `task/<id>` to main; it marks the pull request ready when the task's merge gate opens. After the task is merged in moshpit the pull request is still open on GitHub: merge it there, then press "Look at GitHub now" on the project home page to bring GitHub's main back into the project. A task branch also carries moshpit's plan files and earlier approved work that GitHub's main does not have yet; the pull request shows them, and that is normal.
+13. **Switch to autonomous.** On the project's Gates page press "Let it rip". This also lets the lead agent decide most gates for you. moshpit pushes task branches and opens one draft pull request per task, from `task/<id>` to main; it marks the pull request ready when the task is handed over for review. Ready does not mean approved: merge it on GitHub only after the task is merged in moshpit. The pull request is still open on GitHub after that: press "Look at GitHub now" on the project home page to bring GitHub's main back into the project. A task branch also carries moshpit's plan files and earlier approved work that GitHub's main does not have yet; the pull request shows them, and that is normal.
 
 ### Merging on GitHub (not switched on yet)
 
@@ -400,7 +400,7 @@ my-project:
   - Any invalid value is reported in the audit log, and nothing is posted.
   - A file that exists but cannot be read or parsed also disables posting, with an audit entry. Only a missing file means on.
 - **Git LFS:** a git call of moshpit on your machine downloads no LFS file. In a project that uses git-lfs, task worktrees, check folders and files that a merge brought into your project folder hold LFS pointers. To get the files, run `git lfs pull` in that folder.
-- **Pull requests of tasks (GitHub only):** in autonomous mode, moshpit opens one draft pull request per task, from `task/<id>` to the project's main branch, after a push of that task. It is marked ready when the merge gate of the task opens. Its text starts with the files the task changed and says what the other commits are when GitHub's main does not have them; each later push writes this part again, between its two markers.
+- **Pull requests of tasks (GitHub only):** in autonomous mode, moshpit opens one draft pull request per task, from `task/<id>` to the project's main branch, after a push of that task. It is marked ready when the task is handed over for review, and stays ready while findings are fixed. Its text starts with the files the task changed and says what the other commits are when GitHub's main does not have them; each later push writes this part again, between its two markers.
   - It needs `push.remote` on github.com, an approved `forge` section and its token file. The project page says what is missing.
   - A later push updates the same pull request. If a person closes it, moshpit opens no other one.
   - The title and the description of the task are sent. A credential in them stops the step.
@@ -511,6 +511,7 @@ All endpoints are under `/v1`. Errors use `{"error": {"code", "message", "detail
 | `GET /projects/{id}/roadmap`, `GET .../specs/{item}` | Roadmap with status; one spec |
 | `GET /projects/{id}/roadmap/view` | What the Roadmap page shows: phases, functionalities, tasks, criteria and waits |
 | `PUT /projects/{id}/roadmap/order` | Move a phase, or a functionality inside its phase. In the UI only milestones kept for later have move buttons. See below |
+| `PUT /projects/{id}/roadmap/future/{milestone}/go-ahead` | A person lets the lead of an autonomous project start a milestone kept for later, or takes that back. From the moshpit page only |
 | `POST /projects/{id}/planning/start` | Start the planner (with a note, a replan; the page's `milestone` lets it fill that milestone kept for later) |
 | `POST /projects/{id}/build/dispatch` | Start ready tasks |
 | `GET /projects/{id}/build/dispatcher` | Dispatcher state, the next task and why the others wait |

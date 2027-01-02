@@ -365,7 +365,7 @@ export default function Discovery() {
               {approve.error && <div style={{ marginTop: 8 }}><ErrorBox error={approve.error} /></div>}
               {back.error && <div style={{ marginTop: 8 }}><ErrorBox error={back.error} /></div>}
               <div className="plain" style={{ marginTop: 6 }}>{!gate ? <>Signing raises a backstage pass. You approve it here, after you read the brief, the architecture and the estimate. Approving it moves the project to {afterDiscovery}.</>
-                : gate.mode === 'human' ? <>Read the brief, the architecture and the estimate, then approve. Approving it moves the project to {afterDiscovery}. To reject the pass, open <Link to={`/p/${pid}/approvals`}>Approvals</Link>.</>
+                : gate.mode === 'human' ? <>Read the brief, the architecture and the estimate, then approve. Approving it moves the project to {afterDiscovery}. To ask for changes, open <Link to={`/p/${pid}/approvals`}>Approvals</Link>.</>
                 : <>The lead agent is deciding on the pass in <Link to={`/p/${pid}/approvals`}>Approvals</Link>.</>}</div>
             </section>}
           </div>

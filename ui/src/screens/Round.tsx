@@ -2,8 +2,9 @@ import { useState } from 'react'
 import { Link, Navigate } from 'react-router-dom'
 import { api, errText, type Approval, type Round as RoundData } from '../api'
 import { useAsync } from '../hooks'
+import { ChangesDialog, sendsBack } from '../lib/sendBack'
 import { useProject } from '../Shell'
-import { Confirm, Diff, ErrorBox, Guard, NoteDialog, PageHead, screenPath, useAction } from '../ui'
+import { Confirm, Diff, ErrorBox, Guard, PageHead, screenPath, useAction } from '../ui'
 import { hasQuestions, isOpenQuestion, QuestionListRow, QuestionRow } from './Questions'
 
 const STEPS = ['Questions', 'You sign', 'Design', 'Plan', 'Build']
@@ -110,7 +111,7 @@ export default function Round() {
         )}
       </Guard>
       {dropping && <Confirm title="Drop this round?" text={`The crew stops working on ${r?.mid}, and ${r?.mid} stays on the roadmap for later. Nothing of the brief changes. Questions already asked stay open until you answer or reject them.`} ok="Drop it" danger onCancel={() => setDropping(false)} onOk={() => { setDropping(false); run(() => api.dropRound(pid)) }} />}
-      {sendingBack && r?.card && <NoteDialog title="Send it back" text="The analyst gets your note and writes the change again." ok="Send back" required onCancel={() => setSendingBack(false)}
+      {sendingBack && r?.card && <ChangesDialog text={sendsBack({ gate: 'proposal', payload: { milestone_round: true } } as unknown as Approval, detail?.autonomy)} onCancel={() => setSendingBack(false)}
         onOk={(n) => { setSendingBack(false); run(() => api.decide(pid, r.card!.id, 'reject', n).catch((e) => { setFailed(errText(e)) })) }} />}
     </div>
   )
@@ -156,7 +157,7 @@ function Sign({ pid, r, card, busy, sign, back }: { pid: string; r: RoundData; c
             <h2>Sign this change</h2>
             <p>{n ? `Your signature writes ${sections}` : 'Your signature changes no text'} and starts the {r.screens ? 'design' : 'plan'}. Until then nothing has changed.</p>
             <div className="row wrap">
-              <button className="btn btn-line" disabled={busy} onClick={back}>Send back</button>
+              <button className="btn btn-line" disabled={busy} onClick={back}>Ask for changes</button>
               <button className="btn btn-go" disabled={busy} onClick={() => sign(card.id)}>Sign it</button>
             </div>
           </section>

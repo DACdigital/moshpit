@@ -167,6 +167,27 @@ def test_the_list_names_each_step_and_the_state_of_its_tasks(open_at, width):
     assert not page.evaluate("document.documentElement.scrollWidth > window.innerWidth")
 
 
+def test_the_list_keeps_the_step_note_of_a_task_that_covers_every_step(browser, tmp_path, open_at):  # noqa: F811
+    """The box of a Rows view says nothing when its task covers every step of the row; the list stands under the
+    first step alone, so it keeps the note and the reader sees which steps the task stands for."""
+    rows = [("One milestone", [("A whole row", ["First step", "Second step"],
+                                [("The whole row task", "q", 1, 0)], [])])]
+    with site(tmp_path, rows) as address:
+        conn = db.connect(tmp_path / "db.sqlite")
+        conn.execute("UPDATE task SET covers = '[1, 2]' WHERE project_id = ? AND title = 'The whole row task'", (DEMO_ID,))
+        conn.commit()
+        conn.close()
+        page = listed(open_at(390, address))
+        item = page.locator(".tl-item", has_text="The whole row task")
+        item.wait_for()
+        assert "(steps 1-2)" in item.inner_text(), f"the list lost the step note: {item.inner_text()!r}"
+        page.get_by_role("button", name="Rows", exact=True).click()
+        task = box(page, "The whole row task")
+        task.wait_for()
+        assert "step" not in task.inner_text(), "the box says nothing when the task covers every step"
+        page.close()
+
+
 def test_the_page_says_where_the_order_of_the_tasks_is_changed(open_at):
     page = open_at(390)
     link = page.get_by_role("link", name="Change what comes next in Order")
@@ -237,11 +258,72 @@ def test_pinned_names_follow_a_narrower_screen(open_at):
                            " return getComputedStyle(document.querySelector('.tl-wrap')).getPropertyValue('--view') === b.clientWidth + 'px' }")
 
 
+SIX_COLUMNS = [("Six columns", [("One row", [f"Step number {n}" for n in range(1, 7)],
+                 [(f"Done piece {n}", "w", n, n - 1) for n in range(1, 6)] + [("The open piece", "q", 6, 5)], [])])]
+
+# Where "Now" sits inside the frame: the head must be wholly between the frame's edges.
+NOW_FRAME = """() => {
+  const sc = document.querySelector('.tl-box')
+  const now = document.querySelector('.tl-head.now')
+  const b = sc.getBoundingClientRect(), n = now.getBoundingClientRect()
+  return { inside: n.left >= b.left - 1 && n.right <= b.right + 1,
+           nowLeft: Math.round(n.left - b.left), scrollLeft: Math.round(sc.scrollLeft), frame: Math.round(b.width) }
+}"""
+
+
+def test_narrowing_the_window_to_a_phone_keeps_now_in_the_frame(browser, tmp_path, open_at):  # noqa: F811
+    """A window narrowed from 1600 to a phone re-scrolls Rows with the width measured before the narrowing: the
+    scroll lands past "Now" and the pinned names hold that scroll for ever. The scroll waits for the measurement
+    that matches the frame."""
+    with site(tmp_path, SIX_COLUMNS) as address:
+        page = open_at(1600, address)
+        page.get_by_role("button", name="Rows", exact=True).click()
+        page.locator(".tl-task").nth(5).wait_for()
+        # Measure the wide frame before the window narrows: the test starts from the state its docstring describes,
+        # and before the observer fires the rows sit at their natural width. 5 s is a safety net, its expiry is the failure.
+        page.wait_for_function("() => document.querySelector('.tl').getBoundingClientRect().width"
+                               " === document.querySelector('.tl-box').clientWidth", timeout=5000)
+        page.set_viewport_size({"width": 390, "height": 800})
+        page.wait_for_function("() => [...document.querySelectorAll('.tl-task')]"
+                               ".every((e) => Math.round(e.getBoundingClientRect().width) === 112)")
+        got = page.evaluate(NOW_FRAME)
+        assert got["inside"], f"the narrowed window leaves Now off the frame: {got}"
+        page.close()
+
+
+def test_first_open_at_phone_width_puts_now_in_the_frame(browser, tmp_path, open_at):  # noqa: F811
+    """The first phone open paints before the frame is measured: the scroll waits for the measurement that matches
+    the frame, and "Now" is in it from the first paint. Six columns at 390 never fit, so the boxes keep the fixed
+    112 px and the row heights never change — only the measured width re-runs the scroll."""
+    with site(tmp_path, SIX_COLUMNS) as address:
+        page = open_at(390, address)
+        page.get_by_role("button", name="Rows", exact=True).click()
+        page.locator(".tl-task").nth(5).wait_for()
+        # The scroll settles within a frame after the ResizeObserver; 5 s is a safety net, its expiry is the failure.
+        page.wait_for_function("() => { const sc = document.querySelector('.tl-box');"
+                               " const n = document.querySelector('.tl-head.now'); if (!sc || !n) return false;"
+                               " const b = sc.getBoundingClientRect(), r = n.getBoundingClientRect();"
+                               " return r.left >= b.left - 1 && r.right <= b.right + 1 }", timeout=5000)
+        page.close()
+
+
 def test_a_row_without_tasks_says_so(browser, tmp_path, open_at):  # noqa: F811
     rows = [("Has a task", ["Do it"], [("Its task", "q", 1, 0)], []), ("Export", ["Do it"], [], [])]
     with site(tmp_path, [("Later work", rows)]) as address:
         page = open_at(1280, address)
         page.locator(".tl-names .tl-name", has_text="Export").get_by_text("no tasks yet").wait_for()
+        page.close()
+
+
+def test_an_empty_phase_says_its_name_without_its_id(browser, tmp_path, open_at):  # noqa: F811
+    """The "no tasks yet" line of the Rows view names the phase by its name alone: the reader sees the id as noise."""
+    rows = [("Has a task", ["Do it"], [("Its task", "q", 1, 0)], [])]
+    with site(tmp_path, [("Full phase", rows), ("Empty phase", [])]) as address:
+        page = open_at(1280, address)
+        line = page.locator(".tl-empty", has_text="Empty phase")
+        line.get_by_text("no tasks yet").wait_for()
+        text = line.inner_text()
+        assert "M2" not in text, f"the empty phase line shows its id: {text!r}"
         page.close()
 
 
@@ -384,3 +466,136 @@ def test_a_first_load_that_fails_shows_the_error(browser, live):
         assert page.locator(".tl-task").count() == 0, "a failed first load shows a timeline"
     finally:
         close_page(page)
+
+
+# --- The rows fill the frame when their columns fit; the phone milestone is a thin line ---
+
+ONE_COLUMN = [("One thing to do", [("The whole row", ["Do it"], [("The only task", "q", 1, 0)], [])])]
+TWO_COLUMNS = [("Two pieces", [("One row", ["First", "Second"],
+               [("The done piece", "w", 1, 0), ("The open piece", "q", 2, 1)], [])])]
+EIGHT_COLUMNS = [("Eight columns", [("One row", [f"Step number {n}" for n in range(1, 9)],
+                 [(f"Done piece {n}", "w", n, n - 1) for n in range(1, 8)] + [("The open piece", "q", 8, 7)], [])])]
+
+# The frame is what the page can show without scrolling sideways; the rows must fill it when they fit.
+FRAME = """() => {
+  const sc = document.querySelector('.tl-box')
+  const tl = document.querySelector('.tl')
+  const line = document.querySelector('.tl-box .tl-line')
+  return {
+    frame: sc.clientWidth,
+    content: tl.getBoundingClientRect().width,
+    line: line.getBoundingClientRect().width,
+    widths: [...document.querySelectorAll('.tl-task')].map((e) => Math.round(e.getBoundingClientRect().width)),
+    scrolls: sc.scrollWidth > sc.clientWidth + 1,
+  }
+}"""
+
+
+@pytest.mark.parametrize("width, task_width", [(390, None), (1280, 200)])
+def test_one_column_fills_the_frame_and_says_no_step_label(browser, tmp_path, open_at, width, task_width):
+    with site(tmp_path, ONE_COLUMN) as address:
+        page = open_at(width, address)
+        page.get_by_role("button", name="Rows", exact=True).click()
+        box(page, "The only task").wait_for()
+        # Read the frame only after the observer measured: before that the rows sit at their natural width, and the
+        # read fails at random. 5 s is a safety net, its expiry is the failure.
+        page.wait_for_function("() => document.querySelector('.tl').getBoundingClientRect().width"
+                               " === document.querySelector('.tl-box').clientWidth", timeout=5000)
+        got = page.evaluate(FRAME)
+        assert not got["scrolls"], f"the frame scrolls with one column: {got}"
+        assert got["content"] == got["frame"] and got["line"] == got["frame"], \
+            f"the rows do not reach the frame edge: {got}"
+        assert got["widths"] == [task_width if width == 1280 else got["frame"] - 24], \
+            f"the one column does not take the frame: {got}"
+        assert "step" not in box(page, "The only task").inner_text(), \
+            "the task covers every step of its row, so the label says nothing"
+        page.close()
+
+
+@pytest.mark.parametrize("width", [390, 1280])
+def test_two_columns_share_the_frame_width(browser, tmp_path, open_at, width):
+    with site(tmp_path, TWO_COLUMNS) as address:
+        page = open_at(width, address)
+        page.get_by_role("button", name="Rows", exact=True).click()
+        box(page, "The done piece").wait_for()
+        # Read the frame only after the observer measured: before that the rows sit at their natural width, and the
+        # read fails at random. 5 s is a safety net, its expiry is the failure.
+        page.wait_for_function("() => document.querySelector('.tl').getBoundingClientRect().width"
+                               " === document.querySelector('.tl-box').clientWidth", timeout=5000)
+        got = page.evaluate(FRAME)
+        assert not got["scrolls"], f"the frame scrolls with two columns: {got}"
+        assert got["content"] == got["frame"] and got["line"] == got["frame"], \
+            f"the rows do not reach the frame edge: {got}"
+        if width == 1280:
+            assert got["widths"] == [200, 200], f"the columns do not grow to the desktop maximum: {got}"
+        else:
+            assert got["widths"][0] == got["widths"][1] > 112, f"the columns do not share the frame: {got}"
+        page.close()
+
+
+@pytest.mark.parametrize("width", [390, 1280])
+def test_more_columns_than_fit_keep_their_fixed_width_and_scroll(browser, tmp_path, open_at, width):
+    """Eight columns do not fit on either screen: the tasks keep the fixed width and the frame scrolls sideways.
+    (Passes on main — it pins the behaviour the note says stays; the fix must not change it.)"""
+    with site(tmp_path, EIGHT_COLUMNS) as address:
+        page = open_at(width, address)
+        page.get_by_role("button", name="Rows", exact=True).click()
+        box(page, "The open piece").wait_for()
+        got = page.evaluate(FRAME)
+        assert got["scrolls"], f"eight columns fit in the frame; the test seed is wrong: {got}"
+        assert got["widths"] == ([112] * 8 if width == 390 else [124] * 8), \
+            f"the columns changed width when they do not fit: {got}"
+        page.close()
+
+
+MILESTONE_LINE = """() => {
+  const names = document.querySelector('.tl-mile:not(.tl-sizer)')
+  const nameBottom = names ? names.getBoundingClientRect().bottom : -1
+  return {
+    names: names ? names.textContent : '',
+    bars: [...document.querySelectorAll('.tl-mbar')].map((e) => {
+      const s = getComputedStyle(e)
+      const probe = document.createElement('i')
+      const state = [...e.classList].find((c) => c.startsWith('s-')) ?? ''
+      probe.className = state
+      document.body.appendChild(probe)
+      probe.style.background = getComputedStyle(probe).borderColor
+      const expected = getComputedStyle(probe).backgroundColor
+      probe.remove()
+      const r = e.getBoundingClientRect()
+      return { state, height: parseFloat(s.height), border: parseFloat(s.borderTopWidth),
+               filled: expected !== '' && s.backgroundColor === expected,
+               empty: e.textContent.trim() === '', below: r.top >= nameBottom }
+    }),
+  }
+}"""
+
+
+def test_the_phone_milestone_is_a_thin_filled_line_under_its_name(open_at):
+    page = open_at(390)
+    page.get_by_role("button", name="Rows", exact=True).click()
+    box(page, "Save a draft").wait_for()
+    # The pinned names follow the scroll, and the scroll only runs once the observer measured: these columns never
+    # fit on a phone, so the wait is the scroll landing rather than the frame. 5 s is a safety net, its expiry is the failure.
+    page.wait_for_function("() => document.querySelector('.tl-box').scrollLeft > 0", timeout=5000)
+    got = page.evaluate(MILESTONE_LINE)
+    assert got["bars"], "no milestone bars on the phone"
+    assert "Answer from one page" in got["names"], f"the milestone names are not drawn: {got['names']!r}"
+    for b in got["bars"]:
+        assert 3 <= b["height"] <= 5, f"the milestone is {b['height']} px tall, not a thin line: {b}"
+        assert b["border"] == 0, f"the milestone line keeps a border: {b}"
+        assert b["state"] != '' and b["filled"], f"the milestone line is not filled with its state colour: {b}"
+        assert b["empty"], f"the milestone line still carries text: {b}"
+        assert b["below"], f"the milestone line is not under the milestone names: {b}"
+
+
+@pytest.mark.parametrize("width", [390, 1280])
+def test_a_milestone_is_named_without_its_id(open_at, width):
+    page = open_at(width)
+    page.get_by_role("button", name="Rows", exact=True).click()
+    box(page, "Save a draft").wait_for()
+    names = page.evaluate("() => [...document.querySelectorAll('.tl-mbar b, .tl-mile:not(.tl-sizer) b')]"
+                          ".map((e) => e.textContent)")
+    assert names, "no milestone names are drawn"
+    stray = [n for n in names if "M1" in n or "M2" in n or "M3" in n]
+    assert stray == [], f"a milestone id is drawn in front of the name: {stray}"

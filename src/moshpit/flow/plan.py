@@ -11,7 +11,7 @@ import yaml
 from moshpit import audit, db
 from moshpit.flow import order, plan_scope
 from moshpit.flow.discovery import publish
-from moshpit.flow.gitio import clean_error, commit_paths, restoring, snapshot
+from moshpit.flow.gitio import blob_at, clean_error, commit_paths, restoring, snapshot
 from moshpit.privacy import scrub_data, scrub_paths
 from moshpit.gates import approvals, tasks
 from moshpit.gates.errors import GateError
@@ -394,19 +394,19 @@ def write_plan(conn: sqlite3.Connection, bus, project: dict, plan: dict, *, agen
     _check_drops(conn, pid, plan)
     replaced = _check_replaces(conn, pid, plan)
     plan_scope.check_replaced(conn, pid, [old for old, _ in replaced], scope, closed)
-    later = {r["id"]: (r["goal"], r["features"]) for r in conn.execute(
-        "SELECT id, goal, features FROM milestone WHERE project_id = ? AND goal IS NOT NULL", (pid,))}
+    later = {r["id"]: (r["goal"], r["features"], r["go_ahead"]) for r in conn.execute(
+        "SELECT id, goal, features, go_ahead FROM milestone WHERE project_id = ? AND goal IS NOT NULL", (pid,))}
     doc: dict = {"milestones": []}
     conn.execute("DELETE FROM milestone WHERE project_id = ?", (pid,))
     conn.execute("DELETE FROM roadmap_item WHERE project_id = ?", (pid,))
     new_tasks, specs_changed, previous, files = [], [], {}, {}
     for mi, m in enumerate(plan["milestones"]):
-        goal, features = later.get(m["id"], (None, None))  # a person wrote these; a plan never does
+        goal, features, go = later.get(m["id"], (None, None, None))  # a person wrote these; a plan never does
         if goal is not None and not m.get("items"):
             m = {**m, "after": []}  # kept for later: it waits for nothing until it is planned
-        conn.execute("INSERT INTO milestone (project_id, id, name, position, after_items, goal, features)"
-                     " VALUES (?,?,?,?,?,?,?)", (pid, m["id"], m["name"].strip(), mi,
-                                                json.dumps(m["after"]) if m.get("after") else None, goal, features))
+        conn.execute("INSERT INTO milestone (project_id, id, name, position, after_items, goal, features, go_ahead)"
+                     " VALUES (?,?,?,?,?,?,?,?)", (pid, m["id"], m["name"].strip(), mi,
+                                                  json.dumps(m["after"]) if m.get("after") else None, goal, features, go))
         items = []
         for ii, it in enumerate(m.get("items") or []):
             spec_rel = f"specs/{it['id']}.md"
@@ -454,8 +454,18 @@ def write_plan(conn: sqlite3.Connection, bus, project: dict, plan: dict, *, agen
                 title = t["title"].strip()
                 owns = json.dumps([_norm(x) for x in t["owns"]])
                 built = json.dumps(covers[title])
-                if conn.execute("SELECT 1 FROM task WHERE project_id = ? AND item_id = ? AND title = ?",
-                                (pid, it["id"], title)).fetchone():
+                have = conn.execute("SELECT id, status, description FROM task WHERE project_id = ? AND item_id = ?"
+                                    " AND title = ?", (pid, it["id"], title)).fetchone()
+                if have:
+                    text = (t.get("description") or "").strip()
+                    if text and it["id"] in specs_changed and have["status"] in ("spec", "ready"):
+                        # written with the new spec: the old words can say the opposite. What moshpit added later stays
+                        mark = f"Spec: .moshpit/{spec_rel}"
+                        _, found, added = (have["description"] or "").partition(mark)
+                        if found:  # else a person wrote the text
+                            conn.execute("UPDATE task SET description = ? WHERE project_id = ? AND id = ?",
+                                         (f"{text}\n\n{mark}" + added.replace(_rewritten_note(it["id"]), ""), pid,
+                                          have["id"]))
                     conn.execute("UPDATE task SET owns = ?, covers = ? WHERE project_id = ? AND item_id = ? AND title = ?",
                                  (owns, built, pid, it["id"], title))
                     continue
@@ -504,12 +514,19 @@ def write_plan(conn: sqlite3.Connection, bus, project: dict, plan: dict, *, agen
                                    payload={"item_id": item, "spec_path": f".moshpit/specs/{item}.md", "task_role": role})
         gates.append({"task_id": tid, "approval_id": res.approval["id"] if res.approval else None,
                       "outcome": res.outcome})
-    new_items = {t[1] for t in new_tasks}
-    for item in specs_changed:
-        if item in new_items:
-            continue
+    new_items, made_now = {t[1] for t in new_tasks}, {t[0] for t in new_tasks}
+    for item in dict.fromkeys([*specs_changed, *(t[1] for t in new_tasks)]):
+        only = None
+        if item in new_items:  # the new tasks have their cards; the older ones of the item may need one
+            back = _sent_back_tasks(conn, pid, project["repo_path"], item)
+            only = [r["id"] for r in conn.execute("SELECT id, status FROM task WHERE project_id = ? AND item_id = ?"
+                                                  " ORDER BY rowid", (pid, item)).fetchall()
+                    if r["id"] not in made_now and (r["id"] in back or item in specs_changed and (
+                        r["status"] == "ready" or r["status"] == "spec" and _never_refused(conn, pid, r["id"])))]
+            if not only:
+                continue
         gates.append(_changed_spec_gate(conn, bus, pid, item, agent_id, actor_type, agent_id or actor_id,
-                                        previous.get(item)))
+                                        previous.get(item), only=only))
     publish(bus, pid, "plan", event="written", tasks=[t[0] for t in new_tasks])
     return {"tasks": [{"task_id": t[0], "item_id": t[1], "title": t[2], "role": t[3]} for t in new_tasks],
             "spec_gates": gates, "specs_changed": specs_changed, "cancelled": cancelled, "commit": commit}
@@ -554,14 +571,80 @@ def _open_changed_gate(conn, pid: str, item: str) -> dict | None:
     return None
 
 
+def _spec_cards(conn, pid: str, tid: str) -> list[sqlite3.Row]:
+    """The spec approvals that ask about this task, oldest first."""
+    return conn.execute("SELECT status FROM approval WHERE project_id = ?1 AND gate = 'spec' AND"
+                        " (task_id = ?2 OR EXISTS (SELECT 1 FROM json_each(payload, '$.held_tasks') WHERE value = ?2))"
+                        " ORDER BY rowid", (pid, tid)).fetchall()
+
+
+def _rewritten_since(conn, pid: str, repo: str, item: str, refusals: list[tuple[int, bool]]) -> bool:
+    """The spec of the item differs now from each text that was refused. False when such a text cannot be read."""
+    now = conn.execute("SELECT body FROM spec WHERE project_id = ? AND item_id = ?", (pid, item)).fetchone()
+    for at, _ in refusals:
+        wrote = conn.execute("SELECT json_extract(detail, '$.commit') AS sha FROM audit_event WHERE project_id = ? AND"
+                             " action = 'wrote plan' AND id < ? AND sha IS NOT NULL ORDER BY id DESC LIMIT 1",
+                             (pid, at)).fetchone()
+        then = wrote and blob_at(repo, wrote["sha"], f".moshpit/specs/{item}.md")
+        if then is None or then == now["body"].encode():
+            return False
+    return True
+
+
+def _sent_back_tasks(conn, pid: str, repo: str, item: str) -> list[str]:
+    """Tasks of the item in spec that were refused, have no open card, and have a spec written again since."""
+    out = []
+    for t in conn.execute("SELECT id FROM task WHERE project_id = ? AND item_id = ? AND status = 'spec' ORDER BY rowid",
+                          (pid, item)).fetchall():
+        if any(c["status"] == "open" for c in _spec_cards(conn, pid, t["id"])):
+            continue
+        refusals = approvals.refusals(conn, pid, t["id"])
+        if refusals and _rewritten_since(conn, pid, repo, item, refusals):
+            out.append(t["id"])
+    return out
+
+
+def _never_refused(conn, pid: str, tid: str) -> bool:
+    """No open card asks about the task and no no stands: the lead took it back with the rest of its pass."""
+    return not approvals.refusals(conn, pid, tid) and not any(c["status"] == "open" for c in _spec_cards(conn, pid, tid))
+
+
+def _rewritten_note(item: str) -> str:
+    return f"\n\nThe spec of {item} was rewritten after the text above. Where they differ, the spec holds."
+
+
+def ask_for_left_specs(conn, bus, pid: str) -> None:
+    """A task is left in spec for good when its card was rejected and the spec was then written again and approved on
+    the card of another task. Raise a card for it. One transaction for each item: no note on a task without a card."""
+    repo = conn.execute("SELECT repo_path FROM project WHERE id = ?", (pid,)).fetchone()[0]
+    for row in conn.execute("SELECT item_id FROM spec WHERE project_id = ? AND status = 'approved'", (pid,)).fetchall():
+        item = row["item_id"]
+        events: list = []
+        db.begin_write(conn)
+        if left := _sent_back_tasks(conn, pid, repo, item):
+            for tid in left:  # its words are older than the spec, and moshpit does not have newer ones
+                conn.execute("UPDATE task SET description = description || ? WHERE project_id = ? AND id = ?",
+                             (_rewritten_note(item), pid, tid))
+            out = _changed_spec_gate(conn, bus, pid, item, None, "moshpit", "moshpit", defer=events, only=left)
+            if out["outcome"] == "denied":
+                conn.rollback()
+                continue
+        conn.commit()
+        for event, approval in events:
+            approvals.publish(bus, event, approval)
+
+
 def _changed_spec_gate(conn, bus, pid: str, item: str, agent_id, actor_type: str, actor_id,
-                       previous: dict | None = None, defer: list | None = None) -> dict:
+                       previous: dict | None = None, defer: list | None = None, only: list[str] | None = None) -> dict:
     """A replan changed the spec of an item with tasks already planned: its ready tasks wait again, and the
-    changed spec goes to a gate like a new one."""
+    changed spec goes to a gate like a new one. `only`: the tasks it holds, when the item also has new tasks:
+    those have gates of their own."""
     title = conn.execute("SELECT title FROM roadmap_item WHERE project_id = ? AND id = ?", (pid, item)).fetchone()[0]
     held = []
     for t in conn.execute("SELECT id FROM task WHERE project_id = ? AND item_id = ? AND status = 'ready' ORDER BY rowid",
                           (pid, item)).fetchall():
+        if only is not None and t["id"] not in only:
+            continue
         conn.execute("UPDATE task SET status = 'spec' WHERE project_id = ? AND id = ?", (pid, t["id"]))
         audit.record(conn, pid, "changed task status", "task", t["id"],
                      {"from": "ready", "to": "spec", "note": "spec changed by a replan", "via": "plan"},
@@ -571,6 +654,8 @@ def _changed_spec_gate(conn, bus, pid: str, item: str, agent_id, actor_type: str
     # them in held_tasks, approving the resubmitted spec released nothing.
     for t in conn.execute("SELECT id FROM task WHERE project_id = ? AND item_id = ? AND status = 'spec' ORDER BY rowid",
                           (pid, item)).fetchall():
+        if only is not None and t["id"] not in only:
+            continue
         if t["id"] not in held and not conn.execute(
                 "SELECT 1 FROM approval WHERE project_id = ? AND task_id = ? AND gate = 'spec' AND status = 'open'",
                 (pid, t["id"])).fetchone():
@@ -818,7 +903,7 @@ def spec_diff(repo: Path | str, rel: str, max_chars: int = 20000) -> str:
 def spec_review(conn: sqlite3.Connection, pid: str, repo: Path | str) -> list[dict]:
     """Every open spec gate with its spec diff, oldest first, to decide in one sitting."""
     out = []
-    for a in conn.execute("SELECT id, title, task_id, payload, created_at FROM approval WHERE project_id = ? AND"
+    for a in conn.execute("SELECT id, title, task_id, payload, created_at, mode, configured_mode FROM approval WHERE project_id = ? AND"
                           " gate = 'spec' AND status = 'open' ORDER BY rowid", (pid,)).fetchall():
         p = json.loads(a["payload"] or "{}")
         item = p.get("item_id")
@@ -827,7 +912,9 @@ def spec_review(conn: sqlite3.Connection, pid: str, repo: Path | str) -> list[di
             item = row["item_id"] if row else None
         rel = p.get("spec_path") or (f".moshpit/specs/{item}.md" if item else None)
         out.append({"approval_id": a["id"], "title": a["title"], "task_id": a["task_id"], "item_id": item,
-                    "changed": bool(p.get("changed")), "held_tasks": p.get("held_tasks") or [],
+                    "changed": bool(p.get("changed")), "kind": p.get("kind"),
+                    "plain": p.get("plain"), "mode": a["mode"], "configured_mode": a["configured_mode"],
+                    "held_tasks": p.get("held_tasks") or [],
                     "spec_path": rel, "created_at": a["created_at"],
                     "diff": spec_diff(repo, rel) if rel else ""})
     return out

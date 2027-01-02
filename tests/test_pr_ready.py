@@ -1,5 +1,5 @@
-"""moshpit takes a task's pull request out of draft when the task's merge gate opens. `gh`, the agents and the ssh in
-front of the server are fake; the app, the mirror and the server repo are real."""
+"""moshpit takes a task's pull request out of draft when the task is handed over for review. `gh`, the agents and the ssh
+in front of the server are fake; the app, the mirror and the server repo are real."""
 
 import asyncio
 import json
@@ -29,17 +29,12 @@ def gate(p, status, name="merge", task="T-1", head=None):  # noqa: F811
           " 't' FROM approval")
 
 
-def push_failed(p):  # noqa: F811
-    audit.record(p.conn, "p", "forge push", "task", "T-1", {"code": "REMOTE_FAILED", "text": "Not pushed: x", "commit": p.sha})
-    p.conn.commit()
-
-
 def at_gate(p):  # noqa: F811
     """The task is in review, with a draft pull request and an open merge gate."""
     p.sql("UPDATE task SET status = 'review'")
     assert p.open()["ok"]
     gate(p, "open")
-    p.ready = lambda runner=p.gh: forge_flow.ready_at_gate(p.conn, p.project, "T-1", runner=runner)
+    p.ready = lambda runner=p.gh: forge_flow.ready_for_review(p.conn, p.project, "T-1", runner=runner)
     return p
 
 
@@ -55,18 +50,10 @@ def test_the_pull_request_is_marked_ready_once(p, status):  # noqa: F811
 
 
 NOT_NOW = {
-    "no gate": lambda p: p.sql("DELETE FROM approval"),
-    "the gate was rejected": lambda p: p.sql("UPDATE approval SET status = 'rejected'"),
-    "a later gate was rejected": lambda p: (p.sql("UPDATE approval SET status = 'approved'"), gate(p, "rejected")),
-    "another gate": lambda p: p.sql("UPDATE approval SET gate = 'question'"),
-    "the gate of another task": lambda p: p.sql("UPDATE approval SET task_id = 'T-2'"),
     "back at the builder": lambda p: p.sql("UPDATE task SET status = 'building'"),
     "merged": lambda p: p.sql("UPDATE task SET status = 'done'"),
     "no pull request": lambda p: p.sql("UPDATE task SET pr_number = NULL, forge_state = NULL"),
     "not approved for the forge": lambda p: configure(p.data, "p", p.key, forge={**FORGE, "approved": None}),
-    "the commit at the gate is not on GitHub": lambda p: (p.sql("DELETE FROM approval"), gate(p, "open", head="b" * 40)),
-    "a gate that names no commit": lambda p: p.sql("UPDATE approval SET payload = '{}'"),
-    "the last push failed": lambda p: push_failed(p),
     **{k: OFF[k] for k in ("supervised", "push switched off", "gitlab")},
 }
 
@@ -77,6 +64,36 @@ def test_nothing_is_called(p, change):  # noqa: F811
     assert p.ready() is None and readies(p.gh) == 0 and p.gh.prs[0]["draft"] is True
 
 
+def test_no_ready_while_the_last_push_failed(p):  # noqa: F811
+    at_gate(p)
+    audit.record(p.conn, "p", "forge push", "task", "T-1",
+                 {"code": "REMOTE_FAILED", "text": "Not pushed: x", "commit": "b" * 40})
+    p.conn.commit()
+    p.sql("DELETE FROM approval")
+    assert p.ready() is None and readies(p.gh) == 0 and p.gh.prs[0]["draft"] is True
+
+
+def test_no_ready_while_the_last_push_failed_and_the_host_key_is_gone(p):  # noqa: F811
+    """The guard reads the task's own last push: an incomplete push setup does not hide a failed one."""
+    at_gate(p)
+    audit.record(p.conn, "p", "forge push", "task", "T-1",
+                 {"code": "REMOTE_FAILED", "text": "Not pushed: x", "commit": "b" * 40})
+    p.conn.commit()
+    (p.data / "known_hosts" / "p").unlink()  # the push setup is incomplete now: not_pushed lists no task
+    p.sql("DELETE FROM approval")
+    assert p.ready() is None and readies(p.gh) == 0 and p.gh.prs[0]["draft"] is True
+
+
+def test_a_failed_push_of_another_task_does_not_hold_it(p):  # noqa: F811
+    at_gate(p)
+    p.sql("INSERT INTO task (project_id, id, uid, phase_id, title, status, branch, created_by, created_at)"
+          " VALUES ('p','T-2','ut2','P-1','t','review','task/T-2','po','t')")
+    audit.record(p.conn, "p", "forge push", "task", "T-2",
+                 {"code": "REMOTE_FAILED", "text": "Not pushed: x", "commit": "b" * 40})
+    p.conn.commit()
+    assert p.ready()["ok"] and p.gh.prs[0]["draft"] is False
+
+
 def test_a_stop_is_no_failure(p):  # noqa: F811
     def stopped(argv, **k):
         raise forge_calls.Stopped()
@@ -84,19 +101,6 @@ def test_a_stop_is_no_failure(p):  # noqa: F811
     with pytest.raises(forge_calls.Stopped):
         p.ready(stopped)
     assert (p.row()["forge_state"], p.row()["forge_error"]) == ("pr_open", None) and p.notes() == []
-
-
-def test_after_a_push_that_failed_the_next_one_that_works_marks_it_ready(p):  # noqa: F811
-    at_gate(p)
-    old, p.sha = p.sha, p.imported(p.commit({"round2.txt": "x\n"}))
-    p.sql("DELETE FROM approval")
-    gate(p, "open")
-    assert p.ready() is None
-    [note] = p.notes()
-    assert note["text"] == ("The pull request is still a draft: the commit at the merge gate is not on GitHub yet. "
-                            "The next push or merge gate of this task tries again.")
-    assert p.push()["code"] == "OK" and p.sha != old
-    assert p.ready()["ok"] and readies(p.gh) == 1 and p.notes() == []
 
 
 # ---------------------------------------------------------------- a failure
@@ -229,40 +233,39 @@ def test_the_ready_step_waits_for_a_push_of_the_project(app):
 
 
 @needs_sandbox
-def test_the_gate_a_person_asks_for_marks_it_ready(app):
+def test_the_pull_request_is_ready_before_a_person_asks_for_the_merge(app):
+    """The pull request leaves draft at review start; asking for the merge raises the gate, it does not ready the pull request."""
     app.flow.auto_merge_request = False
     tid = build_one(app.f)[0]
     app.f.until(lambda: app.f.sql("SELECT 1 FROM review"), "the review")
     app.idle()
-    assert app.gates() == [] and app.state(tid) == "pr_open"
-    app.f.ok(app.f.post(f"/tasks/{tid}/merge-request"))
-    app.ready(tid)
+    assert app.gates() == [] and app.state(tid) == "pr_ready"  # ready at review start: no gate and no ask yet
+    app.f.ok(app.f.post(f"/tasks/{tid}/merge-request"))  # a person asks for the merge
+    app.f.until(app.gates, "the merge gate")
+    app.idle()
+    assert app.state(tid) == "pr_ready" and readies(app.gh) == 1  # the ask raised the gate; ready was the one call
 
 
 @needs_sandbox
-def test_a_reopened_gate_marks_it_ready(app):
-    app.gh.fail["ready"] = ("gh: Bad gateway (HTTP 502)", 1)
+def test_a_failed_ready_step_is_tried_again_when_the_merge_gate_opens(app):
+    """The ready step fails at review start; when the merge gate opens it is tried again, and the pull request leaves draft."""
+    app.gh.fail["ready"] = ("gh: Bad gateway (HTTP 502)", 1)  # the first ready attempt fails
     tid = build_one(app.f)[0]
     app.f.until(app.gates, "the gate")
     app.idle()
-    assert app.state(tid) == "pr_open"
-
-    def reopen():
-        with app.flow.conn() as c:
-            c.execute("UPDATE approval SET status = 'rejected' WHERE gate = 'merge'")
-            c.commit()
-            app.flow._reopen_merge(c, "demo", tid, "the branch moved")
-    app.f.c.portal.call(reopen)
-    app.ready(tid)
+    assert app.state(tid) == "pr_ready" and readies(app.gh) == 2  # the failed one at review start and this one at the gate
 
 
 @needs_sandbox
 @pytest.mark.parametrize(("hold", "lift"), HOLDS.values(), ids=HOLDS)
 def test_a_stop_only_delays_it(app, hold, lift):
-    app.gh.fail["ready"] = ("gh: Bad gateway (HTTP 502)", 1)
+    """A stop delays the ready step: it is refused and kept held, and it runs when the hold is lifted."""
+    app.flow.auto_merge_request = False  # no merge gate: the ready step runs at review start only
+    app.gh.fail["ready"] = ("gh: Bad gateway (HTTP 502)", 1)  # the ready step at review start fails
     tid = build_one(app.f)[0]
-    app.f.until(app.gates, "the gate")
+    app.f.until(lambda: app.f.sql("SELECT 1 FROM review"), "the review")
     app.idle()
+    assert app.state(tid) == "pr_open"  # the failed ready left the pull request a draft, and the review went on
     calls = len(app.gh.calls)
     with app.flow.conn() as c:
         hold(c, "demo", tid)
@@ -270,7 +273,7 @@ def test_a_stop_only_delays_it(app, hold, lift):
     for _ in range(2):
         app.f.c.portal.call(app.flow.ready_held, "demo", tid)
         app.idle()
-    assert len(app.gh.calls) == calls and app.state(tid) == "pr_open"
+    assert len(app.gh.calls) == calls and app.state(tid) == "pr_open"  # the stop refused the ready step: no call was made
     assert [json.loads(r["args"]) for r in app.f.sql("SELECT args FROM held_step WHERE step = 'ready_held'")] == [["demo", tid]]
     with app.flow.conn() as c:
         lift(c, "demo", tid)

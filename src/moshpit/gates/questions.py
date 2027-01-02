@@ -6,6 +6,7 @@ Every refusal text is fixed per check. It names the item and the field and never
 """
 
 import sqlite3
+import unicodedata
 
 from moshpit import db
 from moshpit.gates import approvals
@@ -29,6 +30,12 @@ class QuestionError(ValueError):
 
 def _norm(text: str) -> str:
     return " ".join(text.lower().split())
+
+
+def _looks(option: str) -> str:
+    """What a person can tell apart on a button: no invisible characters, and not the mark the page adds itself."""
+    seen = "".join(c for c in option if unicodedata.category(c) != "Cf")
+    return _norm(_norm(seen).replace("(recommended)", ""))
 
 
 def _text(raw: object, name: str, limit: int, at: str = "") -> str:
@@ -101,6 +108,8 @@ def check_plain(fields: object, recommendation: object) -> dict:
     if len(raw) > MAX_PLAIN_OPTIONS:
         raise QuestionError(f"options has more than {MAX_PLAIN_OPTIONS} entries")
     options = _entries("options", raw, MAX_OPTION)
+    if len({_looks(o) for o in options}) != len(options):  # two buttons that read the same could decide differently
+        raise QuestionError("options has the same entry twice")
     effects = fields.get("option_effects")
     if effects is None:
         raise QuestionError("option_effects is missing")
@@ -112,6 +121,17 @@ def check_plain(fields: object, recommendation: object) -> dict:
     if rec not in options:
         raise QuestionError("recommendation is not one of the options")
     return {"question": question, "why": why, "options": options, "option_effects": checked, "recommendation": rec}
+
+
+def check_as_proposed(raw: object, options: list[str]) -> str:
+    """The option of a spec approval that approves the text as it stands. The lead says which: it is never read from
+    the recommendation or from the words of an option, as either can stand for a change."""
+    if raw is None:
+        raise QuestionError("as_proposed is missing")
+    picked = raw.strip() if isinstance(raw, str) else ""
+    if picked not in options:
+        raise QuestionError("as_proposed is not one of the options")
+    return picked
 
 
 def needs_effects(to_person: bool, options: list[str], option_effects: object) -> bool:

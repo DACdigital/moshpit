@@ -42,6 +42,8 @@
 .tl-sizer { visibility: hidden; top: 0; }
 .tl-mile div { width: max-content; max-width: 100%; box-sizing: border-box; overflow-wrap: anywhere; background: var(--rail); border-radius: 6px; padding: 0 4px; }
 .tl-mile span { color: var(--text-2); font-size: 12px; }
+/* On a phone the milestone is not a box: a thin filled line in its state colour under the milestone's name. */
+.tl-wrap.phone .tl-mbar { border: 0; border-radius: 2px; padding: 0; background: var(--tl-state); }
 
 .tl-selected { margin: 0; overflow-wrap: anywhere; position: sticky; bottom: 0; background: var(--rail); padding: 8px 10px; border-radius: 8px; z-index: 4; }
 .tl-selected a { color: inherit; }
@@ -51,11 +53,11 @@
 .tl-key .s-built-not-checked { border-style: double; }
 .tl-key .s-works-now, .tl-key .s-being-built { border-width: 2px; }
 
-.s-works-now { border-color: var(--acid); }
-.s-being-built { border-color: var(--cyan); }
-.s-waiting { border-color: var(--paused); border-style: dashed; }
-.s-blocked { border-color: var(--danger); border-width: 3px; }
-.s-built-not-checked { border-color: var(--amber); border-style: double; border-width: 4px; }
+.s-works-now { border-color: var(--acid); --tl-state: var(--acid); }
+.s-being-built { border-color: var(--cyan); --tl-state: var(--cyan); }
+.s-waiting { border-color: var(--paused); border-style: dashed; --tl-state: var(--paused); }
+.s-blocked { border-color: var(--danger); border-width: 3px; --tl-state: var(--danger); }
+.s-built-not-checked { border-color: var(--amber); border-style: double; border-width: 4px; --tl-state: var(--amber); }
 
 .tl-list { display: flex; flex-direction: column; gap: 14px; }
 .tl-list section { display: flex; flex-direction: column; gap: 8px; }

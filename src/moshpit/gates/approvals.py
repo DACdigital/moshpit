@@ -431,6 +431,9 @@ def raise_gate(conn: sqlite3.Connection, bus, project_id: str, gate: str, title:
     if new_role is not None:  # before human_only: more rights than the proposer has need a person
         payload["new_role"] = new_role
     autonomous = autonomy == "autonomous"
+    payload.pop("person_refused", None)  # read from the record, never taken from a caller
+    if releases_refused(conn, {"gate": gate, "project_id": project_id, "task_id": task_id, "payload": payload}):
+        payload["person_refused"] = True
     if human_only(gate, payload, autonomous):
         decision = Decision(decision.configured_mode, "human", decision.level, reason="always the PO")
     if gate == "proposal" and not _round_of_a_person(payload):  # that one is the person's: the lead is not asked
@@ -535,6 +538,56 @@ def _covered(conn, project_id: str, gate: str, action: str | None, task_id: str 
     return cover.covering_decision(decisions, gate, action=action, task_id=task_id, item_id=payload.get("item_id"))
 
 
+# ---- a person's no to a spec ----
+
+def refusals(conn, pid: str, tid: str) -> list[tuple[int, bool]]:
+    """(audit row, by a person) for each no to the spec of this task that still stands, newest decision first. A person
+    says no by rejecting (the control MCP acts for one) or by reversing an approval. A person's no ends with a person's
+    yes to a card that holds the task; an agent's no also ends with an agent's yes."""
+    out: list[tuple[int, bool]] = []
+    overturned: set[str] = set()  # cards whose decision a person reversed
+    agent_yes = False
+    for r in conn.execute(
+            "SELECT e.id, e.object_id, e.action, e.detail FROM audit_event e JOIN approval a ON a.project_id ="
+            " e.project_id AND a.id = e.object_id WHERE e.project_id = ?1 AND e.object_type = 'approval' AND a.gate ="
+            " 'spec' AND e.action IN ('approved approval', 'rejected approval', 'reversed approval') AND (a.task_id = ?2"
+            " OR EXISTS (SELECT 1 FROM json_each(a.payload, '$.held_tasks') WHERE value = ?2)) ORDER BY e.id DESC",
+            (pid, tid)):
+        detail = json.loads(r["detail"] or "{}")
+        person = detail.get("decider_kind") in ("human", "mcp")
+        if r["action"] == "reversed approval":
+            overturned.add(r["object_id"])
+            if detail.get("previous_status") == "approved":
+                out.append((r["id"], True))
+        elif r["object_id"] in overturned:
+            continue
+        elif r["action"] == "approved approval":
+            if person:
+                break
+            agent_yes = True
+        elif person or not agent_yes:
+            out.append((r["id"], person))
+    return out
+
+
+def _released(a: dict) -> list[str]:
+    """The tasks that a yes to this spec card releases."""
+    p = _payload(a)
+    return (p.get("held_tasks") or []) if p.get("changed") else [a["task_id"]] if a["task_id"] else []
+
+
+def releases_refused(conn, a: dict) -> bool:
+    """A yes to this spec card, or its withdrawal, releases a task that a person said no to."""
+    if a["gate"] != "spec":
+        return False
+    pid = a["project_id"]
+    for tid in _released(a):
+        row = conn.execute("SELECT status FROM task WHERE project_id = ? AND id = ?", (pid, tid)).fetchone()
+        if row and row["status"] == "spec" and any(person for _, person in refusals(conn, pid, tid)):
+            return True
+    return False
+
+
 # ---- side effects of a decision ----
 
 def _side_effects_approved(conn, bus, a: dict, actor_type: str, actor_id: str) -> None:
@@ -610,13 +663,13 @@ def _check_withdraw_safe(a: dict) -> None:
         return
     p = _payload(a)
     if p.get("kind") == "scenarios":
-        raise GateError(409, "WITHDRAW_NOT_SAFE", "scenarios cannot be withdrawn: reject them so they are written "
-                        "again, or waive them")
+        raise GateError(409, "WITHDRAW_NOT_SAFE", "scenarios cannot be withdrawn: ask for changes so they are "
+                        "written again, or waive them")
     if not p.get("changed"):
-        raise GateError(409, "WITHDRAW_NOT_SAFE", "a spec with no approved text yet cannot be withdrawn: reject the "
-                        "gate so the planner fixes the spec")
+        raise GateError(409, "WITHDRAW_NOT_SAFE", "a spec with no approved text yet cannot be withdrawn: ask for "
+                        "changes so the planner fixes the spec")
     if not p.get("previous"):
-        raise GateError(409, "WITHDRAW_NOT_SAFE", "there is no approved text to go back to: reject the gate so the "
+        raise GateError(409, "WITHDRAW_NOT_SAFE", "there is no approved text to go back to: ask for changes so the "
                         "planner fixes the spec")
 
 
@@ -695,7 +748,7 @@ def lead_rejects(conn, pid: str, phase: str) -> tuple[int, str | None]:
 
 def human_only(gate: str, payload: dict, autonomous: bool = False) -> bool:
     """A card of the chat, a proposal the lead passed on, new dependencies (D-29), blocking PO questions, a design or
-    Discovery gate after the lead's rejections, a merge with scenarios a person waived and a merge that changes the
+    Discovery gate after the lead's rejections, a spec card that holds a task a person refused, a merge with scenarios a person waived and a merge that changes the
     project's own setup (merge_guard.config_changes) always go to the
     human (the PO), whatever the rules and the autonomy mode say. Only the human can decide them. A merge that went
     through the mobile check, changes files that steer the test run or changes scenarios of an earlier item, is the
@@ -711,6 +764,8 @@ def human_only(gate: str, payload: dict, autonomous: bool = False) -> bool:
     if gate == "role":  # a prompt change the lead may not decide (routing.settle_prompt), or a role that needs a person
         return bool((payload.get("prompt") or {}).get("human") or (payload.get("new_role") or {}).get("why_person"))
     if gate == "proposal" and _round_of_a_person(payload):
+        return True
+    if gate == "spec" and payload.get("person_refused"):  # only a person takes back a person's no (flow/plan.py)
         return True
     return (gate in ("dependency", "scenario_change") or (gate == "proposal" and bool(payload.get("for_person") or payload.get("card"))) or (gate == "question" and bool(payload.get("blocking")))
             or (gate == "phase" and bool(payload.get("override") or payload.get("lead_rounds")))
@@ -837,6 +892,13 @@ def decide(conn: sqlite3.Connection, bus, project_id: str, approval_id: str, out
             show_verdict(conn, project_id, approval_id, a["payload"].get("verdict"), gap)
     if outcome == "approve" and a["gate"] == "phase" and a["payload"].get("phase_id") == "design":
         _check_design_screens(conn, project_id, a["payload"].get("version"))
+    if decider_kind != "human" and outcome in ("approve", "withdraw") and a["gate"] == "spec":
+        db.begin_write(conn)  # a no given on another card lands before this check or after the release
+        if releases_refused(conn, a):
+            conn.rollback()
+            pass_on = ": pass it on with moshpit_escalate" if decider_kind == "lead" else ""
+            raise GateError(403, "HUMAN_ONLY", f"approval {approval_id} holds a task that a person refused; only a "
+                            f"human can release it{pass_on}")
     status = OUTCOMES[outcome]
     was = {"status": "open", "mode": "lead"} if decider_kind == "lead" else {"status": "open"}
     if not _update_if(conn, project_id, approval_id, was, status=status, decided_by=decider_id, decider_kind=decider_kind,
@@ -1042,15 +1104,14 @@ def reverse(conn, bus, project_id: str, approval_id: str, *, decider_id: str, no
             prompt_edit.undo_proposal(conn, a, actor_id=decider_id)
         elif a["gate"] == "phase":
             phases.on_reversed(conn, a, "human", decider_id)
-        elif a["gate"] == "spec" and a["task_id"]:
-            t = tasks.get(conn, project_id, a["task_id"])
-            if t["status"] == "ready":  # work has not started: back to spec
-                conn.execute("UPDATE task SET status = 'spec' WHERE project_id = ? AND id = ?",
-                             (project_id, a["task_id"]))
-                audit.record(conn, project_id, "changed task status", "task", a["task_id"],
-                             {"from": "ready", "to": "spec", "note": "spec approval reversed", "via": "gate"},
-                             actor_type="human", actor_id=decider_id)
-                tasks.publish_task(bus, project_id, tasks.get(conn, project_id, a["task_id"]))
+        elif a["gate"] == "spec":
+            for tid in _released(a):
+                if tasks.get(conn, project_id, tid)["status"] == "ready":  # work has not started: back to spec
+                    conn.execute("UPDATE task SET status = 'spec' WHERE project_id = ? AND id = ?", (project_id, tid))
+                    audit.record(conn, project_id, "changed task status", "task", tid,
+                                 {"from": "ready", "to": "spec", "note": "spec approval reversed", "via": "gate"},
+                                 actor_type="human", actor_id=decider_id)
+                    tasks.publish_task(bus, project_id, tasks.get(conn, project_id, tid))
     elif a["status"] == "rejected" and a["gate"] == "phase":
         pass  # the phase is already back to active
     conn.commit()

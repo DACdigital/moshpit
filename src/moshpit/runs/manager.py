@@ -31,7 +31,7 @@ from moshpit.marks import from_person, unmark
 from moshpit.events import EventBus, append_run_event
 from moshpit.flow import evidence as task_evidence
 from moshpit.flow import browser as browser_driver
-from moshpit.flow import built_text, chat_card, directions, hygiene, lead_chat, mobilecheck, retry, stall, start_queue, team_findings
+from moshpit.flow import built_text, chat_card, directions, hygiene, lead_chat, mobilecheck, project_rules, retry, stall, start_queue, team_findings
 from moshpit.flow import built_update
 from moshpit.flow import reading as stored_reading
 from moshpit.flow import snapshot as commit_copy
@@ -2083,7 +2083,7 @@ class RunManager:
             repo = Path(project["repo_path"])
             baseline = self._cost_baseline(c, e.resume_session_id) if e.resume_session_id else 0.0
             denied = deny_read(c, dict(project), self.data_dir)
-            rules = rule_bodies(c, e.project_id, setup["rule_sets"])
+            rules = rule_bodies(c, e.project_id, setup["rule_sets"]) + project_rules.bodies(c, e.project_id, role["id"])
             merging: list[str] = []
             folder = task.get("worktree_path") if task else None
             if folder and Path(folder).resolve() != Path(project["repo_path"]).resolve():  # never the main folder
@@ -4264,6 +4264,11 @@ class _Tools:
         self._lead_only()
         return await self._flow().brief_amend(self.lv.project_id, self.lv.agent_id, source_id, section, text)
 
+    async def start_milestone(self, milestone_id: str) -> str:
+        self._lead_only()
+        run = await self._flow().lead_start_milestone(self.lv.project_id, self.lv.agent_id, milestone_id)
+        return f"ok. The analyst (run {run['id']}) started on {milestone_id}."
+
     async def replan(self, source_id: str, note: str) -> str:
         self._lead_only()
         return await self._flow().replan(self.lv.project_id, self.lv.agent_id, source_id, note)
@@ -4647,20 +4652,25 @@ class _Tools:
         return json.dumps(out)
 
     def _plain_fields(self, approval_id: str, recommendation: str, plain: dict | None) -> tuple[str, dict | None]:
-        """The fixed refusal for a question the lead escalates without its plain fields, and the fields to store.
+        """The fixed refusal for the plain fields of an escalation, and the fields to store.
 
-        A merge approval or a gave-up run is not a question: it keeps working with the recommendation alone and stores
-        nothing, so the card reads the agent's own text as before."""
+        A question needs them. Any other approval takes them or goes without: with none the card reads as before, and
+        what is given is checked whole. On a spec approval the options are the person's buttons, so the lead also says
+        which one approves."""
         lv = self.lv
         with self.m._db() as c:
             row = c.execute("SELECT gate, payload FROM approval WHERE id = ? AND project_id = ?",
                             (approval_id, lv.project_id)).fetchone()
         if row is None:  # the gate reports it
             return "", plain
-        if not routing.asks_a_question(row["gate"], json.loads(row["payload"] or "{}")):
+        if not plain and not routing.asks_a_question(row["gate"], json.loads(row["payload"] or "{}")):
             return "", None
         try:
-            return "", questions_mod.check_plain(plain or {}, recommendation)
+            checked = questions_mod.check_plain(plain or {}, recommendation)
+            if row["gate"] == "spec":
+                checked["as_proposed"] = questions_mod.check_as_proposed((plain or {}).get("as_proposed"),
+                                                                         checked["options"])
+            return "", checked
         except questions_mod.QuestionError as err:
             return str(err), None
 
@@ -4668,7 +4678,7 @@ class _Tools:
         self._lead_only()
         refusal, checked = self._plain_fields(approval_id, recommendation, plain)
         if refusal:  # a question a person reads: nothing is written, so the lead may send it again
-            return f"Not escalated: {refusal}. Send the question again with the field it names."
+            return f"Not escalated: {refusal}. Send it again with the field it names."
         out = await self.m.gate.escalate(approval_id, recommendation, self.lv.agent_id,
                                          project_id=self.lv.project_id, plain=checked)
         return json.dumps(out)

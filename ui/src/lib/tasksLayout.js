@@ -26,6 +26,22 @@ function stepsOf(tasks) {
   })
 }
 
+/** The step label of a task: nothing when it covers every step of its row (then the label says nothing);
+ * consecutive steps as a range, else the list ("steps 1-3, 5"). `full` keeps the label of a task that covers
+ * every step: the list stands it under the first step alone and needs the note. */
+function stepLabel(covers, every, full) {
+  const uniq = [...new Set(covers)].sort((a, b) => a - b)
+  if (!uniq.length) return ''
+  if (!full && every.length && every.every((n) => uniq.includes(n))) return ''
+  const runs = []
+  for (const n of uniq) {
+    const last = runs.at(-1)
+    if (last && n === last.at(-1) + 1) last.push(n)
+    else runs.push([n])
+  }
+  return `${uniq.length > 1 ? 'steps' : 'step'} ${runs.map((r) => (r.length > 1 ? `${r[0]}-${r.at(-1)}` : r[0])).join(', ')}`
+}
+
 function waitsBetween(phases) {
   const items = new Map(phases.flatMap((p) => p.items.map((it) => [it.id, it])))
   const sinks = (it) => it.tasks.filter((t) => !it.tasks.some((u) => u.waits_for.includes(t.id))).map((t) => t.id)
@@ -88,6 +104,7 @@ export function layout(view) {
   const rows = []
   for (const p of phases) for (const it of p.items) {
     const steps = stepsOf(it.tasks)
+    const every = it.criteria.map((c) => c.n)
     const taken = new Map()
     const boxes = it.tasks.map((t, i) => {
       const c = col.get(t.id)
@@ -96,7 +113,7 @@ export function layout(view) {
       const n = steps[i].covers
       return {
         id: t.id, title: t.title, status: t.status, state: stateOf(t, it, view.acceptance_on), col: c, lane,
-        step: n.length ? `${n.length > 1 ? 'steps' : 'step'} ${n.join(', ')}` : '', under: steps[i].under,
+        step: stepLabel(n, every), stepFull: stepLabel(n, every, true), under: steps[i].under,
         waits: waits.get(t.id), item: it.id,
       }
     })

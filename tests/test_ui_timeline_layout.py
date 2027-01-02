@@ -107,8 +107,33 @@ def test_a_box_names_its_step_and_a_task_without_one_takes_the_one_before(browse
     out = run(browser, "layout", view([item("A", task("first", covers=[]), task("two", covers=[2]),
                                             task("after", covers=[]), task("both", covers=[1, 2]))]))
     assert {i: b["step"] for i, b in boxes(out).items()} == {
-        "first": "step 2", "two": "step 2", "after": "step 2", "both": "steps 1, 2"}
+        "first": "step 2", "two": "step 2", "after": "step 2", "both": ""}
     assert [[t["id"] for t in s["tasks"]] for s in out["rows"][0]["steps"]] == [["both"], ["first", "two", "after"]]
+
+
+def test_a_step_label_gives_ranges_and_says_nothing_when_the_task_covers_every_step(browser):  # noqa: F811
+    three = [criterion(1), criterion(2), criterion(3)]
+    out = run(browser, "layout", view([item("A", task("all", covers=[1, 2, 3]), task("run", covers=[1, 2]),
+                                            task("gap", covers=[1, 3]), task("one", covers=[2]),
+                                            task("messy", covers=[3, 1]), criteria=three)]))
+    assert {i: b["step"] for i, b in boxes(out).items()} == {
+        "all": "", "run": "steps 1-2", "gap": "steps 1, 3", "one": "step 2", "messy": "steps 1, 3"}
+    # The list view shows the box of a task covering every step under the first step alone, so it keeps the full note.
+    assert {i: b["stepFull"] for i, b in boxes(out).items()} == {
+        "all": "steps 1-3", "run": "steps 1-2", "gap": "steps 1, 3", "one": "step 2", "messy": "steps 1, 3"}
+
+
+def test_a_row_where_no_task_covers_anything_says_no_step_label(browser):  # noqa: F811
+    out = run(browser, "layout", view([item("A", task("a", covers=[]), task("b", covers=[]))]))
+    assert {i: b["step"] for i, b in boxes(out).items()} == {"a": "", "b": ""}
+
+
+def test_a_row_without_criteria_still_names_its_steps(browser):  # noqa: F811
+    out = run(browser, "layout", {"acceptance_on": True, "phases": [
+        {"id": "M0", "name": "Phase 0", "lane": "now", "after": [],
+         "items": [{"id": "A", "title": "A", "after": [], "criteria": [], "tasks": [task("a", covers=[2])],
+                    "in_loop": False, "status": "building", "blocked_by": []}]}]})
+    assert boxes(out)["a"]["step"] == "step 2"
 
 
 def test_an_item_that_waits_for_another_points_from_its_last_tasks_to_the_first(browser):  # noqa: F811

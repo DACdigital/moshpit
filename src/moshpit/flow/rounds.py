@@ -28,7 +28,7 @@ def get(conn: sqlite3.Connection, pid: str, number: int) -> sqlite3.Row:
     return conn.execute("SELECT * FROM milestone_round WHERE project_id = ? AND number = ?", (pid, number)).fetchone()
 
 
-def create(conn: sqlite3.Connection, project: dict, mid: str, actor_id: str) -> int:
+def create(conn: sqlite3.Connection, project: dict, mid: str, actor_id: str, *, actor_type: str = "human") -> int:
     """A new round in `questions`; its number. The caller has checked the milestone. No commit."""
     pid = project["id"]
     if other := open_round(conn, pid):
@@ -38,7 +38,8 @@ def create(conn: sqlite3.Connection, project: dict, mid: str, actor_id: str) -> 
     conn.execute("INSERT INTO milestone_round (project_id, milestone_id, number, status, seen, created_at, updated_at)"
                  " VALUES (?,?,?,'questions',?,?,?)",
                  (pid, mid, number, db.dumps(discovery.fingerprint(project["repo_path"])), db.now(), db.now()))
-    audit.record(conn, pid, "started milestone round", "milestone", mid, {"round": number}, actor_id=actor_id)
+    audit.record(conn, pid, "started milestone round", "milestone", mid, {"round": number}, actor_type=actor_type,
+                 actor_id=actor_id)
     return number
 
 

@@ -418,6 +418,11 @@ def not_pushed(conn: sqlite3.Connection, pid: str) -> list[dict]:
             if r["code"] not in DONE]
 
 
+def last_push_failed(conn: sqlite3.Connection, pid: str, task_id: str) -> bool:
+    """Whether this task's last push did not land, whatever the push setup is: it reads the task's own audit rows."""
+    return any(r["id"] == task_id and r["code"] not in DONE for r in _last_pushes(conn, pid))
+
+
 def _last_pushes(conn: sqlite3.Connection, pid: str) -> list[sqlite3.Row]:
     """The last push of each task under work: id, title, code, text, sha."""
     marks, quiet = ",".join("?" * len(PUSHABLE)), ",".join("?" * len(QUIET))
