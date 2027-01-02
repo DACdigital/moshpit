@@ -1,14 +1,18 @@
 """A merge check that refuses the same commit a second time stops the task with one card. The builder is not started
 again on a commit it has not changed."""
 
+import asyncio
 import shutil
 from pathlib import Path
 
 import pytest
 
+from moshpit import audit
+from moshpit.flow import retry
+from moshpit.gates.errors import GateError
 from tests.flow_env import GOOD_ADD, commit_in
 from tests.test_acceptance import acc, scenario_gates  # noqa: F401  (fixture and helper)
-from tests.test_flow import PLAN
+from tests.test_flow import PLAN, build_one, manual  # noqa: F401  (fixture and helper)
 
 OLD_TEST = "tests/acceptance/x.py"
 NOTE = "outside owns"
@@ -68,10 +72,10 @@ def test_the_same_refusal_on_the_same_commit_stops_the_task_with_one_card(acc):
     f.wait_task("T-1", "stuck")
     assert (len(prompts), _refusals(f)) == (2, 2)  # the start and one send-back
     assert "sent back to you" in prompts[1] and OLD_TEST in prompts[1]
-    card = f.get("/next-action").json()
-    assert card["retry_task"] == "T-1", card
-    said = f.task("T-1")["status_note"] if "status_note" in f.task("T-1") else card["detail"]
-    assert OLD_TEST in said and "task/T-1" in said and "retry the review" in said.lower(), said
+    card = f.get("/next").json()
+    assert card["action"]["retry_task"] == "T-1", card
+    said = card["action"]["detail"]
+    assert OLD_TEST in said and "task/T-1" in said and "retry the review" in said, said
 
     # the same commit again: stopped at once, and the builder is not started
     f.ok(f.post("/tasks/T-1/retry-review"))
@@ -94,6 +98,46 @@ def test_a_new_commit_that_is_refused_goes_back_to_the_builder_again(acc):
     _build(f)
     f.wait_task("T-1", "stuck")
     assert (len(prompts), _refusals(f)) == (3, 3)
+
+
+def _refuse(f, tid, times=1):
+    """The same refusal of the merge request, `times` at the same moment."""
+    flow = f.c.app.state.flow
+
+    async def go():
+        await asyncio.gather(*(flow._merge_refused("demo", tid, GateError(409, "MERGE_HYGIENE", "refused"))
+                               for _ in range(times)))
+    f.c.portal.call(go)
+
+
+def _sent_back(f, tid):
+    return f.sql("SELECT COUNT(*) AS n FROM audit_event WHERE object_id = ? AND action = ?", tid, retry.REFUSED_BACK)[0]["n"]
+
+
+def test_two_refusals_of_the_same_moment_send_the_task_back_once(manual):
+    f = manual
+    tid = build_one(f)[0]
+    _refuse(f, tid, times=2)
+    assert _sent_back(f, tid) == 1
+    assert f.task(tid)["status"] != "stuck"
+
+
+def test_a_send_back_that_fails_to_be_stored_does_not_count(manual, monkeypatch):
+    f = manual
+    tid = build_one(f)[0]
+    record = audit.record
+
+    def failing(c, pid, action, *args, **kw):
+        if action == retry.REFUSED_BACK:
+            raise OSError("disk full")
+        return record(c, pid, action, *args, **kw)
+    monkeypatch.setattr(audit, "record", failing)
+    with pytest.raises(OSError):
+        _refuse(f, tid)
+    assert (f.task(tid)["status"], _sent_back(f, tid)) == ("review", 0)
+    monkeypatch.setattr(audit, "record", record)
+    _refuse(f, tid)  # the builder still gets its one send-back
+    assert _sent_back(f, tid) == 1 and f.task(tid)["status"] != "stuck"
 
 
 @pytest.mark.parametrize("main_has", [{"add.py": "def add(a, b):\n    return b + a\n"}], ids=["conflict"])
