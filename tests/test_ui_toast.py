@@ -42,7 +42,7 @@ def open_with_frozen_clock(browser, base, viewport):  # noqa: F811
     page.clock.install(time=T0)
     page.goto(f"{base}/#/p/{DEMO_ID}")
     wait_for_frame(page)
-    page.clock.pause_at(T0 + 60)
+    page.clock.pause_at(T0 + 3600)  # the clock also runs with real time: this is ahead however long the load took
     return ctx, page
 
 
