@@ -167,8 +167,8 @@ def why_not_ready(app, tid):
     task = app.f.sql("SELECT status, forge_state, forge_error, merges_on_github, pr_number FROM task WHERE id = ?", tid)
     gates = app.f.sql("SELECT gate, status FROM approval WHERE task_id = ?", tid)
     rows = app.f.sql("SELECT action, detail FROM audit_event ORDER BY id DESC LIMIT 40")
-    return "\n".join([f"task: {[dict(r) for r in task]}", f"gates: {[dict(r) for r in gates]}",
-                      f"running: {sorted(t.get_name() for t in list(app.flow.background))}",
+    running = sorted(f"{t.get_name()} {t.get_coro().__name__}" for t in list(app.flow.background))
+    return "\n".join([f"task: {[dict(r) for r in task]}", f"gates: {[dict(r) for r in gates]}", f"running: {running}",
                       *(f"audit: {r['action']} {(r['detail'] or '')[:300]}" for r in reversed(rows))])
 
 
@@ -280,3 +280,16 @@ def test_a_stop_only_delays_it(app, hold, lift):
         app.idle()
     assert app.state(tid) == "pr_ready" and readies(app.gh) == 2  # the failed one and this one
     assert app.f.sql("SELECT 1 FROM held_step") == []
+
+
+@needs_sandbox
+def test_a_wait_that_ends_in_nothing_says_why(app, monkeypatch):
+    app.gh.fail["create"] = ("gh: Bad gateway (HTTP 502)", 1)
+    tid = build_one(app.f)[0]
+    app.f.until(app.gates, "the gate")
+    app.idle()
+    monkeypatch.setattr("tests.waiting.WAIT_S", 0.2)
+    with pytest.raises(AssertionError) as e:
+        app.ready(tid)
+    text = str(e.value)
+    assert text.startswith("timed out after 0s: ready") and "'forge_error': 'pr_failed'" in text and "Bad gateway" in text
