@@ -17,7 +17,7 @@ from tests.ui_server import serve
 
 DESKTOP = {"width": 1440, "height": 900}
 STOPPED = "moshpit:stopped"  # the window event ui/src/api.ts calls STOPPED_EVENT: Shell turns it into a "Saved." box
-T0 = 1_760_000_000  # a fixed fake epoch, in seconds: the pause below lands a minute after the install time
+T0 = 1_760_000_000  # a fixed fake epoch, in seconds: where the page's clock starts
 RELOAD = f"**/v1/projects/{DEMO_ID}"  # the project detail GET that each event's debounced reload sends
 
 
@@ -42,7 +42,7 @@ def open_with_frozen_clock(browser, base, viewport):  # noqa: F811
     page.clock.install(time=T0)
     page.goto(f"{base}/#/p/{DEMO_ID}")
     wait_for_frame(page)
-    page.clock.pause_at(T0 + 3600)  # the clock also runs with real time: this is ahead however long the load took
+    page.clock.pause_at(page.evaluate("Date.now()") / 1000 + 2)  # just ahead of the page's time, which ran on during the load
     return ctx, page
 
 
