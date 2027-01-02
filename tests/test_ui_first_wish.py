@@ -1,4 +1,4 @@
-"""The wish from the start page reaches the first planning: after "Start the project" on the attached folder's page,
+"""The wish from the start page reaches the first planning: after "Skip reading" on the attached folder's page,
 the note is the project's first wish. The "Your move" card shows it, and "Start planning" takes it with it: the
 planner's first message holds it and the note is marked taken. No wish means the start is as before; an edited wish
 goes as the new text; a start made twice sends it once; a start that fails takes nothing and keeps it on the card; a
@@ -40,7 +40,7 @@ NEW_WORDS = "moshpit does not know your test command yet. Accept or type it unde
 @pytest.fixture
 def wish_server(tmp_path, repo, monkeypatch):
     """The server's address, its environment and its app, with one attached folder that has not started: a test
-    presses "Start the project" for real, so the wish goes through the start page's own path. The planner is a fake
+    presses "Skip reading" for real, so the wish goes through the start page's own path. The planner is a fake
     SDK; the seat check passes unless the test swaps the adapter."""
     if not (DIST / "index.html").exists():
         pytest.skip("ui/dist is not built (cd ui && npm run build)")
@@ -71,13 +71,13 @@ def wish_server(tmp_path, repo, monkeypatch):
 
 
 def start_project(browser, base, viewport, wish=WISH_TEXT):
-    """The person opens the attached folder, writes the wish (when there is one) and presses "Start the project":
+    """The person opens the attached folder, writes the wish (when there is one) and presses "Skip reading":
     the project lands on its home page, where the "Your move" card waits."""
     ctx, page = open_attach(browser, base, viewport, WISH)
     page.get_by_role("heading", name="Your project").wait_for()
     if wish is not None:
         page.get_by_label("What do you want next?").fill(wish)
-    page.get_by_role("button", name="Start the project").click()
+    page.get_by_role("button", name="Skip reading").click()
     page.wait_for_url(re.compile(r"/p/" + WISH))
     home_heading(page).wait_for()
     return ctx, page
@@ -240,7 +240,7 @@ def test_an_edited_wish_reaches_the_first_planning(browser, wish_server):
         page.get_by_role("button", name="Save note").click()
         page.get_by_text("Note saved").wait_for()
         box.fill(WISH_TEXT)  # the wish is edited before the planning starts
-        page.get_by_role("button", name="Start the project").click()
+        page.get_by_role("button", name="Skip reading").click()
         page.wait_for_url(re.compile(r"/p/" + WISH))
         home_heading(page).wait_for()
         wish_line(page).wait_for()
