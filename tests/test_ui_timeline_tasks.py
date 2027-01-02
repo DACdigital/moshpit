@@ -287,6 +287,22 @@ def test_narrowing_the_window_to_a_phone_keeps_now_in_the_frame(browser, tmp_pat
         page.close()
 
 
+def test_first_open_at_phone_width_puts_now_in_the_frame(browser, tmp_path, open_at):  # noqa: F811
+    """The first phone open paints before the frame is measured: the scroll waits for the measurement that matches
+    the frame, and "Now" is in it from the first paint. Six columns at 390 never fit, so the boxes keep the fixed
+    112 px and the row heights never change — only the measured width re-runs the scroll."""
+    with site(tmp_path, SIX_COLUMNS) as address:
+        page = open_at(390, address)
+        page.get_by_role("button", name="Rows", exact=True).click()
+        page.locator(".tl-task").nth(5).wait_for()
+        # The scroll settles within a frame after the ResizeObserver; 5 s is a safety net, its expiry is the failure.
+        page.wait_for_function("() => { const sc = document.querySelector('.tl-box');"
+                               " const n = document.querySelector('.tl-head.now'); if (!sc || !n) return false;"
+                               " const b = sc.getBoundingClientRect(), r = n.getBoundingClientRect();"
+                               " return r.left >= b.left - 1 && r.right <= b.right + 1 }", timeout=5000)
+        page.close()
+
+
 def test_a_row_without_tasks_says_so(browser, tmp_path, open_at):  # noqa: F811
     rows = [("Has a task", ["Do it"], [("Its task", "q", 1, 0)], []), ("Export", ["Do it"], [], [])]
     with site(tmp_path, [("Later work", rows)]) as address:
