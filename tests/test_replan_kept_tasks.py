@@ -457,3 +457,16 @@ def test_a_refused_task_that_can_no_longer_be_released_blocks_nobody(plan_db):  
     for tid in ("T-1", "T-2"):
         set_status(plan_db, tid, "cancelled")
     answer(plan_db, older, "approve", by="lead")
+
+
+def test_the_lead_cannot_approve_a_new_task_card_raised_before_the_persons_no(plan_db):  # noqa: F811
+    set_rules(plan_db[0], "demo", ("spec", "lead", None, None))
+    write(plan_db, FIRST)
+    conn = plan_db[0]
+    first = conn.execute("SELECT id FROM approval WHERE task_id = 'T-1'").fetchone()["id"]
+    second = approvals.raise_gate(conn, EventBus(), "demo", "spec", "Approve", task_id="T-1", role="planner")
+    answer(plan_db, second.approval["id"], "reject")
+    with pytest.raises(GateError):
+        answer(plan_db, first, "approve", by="lead")
+    conn.rollback()
+    assert status(plan_db, "T-1") == "spec"
