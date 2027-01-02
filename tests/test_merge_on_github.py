@@ -34,7 +34,7 @@ def test_the_pull_request_is_ready_when_the_task_is_handed_over_for_review(app):
     """No merge gate is needed: the task is in review and the pull request exists, so it leaves draft."""
     app.flow.auto_merge_request = False  # no merge gate is raised for this task at all
     tid = build_one(app.f)[0]
-    app.f.until(lambda: app.f.sql("SELECT 1 FROM review"), "the review")
+    app.ready(tid)
     app.idle()
     assert app.gates() == []  # no merge gate was raised
     assert app.state(tid) == "pr_ready"  # it left draft when the task was handed over for review
@@ -62,7 +62,7 @@ def test_a_ready_pull_request_without_an_approval_is_not_due_for_a_merge(app):  
     app.flow.merge_on_github = True
     app.flow.auto_merge_request = False  # no merge gate is raised: nothing approves the task
     tid = build_one(app.f)[0]
-    app.f.until(lambda: app.f.sql("SELECT 1 FROM review"), "the review")
+    app.ready(tid)
     app.idle()
     assert app.state(tid) == "pr_ready"  # ready at review start
     assert app.gates() == []  # but no merge gate was raised

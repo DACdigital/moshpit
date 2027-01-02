@@ -84,6 +84,16 @@ def test_no_ready_while_the_last_push_failed_and_the_host_key_is_gone(p):  # noq
     assert p.ready() is None and readies(p.gh) == 0 and p.gh.prs[0]["draft"] is True
 
 
+def test_a_failed_push_of_another_task_does_not_hold_it(p):  # noqa: F811
+    at_gate(p)
+    p.sql("INSERT INTO task (project_id, id, uid, phase_id, title, status, branch, created_by, created_at)"
+          " VALUES ('p','T-2','ut2','P-1','t','review','task/T-2','po','t')")
+    audit.record(p.conn, "p", "forge push", "task", "T-2",
+                 {"code": "REMOTE_FAILED", "text": "Not pushed: x", "commit": "b" * 40})
+    p.conn.commit()
+    assert p.ready()["ok"] and p.gh.prs[0]["draft"] is False
+
+
 def test_a_stop_is_no_failure(p):  # noqa: F811
     def stopped(argv, **k):
         raise forge_calls.Stopped()
