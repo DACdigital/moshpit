@@ -268,6 +268,8 @@ export type RoadmapPhase = {
   items: RoadmapItem[]
   /** Kept for later: no items and no tasks yet. */
   future: boolean; goal?: string | null; features?: string[]
+  /** A person's go-ahead for the lead to start it holds. */
+  go_ahead?: boolean
 }
 export type ReorderBody = { kind: 'milestone' | 'item'; id: string; position: number; reason: string }
 export type FutureBody = { name: string; goal: string; features: string[] }
@@ -519,6 +521,7 @@ export const api = {
   directions: (pid: string) => get<DirectionsView>(`${P(pid)}/directions`),
   askDirections: (pid: string, b?: { wish?: string }) => post<{ request: string }>(`${P(pid)}/directions`, b ?? {}),
   reorderRoadmap: (pid: string, b: ReorderBody) => put<{ decision: string; order: string[]; warnings: string[] }>(`${P(pid)}/roadmap/order`, b),
+  goAhead: (pid: string, mid: string, on: boolean) => req<{ id: string }>('PUT', `${P(pid)}/roadmap/future/${encodeURIComponent(mid)}/go-ahead`, { on }),
   round: (pid: string) => get<{ round: Round | null }>(`${P(pid)}/round`),
   startRound: (pid: string, mid: string) => post<{ id: string }>(`${P(pid)}/roadmap/future/${encodeURIComponent(mid)}/start`, {}),
   retryRound: (pid: string) => post<object>(`${P(pid)}/round/retry`, {}),
