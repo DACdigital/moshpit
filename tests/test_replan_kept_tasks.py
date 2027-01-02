@@ -470,3 +470,21 @@ def test_the_lead_cannot_approve_a_new_task_card_raised_before_the_persons_no(pl
         answer(plan_db, first, "approve", by="lead")
     conn.rollback()
     assert status(plan_db, "T-1") == "spec"
+
+
+def test_reversing_a_changed_card_takes_back_each_task_it_released(plan_db):  # noqa: F811
+    older, newer = two_cards(plan_db)
+    answer(plan_db, newer, "approve", by="lead")
+    assert status(plan_db, "T-1") == status(plan_db, "T-2") == "ready"
+    approvals.reverse(plan_db[0], EventBus(), "demo", newer, decider_id="po")
+    assert status(plan_db, "T-1") == status(plan_db, "T-2") == "spec"
+
+
+@pytest.mark.parametrize("by, says", [("lead", True), ("mcp", False)])
+def test_the_refusal_tells_the_lead_to_pass_the_card_on(plan_db, by, says):  # noqa: F811
+    older, newer = two_cards(plan_db)
+    answer(plan_db, newer, "reject")
+    with pytest.raises(GateError) as refused:
+        answer(plan_db, older, "approve", by=by)
+    plan_db[0].rollback()
+    assert ("moshpit_escalate" in refused.value.message) == says
