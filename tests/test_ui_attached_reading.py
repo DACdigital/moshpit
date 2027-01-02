@@ -206,7 +206,7 @@ def test_a_person_can_still_skip_when_the_first_start_failed(browser, site, view
     try:
         expect(page.get_by_role("region", name="Areas of your project")).to_be_visible()
         page.get_by_role("button", name="Skip reading").click()
-        expect(page).to_have_url(f"{site.base}/#/p/{AID}")
+        expect(page).to_have_url(f"{site.base}/#/p/{AID}/where-next")
     finally:
         close_page(page)
         ctx.close()

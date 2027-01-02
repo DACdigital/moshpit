@@ -153,7 +153,7 @@ def test_a_person_corrects_answers_and_signs(opened, site, viewport):
     assert sideways(page) <= 0
 
     sign.click()
-    expect(page).to_have_url(f"{site.base}/#/p/{AID}")
+    expect(page).to_have_url(f"{site.base}/#/p/{AID}/where-next")
     signed = (site.repo / ".moshpit" / "whats-built.md").read_text()
     assert "An invoice app. (a person)" in signed and "Answer: Only in December" in signed
 
