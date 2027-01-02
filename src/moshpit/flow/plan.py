@@ -630,7 +630,8 @@ def ask_for_left_specs(conn, bus, pid: str) -> None:
     the card of another task. Raise a card for it. One transaction for each item: no note on a task without a card."""
     repo = conn.execute("SELECT repo_path FROM project WHERE id = ?", (pid,)).fetchone()[0]
     for row in conn.execute("SELECT item_id FROM spec WHERE project_id = ? AND status = 'approved'", (pid,)).fetchall():
-        item, events = row["item_id"], []
+        item = row["item_id"]
+        events: list = []
         db.begin_write(conn)
         if left := _sent_back_tasks(conn, pid, repo, item):
             for tid in left:  # its words are older than the spec, and moshpit does not have newer ones
