@@ -493,6 +493,10 @@ def test_one_column_fills_the_frame_and_says_no_step_label(browser, tmp_path, op
         page = open_at(width, address)
         page.get_by_role("button", name="Rows", exact=True).click()
         box(page, "The only task").wait_for()
+        # Read the frame only after the observer measured: before that the rows sit at their natural width, and the
+        # read fails at random. 5 s is a safety net, its expiry is the failure.
+        page.wait_for_function("() => document.querySelector('.tl').getBoundingClientRect().width"
+                               " === document.querySelector('.tl-box').clientWidth", timeout=5000)
         got = page.evaluate(FRAME)
         assert not got["scrolls"], f"the frame scrolls with one column: {got}"
         assert got["content"] == got["frame"] and got["line"] == got["frame"], \
@@ -510,6 +514,10 @@ def test_two_columns_share_the_frame_width(browser, tmp_path, open_at, width):
         page = open_at(width, address)
         page.get_by_role("button", name="Rows", exact=True).click()
         box(page, "The done piece").wait_for()
+        # Read the frame only after the observer measured: before that the rows sit at their natural width, and the
+        # read fails at random. 5 s is a safety net, its expiry is the failure.
+        page.wait_for_function("() => document.querySelector('.tl').getBoundingClientRect().width"
+                               " === document.querySelector('.tl-box').clientWidth", timeout=5000)
         got = page.evaluate(FRAME)
         assert not got["scrolls"], f"the frame scrolls with two columns: {got}"
         assert got["content"] == got["frame"] and got["line"] == got["frame"], \
