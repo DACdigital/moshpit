@@ -4,7 +4,7 @@ and a reopened one is used again. `gh`, the agents and the ssh in front of the s
 import pytest
 
 from moshpit import stops
-from moshpit.flow import forge_flow
+from moshpit.flow import forge_flow, github_wait
 from tests.flow_env import noop
 from tests.test_flow import build_flow, build_one  # noqa: F401  (build_flow is a fixture)
 from tests.test_open_pr import FORGE, OFF, configure, p  # noqa: F401  (p is a fixture)
@@ -66,6 +66,64 @@ def test_a_pull_request_that_a_person_reopened_is_readied_again(p):  # noqa: F81
     assert p.ready() is None  # switched off: as before, moshpit does not ask again
     out = forge_flow.ready_for_review(p.conn, p.project, "T-1", runner=p.gh, reopened=True)
     assert out["ok"] and p.gh.prs[0]["draft"] is False and p.row()["forge_error"] is None
+
+
+# -------------------------------------------- the pull request leaves draft when the task is handed over for review
+
+
+@needs_sandbox
+def test_the_pull_request_is_ready_when_the_task_is_handed_over_for_review(app):  # noqa: F811
+    """No merge gate is needed: the task is in review and the pull request exists, so it leaves draft."""
+    app.flow.auto_merge_request = False  # no merge gate is raised for this task at all
+    tid = build_one(app.f)[0]
+    app.f.until(lambda: app.f.sql("SELECT 1 FROM review"), "the review")
+    app.idle()
+    assert app.gates() == []  # no merge gate was raised
+    assert app.state(tid) == "pr_ready"  # it left draft when the task was handed over for review
+
+
+@needs_sandbox
+def test_rework_leaves_the_pull_request_ready(app):  # noqa: F811
+    """A send-back does not take the ready pull request back to draft: it stays ready while findings are fixed."""
+    app.flow.merge_on_github = True
+    tid = build_one(app.f)[0]
+    app.f.until(lambda: app.state(tid) == "pr_ready", "ready")
+    app.idle()
+    gate_id = app.f.sql("SELECT id FROM approval WHERE gate = 'merge'")[0]["id"]
+    app.f.script.on["backend-dev"] = noop  # the rework does not report done: the task stays with its builder
+    app.f.ok(app.f.decide(gate_id, "reject", note="change it"))
+    app.f.until(lambda: app.f.sql("SELECT 1 FROM task WHERE id = ? AND status = 'building'", tid), "rework")
+    app.idle()
+    assert undone(app.gh) == 0  # nothing was sent back to draft
+    assert app.state(tid) == "pr_ready" and app.gh.prs[0]["draft"] is False  # it stays ready
+
+
+@needs_sandbox
+def test_a_ready_pull_request_without_an_approval_is_not_merged(app):  # noqa: F811
+    """Ready is not approved: with no approved merge gate the merge timer does not pick the task up, and it is not merged."""
+    app.flow.merge_on_github = True
+    app.flow.auto_merge_request = False  # no merge gate is raised: nothing approves the task
+    tid = build_one(app.f)[0]
+    app.f.until(lambda: app.f.sql("SELECT 1 FROM review"), "the review")
+    app.idle()
+    assert app.state(tid) == "pr_ready"  # ready at review start
+    assert app.gates() == []  # but no merge gate was raised
+    with app.flow.conn() as c:
+        due = [row["id"] for row in github_wait.due(c, "demo")]
+    assert tid not in due  # the merge timer does not pick it up: no approved merge gate
+    assert app.f.task(tid)["status"] == "review"  # the task is still in review, not merged
+
+
+@needs_sandbox
+def test_a_failed_ready_step_does_not_block_the_review(app):  # noqa: F811
+    """The ready step is tried at review start; when GitHub refuses it the review still goes on and the task stays in review."""
+    app.flow.auto_merge_request = False  # the ready step runs at review start, with no merge gate
+    app.gh.fail["ready"] = ("gh: Bad gateway (HTTP 502)", 50)  # every ready attempt fails
+    tid = build_one(app.f)[0]
+    app.f.until(lambda: app.f.sql("SELECT 1 FROM review"), "the review")  # the review is posted despite the failed ready
+    app.idle()
+    assert app.f.task(tid)["status"] == "review"  # the task is in review: the failed ready did not block it
+    assert readies(app.gh) >= 1  # the ready step was tried and failed; on the base it is never tried here
 
 
 @needs_sandbox

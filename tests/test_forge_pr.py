@@ -281,6 +281,29 @@ def test_flow_mark_ready(env, row):
     assert out["ok"] and env.gh.prs[0]["draft"] is False and t["forge_state"] == "pr_ready" and t["forge_error"] is None
 
 
+def test_flow_ready_for_review_needs_no_merge_gate(env, row):
+    """The pull request leaves draft when the task is handed over for review; no merge gate is needed at all."""
+    forge_flow.ensure_pr(env.conn, env.project, row(), runner=env.gh)
+    env.conn.execute("UPDATE task SET status = 'review' WHERE id = 'T-1'")
+    env.conn.commit()
+    out = forge_flow.ready_for_review(env.conn, env.project, "T-1", runner=env.gh)
+    t = row()
+    assert out is not None and out["ok"] and env.gh.prs[0]["draft"] is False
+    assert t["forge_state"] == "pr_ready" and t["forge_error"] is None
+
+
+def test_flow_ready_for_review_of_a_task_back_at_the_builder_is_no(env, row):
+    """A ready pull request stays ready when the task goes back to its builder; the ready step does nothing then."""
+    forge_flow.ensure_pr(env.conn, env.project, row(), runner=env.gh)
+    env.conn.execute("UPDATE task SET status = 'review'")
+    env.conn.commit()
+    assert forge_flow.ready_for_review(env.conn, env.project, "T-1", runner=env.gh) is not None  # ready at review start
+    env.conn.execute("UPDATE task SET status = 'building'")  # a send-back: the builder works on the findings
+    env.conn.commit()
+    assert forge_flow.ready_for_review(env.conn, env.project, "T-1", runner=env.gh) is None  # no-op while building
+    assert row()["forge_state"] == "pr_ready" and env.gh.prs[0]["draft"] is False  # still ready, never back to draft
+
+
 def test_flow_mark_ready_failure_sets_pr_failed_and_keeps_pr_open(env, row):
     forge_flow.ensure_pr(env.conn, env.project, row(), runner=env.gh)
     env.gh.fail["ready"] = ("gh: Bad gateway (HTTP 502)", 1)
