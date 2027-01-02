@@ -100,8 +100,8 @@ def test_the_questions_of_the_round_are_answered_on_its_page(base, page):
     page.get_by_role("dialog").get_by_text("M3 stays on the roadmap for later. Nothing of the brief changes. Questions"
                                            " already asked stay open").wait_for()
     assert not dropped  # asked first
-    button(page, "Drop it").click()
-    page.wait_for_load_state("networkidle")
+    with page.expect_response("**/round/drop"):  # "networkidle" is a past event here: it waits for nothing
+        button(page, "Drop it").click()
     assert len(dropped) == 1
 
 
@@ -154,10 +154,10 @@ def test_the_change_is_shown_line_by_line_and_signed(base, page):
     look(page, "sign")
     button(page, "Send back").click()
     page.get_by_role("dialog").get_by_label("Note").fill("Too wide.")
-    page.get_by_role("dialog").get_by_role("button", name="Send back").click()
-    page.wait_for_load_state("networkidle")
-    button(page, "Sign it").click()
-    page.wait_for_load_state("networkidle")
+    with page.expect_response("**/decide"):  # "networkidle" is a past event here: it waits for nothing
+        page.get_by_role("dialog").get_by_role("button", name="Send back").click()
+    with page.expect_response("**/decide"):
+        button(page, "Sign it").click()
     assert [(b["outcome"], b.get("note")) for _, b in decided] == [("reject", "Too wide."), ("approve", None)]
 
 

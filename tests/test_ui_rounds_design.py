@@ -100,8 +100,8 @@ def test_a_round_says_what_is_next_before_and_after_the_first_change(app, browse
         expect(line).to_have_text(f"For milestone {name}. v2 is still a copy of v1.")
         assert start.count() == 0
         page.get_by_role("button", name="v2", exact=True).click()
-        start.click()
-        page.wait_for_load_state("networkidle")
+        with page.expect_response("**/design/start"):  # "networkidle" is a past event here: it waits for nothing
+            start.click()
         assert posted == ["POST"]
 
         saved_by_the_designer(tmp_path)
