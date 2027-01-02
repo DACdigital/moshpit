@@ -210,7 +210,7 @@ export function PassCard({ a, d, pid, onDone, readOnly }: { a: Approval; d: Proj
                 : a.gate === 'stuck'
                 ? <button className="btn btn-go" disabled={busy || !answer.trim()} onClick={() => go(() => api.decide(pid, a.id, 'answer', undefined, answer.trim()))}><Icon name="send" />Answer</button>
                 : !picks && <button className="btn btn-go" disabled={busy || (remember && !covers.trim())} onClick={approve}><Icon name="check" />Approve</button>}
-              <button className="btn btn-no" disabled={busy} onClick={() => setDlg('reject')}><Icon name="x" />{back ? 'Ask for changes' : 'Reject'}</button>
+              <button className="btn btn-no" disabled={busy} onClick={() => setDlg('reject')}><Icon name={back ? 'pen' : 'x'} />{back ? 'Ask for changes' : 'Reject'}</button>
               <button className="btn btn-no" disabled={busy} onClick={() => setDlg('withdraw')} title="Raised by mistake: close it with no other effect"><Icon name="undo" />Withdraw</button>
             </div>
             {canRemember && (

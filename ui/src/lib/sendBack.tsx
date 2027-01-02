@@ -20,7 +20,7 @@ export function sendsBack(a: Approval, autonomy?: string): string {
   const [who, asks] = found
   return autonomy === 'supervised' && a.configured_mode !== 'lead'
     ? `${who} and ${asks} you again.`
-    : `${who}. The new version needs approval again, and the lead agent may give it.`
+    : `${who}. The lead agent may approve the new version for you.`
 }
 
 export function ChangesDialog({ text, onOk, onCancel }: { text: string; onOk: (note: string) => void; onCancel: () => void }) {

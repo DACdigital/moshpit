@@ -168,6 +168,7 @@ def test_spec_review_asks_for_changes_in_the_same_words(serve, browser):  # noqa
     page = browser.new_page(viewport={"width": 390, "height": 844})
     try:
         page.goto(url(base_url, "spec-review"))
+        assert page.locator("article.spec-review button.btn-no use").get_attribute("href") == "#i-pen"
         page.locator("article.spec-review").get_by_role("button", name="Ask for changes").click()
         dialog = page.get_by_role("dialog", name="What should change?")
         assert AGAIN in dialog.inner_text()
@@ -191,7 +192,7 @@ def test_a_spec_card_with_no_approving_option_keeps_approve(serve, browser):  # 
         page.close()
 
 
-LEAD_MAY = "The new version needs approval again, and the lead agent may give it."
+LEAD_MAY = "The lead agent may approve the new version for you."
 WORDS = [
     ("scenarios", "spec", {"item_id": "R-9", "kind": "scenarios"}, None,
      "The PO agent changes the scenarios and asks you again."),
@@ -224,7 +225,9 @@ def test_each_card_asks_for_changes_only_where_the_work_comes_back(serve, browse
     base_url, _, _ = serve([(gate, payload)], decide=arrange)
     page, card = opened(browser, base_url, "approvals", SIZES[1])
     try:
-        card.get_by_role("button", name="Ask for changes" if says else "Reject").click()
+        button = card.get_by_role("button", name="Ask for changes" if says else "Reject")
+        assert button.locator("use").get_attribute("href") == ("#i-pen" if says else "#i-x")
+        button.click()
         dialog = page.get_by_role("dialog", name="What should change?" if says else "Reject with a note")
         if says:
             assert says in dialog.inner_text()

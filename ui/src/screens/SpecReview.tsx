@@ -42,7 +42,7 @@ function SpecCard({ it, pid, autonomy, onDone }: { it: SpecReviewItem; pid: stri
         : <p className="note">No diff found for {it.spec_path || 'this spec'}.</p>}
       <div className="acts">
         <button className="btn btn-go" disabled={busy} onClick={() => go(() => api.decide(pid, it.approval_id, 'approve'))}><Icon name="check" />Approve</button>
-        <button className="btn btn-no" disabled={busy} onClick={() => setDlg(true)}><Icon name="x" />Ask for changes</button>
+        <button className="btn btn-no" disabled={busy} onClick={() => setDlg(true)}><Icon name="pen" />Ask for changes</button>
       </div>
       {act.error && <ErrorBox error={act.error} />}
       {dlg && <ChangesDialog text={sendsBack({ gate: 'spec', payload: { kind: it.kind } } as unknown as Approval, autonomy)} onCancel={() => setDlg(false)} onOk={(n) => { setDlg(false); go(() => api.decide(pid, it.approval_id, 'reject', n)) }} />}

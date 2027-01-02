@@ -145,7 +145,7 @@ function ProposalCard({ a, d, pid, onDone, applied }: { a: Approval; d: ProjectD
         {open && (
           <div className="acts">
             <button className="btn btn-go" disabled={busy} onClick={() => setDlg('approve')}><Icon name="check" />Approve</button>
-            <button className="btn btn-no" disabled={busy} onClick={() => setDlg('reject')}><Icon name="x" />{back ? 'Ask for changes' : 'Reject'}</button>
+            <button className="btn btn-no" disabled={busy} onClick={() => setDlg('reject')}><Icon name={back ? 'pen' : 'x'} />{back ? 'Ask for changes' : 'Reject'}</button>
           </div>
         )}
         {act.error && <ErrorBox error={act.error} />}
