@@ -288,7 +288,8 @@ def test_a_turn_with_an_open_question_is_no_try(build):
     f = build
 
     async def asks(client, text, tools):
-        await tools.ask("Which database?", ["SQLite", "Postgres"], None, "outward")
+        await tools.ask("Which database?", ["SQLite", "Postgres"], None, "outward", why="The database decides the schema.",
+                        option_effects=["SQLite: one file, no server.", "Postgres: a server to run and keep up."])
 
     f.script.on["planner"] = asks
     start(f)
@@ -464,9 +465,12 @@ def test_a_planner_done_with_its_question_open_is_a_try_and_waits_for_the_answer
 
     async def asks_and_is_done(client, text, tools):
         if how == "ask":
-            await tools.ask("Which database?", ["SQLite", "Postgres"], None, "outward")
+            await tools.ask("Which database?", ["SQLite", "Postgres"], None, "outward", why="The database decides the schema.",
+                            option_effects=["SQLite: one file, no server.", "Postgres: a server to run and keep up."])
         else:
-            await tools.ask_po("Which database?", "c", ["SQLite", "Postgres"], "SQLite", True, "outward")
+            await tools.ask_po("Which database?", "c", ["SQLite", "Postgres"], "SQLite", True, "outward",
+                               why="The database decides the schema.",
+                               option_effects=["SQLite: one file, no server.", "Postgres: a server to run and keep up."])
         await tools.done("asked", [])
 
     f.script.on["planner"] = asks_and_is_done

@@ -26,7 +26,7 @@ from tests.test_ui_attached_page import open_attach, sideways
 from tests.test_ui_mobile import PHONE, browser  # noqa: F401  (browser is a fixture)
 from tests.test_ui_resume import DIST
 from tests.test_ui_start_planning import ASKED, next_with
-from tests.ui_routes import close_page, pump
+from tests.ui_routes import Held, close_page, pump
 from tests.waiting import until
 
 DESKTOP = {"width": 1280, "height": 900}
@@ -547,16 +547,15 @@ def test_the_start_button_waits_for_the_notes(browser, wish_server):
     base, e, _app = wish_server
     ctx, page = start_project(browser, base, DESKTOP)
     try:
-        held = []
-        page.route("**/notes", lambda route: held.append(route))
+        held = Held(page, "**/notes")
         page.reload()  # the card asks for the notes again: the answer waits for the test
         home_heading(page).wait_for()
         button = move(page).get_by_role("button", name="Start planning")
-        until(lambda: held, "the card asked for the notes", pump=pump(page))
+        # The frame's note count and the card each ask on mount and again 250 ms later. With all four in, the card
+        # no longer reads the answer to its first ask.
+        until(lambda: len(held) >= 4, "the frame and the card asked for the notes twice", pump=pump(page))
         assert button.is_disabled(), "the button offers a start while the notes are still loading"
-        for route in held:
-            route.continue_()
-        held.clear()
+        held.release()
         until(lambda: button.is_enabled() or None, "the button is free once the notes are in", pump=pump(page))
         wish_line(page).wait_for()
         assert WISH_TEXT in (wish_line(page).text_content() or ""), "the wish is missing after the notes load"

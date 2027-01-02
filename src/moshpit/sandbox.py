@@ -305,7 +305,8 @@ _seat_dbs: list[Path] = []   # moshpit databases, read at each call for the seat
 
 def probe_shell(argv: Sequence[str], *, env: Mapping[str, str], cwd: str, timeout: float = 10) -> str | None:
     """The stdout of moshpit's own shell running its own probe script (workers/claude.clean_shell), or None when it
-    cannot run. Not for a project command. stdin is a socket, as under the agent CLI: bash then takes itself for a
+    cannot run. workers/claude._install also runs its writer of a staged copy here, as a host process like the probe.
+    Not for a project command. stdin is a socket, as under the agent CLI: bash then takes itself for a
     remote shell and reads ~/.bashrc unless it is told not to."""
     ours, theirs = socket.socketpair()
     with ours, theirs:

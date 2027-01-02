@@ -1075,9 +1075,11 @@ def take_over(conn, bus, project_id: str, approval_id: str, *, decider_id: str) 
 
 
 def escalate(conn, bus, project_id: str, approval_id: str, *, decider_id: str, note: str,
-             for_person: str | None = None) -> dict:
+             for_person: str | None = None, plain: dict | None = None) -> dict:
     """The lead agent declines to decide. In autonomous mode the task is parked as stuck. `for_person` is moshpit's
-    own reason that only the human may decide it from now on."""
+    own reason that only the human may decide it from now on. `plain` is the question written again for the person who
+    reads it; it is stored beside the agent's own text, which is never changed (repeats, late answers and decision
+    records match on that text)."""
     a = get(conn, project_id, approval_id)
     _check_open(conn, bus, a)
     _check_lead(conn, a, decider_id)
@@ -1085,10 +1087,14 @@ def escalate(conn, bus, project_id: str, approval_id: str, *, decider_id: str, n
         raise GateError(422, "NOTE_REQUIRED", "an escalation needs the lead's recommendation")
     if a["gate"] == "proposal":  # once the lead passed it on, a change of the mode does not give it back
         for_person = for_person or "the lead passed it on"
+    add = {**a["payload"]}
+    if for_person:
+        add.update(for_person=True, human_reason=for_person)
+    if plain is not None:
+        add["plain"] = plain
     if not _update_if(conn, project_id, approval_id, {"status": "open", "mode": "lead"}, mode="human", escalated=1,
                       decision_note=note,
-                      **({"payload": db.dumps({**a["payload"], "for_person": True, "human_reason": for_person})}
-                         if for_person else {})):
+                      **({"payload": db.dumps(add)} if add != a["payload"] else {})):
         raise _too_late(approval_id)
     audit.record(conn, project_id, "escalated approval", "approval", approval_id,
                  {"note": note, **({"reason": for_person} if for_person else {})},

@@ -301,7 +301,9 @@ def test_a_question_that_is_not_one_of_a_list_tells_the_lead_nothing(build):
 
     async def waits(client, text, tools):
         if text.startswith("Task"):
-            await tools.ask("Which port?", ["80", "8080"], "80", "how")  # the run waits for this answer
+            # the run waits for this answer
+            await tools.ask("Which port?", ["80", "8080"], "80", "how", why="The port decides where the service listens.",
+                            option_effects=["80: the plain HTTP port.", "8080: a port behind a proxy."])
 
     f.script.on["backend-dev"] = waits
     f.plan_and_approve_specs(PLAN1)

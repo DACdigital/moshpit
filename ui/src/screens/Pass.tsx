@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import { api, type Approval, type ProjectDetail, WAIVE_REASON, type WaiveReason } from '../api'
 import { Avatar, Icon, RoleTag, specFor, stateOf } from '../lib/avatar'
 import { MergeChecks } from '../lib/mergeChecks'
+import { AgentWords, Options, reading } from '../lib/question'
 import { UncheckedNotes } from '../lib/unchecked'
 import { Diff, ErrorBox, NoteDialog, Time, useAction } from '../ui'
 
@@ -32,7 +33,10 @@ function plainNames(names: unknown[]): string[] {
 function summary(a: Approval): string {
   const p = a.payload || {}
   const deps = Array.isArray(p.dependency_files) ? (p.github_main ? p.dependency_files : plainNames(p.dependency_files)) : []
-  if (a.gate === 'stuck') return String(p.question || '')
+  if (a.gate === 'stuck') {
+    const q = reading(a)  // a question written for a person is the title of the card; the agent's words are folded
+    return q.plain ? '' : q.question
+  }
   if (a.gate === 'risky') return [p.tool || p.action, typeof p.input === 'string' ? p.input : p.command].filter(Boolean).join(': ')
   if (a.gate === 'phase' && Array.isArray(p.checks)) {
     const name = (c: any) => String(c.id).replace(/_/g, ' ')
@@ -76,6 +80,21 @@ export function answerText(v: unknown): string {
   return Object.entries(v).map(([q, x]) => `${q}: ${typeof x === 'string' ? x : JSON.stringify(x)}`).join('\n')
 }
 
+/** What a decided question card appends after "by …", leading dots and all, or "" when there is nothing to show.
+ *  The answer of a person is the whole story. A decision that is not a person's keeps the reason it left beside the
+ *  answer, because that answer does not say why. The recommendation of whoever escalated the question is never shown
+ *  here. Two sentences are joined with one full stop, also when a reason already ends with one. */
+export function reasonLine(a: Approval): string {
+  if (a.decider_kind === 'human' && a.answer) return `. Answer: ${answerText(a.answer)}`
+  const parts = [a.decision_note ? `Why: ${a.decision_note}` : '', a.answer ? `Answer: ${answerText(a.answer)}` : '']
+  let line = ''
+  for (const part of parts) {
+    if (!part) continue
+    line = line ? `${line}${line.endsWith('.') ? '' : '.'} ${part}` : `. ${part}`
+  }
+  return line
+}
+
 export function PassCard({ a, d, pid, onDone, readOnly }: { a: Approval; d: ProjectDetail | null; pid: string; onDone: () => void; readOnly?: boolean }) {
   const prompt = a.gate === 'role' ? a.payload?.prompt : undefined  // a proposed prompt text, not a new role
   const gate = GATE_INFO[a.gate] || { fun: a.gate, plain: a.gate, cls: 'g-pass', icon: 'ticket' }
@@ -94,7 +113,8 @@ export function PassCard({ a, d, pid, onDone, readOnly }: { a: Approval; d: Proj
   latest.current = a
   const open = a.status === 'open'
   const signs = a.gate === 'phase' && a.payload?.phase_id === 'discovery'  // signed where the text is read
-  const opts: string[] = Array.isArray(a.payload?.options) ? a.payload.options.map(String) : []
+  const r = reading(a)  // the version written for this person, or the agent's own fields
+  const title = r.plain && r.question ? r.question : a.title  // a question a person reads: not the agent's title
   const go = async (fn: () => Promise<unknown>) => { await act.run(async () => { await fn(); setSentFor(latest.current) }); onDone() }
   // From the approval itself, so it shows after a reload, in another tab and for another person.
   const notices = open || !a.decision_warning ? [] : [a.decision_warning]
@@ -106,7 +126,7 @@ export function PassCard({ a, d, pid, onDone, readOnly }: { a: Approval; d: Proj
   const coveredBy: string | undefined = a.payload?.covered_by
 
   return (
-    <article className={`pass ${open || a.merge_retry ? '' : 'done'} ${info.cls}`} aria-label={`${info.plain}: ${a.title}`}>
+    <article className={`pass ${open || a.merge_retry ? '' : 'done'} ${info.cls}`} aria-label={`${info.plain}: ${title}`}>
       <div className="strip"><span className="hole" /><Icon name={info.icon} /><span className="vt" title={info.fun}>{info.plain}</span><span className="hole" /></div>
       <div className="body">
         <div className="top2">
@@ -116,12 +136,14 @@ export function PassCard({ a, d, pid, onDone, readOnly }: { a: Approval; d: Proj
           <span title={info.plain}>{info.fun}</span>
           <span className="age"><Time ts={open ? a.created_at : a.decided_at} /></span>
         </div>
-        <div className="t">{a.title}</div>
+        <div className="t">{title}</div>
         {summary(a) && <p className="detail">{summary(a)}</p>}
+        {r.why && <p className="detail">Why it matters: {r.why}</p>}
+        {r.plain && a.gate === 'stuck' && <AgentWords a={a} />}
         {a.gate === 'merge' && a.task_id && a.payload?.evidence && (
           <p className="detail">Builder's report: {String(a.payload.evidence)}. <Link to={`/p/${pid}/outcomes?task=${encodeURIComponent(a.task_id)}`}>Read the report</Link></p>
         )}
-        {a.gate === 'stuck' && a.payload?.recommendation && <p className="detail">Agent suggests: {String(a.payload.recommendation)}</p>}
+        {a.gate === 'stuck' && !r.plain && a.payload?.recommendation && <p className="detail">Agent suggests: {String(a.payload.recommendation)}</p>}
         {notices.map((m) => <div key={m} className="note warn-note" role="alert">{m}</div>)}
         {a.merge_wait && <div className="note warn-note" role="status">{a.merge_wait.text}</div>}
         {prompt && <PromptChange a={a} d={d} />}
@@ -145,7 +167,10 @@ export function PassCard({ a, d, pid, onDone, readOnly }: { a: Approval; d: Proj
             <span className="detail" style={{ margin: 0, whiteSpace: 'pre-line' }}>
               by {coveredBy && a.decided_by === 'lead' ? `moshpit (covered by ${coveredBy})`
                 : <>{a.decider_kind === 'human' ? 'you' : a.decider_kind || 'moshpit'}{a.decided_by && a.decider_kind !== 'human' ? ` (${a.decided_by})` : ''}</>}
-              {a.decision_note ? `. Why: ${a.decision_note}` : a.answer ? `. Answer: ${answerText(a.answer)}` : '. No reason given.'}
+              {/* A question shows what the person answered, not the recommendation of whoever escalated it; a decision
+                  that is not a person's keeps the reason it left beside the answer (reasonLine). */}
+              {(a.gate === 'stuck' || a.gate === 'question') ? reasonLine(a) || '. No reason given.'
+                : a.decision_note ? `. Why: ${a.decision_note}` : a.answer ? `. Answer: ${answerText(a.answer)}` : '. No reason given.'}
             </span>
             {coveredBy && (
               <Link className="chip" to={`/p/${pid}/inbox`} title={`Answered from decision ${coveredBy}. To stop this, replace that decision in the inbox.`}>
@@ -164,7 +189,7 @@ export function PassCard({ a, d, pid, onDone, readOnly }: { a: Approval; d: Proj
           <>
             {a.gate === 'stuck' && (
               <div className="stack" style={{ marginBottom: 8 }}>
-                {opts.length > 0 && <div className="row wrap">{opts.map((o) => <button key={o} className="btn btn-no btn-sm" onClick={() => setAnswer(o)}>{o}</button>)}</div>}
+                {r.items.length > 0 && <Options a={a} answer={answer} onPick={setAnswer} />}
                 <textarea value={answer} onChange={(e) => setAnswer(e.target.value)} placeholder="Your answer" rows={2} aria-label="Your answer" style={{ background: 'var(--card-2)', color: 'var(--card-text)' }} />
               </div>
             )}
