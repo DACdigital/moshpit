@@ -30,7 +30,8 @@ END = "(end of the rules of this project)"
 
 def _shown(text: str) -> str:
     """The text with each character a person cannot see written out, so what they tick is all there is."""
-    return "".join(f"<U+{ord(c):04X}>" if c != "\n" and unseen(c) else c for c in text.replace("\r\n", "\n"))
+    text = text.removeprefix("\ufeff").replace("\r\n", "\n")  # a byte order mark says how to read, no more
+    return "".join(f"<U+{ord(c):04X}>" if c != "\n" and unseen(c) else c for c in text)
 
 
 def _block(rules: list[tuple[str, str]]) -> str:
@@ -52,6 +53,8 @@ def candidates(repo: str, branch: str) -> dict[str, dict]:
         if (mode not in _PLAIN or path.startswith(".moshpit/") or not _PATTERN.search(path)
                 or not path.isprintable() or any(map(unseen, path)) or "\ufffd" in path or len(out) >= MAX_FILES):
             continue
+        if not size.isdigit():  # git says BAD for a blob it does not have
+            raise GateError(409, "GIT_FAILED", "a file of the main branch could not be read")
         text, why = None, None
         if int(size) > MAX_FILE * 4:
             why = "too long"
