@@ -1,0 +1,42 @@
+/* The "Where next?" page. The drawings are the reference
+   (lead-notes/screens/323-existing/3-where-next-{390,1280}.png); these rules carry their shapes into the
+   app's theme. The choice bar, the direction rows and the kept list. Textareas and buttons take the global
+   styles (app.css) and built.css; only the page's own shapes live here. */
+
+/* the two ways to choose */
+.ch { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 0 0 16px; }
+.ch > button { display: flex; gap: 12px; align-items: center; text-align: left; padding: 14px 16px; border: 2px solid var(--seam-soft); border-radius: 8px; background: var(--panel); color: var(--text); font: inherit; cursor: pointer; }
+.ch > button:hover { border-color: var(--seam); }
+.ch > button[aria-pressed="true"] { border-color: var(--gold); background: rgba(232, 184, 74, .12); }
+.ch b { display: block; font-size: 16px; }
+.ch small { display: block; font-size: 14px; color: var(--text-2); }
+.ch .i { width: 22px; height: 22px; flex: none; }
+
+/* the page: the choice on the left, what is kept on the right */
+.wn { display: grid; grid-template-columns: 3fr 2fr; gap: 18px; align-items: start; }
+.wn-col { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.wn textarea { margin: 6px 0 10px; }
+
+/* a direction row: tick it to keep it as a milestone, in the order the person ticks */
+.wn-row { display: grid; grid-template-columns: 26px 1fr; gap: 12px; align-items: start; padding: 12px 0; border-top: 1px solid var(--seam-soft); cursor: pointer; }
+.wn-row input[type=checkbox] { width: 22px; height: 22px; margin: 1px 0 0; accent-color: var(--gold); cursor: pointer; }
+.wn-row b { display: block; font-size: 16px; }
+.wn-row .wy { display: block; margin: 3px 0 7px; font-size: 14px; color: var(--text-2); line-height: 1.4; }
+.mt { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.mt .sx { font-size: 13px; color: var(--text-2); }
+.wn-src { font-size: 12px; color: var(--text-2); border: 1px solid var(--seam-soft); border-radius: 999px; padding: 1px 8px; }
+
+/* the kept list and the quiet text around it */
+.mu { font-size: 14px; color: var(--text-2); }
+.ml { margin: 8px 0 0; padding-left: 20px; }
+.ml li { padding: 5px 0; font-size: 15px; }
+.ml .mu { display: block; }
+
+@media (max-width: 900px) {
+  .wn { grid-template-columns: 1fr; }
+  .ch { grid-template-columns: 1fr; }
+  .ch > button { padding: 11px; gap: 8px; min-height: 48px; }  /* the tap target */
+  .ch small { display: none; }
+  .ch b { font-size: 15px; }
+  .wn-row input[type=checkbox] { width: 24px; height: 24px; }
+}

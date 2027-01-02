@@ -29,6 +29,7 @@ import Reviews from './screens/Reviews'
 import Phones from './screens/Phones'
 import Attached from './screens/Attached'
 import Built from './screens/Built'
+import WhereNext from './screens/WhereNext'
 import './base.css'
 import './app.css'
 
@@ -49,6 +50,7 @@ createRoot(document.getElementById('root')!).render(
             <Route path="/p/:pid/approvals" element={<Approvals />} />
             <Route path="/p/:pid/spec-review" element={<SpecReview />} />
             <Route path="/p/:pid/roadmap" element={<Roadmap />} />
+            <Route path="/p/:pid/where-next" element={<WhereNext />} />
             <Route path="/p/:pid/round" element={<Round />} />
             <Route path="/p/:pid/roadmap/order" element={<OrderView />} />
             <Route path="/p/:pid/outcomes" element={<Outcomes />} />
