@@ -199,6 +199,8 @@ export default function Shell() {
   // Before the signature a project takes no write, so its pages give way to one line and the way back; notes and
   // the audit trail still work. This project's own detail decides; the overview only stands in until it arrives.
   const unsigned = pid ? (d?.id === pid ? d.unsigned : ov?.unsigned) : null
+  // A signature in another window sends no event here: the overview, read every few seconds, is what tells.
+  useEffect(() => { if (d?.id === pid && d?.unsigned && ov && !ov.unsigned) detail.reload() }, [overview]) // eslint-disable-line react-hooks/exhaustive-deps
   const keeps = useMatch('/p/:pid/notes')
   const audit = useMatch('/p/:pid/audit')
   const inboxQ = useAsync(() => (pid ? api.inbox(pid) : Promise.resolve(null)), [pid], tick)

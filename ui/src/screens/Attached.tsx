@@ -35,7 +35,7 @@ export default function Attached() {
   if ((q.loading && !d) || (rq.loading && !rq.data)) return <><PageHead title="Your project" /><Loading /></>
   if (q.error || !d) return <><PageHead title="Your project" /><ErrorBox error={q.error} /></>
   // A started project has its own home page: whoever opens the old address of the folder lands there too.
-  if (d.state === 'skipped') return <Navigate to={`/p/${d.id}`} replace />
+  if (d.state === 'skipped' || d.state === 'signed') return <Navigate to={`/p/${d.id}`} replace />
 
   const looking = d.state === 'looking'
   const reading = rq.data?.on ? rq.data : null  // null: reading is not switched on, and this page only starts
@@ -72,7 +72,7 @@ export default function Attached() {
     <>
       <PageHead title={started ? 'Reading your project' : 'Your project'} sub={`${d.name}, an existing project`} />
       {d.state === 'reading' && !open && <p className="note">moshpit is working on this folder elsewhere; this page only looks.</p>}
-      {(d.state === 'to_sign' || d.state === 'signed') && <p className="note">This folder is signed in.</p>}
+      {d.state === 'to_sign' && <p className="note">This folder is signed in.</p>}
       {rq.error && <ErrorBox error={rq.error} />}
       {over && !nothing &&
         <p><Link className="btn btn-go" to={`/attach/${d.id}/built`}>Check what was read and sign</Link></p>}

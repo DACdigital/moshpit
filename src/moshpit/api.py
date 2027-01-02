@@ -230,8 +230,8 @@ def project_detail(conn: sqlite3.Connection, pid: str, data_dir: Path | str | No
                 a["silent"] = silent[a["id"]]
     p["rule_sets"] = [{k: r[k] for k in r.keys() if k != "body"} for r in q("rule_set", "id")]  # prompt text
     p["gate_rules"] = [dict(r) for r in q("gate_rule", "level, gate")]
-    p["stopped"] = stops.line(conn, pid) or give_up_line(conn, pid, runs)
     p["unsigned"] = unsigned.waiting_row(conn, pid)  # the attached folder whose page is the way back, or None
+    p["stopped"] = stops.line(conn, pid, say_start=not p["unsigned"]) or give_up_line(conn, pid, runs)
     return p
 
 
