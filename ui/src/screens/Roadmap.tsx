@@ -85,6 +85,7 @@ export default function Roadmap() {
       <PageHead title="Roadmap" sub="Order, not dates" />
       <div className="roadmap-bar">
         <RoadmapViews pid={pid} on="timeline" />
+        {q.data?.came_with_code && <button type="button" className="btn btn-line btn-sm" onClick={() => nav(screenPath(pid, 'where-next'))}>Where next?</button>}
         {canKeep && <button type="button" className="btn btn-line btn-sm" onClick={() => setForm({ m: null })}><Icon name="plus" />Add a milestone</button>}
       </div>
       {form && <FutureForm pid={pid} m={form.m} onClose={closeForm} onSaved={() => { setForm(null); setRev((n) => n + 1) }} />}

@@ -3,8 +3,9 @@
 The page shows what moshpit found in the commit (the areas the files cut into, folded with their counts, what is left
 out, the branch and the version, the GitHub lines only where the upstream is known to be on GitHub and the first
 fetch worked, the files not committed), holds the note under "What do you want next?" and offers the one yes,
-"Start the project", which writes .moshpit/, keeps the note on the project and makes the project. After the start,
-and for whoever opens the old address of a started project, the person lands on the project's home page. Refusals (a
+"Start the project", which writes .moshpit/, keeps the note on the project and makes the project. After the start
+the person lands on the project's "Where next?" page; whoever opens the old address of a started project lands on
+the project's home page. Refusals (a
 note over the limit) show as text. Checked at phone and desktop width: no sideways scroll, the note is kept and can
 be cleared, the refusal is readable, the file lists fold and open on a click, the phone order puts the found, the
 note and Start before them, and the start keeps an unsaved note on the project's Notes page.
@@ -264,15 +265,15 @@ def test_a_start_whose_save_is_refused_shows_the_text_and_starts_nothing(browser
 
 
 @pytest.mark.parametrize("viewport", [PHONE, DESKTOP], ids=["phone", "desktop"])
-def test_starting_lands_on_the_project_home_and_the_old_address_redirects(browser, started_server, viewport):
+def test_starting_lands_on_where_next_and_the_old_address_redirects(browser, started_server, viewport):
     ctx, page = open_attach(browser, started_server, viewport, STARTED)
     try:
         page.get_by_role("heading", name="Your project").wait_for()
         found = page.get_by_role("region", name="What moshpit found")
         assert "GitHub" not in (found.text_content() or ""), "the page promises a GitHub state it cannot know"
         page.get_by_role("button", name="Start the project").click()
-        page.wait_for_url(re.compile(r"/p/" + STARTED))
-        page.get_by_role("heading", name="Old shop").wait_for()
+        page.wait_for_url(re.compile(r"/p/" + STARTED + r"/where-next"))
+        page.locator(".main").get_by_role("heading", name="Where next?").wait_for()
         assert page.get_by_role("button", name="Start the project").count() == 0, "the started project offers start again"
     finally:
         close_page(page)
@@ -549,7 +550,8 @@ def test_the_home_after_start_screenshots(browser, started_server, viewport):
     try:
         page.get_by_role("heading", name="Your project").wait_for()
         page.get_by_role("button", name="Start the project").click()
-        page.wait_for_url(re.compile(r"/p/" + STARTED))
+        page.wait_for_url(re.compile(r"/p/" + STARTED + r"/where-next"))  # starting lands on "Where next?" now
+        page.goto(f"{started_server}/#/p/{STARTED}")  # the screenshot is of the home page
         page.get_by_role("heading", name="Old shop").wait_for()
         if out:
             page.screenshot(path=str(out / f"1-home-{tag}.png"), full_page=True)

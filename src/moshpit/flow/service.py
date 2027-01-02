@@ -25,7 +25,7 @@ from moshpit import audit, commands, db, notes as feedback, prompt_edit, role_ed
 from moshpit.events import append_run_event
 from moshpit.flow.dispatcher import Dispatcher
 from moshpit.flow import known_red, merge_hold, stuck_hold
-from moshpit.flow import acceptance, advisor, attach, autopilot, built_text, buildstart, chat_apply, chat_delivery, chat_view, checks, deps, design, discovery, discovery_next, earlier, forge_flow, future, go_ahead, github_main, github_merge, github_wait, hygiene, lead_chat, merge, merge_guard, mobilecheck, next_action, order, picture_store, pictures, plan, plan_run, plan_scope, po, replan, retry, review_pictures, reviewed, rounds, scenario_change, sources, stall, start_queue, takeover, testline, waiver
+from moshpit.flow import acceptance, advisor, attach, autopilot, built_text, buildstart, chat_apply, chat_delivery, chat_view, checks, deps, design, directions, discovery, discovery_next, earlier, forge_flow, future, go_ahead, github_main, github_merge, github_wait, hygiene, lead_chat, merge, merge_guard, mobilecheck, next_action, order, picture_store, pictures, plan, plan_run, plan_scope, po, replan, retry, review_pictures, reviewed, rounds, scenario_change, sources, stall, start_queue, takeover, testline, waiver
 from moshpit.flow import evidence as task_evidence
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import FileKept, branch_sha, clean_error, git, restore_file, snapshot
@@ -1138,10 +1138,12 @@ class FlowService:
                                      for x in chk["checks"] if x["id"] != "verdict"]
         return "\n".join([*lines, "", self.next_line(c, project["id"], ("lead",))])
 
-    async def _ask_lead(self, pid: str, text: str, *, due: Callable[[], bool] | None = None) -> bool:
+    async def _ask_lead(self, pid: str, text: str, *, due: Callable[[], bool] | None = None,
+                        on_take: Callable[[str], None] | None = None) -> bool:
         """Message the live lead, or start one whose first prompt is the digest plus `text`.
         Returns True when it gave up because the lead never took the message. It writes nothing then: only a caller
-        that waits for an answer (the verdict ask) says so on the Discovery stage. `due`: as in `_deliver`."""
+        that waits for an answer (the verdict ask) says so on the Discovery stage. `due`: as in `_deliver`.
+        `on_take`: the run id once the lead took the message, for a caller that must see a run that ends silent."""
         mgr = self.get_mgr()
         for _ in range(self.max_tries):
             if due and not due():
@@ -1160,6 +1162,8 @@ class FlowService:
                     run = await mgr.start_lead(pid, prompt)
                     if run["status"] == "failed":  # such as an expired login: written as a run, nothing is raised
                         raise GateError(409, "LEAD_FAILED", "the lead run did not start")
+                    if on_take:
+                        on_take(run["id"])
                     return False
                 except RunError as e:
                     if e.code != "AGENT_BUSY":  # busy: the lead run is still starting, so wait and message it
@@ -1168,6 +1172,8 @@ class FlowService:
                 continue
             try:
                 await mgr.send_message(pid, live[0][1], text)
+                if on_take:
+                    on_take(live[0][1])
                 return False
             except RunError as e:
                 if e.code not in ("TURN_RUNNING", "SEAT_PAUSED", "RUN_NOT_ACTIVE"):
@@ -1175,9 +1181,29 @@ class FlowService:
                 await asyncio.sleep(self.poll_s)
         return True
 
-    def ask_lead_where_next(self, pid: str, message: str) -> None:
+    async def _ask_where_next(self, pid: str, message: str, request: str) -> None:
+        """Hand the person's "where next?" to the lead, and record it when the lead cannot take it: the page then
+        stops waiting and says why, instead of waiting for a lead that never answers."""
+
+        def hand(run_id: str) -> None:
+            with self.conn() as c:
+                directions.handed(c, pid, request, run_id)
+
+        def say(why: str) -> None:
+            with self.conn() as c:
+                directions.failed(c, pid, request, why)
+
+        try:
+            if await self._ask_lead(pid, message, on_take=hand):
+                say("the lead did not take the message")  # it gave up: no lead took the question
+        except GateError as ex:
+            say(ex.message)  # a refused start: the lead run did not start, or nobody was asked
+        except Exception as ex:  # anything else on the way: the page says so instead of waiting for ever
+            say(str(ex))
+
+    def ask_lead_where_next(self, pid: str, message: str, request: str) -> None:
         """Give the person's "where next?" to the lead in the background."""
-        self._spawn(self._ask_lead(pid, message), name=f"where next {pid}")
+        self._spawn(self._ask_where_next(pid, message, request), name=f"where next {pid}")
 
     def _verdict_round(self, pid: str, fix_round: int | None = None) -> int | None:
         """The fix round a verdict is wanted in, or None when none is (or no longer the round `fix_round`)."""
@@ -3624,6 +3650,7 @@ class FlowService:
         if self._chat_turns.get((pid, run_id)) == turn:
             return
         with self.conn() as c:
+            directions.turn_silent(c, pid, run_id)  # a where-next question this turn left unanswered: the wait ends
             remind = lead_chat.turn_ended(c, pid, run_id, queued)
             c.commit()
         self._chat_turns[(pid, run_id)] = turn

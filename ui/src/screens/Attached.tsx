@@ -50,7 +50,7 @@ export default function Attached() {
     // an unsaved note is saved first: the start keeps what the person wrote
     if (noteText.trim() !== (d.note ?? '')) await api.saveAttachNote(d.id, noteText)
     await api.skipAttach(d.id)
-    navigate(`/p/${d.id}`)
+    navigate(`/p/${d.id}/where-next`)
   })
 
   const uncommitted = d.folder.changed.length + d.folder.untracked.length

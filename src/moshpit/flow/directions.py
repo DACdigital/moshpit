@@ -16,10 +16,14 @@ from moshpit import audit, built_store, db
 from moshpit.events import EventBus
 from moshpit.flow import built_text, future
 from moshpit.flow.discovery import publish
+from moshpit.flow.next_action import run_failure
 from moshpit.gates.errors import GateError
+from moshpit.privacy import safe_text
 
 ASKED = "asked where next"
 WROTE = "wrote directions"
+HANDED = "handed where next"  # the lead took the question: its run id, so a run that ends without an answer is seen
+FAILED = "where next failed"  # the lead could not take the question: the reason, said in words for the page
 TOOL = "moshpit_directions_write"
 MAX_WISH = 2000
 MAX_SOURCES = 5
@@ -122,16 +126,69 @@ def write(conn: sqlite3.Connection, bus: EventBus | None, pid: str, request: str
     return f"Saved {len(kept)} for the person to pick from."
 
 
-def view(conn: sqlite3.Connection, pid: str) -> dict:
-    """The newest question and its answer. `answered` is false while the lead has not written it. Each source comes
-    with the words of the line, as it stood when the lead named it."""
+def handed(conn: sqlite3.Connection, pid: str, request: str, run_id: str) -> None:
+    """The lead took the question and its run started (or took a message): record which run holds it, so `view` can
+    see a run that ends without an answer instead of the page waiting for ever. Commits."""
+    audit.record(conn, pid, HANDED, "directions", request, {"run_id": run_id}, actor_type="moshpit",
+                 actor_id="moshpit")
+    conn.commit()
+
+
+def failed(conn: sqlite3.Connection, pid: str, request: str, reason: str) -> None:
+    """The lead could not take the question (a failed start, a run that will not answer): store one short cleaned
+    line for the page to say. Commits."""
+    reason = " ".join(safe_text(str(reason), secrets=True).split())[:200]
+    audit.record(conn, pid, FAILED, "directions", request, {"reason": reason}, actor_type="moshpit",
+                 actor_id="moshpit")
+    conn.commit()
+
+
+def turn_silent(conn: sqlite3.Connection, pid: str, run_id: str) -> None:
+    """The lead's turn ended. A run that stays alive after its turn never ends on its own, so the turn, not the run,
+    is what ends a wait: if the run that holds the newest question wrote nothing back in it, the failure is stored
+    and the page says so instead of waiting for a lead that will not answer. Said once per question."""
     asked = _latest(conn, pid, ASKED)
     if not asked:
-        return {"request": None, "wish": "", "answered": False, "directions": []}
+        return
+    request = asked[0]
+    done = _latest(conn, pid, WROTE)
+    if done and done[0] == request:
+        return  # answered: there is nothing to fail
+    taken = _latest(conn, pid, HANDED)
+    if not taken or taken[0] != request or taken[1].get("run_id") != run_id:
+        return  # this run does not hold the question
+    why = _latest(conn, pid, FAILED)
+    if why and why[0] == request:
+        return  # stored once already for this question
+    failed(conn, pid, request, "the lead wrote nothing back")
+
+
+def _run_ended(conn: sqlite3.Connection, pid: str, run_id: str) -> bool:
+    """True once the lead's run is over, whatever it ended as; a run row that is gone counts as over."""
+    row = conn.execute("SELECT status FROM run WHERE project_id = ? AND id = ?", (pid, run_id)).fetchone()
+    return row is None or row["status"] != "running"
+
+
+def view(conn: sqlite3.Connection, pid: str) -> dict:
+    """The newest question and its answer. `answered` is false while the lead has not written it. `failed` with a
+    `reason` when the lead could not answer: it refused the question, or its run ended without writing. Each source
+    comes with the words of the line, as it stood when the lead named it."""
+    asked = _latest(conn, pid, ASKED)
+    if not asked:
+        return {"request": None, "wish": "", "answered": False, "failed": False, "reason": "", "directions": []}
     request, wish = asked[0], asked[1]["wish"]
     done = _latest(conn, pid, WROTE)
     found = done[1]["directions"] if done and done[0] == request else []
+    failed, reason = False, ""
+    if not found:
+        why = _latest(conn, pid, FAILED)
+        taken = _latest(conn, pid, HANDED)
+        if why and why[0] == request:  # the lead refused the question: its own words, stored when it refused
+            failed, reason = True, why[1].get("reason", "")
+        elif taken and taken[0] == request and _run_ended(conn, pid, taken[1].get("run_id", "")):
+            failed = True  # the run is over and wrote nothing: a failure to answer, not a wait
+            reason = run_failure(conn, pid, taken[1].get("run_id")) or "the lead wrote nothing back"
     lines = {r["id"]: {"id": r["id"], "text": r["text"], "by": r["author"]} for r in conn.execute(
         "SELECT id, text, author FROM built_line WHERE project_id = ?", (pid,))}
-    return {"request": request, "wish": wish, "answered": bool(found),
+    return {"request": request, "wish": wish, "answered": bool(found), "failed": failed, "reason": reason,
             "directions": [{**d, "sources": [lines[s] for s in d["sources"] if s in lines]} for d in found]}

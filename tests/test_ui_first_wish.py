@@ -72,13 +72,14 @@ def wish_server(tmp_path, repo, monkeypatch):
 
 def start_project(browser, base, viewport, wish=WISH_TEXT):
     """The person opens the attached folder, writes the wish (when there is one) and presses "Start the project":
-    the project lands on its home page, where the "Your move" card waits."""
+    the start lands on "Where next?", and the helper goes on to the home page, where the "Your move" card waits."""
     ctx, page = open_attach(browser, base, viewport, WISH)
     page.get_by_role("heading", name="Your project").wait_for()
     if wish is not None:
         page.get_by_label("What do you want next?").fill(wish)
     page.get_by_role("button", name="Start the project").click()
-    page.wait_for_url(re.compile(r"/p/" + WISH))
+    page.wait_for_url(re.compile(r"/p/" + WISH + r"/where-next"))
+    page.goto(f"{base}/#/p/{WISH}")  # the helper's tests are about the home page and the first planning
     home_heading(page).wait_for()
     return ctx, page
 
@@ -241,7 +242,8 @@ def test_an_edited_wish_reaches_the_first_planning(browser, wish_server):
         page.get_by_text("Note saved").wait_for()
         box.fill(WISH_TEXT)  # the wish is edited before the planning starts
         page.get_by_role("button", name="Start the project").click()
-        page.wait_for_url(re.compile(r"/p/" + WISH))
+        page.wait_for_url(re.compile(r"/p/" + WISH + r"/where-next"))
+        page.goto(f"{base}/#/p/{WISH}")  # the card the test is about waits on the home page
         home_heading(page).wait_for()
         wish_line(page).wait_for()
         assert WISH_TEXT in (wish_line(page).text_content() or ""), "the card shows the wish before the edit"

@@ -216,7 +216,7 @@ export default function Built() {
               onClick={() => { setWhere('sign'); run.run(async () => {
                 await api.signBuilt(aid!, d.version)
                 refresh()
-                navigate(`/p/${aid}`)
+                navigate(`/p/${aid}/where-next`)
               }) }}><Icon name="check" />Sign it</button>
           </section>
         </div>

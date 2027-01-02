@@ -133,6 +133,13 @@ def add(conn: sqlite3.Connection, bus: EventBus, project: dict, body: Future, *,
     planned = conn.execute("SELECT 1 FROM roadmap_item WHERE project_id = ?", (pid,)).fetchone()
     if not planned and not came_with_code(conn, project["repo_path"]):
         raise GateError(409, "NO_PLAN", "there is no plan yet; keep a milestone for later once the planner has written it")
+    same = conn.execute("SELECT id FROM milestone m WHERE project_id = ? AND name = ? AND goal IS NOT NULL"
+                        " AND NOT EXISTS (SELECT 1 FROM roadmap_item i WHERE i.project_id = m.project_id AND"
+                        " i.milestone_id = m.id) AND NOT EXISTS (SELECT 1 FROM milestone_round r WHERE"
+                        " r.project_id = m.project_id AND r.milestone_id = m.id AND r.status NOT IN ('closed',"
+                        " 'dropped')) ORDER BY position LIMIT 1", (pid, body.name)).fetchone()
+    if same:  # already kept for later under this name: a double tick or a second tab keeps it once, not twice
+        return {"id": same["id"]}
     taken = {r["id"] for r in conn.execute("SELECT id FROM milestone WHERE project_id = ?", (pid,))}
     taken_numbers = [int(m.group(1)) for i in taken if (m := re.fullmatch(r"M(\d{1,6})", i))]
     number = db.next_id(conn, pid, "milestone")

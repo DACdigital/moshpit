@@ -367,7 +367,7 @@ async def ask_directions(pid: str, body: WhereNext, request: Request, c: sqlite3
     """Ask the lead "where next?", or to split `wish` into milestones. Not an MCP tool."""
     flow = _flow(request)
     asked, message = directions.ask(c, _proj(request, c, pid), body.wish, actor_id=request.app.state.actor)
-    flow.ask_lead_where_next(pid, message)
+    flow.ask_lead_where_next(pid, message, asked)
     return {"request": asked}
 
 
