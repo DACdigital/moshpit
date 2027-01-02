@@ -57,8 +57,8 @@ def test_rework_leaves_the_pull_request_ready(app):  # noqa: F811
 
 
 @needs_sandbox
-def test_a_ready_pull_request_without_an_approval_is_not_merged(app):  # noqa: F811
-    """Ready is not approved: with no approved merge gate the merge timer does not pick the task up, and it is not merged."""
+def test_a_ready_pull_request_without_an_approval_is_not_due_for_a_merge(app):  # noqa: F811
+    """Ready is not approved: with no approved merge gate the merge timer does not pick the task up; it is not due for a merge."""
     app.flow.merge_on_github = True
     app.flow.auto_merge_request = False  # no merge gate is raised: nothing approves the task
     tid = build_one(app.f)[0]
