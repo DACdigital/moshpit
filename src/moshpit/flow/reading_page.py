@@ -54,6 +54,14 @@ def _stopped(conn: sqlite3.Connection, aid: str) -> bool:
     if conn.execute("SELECT 1 FROM audit_event WHERE project_id = ? AND action = 'stopped reading' AND id > ?",
                     (aid, started["id"])).fetchone():
         return True
+    # a Kill while every reader still waited in the queue: readers were asked for and none of this start got a run
+    if conn.execute(
+            "SELECT 1 FROM start_stop WHERE project_id = ? AND scope = ? AND stopped_at >= ?"
+            " AND EXISTS (SELECT 1 FROM reading_run WHERE project_id = ?)"
+            " AND NOT EXISTS (SELECT 1 FROM reading_run x JOIN run r ON r.project_id = x.project_id AND r.id = x.run_id"
+            " WHERE x.project_id = ? AND r.started_at >= ?)",
+            (aid, stops.PROJECT, started["ts"], aid, aid, started["ts"])).fetchone():
+        return True
     # a person's stop since that start, and a reader run that ended as stopped at or after it
     return conn.execute(
         "SELECT 1 FROM reading_run x JOIN run r ON r.project_id = x.project_id AND r.id = x.run_id JOIN"

@@ -384,3 +384,16 @@ def test_a_person_who_stops_the_reader_runs_is_told_the_reading_was_stopped(old)
 
     f.until(all_over, "every reader was stopped")
     assert _view(f)["stopped"] is True
+
+
+def test_a_kill_while_every_reader_waits_is_told(old, monkeypatch):
+    f = old
+    Readers(f)
+    mgr = f.c.app.state.runs
+    monkeypatch.setattr(mgr, "_can_start", lambda entry: False)  # every run waits in the queue
+    f.ok(f.c.post(URL, json={}), 201)
+    f.until(lambda: mgr.queue, "a reader waits")
+    f.ok(f.c.post("/v1/stop-all"), 200)
+    f.until(lambda: _view(f)["state"] != "running", "the reading is over")
+    assert not _rows(f, "SELECT id FROM run WHERE project_id = ?", AID)
+    assert _view(f)["stopped"] is True
