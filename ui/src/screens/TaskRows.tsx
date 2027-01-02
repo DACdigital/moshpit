@@ -106,12 +106,14 @@ export function Rows({ view, rows, shown, phone, milestones, now, selected, sele
   useLayoutEffect(() => {
     const el = scroller.current
     const key = `${phone}`
-    if (el && opened.current !== key && Object.keys(heights).length) {
+    // Scroll only when the measured width matches the frame: a window narrowed to a phone renders one frame with
+    // the old width, and a scroll from that geometry lands past "Now" and keeps it off screen for ever.
+    if (el && viewW === el.clientWidth && opened.current !== key && Object.keys(heights).length) {
       opened.current = key
       el.scrollLeft = Math.max(0, nowX - el.clientWidth * (phone ? 0.3 : 0.5))
     }
     scrolled()
-  }, [heights, phone, width])
+  }, [heights, phone, width, viewW])
 
   // The pinned names are as wide as the box, also after a resize or a turned phone.
   const onResize = useRef(scrolled)

@@ -2,7 +2,7 @@ import type { RoadmapView } from '../api'
 
 export type TaskState = 'works now' | 'built, not checked' | 'being built' | 'waiting' | 'blocked'
 export type TaskBox = {
-  id: string; title: string; status: string; state: TaskState; col: number; lane: number; step: string
+  id: string; title: string; status: string; state: TaskState; col: number; lane: number; step: string; stepFull: string
   under: number | null; waits: string[]; item: string
 }
 export type TaskStep = { n: number | null; name: string | null; text: string; tasks: TaskBox[] }

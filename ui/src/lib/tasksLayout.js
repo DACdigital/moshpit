@@ -27,11 +27,12 @@ function stepsOf(tasks) {
 }
 
 /** The step label of a task: nothing when it covers every step of its row (then the label says nothing);
- * consecutive steps as a range, else the list ("steps 1-3, 5"). */
-function stepLabel(covers, every) {
+ * consecutive steps as a range, else the list ("steps 1-3, 5"). `full` keeps the label of a task that covers
+ * every step: the list stands it under the first step alone and needs the note. */
+function stepLabel(covers, every, full) {
   const uniq = [...new Set(covers)].sort((a, b) => a - b)
   if (!uniq.length) return ''
-  if (every.length && every.every((n) => uniq.includes(n))) return ''
+  if (!full && every.length && every.every((n) => uniq.includes(n))) return ''
   const runs = []
   for (const n of uniq) {
     const last = runs.at(-1)
@@ -112,7 +113,7 @@ export function layout(view) {
       const n = steps[i].covers
       return {
         id: t.id, title: t.title, status: t.status, state: stateOf(t, it, view.acceptance_on), col: c, lane,
-        step: stepLabel(n, every), under: steps[i].under,
+        step: stepLabel(n, every), stepFull: stepLabel(n, every, true), under: steps[i].under,
         waits: waits.get(t.id), item: it.id,
       }
     })
