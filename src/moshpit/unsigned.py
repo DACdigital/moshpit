@@ -26,15 +26,20 @@ _WAITING = "('reading', 'to_sign')"
 _OPEN = re.compile(r"/notes|/runs/[^/]+/(stop|interrupt)")
 
 
-def folder_waits(conn: sqlite3.Connection, path: str) -> bool:
-    """True when `path`, resolved, is a folder that nobody signed for, lies inside one, or belongs to the same git
-    repository: a write there would be a write into that folder or its repository."""
-    waiting = [Path(r[0]) for r in conn.execute(f"SELECT repo_path FROM attach WHERE state IN {_WAITING}")]
+def folder_waits(conn: sqlite3.Connection, path: str, own: str = "") -> str | None:
+    """What to refuse with when `path`, resolved, is a folder that nobody signed for, lies inside one, or belongs to
+    the same git repository: a write there would be a write into that folder or its repository. The text names that
+    folder; None when there is none. `own`: the attach row that is being signed or skipped, which does not count."""
+    waiting = [(r[0], Path(r[1])) for r in conn.execute(
+        f"SELECT name, repo_path FROM attach WHERE state IN {_WAITING} AND id != ?", (own,))]
     folder = Path(path)
-    if any(folder.is_relative_to(w) for w in waiting):
-        return True
-    shared = _git_dir(folder) if waiting else None
-    return shared is not None and shared in {_git_dir(w) for w in waiting}
+    found = next((w for w in waiting if folder.is_relative_to(w[1])), None)
+    shared = _git_dir(folder) if waiting and not found else None
+    if shared is not None:
+        found = next((w for w in waiting if _git_dir(w[1]) == shared), None)
+    if found is None:
+        return None
+    return f"{found[0]} in {found[1]} is not signed yet: sign its What's built or skip its reading first"
 
 
 def _git_dir(folder: Path) -> Path | None:
@@ -66,8 +71,9 @@ def refuse(conn: sqlite3.Connection, project_id: str) -> None:
 
 
 def guard_write(link: HTTPConnection) -> None:
-    """A dependency of every route of the app, so a route added later is covered too. Reads pass. A websocket of a
-    project can carry a write at any time, so each one counts as a write and no path of it is open."""
+    """A dependency of the app's FastAPI routes, also of one added later; a plain Starlette route or a mount gets no
+    dependency, so this does not see it. Reads pass. A FastAPI websocket of a project can carry a write at any time,
+    so each one counts as a write and no path of it is open."""
     pid = link.path_params.get("pid")
     if pid is None:
         return

@@ -3,14 +3,13 @@
 
 A reading is stored with a project, and an attached folder is none yet. The first start makes the project's rows from
 moshpit's own template: no file is written into the folder and git writes nothing. Every other route then knows the
-project, and nothing yet keeps them from writing into a folder that nobody signed for, so the reading stays switched
-off (`app.state.reading_on`)."""
+project; until the signature or "Skip reading" unsigned.py refuses what would write into the folder."""
 
 import sqlite3
 from pathlib import Path
 from typing import Any
 
-from moshpit import audit
+from moshpit import audit, built_store, stops
 from moshpit.flow import reading
 from moshpit.flow.areas import cut
 from moshpit.flow.attach import commit_files
@@ -42,7 +41,34 @@ def view(conn: sqlite3.Connection, aid: str, areas_before: list[tuple[str, int]]
         areas = [{"name": a["name"], "files": len(a["files"]), "state": a["state"], "opened": a["opened"]}
                  for a in reading.areas(conn, aid)]
     return {"on": True, "state": state, "areas": areas, "cost_usd": reading.spent_usd(conn, aid), "limit_usd": limit,
-            "price_usd": PRICE_USD}
+            "stored": bool(built_store.lines(conn, aid)), "stopped": _stopped(conn, aid), "price_usd": PRICE_USD}
+
+
+def _stopped(conn: sqlite3.Connection, aid: str) -> bool:
+    """True when a person stopped the last start of the reading: its stop, Kill the amps or a stop of a reader's run
+    while it went on. Read from what a person's stop records: a run that moshpit ends itself is stored as stopped too."""
+    started = conn.execute("SELECT id, ts FROM audit_event WHERE project_id = ? AND action = 'started reading'"
+                           " ORDER BY id DESC LIMIT 1", (aid,)).fetchone()
+    if started is None:
+        return False
+    if conn.execute("SELECT 1 FROM audit_event WHERE project_id = ? AND action = 'stopped reading' AND id > ?",
+                    (aid, started["id"])).fetchone():
+        return True
+    # a Kill while every reader still waited in the queue: readers were asked for and none of this start got a run
+    if conn.execute(
+            "SELECT 1 FROM start_stop WHERE project_id = ? AND scope = ? AND stopped_at >= ?"
+            " AND EXISTS (SELECT 1 FROM reading_run WHERE project_id = ?)"
+            " AND NOT EXISTS (SELECT 1 FROM reading_run x JOIN run r ON r.project_id = x.project_id AND r.id = x.run_id"
+            " WHERE x.project_id = ? AND r.started_at >= ?)",
+            (aid, stops.PROJECT, started["ts"], aid, aid, started["ts"])).fetchone():
+        return True
+    # a person's stop since that start, and a reader run that ended as stopped at or after it
+    return conn.execute(
+        "SELECT 1 FROM reading_run x JOIN run r ON r.project_id = x.project_id AND r.id = x.run_id JOIN"
+        " (SELECT stopped_at AS at, NULL AS agent FROM start_stop WHERE project_id = ? AND scope = ? UNION ALL"
+        " SELECT stopped_at, work FROM stop_work WHERE project_id = ?) s ON s.agent IS NULL OR s.agent = r.agent_id"
+        " WHERE x.project_id = ? AND r.exit_reason = 'stopped' AND s.at >= ? AND s.at <= r.ended_at",
+        (aid, stops.PROJECT, aid, aid, started["ts"])).fetchone() is not None
 
 
 def make_project(conn: sqlite3.Connection, attach: sqlite3.Row, repo: Path, types: list[str] | None,

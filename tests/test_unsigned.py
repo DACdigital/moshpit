@@ -12,7 +12,7 @@ from moshpit.runs.manager import RunError
 from tests.conftest import init_repo, run_git
 from tests.test_appraisal_writer import build  # noqa: F401
 from tests.test_control_mcp import Mcp
-from tests.test_reading_routes import AID, URL, Readers, _over, _refused, _rows, old  # noqa: F401
+from tests.test_reading_routes import AID, NAMES, URL, Readers, _over, _refused, _rows, old  # noqa: F401
 from tests.test_snapshot import _checksum
 
 P = f"/v1/projects/{AID}"
@@ -275,3 +275,31 @@ def test_a_signed_project_takes_writes(read):
     f.ok(f.c.post(f"{P}/sync"), 200)
     assert run_git(f.folder, "status", "--porcelain") == ""  # the signature committed its files
     f.before = _checksum(f.folder)  # the fixture compares with the folder as signed
+
+
+@pytest.mark.parametrize("yes", ["skip", "sign"])
+def test_the_yes_of_a_folder_inside_a_waiting_one_writes_nothing(old, yes):  # noqa: F811
+    f = old
+    Readers(f)
+    inner = init_repo(f.folder / "vendor")
+    for name in NAMES:
+        (inner / name).mkdir()
+        (inner / name / f"{name}.py").write_text(f"{name} = 1\n")
+    run_git(inner, "add", "-A")
+    run_git(inner, "commit", "-qm", "files")
+    f.ok(f.c.post("/v1/attach", json={"name": "Vendor", "repo_path": str(inner)}), 201)
+    if yes == "sign":  # read before the outer folder's reading starts
+        f.ok(f.c.post("/v1/attach/vendor/reading", json={}), 201)
+        f.until(lambda: f.c.get("/v1/attach/vendor/reading").json()["state"] == "done", "the inner one is read")
+    f.ok(f.c.post(URL, json={}), 201)
+    _over(f)
+    before = _checksum(f.folder)
+    if yes == "skip":
+        r = f.c.post("/v1/attach/vendor/skip")
+    else:
+        version = f.ok(f.c.get("/v1/attach/vendor/built"), 200)["version"]
+        r = f.c.post("/v1/attach/vendor/built/sign", json={"version": version}, headers=PAGE)
+    _refused(r, 409, CODE)
+    assert r.json()["error"]["message"] == (f"Old shop in {f.folder} is not signed yet: sign its What's built or skip "
+                                            "its reading first")  # the other folder, not the one asked about
+    assert _checksum(f.folder) == before

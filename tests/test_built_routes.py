@@ -101,7 +101,7 @@ def test_the_page_gives_the_sections_the_areas_and_the_reading(client, read):
         ("Weak spots", []), ("Questions for you", ["Is the report still used?"])]
     assert [(a["name"], a["state"], a["files"], a["opened"], len(a["lines"])) for a in body["areas"]] == [
         ("app", "read", 1, 0, 1), ("legacy", "not_read", 1, 0, 0)]
-    assert body["reading"] == {"state": "done", "spent_usd": 0.0, "limit_usd": 10.0, "on": False}
+    assert body["reading"] == {"state": "done", "spent_usd": 0.0, "limit_usd": 10.0, "on": True}
     assert lines(body)["A toy."] == {"id": "L-2", "text": "A toy.", "by": "reader", "was": None}
 
 
@@ -174,6 +174,7 @@ def _fake_start(client, monkeypatch):
 
 def test_read_this_too_starts_nothing_while_reading_is_switched_off(client, read, monkeypatch):
     calls = _fake_start(client, monkeypatch)
+    client.app.state.reading_on = False
     refused(client.post(f"{BUILT}/read", json={"areas": ["legacy"]}), "READING_OFF")
     assert calls == []
 

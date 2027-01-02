@@ -252,8 +252,8 @@ async def create_project_from(app: FastAPI, conn: sqlite3.Connection, body: Crea
         except ValueError:
             raise ApiError(422, "VALIDATION_ERROR", "invalid request",
                            [f"project_type: choose at least one type, each one of {', '.join(PROJECT_TYPE_IDS)}"])
-    if unsigned.folder_waits(conn, str(repo)):  # under another name too: its project is still not signed
-        raise ApiError(409, unsigned.CODE, unsigned.MESSAGE)
+    if why := unsigned.folder_waits(conn, str(repo)):  # under another name too: its project is still not signed
+        raise ApiError(409, unsigned.CODE, why)
     is_repo = repo.is_dir() and (repo / ".git").exists()
     if not is_repo and not body.create_repo:
         raise ApiError(400, "REPO_NOT_FOUND", f"{body.repo_path} is not a git repository")
@@ -430,9 +430,8 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
     app.include_router(rule_router)
     app.include_router(reading_router)
     app.include_router(red_accept_router)
-    # Off, and nothing in the product sets it: first a reader runs with the real CLI, and nothing but the readers
-    # may work on a project that nobody signed for (flow/reading_page.py).
-    app.state.reading_on = False
+    # A person may have an attached folder read. Until the signature only the readers work on it (unsigned.py).
+    app.state.reading_on = True
     app.state.updates_on = False  # the update of What's built after a merge: off until its page is there
     install_compare_routes(app)
     install_time_routes(app)

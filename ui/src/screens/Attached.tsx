@@ -11,12 +11,13 @@ const PHRASE: Record<string, string> = {
   picture: 'a picture', font: 'a font', link: 'a link', submodule: 'a submodule', 'lock file': 'a lock file',
 }
 
-/** The attached-folder page. An attached folder is not a project yet: this page only looks. It says what moshpit
- * found in the commit — the areas the files cut into, folded with their counts, what is left out, the branch and the
- * version, the GitHub lines only where the upstream is known to be on GitHub and the first fetch worked — keeps the
- * note, and offers the one yes, "Start the project", which writes .moshpit/, keeps the note on the project and makes
- * the project. Nothing is read from the folder and nothing of it changes before that yes; after it the person lands
- * on the project's home page. On a phone the found, the note and Start come before the file lists. */
+/** The attached-folder page, until the person says yes. It says what moshpit found in the commit — the areas the files
+ * cut into, folded with their counts, what is left out, the branch and the version, the GitHub lines only where the
+ * upstream is known to be on GitHub and the first fetch worked — keeps the note, lets the person have the folder read,
+ * and offers "Start the project" ("Skip reading" where reading is offered), which writes .moshpit/, keeps the note on
+ * the project and makes the project. Nothing of the folder changes before that or the signature of what was read; after
+ * it the person lands on the project's home page. On a phone the found, the note and Start come before the file
+ * lists. */
 export default function Attached() {
   const { aid } = useParams()
   const navigate = useNavigate()
@@ -40,6 +41,9 @@ export default function Attached() {
   const reading = rq.data?.on ? rq.data : null  // null: reading is not switched on, and this page only starts
   const open = looking || (d.state === 'reading' && reading !== null)  // before the yes
   const started = !!reading?.state
+  const over = d.state === 'reading' && started && reading?.state !== 'running'
+  const nothing = over && !reading?.stored  // nothing to sign: skipping is the way on, beside reading again
+  const someRead = !!reading?.areas?.some((a) => a.state === 'read')  // read, and no line stored from it
   const noteText = note ?? (d.note ?? '')
   const save = () => noteRun.run(async () => {
     await api.saveAttachNote(d.id, noteText)
@@ -70,7 +74,7 @@ export default function Attached() {
       {d.state === 'reading' && !open && <p className="note">moshpit is working on this folder elsewhere; this page only looks.</p>}
       {(d.state === 'to_sign' || d.state === 'signed') && <p className="note">This folder is signed in.</p>}
       {rq.error && <ErrorBox error={rq.error} />}
-      {d.state === 'reading' && started && reading?.state !== 'running' &&
+      {over && !nothing &&
         <p><Link className="btn btn-go" to={`/attach/${d.id}/built`}>Check what was read and sign</Link></p>}
 
       <div className="attach">
@@ -137,8 +141,8 @@ export default function Attached() {
               <button className="btn btn-go" disabled={noteRun.busy || noteText.trim() === (d.note ?? '')} onClick={save}>Save note</button>
             </section>
 
-            {!started && <section className="panel attach-start" aria-label="Start">
-              <h2>{reading ? 'I know this project' : 'Start'}</h2>
+            {(!started || nothing) && <section className="panel attach-start" aria-label="Start">
+              <h2>{nothing ? (someRead ? 'Nothing to sign' : 'Nothing was read') : reading ? 'I know this project' : 'Start'}</h2>
               <p>moshpit starts without reading the whole project. The agents read only the part they change. This adds a
                 .moshpit folder to your project and commits it. If the project has no git name yet, moshpit sets one for it.</p>
               {skipRun.error && <p className="errbox" role="alert">{skipRun.error}</p>}

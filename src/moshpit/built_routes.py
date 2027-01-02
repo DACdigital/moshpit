@@ -3,7 +3,7 @@ answers, "Read this too", "Sign it" and, for a text that an update offers, "Take
 
 The project rows must be there already: a reading makes them, and nothing here does. Every write takes moshpit's own
 page or a signed-in phone, and no agent tool or MCP tool offers one. "Read this too" starts runs only while
-`app.state.reading_on` is true; nothing in the product sets it yet."""
+`app.state.reading_on` is true."""
 
 import sqlite3
 
@@ -225,7 +225,7 @@ async def sign(aid: str, body: Sign, request: Request, conn: sqlite3.Connection 
     groups = built_store.lines(conn, aid)
     if not groups:
         raise GateError(409, "NOTHING_TO_SIGN", "nothing was read: read an area, or skip the reading")
-    repo = ready_to_write(request, row, advice="remove .moshpit/, commit that if it was committed, and sign again")
+    repo = ready_to_write(conn, request, row, advice="remove .moshpit/, commit that if it was committed, and sign again")
     write_files(request, row, repo, built=built_text.page_file(groups, read["commit_sha"]),
                 retry="remove .moshpit/ and sign again")
     actor = request.app.state.actor

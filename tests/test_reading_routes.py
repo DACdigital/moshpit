@@ -93,8 +93,8 @@ def test_switched_off_nothing_starts(old):
     assert not _rows(f, "SELECT id FROM project WHERE id = ?", AID)
 
 
-def test_a_new_app_has_the_reading_switched_off(build):  # noqa: F811
-    assert build.c.app.state.reading_on is False
+def test_a_new_app_has_the_reading_switched_on(build):  # noqa: F811
+    assert build.c.app.state.reading_on is True
 
 
 def test_before_the_start_the_page_gets_the_areas_and_the_prices(old):
@@ -282,3 +282,118 @@ def test_the_note_can_be_written_while_the_project_is_read(old):
 def test_a_reading_of_an_unknown_folder_is_not_found(old):
     _refused(old.c.get("/v1/attach/nothing/reading"), 404, "ATTACH_NOT_FOUND")
     _refused(old.c.post("/v1/attach/nothing/reading/stop"), 404, "ATTACH_NOT_FOUND")
+
+
+@pytest.mark.parametrize("how", ["stop", "stop-all", "no report"])
+def test_a_reading_that_stored_no_line_can_be_skipped(old, how):
+    f = old
+    agents = Readers(f, held=how != "no report")
+    if how == "no report":  # every reader ends without a report
+        async def silent(client, text, run_tools):
+            pass
+
+        f.script.on["code-reader"] = silent
+    f.ok(f.c.post(URL, json={}), 201)
+    if how == "stop":
+        f.until(lambda: agents.names, "a reader works")
+        f.ok(f.c.post(f"{URL}/stop"), 200)
+    elif how == "stop-all":
+        f.until(lambda: agents.names, "a reader works")
+        f.ok(f.c.post("/v1/stop-all"), 200)
+    f.until(lambda: _view(f)["state"] != "running", "the reading is over")
+    assert _view(f)["stored"] is False
+    assert _view(f)["stopped"] is (how != "no report")  # the only reason for the end that the page names
+    f.ok(f.c.post(f"/v1/attach/{AID}/skip"), 201)
+    assert _rows(f, "SELECT state FROM attach WHERE id = ?", AID) == [("skipped",)]
+    assert _rows(f, "SELECT current_phase FROM project WHERE id = ?", AID) == [("build",)]
+    assert (f.folder / ".moshpit").is_dir()
+
+
+def test_a_reading_that_runs_or_stored_a_line_is_not_skipped(old):
+    f = old
+    agents = Readers(f, held=True)
+    f.ok(f.c.post(URL, json={}), 201)
+    _refused(f.c.post(f"/v1/attach/{AID}/skip"), 409, "ATTACH_STATE")
+    agents.release()
+    assert _over(f)["stored"] is True
+    _refused(f.c.post(f"/v1/attach/{AID}/skip"), 409, "ATTACH_STATE")
+    assert not (f.folder / ".moshpit").exists()
+
+
+def _starts_fail_from(f, monkeypatch, nth):
+    """The `nth` start of a reader and every later one fails, as with no seat free to it."""
+    mgr, calls = f.c.app.state.runs, []
+    real = mgr.start_phase_run
+
+    async def start(*args, **kwargs):
+        calls.append(args)
+        return {"status": "failed"} if len(calls) >= nth else await real(*args, **kwargs)
+
+    monkeypatch.setattr(mgr, "start_phase_run", start)
+
+
+def test_a_failed_start_is_not_told_as_a_stop(old, monkeypatch):
+    f = old
+    Readers(f, held=True)
+    _starts_fail_from(f, monkeypatch, 2)  # while the first reader works: moshpit ends it itself
+    f.ok(f.c.post(URL, json={}), 201)
+    f.until(lambda: _view(f)["state"] != "running", "the reading is over")
+    assert _rows(f, "SELECT exit_reason FROM run WHERE project_id = ?", AID) == [("stopped",)]
+    assert _view(f)["stopped"] is False
+
+
+def test_a_stop_before_a_retry_that_failed_is_not_told(old, monkeypatch):
+    f = old
+    agents = Readers(f, held=True)
+    f.ok(f.c.post(URL, json={}), 201)
+    f.until(lambda: agents.names, "a reader works")
+    f.ok(f.c.post(f"{URL}/stop"), 200)
+    _over(f, "stopped")
+    _starts_fail_from(f, monkeypatch, 1)
+    f.ok(f.c.post(URL, json={}), 201)
+    f.until(lambda: _view(f)["state"] != "running", "the retry is over")
+    assert _view(f)["stopped"] is False
+
+
+def test_a_stop_of_everything_after_the_reading_is_not_told(old):
+    f = old
+
+    async def silent(client, text, run_tools):
+        pass
+
+    f.script.on["code-reader"] = silent
+    f.ok(f.c.post(URL, json={}), 201)
+    _over(f)
+    f.ok(f.c.post("/v1/stop-all"), 200)
+    assert _view(f)["stopped"] is False
+
+
+def test_a_person_who_stops_the_reader_runs_is_told_the_reading_was_stopped(old):
+    f = old
+    agents = Readers(f, held=True)
+    f.ok(f.c.post(URL, json={}), 201)
+    f.until(lambda: len(agents.names) == readers.AT_ONCE, "the readers work")
+    stopped = set()
+
+    def all_over():
+        for (run,) in _rows(f, "SELECT id FROM run WHERE project_id = ? AND status = 'running'", AID):
+            if run not in stopped:
+                f.ok(f.c.post(f"/v1/projects/{AID}/runs/{run}/stop", json={}), 202)
+                stopped.add(run)
+        return _view(f)["state"] != "running"
+
+    f.until(all_over, "every reader was stopped")
+    assert _view(f)["stopped"] is True
+
+
+def test_a_kill_while_every_reader_waits_is_told(old, monkeypatch):
+    f = old
+    Readers(f)
+    mgr = f.c.app.state.runs
+    monkeypatch.setattr(mgr, "_can_start", lambda entry: False)  # every run waits in the queue
+    f.ok(f.c.post(URL, json={}), 201)
+    f.until(lambda: mgr.queue, "a reader waits")
+    f.ok(f.c.post("/v1/stop-all"), 200)
+    f.until(lambda: _view(f)["state"] != "running", "the reading is over")
+    assert not _rows(f, "SELECT id FROM run WHERE project_id = ?", AID)
+    assert _view(f)["stopped"] is True

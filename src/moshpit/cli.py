@@ -309,8 +309,8 @@ def main(argv: list[str] | None = None) -> int:
         if path.exists():
             db.init_db(path)
             with contextlib.closing(db.connect(path)) as c:
-                if unsigned.folder_waits(c, str(repo)):  # before anything is written into the folder
-                    return _no(unsigned.MESSAGE)
+                if why := unsigned.folder_waits(c, str(repo)):  # before anything is written into the folder
+                    return _no(why)
         if not (repo / ".moshpit").exists():
             branch = init_branch(repo)  # before anything is written or committed
             name = args.name or repo.name

@@ -1,6 +1,6 @@
 """The first reading of an attached folder on its page: its state, a person's start and a person's stop.
 
-Switched off (`app.state.reading_on`), nothing starts: see flow/reading_page.py for what has to come first."""
+With `app.state.reading_on` false nothing starts; a stop is still taken."""
 
 import asyncio
 import json

@@ -119,6 +119,7 @@ def change_field(page, section):
 def test_a_person_corrects_answers_and_signs(opened, site, viewport):
     from playwright.sync_api import expect
 
+    site.app.state.reading_on = False
     page = opened(viewport)
     expect(page.get_by_role("heading", name="What’s built", exact=True)).to_be_visible()
     for section in ("What it is", "What works today", "Parts", "Run and test", "Weak spots", "Questions for you"):
