@@ -271,7 +271,7 @@ def test_a_review_of_a_signed_project_is_given_the_touched_areas(f):
     assert PAY not in prompts[0]
 
 
-@pytest.mark.parametrize("state, offered", [("signed", True), ("to_sign", False)])
+@pytest.mark.parametrize("state, offered", [("signed", True), ("looking", False)])  # 'to_sign' starts no run at all
 def test_a_run_of_a_signed_project_can_read_an_area(f, state, offered):
     got = []
 
