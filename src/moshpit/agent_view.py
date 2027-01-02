@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from moshpit import models
+from moshpit.flow import project_rules
 from moshpit.integrations.config import ConfigError
 from moshpit.privacy import TEXT_CAP, safe_text
 from moshpit.runs import merge_commands
@@ -62,7 +63,7 @@ def detail(conn: sqlite3.Connection, data_dir: Path | str | None, project: sqlit
     agent = dict(row)
     role = dict(conn.execute("SELECT * FROM role WHERE project_id = ? AND id = ?", (pid, agent["role_id"])).fetchone())
     setup = resolve_setup(role, agent)
-    rules = rule_bodies(conn, pid, setup["rule_sets"])
+    rules = rule_bodies(conn, pid, setup["rule_sets"]) + project_rules.bodies(conn, pid, role["id"])
     run = conn.execute("SELECT * FROM run WHERE project_id = ? AND agent_id = ? ORDER BY created_at DESC, rowid DESC"
                        " LIMIT 1", (pid, agent_id)).fetchone()
     limits = {**setup["budget"], **setup["context"]}

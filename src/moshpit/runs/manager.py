@@ -31,7 +31,7 @@ from moshpit.marks import from_person, unmark
 from moshpit.events import EventBus, append_run_event
 from moshpit.flow import evidence as task_evidence
 from moshpit.flow import browser as browser_driver
-from moshpit.flow import built_text, chat_card, directions, hygiene, lead_chat, mobilecheck, retry, stall, start_queue, team_findings
+from moshpit.flow import built_text, chat_card, directions, hygiene, lead_chat, mobilecheck, project_rules, retry, stall, start_queue, team_findings
 from moshpit.flow import built_update
 from moshpit.flow import reading as stored_reading
 from moshpit.flow import snapshot as commit_copy
@@ -2083,7 +2083,7 @@ class RunManager:
             repo = Path(project["repo_path"])
             baseline = self._cost_baseline(c, e.resume_session_id) if e.resume_session_id else 0.0
             denied = deny_read(c, dict(project), self.data_dir)
-            rules = rule_bodies(c, e.project_id, setup["rule_sets"])
+            rules = rule_bodies(c, e.project_id, setup["rule_sets"]) + project_rules.bodies(c, e.project_id, role["id"])
             merging: list[str] = []
             folder = task.get("worktree_path") if task else None
             if folder and Path(folder).resolve() != Path(project["repo_path"]).resolve():  # never the main folder
