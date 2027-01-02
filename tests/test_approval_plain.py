@@ -88,6 +88,7 @@ def test_two_options_that_read_the_same_are_refused(engine, options):  # noqa: F
 def test_an_approval_moved_back_to_the_lead_loses_the_options_written_before(engine):  # noqa: F811
     a = approval(engine, "spec", SPEC)
     lead_escalates(engine, a["id"], REC, **FIELDS, as_proposed=AS_IS)
+    assert "plain" in row(engine, a)["payload"]
     for mode in ("supervised", "autonomous"):
         autonomy.set_autonomy(engine.conn, engine.bus, "demo", mode, actor_id="po")
     moved = row(engine, a)
