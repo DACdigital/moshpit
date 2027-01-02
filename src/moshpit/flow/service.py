@@ -2639,7 +2639,8 @@ class FlowService:
             self._look_at_github(pid)
 
     def ready_held(self, pid: str, tid: str) -> None:
-        """Take the pull request out of draft if the merge gate is open, in the background. Refused by a stop: a held step."""
+        """Take the pull request out of draft when the task is at review, in the background. Refused by a stop: a held
+        step."""
         self._spawn(self._ready(pid, tid), ("ready_held", [pid, tid]))
 
     async def _at_merge_gate(self, pid: str, tid: str) -> None:
@@ -2666,24 +2667,8 @@ class FlowService:
         task = tasks.get(c, project["id"], tid)
         if task["status"] != "building":
             return
-        if forge_flow.gets_pr(c, project):  # never taken back: the settings can change while the task is built
+        if forge_flow.gets_pr(c, project):  # the task merges on GitHub from now on; a ready pull request is never taken back
             c.execute("UPDATE task SET merges_on_github = 1 WHERE project_id = ? AND id = ?", (project["id"], tid))
-        # rework; at pr_open a "ready" call can still be running, so draft_again looks again after it
-        if task["pr_number"] and task["forge_state"] in ("pr_open", "pr_ready"):
-            self._later(self.draft_again, project["id"], tid)
-
-    async def draft_again(self, pid: str, tid: str) -> None:
-        def work() -> dict | None:
-            with self.conn() as c:
-                try:
-                    out = forge_flow.draft_again(c, self.project(c, pid), tid, runner=self._run_unless_stopped(pid, tid))
-                except forge.Stopped:
-                    return None  # the task is at pr_open already: the next gate takes it out of draft, which is fine
-                return tasks.get(c, pid, tid) if out else None
-        async with self._push_locks[pid]:  # one at a time with the other calls for this pull request
-            task = await asyncio.to_thread(work)
-        if task:
-            tasks.publish_task(self.bus, pid, task)
 
     # GitHub's main ---------------------------------------------------------------------------
 

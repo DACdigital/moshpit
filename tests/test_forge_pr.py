@@ -283,6 +283,8 @@ def test_flow_mark_ready(env, row):
 
 def test_flow_ready_for_review_needs_no_merge_gate(env, row):
     """The pull request leaves draft when the task is handed over for review; no merge gate is needed at all."""
+    env.conn.execute("UPDATE project SET autonomy = 'autonomous' WHERE id = 'p'")  # a project that opens pull requests
+    env.conn.commit()
     forge_flow.ensure_pr(env.conn, env.project, row(), runner=env.gh)
     env.conn.execute("UPDATE task SET status = 'review' WHERE id = 'T-1'")
     env.conn.commit()
@@ -294,6 +296,8 @@ def test_flow_ready_for_review_needs_no_merge_gate(env, row):
 
 def test_flow_ready_for_review_of_a_task_back_at_the_builder_is_no(env, row):
     """A ready pull request stays ready when the task goes back to its builder; the ready step does nothing then."""
+    env.conn.execute("UPDATE project SET autonomy = 'autonomous' WHERE id = 'p'")  # a project that opens pull requests
+    env.conn.commit()
     forge_flow.ensure_pr(env.conn, env.project, row(), runner=env.gh)
     env.conn.execute("UPDATE task SET status = 'review'")
     env.conn.commit()

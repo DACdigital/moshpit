@@ -309,7 +309,7 @@ def asked_first(runner: Runner, ask: Callable[[], None]) -> Runner:
 
 # The only flags and `-f`/`-F` field names in use. Anything else is refused, in whatever form it is written.
 _FLAGS = {"-", "-f", "-F", "-H", "-R", "--method", "--input", "--paginate", "--slurp", "--hostname", "--head", "--state",
-          "--json", "--limit", "--undo"}
+          "--json", "--limit"}
 _FIELDS = {"owner", "name", "pr", "after", "query", "id"}
 _QUERY_TEXT = re.compile(r"[?&](?:body|title|description|message|commit_message)(?:\[\])?=")
 
@@ -681,9 +681,6 @@ class GitHubPulls:
     def mark_ready(self, number: int) -> None:
         self._gh("pr", "ready", str(number), "-R", self.repo)
 
-    def mark_draft(self, number: int) -> None:
-        self._gh("pr", "ready", str(number), "--undo", "-R", self.repo)
-
 
 def _audit_pr(conn, project: dict, task: dict, step: str, outcome: str, reason: str) -> None:
     action = "forge pr text" if step == "text" else "forge pr"  # the page reads the last "forge pr" row
@@ -778,11 +775,3 @@ def mark_ready(conn, project: dict, task: dict, cfg, number: int, *, runner: Run
             raise
         return {"number": number}
     return _guarded(conn, project, task, cfg, "ready", runner, call, lambda got: "marked ready")
-
-
-def mark_draft(conn, project: dict, task: dict, cfg, number: int, *, runner: Runner = default_runner) -> dict:
-    """Put the pull request back to draft. Returns {ok: True, number} or {ok: False, kind, reason}, as `mark_ready`."""
-    def call(gh: GitHubPulls) -> dict:
-        gh.mark_draft(number)
-        return {"number": number}
-    return _guarded(conn, project, task, cfg, "draft", runner, call, lambda got: "back to draft")
