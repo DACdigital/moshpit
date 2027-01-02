@@ -73,7 +73,7 @@ def test_a_pull_request_that_a_person_reopened_is_readied_again(p):  # noqa: F81
 def test_a_builder_that_starts_again_takes_it_back_to_draft(app, on):  # noqa: F811
     app.flow.merge_on_github = on
     tid = build_one(app.f)[0]
-    app.f.until(lambda: app.state(tid) == "pr_ready", "ready")
+    app.ready(tid)
     app.idle()
     gate_id = app.f.sql("SELECT id FROM approval WHERE gate = 'merge'")[0]["id"]
     app.f.script.on["backend-dev"] = noop  # the rework does not report done: the task stays with its builder
@@ -90,7 +90,7 @@ def test_a_builder_that_starts_again_takes_it_back_to_draft(app, on):  # noqa: F
 def test_a_stop_during_the_way_back_to_draft_is_quiet(app, caplog):  # noqa: F811
     app.flow.merge_on_github = True
     tid = build_one(app.f)[0]
-    app.f.until(lambda: app.state(tid) == "pr_ready", "ready")
+    app.ready(tid)
     app.idle()
     with app.flow.conn() as c:
         c.execute("UPDATE task SET status = 'building'")
@@ -128,7 +128,7 @@ def approved_at_the_gate(app, on):  # noqa: F811
     """A task built with the switch `on`, at its open merge gate. Returns (task id, gate id)."""
     app.flow.merge_on_github = on
     tid = build_one(app.f)[0]
-    app.f.until(lambda: app.state(tid) == "pr_ready", "ready")
+    app.ready(tid)
     app.idle()
     return tid, app.f.sql("SELECT id FROM approval WHERE gate = 'merge'")[0]["id"]
 
@@ -199,7 +199,7 @@ def test_only_a_build_start_records_how_a_task_merges(app):  # noqa: F811
 def test_rework_that_starts_while_the_ready_call_runs_is_taken_back_after_it(app):  # noqa: F811
     app.flow.merge_on_github = True
     tid = build_one(app.f)[0]
-    app.f.until(lambda: app.state(tid) == "pr_ready", "ready")
+    app.ready(tid)
     app.idle()
 
     def write(sql):
