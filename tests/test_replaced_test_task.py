@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from moshpit import audit, stops
+from moshpit import audit, db, stops
 from moshpit.flow import next_action, plan
 from moshpit.gates import tasks
 from tests.test_acceptance_earlier import two_items  # noqa: F401 - the fixture
@@ -166,3 +166,12 @@ def test_a_later_item_that_waits_for_the_closed_one_starts_after_the_repair(left
     with left.c.app.state.flow.conn() as c:
         assert plan.task_hold(c, "demo", tasks.get(c, "demo", "T-66")) == []
     left.until(lambda: left.task("T-66")["status"] != "ready", "T-66 starts")
+
+
+@pytest.mark.parametrize("paused", [False, True], ids=["stop all", "stop all, paused"])
+def test_a_stop_of_the_project_keeps_the_test_task(left, paused):
+    run(left, "INSERT INTO start_stop (project_id, scope, stopped_at) VALUES ('demo', ?, ?)", stops.PROJECT, db.now())
+    if paused:
+        run(left, "INSERT OR REPLACE INTO dispatch_state (project_id, paused_at) VALUES ('demo', 'now')")
+    check(left)
+    assert left.task("T-64")["status"] == "review"
