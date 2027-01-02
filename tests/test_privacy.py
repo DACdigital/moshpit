@@ -347,8 +347,7 @@ def test_an_env_name_in_a_code_span_keeps_the_text_after_the_span(text, shown):
     ("``DB_SEED=` cd9` ok", "``DB_SEED=<secret> ok"),
     ("DB_SEED=`ab cd` ok", "DB_SEED=<secret> ok"),
     ("DB_SEED=ab`, ok", "DB_SEED=<secret> ok"),
-], ids=["a backtick inside, no span", "a backtick inside, in a span", "a backtick-quoted value in a span",
-        "a double quote in a span", "a single quote in a span", "a backslash in a span", "a double backtick span",
-        "a backtick-quoted value", "a backtick at the end, no span"])
+], ids=["inside-no-span", "inside-in-span", "quoted-in-span", "double-quote", "single-quote", "backslash",
+        "double-backtick", "backtick-quoted", "at-end-no-span"])
 def test_an_env_value_that_only_looks_like_the_end_of_a_code_span_stays_hidden(text, shown):
     assert privacy.safe_text(text, secrets=True) == shown
