@@ -40,7 +40,8 @@ def given(database, role="backend-dev"):  # noqa: F811
 
 
 def test_the_instruction_files_of_the_main_branch_are_listed(client, code, read):  # noqa: F811
-    for path in ("CLAUDE.md", "sub/AGENTS.md", ".cursor/rules/style.mdc", "notes.md", ".claude/settings.json"):
+    for path in ("CLAUDE.md", "sub/AGENTS.md", ".cursor/rules/style.mdc", "notes.md", ".claude/settings.json",
+                 ".moshpit/CLAUDE.md"):
         commit(code, path, f"text of {path}\n")
     (code / "GEMINI.md").symlink_to("CLAUDE.md")
     run_git(code, "add", "GEMINI.md")
@@ -95,8 +96,9 @@ def test_a_file_that_is_too_long_or_no_text_cannot_be_ticked(client, database, c
     (code / "AGENTS.md").write_bytes(b"\xff\xfe\x00")
     run_git(code, "add", "AGENTS.md")
     run_git(code, "commit", "-q", "-m", "bytes")
+    commit(code, "GEMINI.md", "a\0b\n")  # UTF-8, and still no text
     files = listed(client)
-    assert all(files[p]["why"] and files[p]["text"] is None for p in ("CLAUDE.md", "AGENTS.md"))
+    assert all(files[p]["why"] and files[p]["text"] is None for p in ("CLAUDE.md", "AGENTS.md", "GEMINI.md"))
     tick(client, "CLAUDE.md", status=409)
 
 
@@ -113,6 +115,8 @@ def test_only_moshpits_own_page_may_accept(client, database, code, read):  # noq
     sha = listed(client)["CLAUDE.md"]["sha"]
     refused(client.post(RULES, json={"files": [{"path": "CLAUDE.md", "sha": sha}]},
                         headers={"sec-fetch-site": "cross-site"}), "FOREIGN_ORIGIN", 403)
+    del client.headers["sec-fetch-site"]  # a program, not a browser: neither header
+    refused(client.post(RULES, json={"files": [{"path": "CLAUDE.md", "sha": sha}]}), "FOREIGN_ORIGIN", 403)
     assert given(database) == ""
 
 
