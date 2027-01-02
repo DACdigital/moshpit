@@ -25,7 +25,7 @@ from moshpit import audit, commands, db, notes as feedback, prompt_edit, role_ed
 from moshpit.events import append_run_event
 from moshpit.flow.dispatcher import Dispatcher
 from moshpit.flow import known_red, merge_hold, stuck_hold
-from moshpit.flow import acceptance, advisor, attach, autopilot, built_text, buildstart, chat_apply, chat_delivery, chat_view, checks, deps, design, discovery, discovery_next, earlier, forge_flow, future, github_main, github_merge, github_wait, hygiene, lead_chat, merge, merge_guard, mobilecheck, next_action, order, picture_store, pictures, plan, plan_run, plan_scope, po, replan, retry, review_pictures, reviewed, rounds, scenario_change, sources, stall, start_queue, takeover, testline, waiver
+from moshpit.flow import acceptance, advisor, attach, autopilot, built_text, buildstart, chat_apply, chat_delivery, chat_view, checks, deps, design, discovery, discovery_next, earlier, forge_flow, future, go_ahead, github_main, github_merge, github_wait, hygiene, lead_chat, merge, merge_guard, mobilecheck, next_action, order, picture_store, pictures, plan, plan_run, plan_scope, po, replan, retry, review_pictures, reviewed, rounds, scenario_change, sources, stall, start_queue, takeover, testline, waiver
 from moshpit.flow import evidence as task_evidence
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import FileKept, branch_sha, clean_error, git, restore_file, snapshot
@@ -1649,6 +1649,11 @@ class FlowService:
             c.commit()
         del self._uncounted[pid]
 
+    def kick_go_ahead(self, pid: str) -> None:
+        """A go-ahead was given: the lead may be told at once. Safe from a worker thread."""
+        if autopilot.AUTOPILOT:
+            self._later(self._advance, pid)
+
     async def go_on(self) -> None:
         """Every autonomous project takes its next step, each apart. Safe to call at any time and again."""
         if not autopilot.AUTOPILOT:
@@ -2023,31 +2028,46 @@ class FlowService:
 
     # the round of a milestone kept for later -------------------------------------------------
 
-    async def start_milestone(self, pid: str, mid: str) -> dict:
-        """A person's go-ahead for a kept milestone: open its round and start the analyst."""
+    async def lead_start_milestone(self, pid: str, agent_id: str, mid: str) -> dict:
+        """The lead's start, with a person's go-ahead: a stop, a pause and Kill hold it as they hold moshpit's own."""
+        with stops.by_moshpit():
+            return await self.start_milestone(pid, mid, lead=agent_id)
+
+    async def start_milestone(self, pid: str, mid: str, *, lead: str | None = None) -> dict:
+        """A person's start of a kept milestone, or the `lead`'s with their go-ahead: open its round and start the
+        analyst. Either uses the go-ahead up."""
+        used: list[str | None] = []
         with self.conn() as c:
-            number, prompt = self.open_milestone(c, pid, mid)
+            number, prompt = self.open_milestone(c, pid, mid, lead=lead, used=used)
         try:
             run = await self._start_round(pid, "analyst", prompt, number)
         except BaseException:
             with self.conn() as c:
                 rounds.forget(c, pid, number)
+                go_ahead.give_back(c, pid, mid, used[0])
                 c.commit()
             raise
         publish(self.bus, pid, "plan", event="milestones")
         return run
 
-    def open_milestone(self, c, pid: str, mid: str) -> tuple[int, str]:
-        """The checks and the new round in one step under the write lock: (number, the analyst's prompt). Commits."""
+    def open_milestone(self, c, pid: str, mid: str, *, lead: str | None = None,
+                       used: list | None = None) -> tuple[int, str]:
+        """The checks and the new round in one step under the write lock: (number, the analyst's prompt). Commits.
+        `used` gets the go-ahead this start takes."""
         db.begin_write(c)  # two starts at once: the second sees the first
         p = self.project(c, pid)
         self.require_phase(p, "build")
+        if lead:
+            go_ahead.check(c, p, mid)
         future.only_kept(c, pid, mid)
         mgr = self.get_mgr()
         runs = [r for (project, r) in mgr.live if project == pid] + list(mgr.pending_runs(pid))
         if any(m["id"] == mid for r in runs for m in future.told(c, pid, r)):
             raise GateError(409, "MILESTONE_BEING_PLANNED", f"a planner was told to plan {mid}; wait until it is done")
-        number = rounds.create(c, p, mid, self.actor)
+        number = rounds.create(c, p, mid, lead or self.actor, actor_type="agent" if lead else "human")
+        taken = go_ahead.take(c, pid, mid)
+        if used is not None:
+            used.append(taken)
         prompt = rounds.analyst_prompt(c, p, mid)
         c.commit()
         return number, prompt
@@ -3695,8 +3715,11 @@ class FlowService:
         queue, the second time it is marked stuck. Runs at server start, when the last live run ends and when a stop is lifted; never on a timer."""
         with self.conn() as c:
             held = [r[0] for r in c.execute("SELECT DISTINCT project_id FROM merge_hold")]
+            replaced = [r[0] for r in c.execute("SELECT DISTINCT project_id FROM scenario_change WHERE status = 'merged'")]
         for pid in held:
             await self.release_holds(pid)
+        for pid in replaced:
+            self._close_replaced(pid)  # also what an earlier server left behind
         async with self._stall_lock:
             self.stall_passes += 1
             mgr = self.get_mgr()
@@ -4180,6 +4203,7 @@ class FlowService:
         stuck keeps the hold; the lead is told once, with what it can do. A stuck task whose files the approved orders
         of the held task cover is cancelled first (flow/stuck_hold.py)."""
         self._replace_stuck(pid)
+        self._close_replaced(pid)  # after a merge: a replaced task's test task has nothing left to wait for
         ask, tell = [], []
         with self.conn() as c:
             db.begin_write(c)  # two calls must not both ask
@@ -4225,10 +4249,7 @@ class FlowService:
                 tid, until = h["task_id"], h["waits_for"]
                 if merge_hold.held(c, pid).get(tid) != until or not (by := stuck_hold.replaced_by(c, p, tid, until)):
                     continue
-                busy = (until in self.get_mgr().active_task_ids(pid) or (pid, until) in self.checking
-                        or (pid, until) in self.inflight
-                        or c.execute("SELECT 1 FROM start_queue WHERE project_id = ? AND task_id = ?", (pid, until)).fetchone())
-                if busy or stops.blocked(c, pid, task_id=until, agent_id=until, lead=False, person=False, handoff=False):
+                if self._taken(c, pid, until):
                     continue
                 try:
                     if item := tasks.get(c, pid, until)["item_id"]:
@@ -4249,6 +4270,34 @@ class FlowService:
             tasks.publish_task(self.bus, pid, task)
         for writer in back:
             self._later(self._tests_for_change, pid, writer)
+
+    def _taken(self, c, pid: str, tid: str, *, pause_holds: bool = True) -> bool:
+        """A run, a check, a step, a queued start, a stop or, unless `pause_holds` is off, a pause has the task."""
+        return bool(tid in self.get_mgr().active_task_ids(pid) or (pid, tid) in self.checking or (pid, tid) in self.inflight
+                    or c.execute("SELECT 1 FROM start_queue WHERE project_id = ? AND task_id = ?", (pid, tid)).fetchone()
+                    or stops.blocked(c, pid, task_id=tid, agent_id=tid, lead=False, person=False, handoff=not pause_holds))
+
+    def _close_replaced(self, pid: str) -> None:
+        """Close each test task that merged orders left with nothing to wait for (stuck_hold.left_behind); its branch is
+        kept and its item counts as finished. Read from the database, so a later look repairs what an earlier one left."""
+        gone = []
+        with self.conn() as c:
+            db.begin_write(c)
+            for tid, item, why in stuck_hold.left_behind(c, self.project(c, pid)):
+                if self._taken(c, pid, tid, pause_holds=False):  # a pause holds starts, and closing starts nothing
+                    continue
+                try:
+                    self.refuse_during_replan(c, pid, f"close {tid}", {item})
+                except GateError:
+                    continue
+                gone.append(tasks.apply_transition(c, pid, tid, "cancelled", actor_type="moshpit", actor_id="moshpit",
+                                                   note=why, via="scenario change"))
+                had = [r[0] for r in c.execute("SELECT id FROM task WHERE project_id = ? AND item_id = ?", (pid, item))]
+                audit.record(c, pid, plan.FINISHED_WITH_REPLACED, "item", item, {"task": tid, "why": why, "tasks": had},
+                             actor_type="moshpit", actor_id="moshpit")
+            c.commit()
+        for task in gone:
+            tasks.publish_task(self.bus, pid, task)
 
     @staticmethod
     def _move_holds(c, pid: str, gone: str, to: str) -> None:

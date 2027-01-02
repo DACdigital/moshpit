@@ -8,12 +8,12 @@ from typing import BinaryIO, Iterator, Literal
 
 from fastapi import APIRouter, Depends, FastAPI, Query, Request
 from fastapi.responses import Response, StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
 from starlette.types import Receive, Scope, Send
 
 from moshpit import audit, db, notes, stops
 from moshpit.flow import (acceptance, autopilot, chat_delivery, chat_view, design, directions, discovery, future, github_main,
-                          lead_chat, plan, session_import, sources)
+                          go_ahead, lead_chat, plan, session_import, sources)
 from moshpit.flow import evidence as task_evidence
 from moshpit.flow import known_red
 from moshpit.flow import picture_store
@@ -103,6 +103,10 @@ class MarkDone(BaseModel):
 
 class Assign(BaseModel):
     agent_id: str | None = None
+
+
+class GoAhead(BaseModel):
+    on: StrictBool
 
 
 def _conn(request: Request) -> Iterator[sqlite3.Connection]:
@@ -547,6 +551,17 @@ def edit_future(pid: str, mid: str, body: future.Future, request: Request, c: sq
 @router.delete("/roadmap/future/{mid}", dependencies=PERSON)
 def remove_future(pid: str, mid: str, request: Request, c: sqlite3.Connection = Conn):
     return future.remove(c, _flow(request).bus, _proj(request, c, pid), mid, actor_id=request.app.state.actor)
+
+
+@router.put("/roadmap/future/{mid}/go-ahead", dependencies=PERSON)
+def give_go_ahead(pid: str, mid: str, body: GoAhead, request: Request, c: sqlite3.Connection = Conn):
+    """A person lets the lead start a kept milestone, or takes that back. The moshpit page only, not an MCP tool."""
+    if refused := refuse_unless_operator_ui(request):
+        return refused
+    flow = _flow(request)
+    done = go_ahead.set_go_ahead(c, flow.bus, _proj(request, c, pid), mid, body.on, actor_id=request.app.state.actor)
+    flow.kick_go_ahead(pid)
+    return done
 
 
 @router.post("/roadmap/future/{mid}/start", status_code=201, dependencies=PERSON)

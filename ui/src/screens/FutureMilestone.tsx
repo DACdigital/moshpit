@@ -18,8 +18,10 @@ function useBusyClose(onClose: () => void) {
 }
 
 /** A milestone kept for later: a name, a goal and rough features. `movers` and `children` are the page's reorder controls. */
-export function FutureCard({ m, next, onEdit, onPlan, onStart, round, movers, children, onDrop }: {
+export function FutureCard({ m, next, onEdit, onPlan, onStart, lead, round, movers, children, onDrop }: {
   m: RoadmapPhase; next: boolean; onEdit: () => void; onPlan?: () => void; onStart?: () => void; round?: string; movers?: ReactNode; children?: ReactNode; onDrop: (e: DragEvent) => void
+  /** The tick that lets the lead start it, with its words; only in an autonomous project. */
+  lead?: { label: string; busy: boolean; set: (on: boolean) => void }
 }) {
   return (
     <article className="card future" aria-label={`${m.id} ${m.name}`} onDragOver={(e) => e.preventDefault()} onDrop={onDrop}>
@@ -34,6 +36,7 @@ export function FutureCard({ m, next, onEdit, onPlan, onStart, round, movers, ch
       {m.features && m.features.length > 0 && <ul>{m.features.map((f, i) => <li key={i}>{f}</li>)}</ul>}
       {children}
       {round && <p><Link to={round}>It is being prepared: see the step it is in</Link></p>}
+      {lead && <label className="check"><input type="checkbox" checked={!!m.go_ahead} disabled={lead.busy} onChange={(e) => lead.set(e.target.checked)} />{lead.label}</label>}
       <div className="row wrap">
         {onStart && <button type="button" className="btn btn-go btn-sm" onClick={onStart}>Start {m.id}</button>}
         <button type="button" className="btn btn-line btn-sm" onClick={onEdit}>Edit</button>
