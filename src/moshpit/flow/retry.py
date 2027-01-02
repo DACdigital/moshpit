@@ -12,6 +12,7 @@ from moshpit import stops
 from moshpit.flow import replan
 
 TESTS_BACK = "sent the acceptance tests back"  # audit action
+REFUSED_BACK = "sent back after a refused merge"  # audit action, written with the move to building
 ASKED_AGAIN = "merge asked again"  # audit action on a rejected merge gate: the approval still counts, for its commit only
 VIA = "review step"  # what review_step_failed writes on the transition
 PERSON_VIA = "acceptance tests"  # the test task went back too often: only a person retries it
@@ -206,6 +207,14 @@ def merge_rejections_in_a_row(c: sqlite3.Connection, pid: str, tid: str) -> int:
                 or (r["id"] in first and item in d.get("items", [])):
             break
     return n
+
+
+def sent_back_for(c: sqlite3.Connection, pid: str, tid: str, code: str, commit: str) -> bool:
+    """The task already went back to its builder because a merge request refused this commit with this code. Nobody's
+    later act sets this aside: only a new commit can change what is refused."""
+    return bool(c.execute("SELECT 1 FROM audit_event WHERE project_id = ? AND object_type = 'task' AND object_id = ? AND"
+                          " action = ? AND json_extract(detail, '$.code') = ? AND json_extract(detail, '$.commit') = ?",
+                          (pid, tid, REFUSED_BACK, code, commit)).fetchone())
 
 
 def merge_was_rejected(c: sqlite3.Connection, pid: str, tid: str) -> bool:
