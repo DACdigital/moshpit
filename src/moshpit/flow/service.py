@@ -3652,7 +3652,19 @@ class FlowService:
         if not self._anything_live():
             await self.stalled_pass()
 
+    def _ask_left_specs(self) -> None:
+        """A task that an earlier version left in spec with no card gets one, so no person repairs the project."""
+        with self.conn() as c:
+            for r in c.execute("SELECT id FROM project ORDER BY id").fetchall():
+                try:
+                    if not unsigned.waits(c, r["id"]):
+                        plan.ask_for_left_specs(c, self.bus, r["id"])
+                except Exception:  # noqa: BLE001 - one project must not stop the start of the server
+                    c.rollback()
+                    log.exception("could not ask for the specs left in %s", r["id"])
+
     async def _after_boot(self) -> None:
+        self._ask_left_specs()
         await self._replay_held()
         await self._deliver_all_chats()
         await self.drain_start_queue()
