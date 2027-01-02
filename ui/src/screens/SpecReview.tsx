@@ -4,6 +4,7 @@ import { api, type Approval, type SpecReviewItem } from '../api'
 import { useAsync } from '../hooks'
 import { Icon } from '../lib/avatar'
 import { useProject } from '../Shell'
+import { Choices, reading } from '../lib/question'
 import { ChangesDialog, sendsBack } from '../lib/sendBack'
 import { Diff, Empty, ErrorBox, Guard, PageHead, useAction } from '../ui'
 
@@ -31,21 +32,31 @@ function SpecCard({ it, pid, autonomy, onDone }: { it: SpecReviewItem; pid: stri
   const [sent, setSent] = useState(false) // a decided spec takes no second call while the list reloads
   const busy = act.busy || sent
   const go = async (fn: () => Promise<unknown>) => { await act.run(async () => { await fn(); setSent(true) }); onDone() }
+  // the parts of the approval that the lead's question and the words about a rejection are read from
+  const a = { gate: 'spec', payload: { kind: it.kind, plain: it.plain }, configured_mode: it.configured_mode } as unknown as Approval
+  const r = reading(a)
+  const picks = it.mode === 'human' && !!r.asProposed
+  const pick = (option: string, approves: boolean) => go(() => approves
+    ? api.decide(pid, it.approval_id, 'approve')
+    : api.decide(pid, it.approval_id, 'reject', option))
   return (
     <article className="card spec-review" aria-label={it.title}>
-      <div className="t">{it.title}</div>
+      <div className="t">{r.plain ? r.question : it.title}</div>
+      {r.plain && <p className="detail">{it.title}</p>}
       <p className="detail">
         {it.approval_id}{it.item_id ? ` · ${it.item_id}` : ''}{it.held_tasks.length ? ` · holds ${it.held_tasks.join(', ')}` : ''}
       </p>
+      {r.why && <p className="detail">Why it matters: {r.why}</p>}
+      {r.plain && <Choices a={a} autonomy={autonomy} busy={busy} pick={picks ? pick : undefined} />}
       {it.diff
         ? <Diff text={it.diff} />
         : <p className="note">No diff found for {it.spec_path || 'this spec'}.</p>}
       <div className="acts">
-        <button className="btn btn-go" disabled={busy} onClick={() => go(() => api.decide(pid, it.approval_id, 'approve'))}><Icon name="check" />Approve</button>
+        {!picks && <button className="btn btn-go" disabled={busy} onClick={() => go(() => api.decide(pid, it.approval_id, 'approve'))}><Icon name="check" />Approve</button>}
         <button className="btn btn-no" disabled={busy} onClick={() => setDlg(true)}><Icon name="pen" />Ask for changes</button>
       </div>
       {act.error && <ErrorBox error={act.error} />}
-      {dlg && <ChangesDialog text={sendsBack({ gate: 'spec', payload: { kind: it.kind } } as unknown as Approval, autonomy)} onCancel={() => setDlg(false)} onOk={(n) => { setDlg(false); go(() => api.decide(pid, it.approval_id, 'reject', n)) }} />}
+      {dlg && <ChangesDialog text={sendsBack(a, autonomy)} onCancel={() => setDlg(false)} onOk={(n) => { setDlg(false); go(() => api.decide(pid, it.approval_id, 'reject', n)) }} />}
     </article>
   )
 }

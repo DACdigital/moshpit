@@ -204,6 +204,8 @@ WORDS = [
     ("risky", "risky", {"action": "delete"}, None, ""),
     ("merge-no-task", "merge", {"branch": "task/t", "no_task": True}, None, ""),
     ("gate-for-lead", "spec", {"item_id": "R-9", "for_lead": True}, None, f"The planner changes the plan. {LEAD_MAY}"),
+    ("spec-review-gate-for-lead", "spec", {"item_id": "R-9", "for_lead": True, "on": "spec-review"}, None,
+     f"The planner changes the plan. {LEAD_MAY}"),
 ]
 
 
@@ -223,7 +225,13 @@ def test_each_card_asks_for_changes_only_where_the_work_comes_back(serve, browse
         conn.commit()
 
     base_url, _, _ = serve([(gate, payload)], decide=arrange)
-    page, card = opened(browser, base_url, "approvals", SIZES[1])
+    screen = payload.get("on", "approvals")
+    if screen == "approvals":
+        page, card = opened(browser, base_url, screen, SIZES[1])
+    else:
+        page = browser.new_page(viewport={"width": 1280, "height": 900})
+        page.goto(url(base_url, screen))
+        card = page.locator("article.spec-review")
     try:
         button = card.get_by_role("button", name="Ask for changes" if says else "Reject")
         assert button.locator("use").get_attribute("href") == ("#i-pen" if says else "#i-x")
@@ -254,5 +262,81 @@ def test_a_task_that_gave_up_lists_the_options_once(serve, browser):  # noqa: F8
     page, card = opened(browser, base_url, "approvals", SIZES[1])
     try:
         assert card.get_by_text(OTHER).count() == 1  # where the answer is picked, and no second list
+    finally:
+        page.close()
+
+
+def spec_page(browser, base_url, size):
+    page = browser.new_page(viewport={"width": size[0], "height": size[1]})
+    page.goto(url(base_url, "spec-review"))
+    card = page.locator("article.spec-review")
+    card.wait_for()
+    return page, card
+
+
+@pytest.mark.parametrize("pick, status", [(AS_IS, "approved"), (OTHER, "rejected")], ids=["as-proposed", "other"])
+def test_spec_review_shows_the_question_and_decides_by_the_options(serve, browser, pick, status):  # noqa: F811
+    base_url, path, made = serve([("spec", {"item_id": "R-9"})], decide=passed_on(PLAIN))
+    page, card = spec_page(browser, base_url, SIZES[0])
+    try:
+        for part in [PLAIN["question"], PLAIN["why"], *PLAIN["option_effects"]]:
+            assert part in card.inner_text()
+        assert card.get_by_role("button", name="Approve", exact=True).count() == 0
+        fits(page)
+        option(card, pick).click()
+        page.get_by_text("No specs waiting").wait_for()
+        row = stored(path, made[0]["id"])
+        assert row["status"] == status
+        assert row["decision_note"] == (OTHER if status == "rejected" else None)
+    finally:
+        page.close()
+
+
+def test_a_scenarios_card_does_not_offer_the_spec_as_the_full_plan(serve, browser):  # noqa: F811
+    base_url, _, _ = serve([("spec", {"item_id": "R-9", "kind": "scenarios"})], decide=passed_on(PLAIN))
+    page, card = opened(browser, base_url, "approvals", SIZES[1])
+    try:
+        assert card.get_by_role("button", name="Read the full plan").count() == 0
+    finally:
+        page.close()
+
+
+def test_the_recommended_option_does_not_approve_when_it_asks_for_a_change(serve, browser):  # noqa: F811
+    base_url, path, made = serve([("spec", {"item_id": "R-9"})],
+                                 decide=passed_on(PLAIN | {"recommendation": OTHER}))
+    page, card = opened(browser, base_url, "approvals", SIZES[1])
+    try:
+        option(card, OTHER).click()
+        page.wait_for_function("!document.querySelector('article.pass:not(.done) .qopt-btn')")
+        assert stored(path, made[0]["id"])["status"] == "rejected"
+    finally:
+        page.close()
+
+
+def test_the_options_wait_while_remember_has_no_text(serve, browser):  # noqa: F811
+    base_url, _, _ = serve([("spec", {"item_id": "R-9"})], decide=passed_on(PLAIN))
+    page, card = opened(browser, base_url, "approvals", SIZES[1])
+    try:
+        card.get_by_text("Remember: answer matching gates").click()
+        card.get_by_label("Covers").fill("")
+        assert option(card, AS_IS).is_disabled() and option(card, OTHER).is_disabled()
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize("why", ["with-the-lead", "no-approving-option"])
+def test_spec_review_keeps_approve_where_the_options_do_not_decide(serve, browser, why):  # noqa: F811
+    def arrange(conn, made):
+        plain = PLAIN if why == "with-the-lead" else {k: v for k, v in PLAIN.items() if k != "as_proposed"}
+        passed_on(plain)(conn, made)
+        if why == "with-the-lead":
+            conn.execute("UPDATE approval SET mode = 'lead' WHERE id = ?", (made[0]["id"],))
+            conn.commit()
+
+    base_url, _, _ = serve([("spec", {"item_id": "R-9"})], decide=arrange)
+    page, card = spec_page(browser, base_url, SIZES[1])
+    try:
+        assert OTHER in card.inner_text() and card.locator(".qopt-btn").count() == 0
+        assert card.get_by_role("button", name="Approve", exact=True).count() == 1
     finally:
         page.close()

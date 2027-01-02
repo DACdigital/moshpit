@@ -150,7 +150,7 @@ export function PassCard({ a, d, pid, onDone, readOnly }: { a: Approval; d: Proj
         {r.why && <p className="detail">Why it matters: {r.why}</p>}
         {r.plain && a.gate === 'stuck' && <AgentWords a={a} />}
         {asWritten && <Choices a={a} autonomy={d?.autonomy} busy={busy || (remember && !covers.trim())} pick={picks ? pick : undefined} />}
-        {asWritten && a.gate === 'spec' && a.payload?.item_id && <FullPlan pid={pid} item={String(a.payload.item_id)} />}
+        {asWritten && a.gate === 'spec' && a.payload?.item_id && a.payload.kind !== 'scenarios' && <FullPlan pid={pid} item={String(a.payload.item_id)} />}
         {a.gate === 'merge' && a.task_id && a.payload?.evidence && (
           <p className="detail">Builder's report: {String(a.payload.evidence)}. <Link to={`/p/${pid}/outcomes?task=${encodeURIComponent(a.task_id)}`}>Read the report</Link></p>
         )}

@@ -101,6 +101,8 @@ def check_plain(fields: object, recommendation: object) -> dict:
     if len(raw) > MAX_PLAIN_OPTIONS:
         raise QuestionError(f"options has more than {MAX_PLAIN_OPTIONS} entries")
     options = _entries("options", raw, MAX_OPTION)
+    if len({_norm(o) for o in options}) != len(options):  # two buttons that read the same could decide differently
+        raise QuestionError("options has the same entry twice")
     effects = fields.get("option_effects")
     if effects is None:
         raise QuestionError("option_effects is missing")

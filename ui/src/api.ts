@@ -316,6 +316,7 @@ export interface AcceptanceItem {
 }
 export interface SpecReviewItem {
   approval_id: string; title: string; task_id?: string | null; item_id?: string | null; changed: boolean; held_tasks: string[]; kind?: string | null
+  plain?: Record<string, unknown> | null; mode: string; configured_mode: string
   spec_path?: string | null; created_at: string; diff: string
 }
 export interface Inbox { questions: Approval[]; proposals: Approval[]; decisions: Decision[]; open: number; blocking: number }

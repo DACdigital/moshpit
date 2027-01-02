@@ -3,7 +3,7 @@ says which option approves the text as it stands, and an approval passed on with
 
 import pytest
 
-from moshpit.gates import approvals
+from moshpit.gates import approvals, autonomy
 from tests.test_question_plain import autonomous, crew_question, engine, lead_escalates  # noqa: F401  (fixture)
 
 AS_IS = "Add the command as proposed"
@@ -73,3 +73,22 @@ def test_an_approval_passed_on_without_plain_fields_is_as_before(engine, gate): 
     lead_escalates(engine, a["id"], "Please look at it.")
     got = row(engine, a)
     assert got["mode"] == "human" and "plain" not in got["payload"] and got["decision_note"] == "Please look at it."
+
+
+@pytest.mark.parametrize("options", [["Keep it", "Keep it"], ["Keep it", "Keep  it"], ["Keep it", "keep it"]],
+                         ids=["same", "inner-space", "case"])
+def test_two_options_that_read_the_same_are_refused(engine, options):  # noqa: F811
+    a = approval(engine, "spec", SPEC)
+    fields = FIELDS | {"options": options}
+    said = lead_escalates(engine, a["id"], "Keep it", **fields, as_proposed="Keep it")
+    assert "options has the same entry twice" in said["content"][0]["text"]
+    assert row(engine, a)["mode"] == "lead"
+
+
+def test_an_approval_moved_back_to_the_lead_loses_the_options_written_before(engine):  # noqa: F811
+    a = approval(engine, "spec", SPEC)
+    lead_escalates(engine, a["id"], REC, **FIELDS, as_proposed=AS_IS)
+    for mode in ("supervised", "autonomous"):
+        autonomy.set_autonomy(engine.conn, engine.bus, "demo", mode, actor_id="po")
+    moved = row(engine, a)
+    assert moved["mode"] == "lead" and "plain" not in moved["payload"]

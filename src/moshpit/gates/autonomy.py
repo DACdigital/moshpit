@@ -168,6 +168,7 @@ def set_autonomy(conn, bus, project_id: str, autonomy: str, *, actor_id: str) ->
             # be escalated again, and no screen may tell the human the lead missed a timeout it has not missed yet.
             payload = dict(approvals.get(conn, project_id, aid)["payload"])
             payload.pop("human_reason", None)
+            payload.pop("plain", None)  # and the lead writes the question for the person again if it passes it on
             conn.execute("UPDATE approval SET mode = 'lead', lead_at = ?, escalated = 0, payload = ?"
                          " WHERE project_id = ? AND id = ?", (db.now(), db.dumps(payload), project_id, aid))
             audit.record(conn, project_id, "moved approval to lead", "approval", aid,
